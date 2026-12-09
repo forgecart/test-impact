@@ -1,0 +1,503 @@
+# Configuration: `.testimpact.yaml`
+
+A repository tells testimpact about itself in one YAML file: its module paths, the files no recording can follow, its test kit, its CI names.
+Every key is optional except `version`.
+A repository without the file gets the neutral defaults, which favour running too many tests over running too few.
+
+This page lists every key, with its type, its default and what is refused.
+The examples use made-up paths.
+
+## Where the file is read from
+
+These subcommands read the config: `plan`, `record`, `merge`, `fetch`, `selections`, `backstop`, `compare`, `prune`, `run`, `modules` and `import`.
+Each takes the file in this order:
+
+1. The file that `-config <file>` names. A relative path is taken from the current directory.
+2. Otherwise `.testimpact.yaml` under the workspace root (`-root`, default `.`), when it exists.
+3. Otherwise the neutral defaults.
+
+The file is always read from the file system, never from git.
+With `-head <commit>`, `plan` still uses the config in the working tree.
+The command prints nothing about which file it read.
+
+A change to the config itself runs every test:
+`.testimpact.yaml` is always a full-run path, and so is the `-config` file when it lies under the root.
+So commit the config before you record the first maps, or the first plans will all be full.
+
+## How strictly it is read
+
+The file is refused, with exit code 64 and a message that names the key, when:
+
+- it is empty, or holds more than one YAML document;
+- it has a key this version does not know, or the same key twice;
+- a value has the wrong type. A number or a boolean where a text is wanted is refused, not converted: write `"1"` or `"true"` in quotes when you mean the text;
+- `version` is missing or is not `1`;
+- a value breaks the rules of its key, listed below.
+
+A typo such as `fullrun:` is refused (`field fullrun not found`), never ignored.
+
+Some checks need the tree, so they run when `plan`, `record`, `import` or `prune` looks at the workspace: see [`module.prefix`](#moduleprefix).
+
+## Shared value rules
+
+Several keys take the same kinds of values.
+
+**Pattern.** A path under the root, with `/` between its elements. It takes one of three forms:
+
+| form | matches |
+|---|---|
+| `<file>` | exactly that file, such as `Makefile` or `scripts/ci.sh` |
+| `<dir>/` | every file under that directory, such as `.github/workflows/` |
+| `**/<name>` | a file with that base name in any directory, such as `**/Dockerfile` |
+
+A pattern is refused when it is empty, starts with `/`, holds a backslash or a `..` element, is not a clean path (`a//b`, `./a`), or holds a `*` anywhere else.
+After `**/` comes one file name, with no `/` and no `*`: `**/*.md` is refused.
+Only `shared[].paths` also takes a prefix: the start of a path followed by one closing `*`, such as `internal/testdb/db_*`.
+A few keys take a **file** only: the `<dir>/` and `**/<name>` forms are refused there.
+
+**Directory.** A clean path under the root without a closing `/` and without `*`, such as `internal/testdb`.
+
+**Path element.** One name with no `/`, `\` or `*`, and not `.` or `..`, such as `gen`.
+
+**Function key.** `<file>#<Func>` or `<file>#<Type.Method>`, such as `internal/testdb/testdb.go#Open` or `internal/testdb/testdb.go#DB.Seed`.
+The file is a clean relative path; the function part is one or two Go identifiers.
+
+**Reason** (`why`). A text that is not blank. It reaches plans as `<file> changed: <why>`, so write what the path decides.
+
+**Environment variable name.** Matches `[A-Z_][A-Z0-9_]*`.
+
+## Keys
+
+### `version`
+
+| type | default | refused |
+|---|---|---|
+| integer | none: required | missing, or any value but `1` |
+
+New optional keys may be added under version 1. A key whose meaning changes needs a new version.
+
+### `module.prefix`
+
+| type | default | refused |
+|---|---|---|
+| text | derived from `go.work` | not ending in `/`; starting with `/`; holding a space, a tab or a backslash |
+
+testimpact needs every module of `go.work` to have the import path `<prefix><directory>`, such as `example.com/shop/` and `libs/payments` for `example.com/shop/libs/payments`.
+Without the key, the prefix is derived from the first module of `go.work` and must fit every other one.
+With the key, every module is checked against it.
+
+These are refused, by `plan`, `record` and `import`, and by `prune` for the module it judges:
+
+- a tree without `go.work`;
+- `use .`: a module must be a directory under the root, and the root module is not supported;
+- a module outside the root (an absolute path, or one under `..`);
+- a module whose `go.mod` names no module, or a `go.work` that uses no module;
+- a module whose path is not the prefix plus its directory.
+
+The check matters: coverage of code outside the prefix is not recorded, so a wrong prefix would hide a whole module from every map.
+`compare` derives the prefix when the config gives none.
+
+### `fullRun`
+
+A list of paths whose change runs every test of the planned module.
+
+| key | type | default | refused |
+|---|---|---|---|
+| `path` | pattern | required | see patterns |
+| `why` | reason | required | blank |
+| `selector` | boolean | `false` | |
+| `recordingOnly` | boolean | `false` | |
+
+Default: `[]`.
+
+These built-in rules always come first, and no config removes them:
+
+| pattern | why |
+|---|---|
+| `**/go.mod`, `**/go.sum` | a module's requirements decide what every test binary is built from |
+| `go.work`, `go.work.sum` | the workspace decides which modules every test binary is built from |
+| `.testimpact.yaml`, and the `-config` file when it lies under the root | the selector's config decides every rule |
+
+A changed `go.mod` or `go.sum` is judged by the module versions the two trees resolve to, when those can be worked out; only when they cannot does every test run.
+A `go.mod` under one of your own `fullRun` paths always runs every test.
+
+Your rules are read after the built-in ones, in the order you list them.
+The first rule that matches gives the reason.
+
+- `selector: true` is for a path that holds the selector's own code, when the selector is built from inside the repository.
+  A `_test.go` file under the path does not trigger the rule: Go builds a test file into its own package's test binary only, so the selector is built without it.
+  Such a file is judged like any other test file.
+- `recordingOnly: true` is for a path that only the recording reads, such as the recording's own workflow file.
+  The rule applies to plans made without `-base` (the plans of a recording), and is skipped by plans made with `-base` (the plans of a change under review).
+  When it is skipped, the file is judged like any other file, and so `otherFiles: full` makes the plan full.
+  To keep such a file from running every test in review, list it in `quiet` as well.
+
+```yaml
+fullRun:
+  - path: Makefile
+    why: "it decides how every test is built and run"
+  - path: scripts/ci/
+    why: "the CI scripts decide how every test runs"
+  - path: .github/workflows/record-maps.yml
+    why: "it decides how the maps are recorded"
+    recordingOnly: true
+quiet:
+  - .github/workflows/record-maps.yml
+```
+
+### `tooling`
+
+A list of files outside the Go code that stand behind one package, such as the script that pins the version of a test server a package wraps.
+
+| key | type | default | refused |
+|---|---|---|---|
+| `path` | pattern | required | see patterns |
+| `package` | directory | required | see directories |
+| `why` | reason | required | blank |
+
+Default: `[]`.
+
+Tooling is read before every other rule, the built-in ones included.
+A changed file picks every test that executed a function of `package`, with the reason `executed the package <package>, and <file> changed: <why>`.
+When no test did, the file is listed among those that reach no test.
+
+```yaml
+tooling:
+  - path: scripts/install-fake-s3.sh
+    package: internal/s3test
+    why: "the version of the fake S3 server"
+```
+
+### `shared`
+
+State that the test processes share and one of them builds: for example a database template, migrated by the first test process that needs it and copied by every later one.
+Only the recording of the process that built it holds the building code, and which test that was is chance.
+So a change to the building code must reach every test that stands on the state.
+This is the one thing the neutral defaults cannot know: declare every such piece of shared state.
+
+| key | type | default | refused |
+|---|---|---|---|
+| `paths` | list of patterns or prefixes | required | empty list; see patterns |
+| `package` | directory | required | see directories |
+| `entry` | function key | required | see function keys |
+| `builders` | list of function keys | `[]` | see function keys |
+| `why` | reason | required | blank |
+
+Default: `[]`.
+
+A change to a Go file under `paths` reaches every test that executed `entry`.
+Where the map does not hold `entry`, it reaches every test that executed any function of `package`.
+No rule of the planner reads `builders`: they name the functions of `package` that build the state, for a repository's own checks that everything those functions reach lies under `paths` or under a `fullRun` path.
+
+```yaml
+shared:
+  - paths: [internal/testdb/, db/schema.go]
+    package: internal/testdb
+    entry: internal/testdb/testdb.go#Open
+    builders: [internal/testdb/template.go#buildTemplate]
+    why: "the template database every test copies"
+```
+
+### `registries`
+
+Package state that `init` functions fill through listed functions, and that only listed functions read.
+Normally a change to an `init` function reaches every test whose binary links the package.
+When every statement of the `init` functions of the changed file, before and after, is a call of a writer of a listed registry, the change reaches only the tests that executed a reader, plus the cheapest test of each binary that links the package.
+
+| key | type | default | refused |
+|---|---|---|---|
+| `package` | directory | required | see directories |
+| `var` | Go identifier | required | not an identifier |
+| `writers` | list of exported function names | required | empty list; a name that is not exported |
+| `helpers` | list of unexported function names | `[]` | a name that is exported |
+| `readers` | list of function keys | required | empty list; see function keys |
+| `why` | reason | required | blank |
+
+Default: `[]`.
+
+`var` is the package-level variable that holds the state; it names the registry in the plans' reasons.
+`helpers` are the unexported functions the writers call to add an entry.
+When the map does not hold a reader, the narrower rule is not used.
+
+```yaml
+registries:
+  - package: internal/plugins
+    var: registered
+    writers: [Register]
+    helpers: [add]
+    readers: [internal/plugins/plugins.go#All]
+    why: "only All reads the registered plugins"
+```
+
+### `otherFiles` and `quiet`
+
+| key | type | default | refused |
+|---|---|---|---|
+| `otherFiles` | `full` or `reached` | `full` | any other value |
+| `quiet` | list of patterns | `[]` | see patterns |
+
+`otherFiles` decides what a changed file reaches when no rule says.
+Such a file is not a `.go` file, not a `go.mod` or `go.sum`, lies outside the planned module, and none of these lists it:
+a `tooling` or `fullRun` rule, `quiet`, the sqlc keys, a `.proto` file, the Nx project file (with `nx` set), a database file in a map that holds a catalog, or a `//go:embed` pattern of a package in the map.
+
+- `full`: the plan is full, with the reason `<file> changed: no rule of the config says what it reaches (otherFiles: full)`.
+  It is full even when a test opened the file: a script a test opens may still decide how every test runs.
+- `reached`: the file picks the tests that opened it when they were recorded, and the packages that embed it, like any other file.
+
+`quiet` lists files that `otherFiles: full` lets through, so that they are judged like any other file: documentation, say.
+A quiet file still picks the tests that opened it.
+
+Start with `full`. Add `quiet` and `fullRun` entries as full plans show you which files they come from.
+
+```yaml
+quiet:
+  - README.md
+  - docs/
+  - CHANGELOG.md
+```
+
+### `build`
+
+| key | type | default | refused |
+|---|---|---|---|
+| `build.constraints` | `all` or `gate` | `all` | any other value |
+| `build.cgo` | boolean | `false` | |
+| `build.tags` | list of build tags | `[]` | an empty tag; a tag holding a space, a tab or a comma |
+
+`build.constraints` decides which `_test.go` files count as declaring tests:
+
+- `all`: every test file, whatever its build constraint.
+  A test of a file the run does not build then matches nothing, which is harmless.
+- `gate`: only the files that a build for the system `plan` runs on would compile, with `build.cgo` and `build.tags`.
+  Use it when the tests always run on one system with a fixed set of tags.
+
+`build.tags`, when set, are also passed to `go test` as `-tags`, by `record` and by `run`, whatever `build.constraints` says.
+
+### `generated`
+
+Generated code and what it is generated from.
+
+| key | type | default | refused |
+|---|---|---|---|
+| `generated.dirs` | list of path elements | `[]` | see path elements |
+| `generated.from` | list of patterns | `[]` | see patterns |
+| `generated.fromContaining` | list of texts | `[]` | a blank text |
+| `generated.proto.root` | directory | none | see directories |
+| `generated.proto.importsEvery` | list of directories | `[]` | see directories |
+| `generated.sqlc` | section | absent | see below |
+
+- `dirs`: a package with one of these path elements, such as `gen`, is generated code that the tree under test does not hold.
+  `plan` then assumes it may act when a process starts.
+  Generated code must be in place before `record`.
+- `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file always counts.
+  When a module version moves in the same change, such a file makes the plan full: code generated from it may link a module no recording has seen.
+- `proto.root`: the directory of the `.proto` files whose imports `prune` reads, to learn what the generated packages import.
+  `proto.importsEvery`: generated packages that import every package of proto code.
+
+`generated.sqlc` describes typed queries made by sqlc. When the section is present, every key in it is required:
+
+| key | type | refused |
+|---|---|---|
+| `queries` | path element | see path elements |
+| `gen` | path element | see path elements |
+| `configs` | directory | see directories |
+| `configOut` | text holding `{name}` | a text without `{name}` |
+| `queriesPackage.from`, `queriesPackage.to` | texts | blank |
+
+- A changed `<dir>/<queries>/<name>.sql` picks the tests that executed the changed queries in `<dir>/<gen>/<name>.sql.go`.
+- A changed `<configs>/<name>.yaml` picks the tests that executed the package `configOut`, with `{name}` replaced by the file's name without `.yaml`.
+- `prune` finds the generated package of a query file by taking its path up to `queriesPackage.from` and appending `queriesPackage.to`.
+
+```yaml
+generated:
+  dirs: [gen]
+  from: [proto/, db/sqlc/]
+  proto:
+    root: proto
+  sqlc:
+    queries: queries
+    gen: gen
+    configs: db/sqlc
+    configOut: "internal/{name}/store/gen"
+    queriesPackage: {from: /store/queries/, to: /store/gen}
+```
+
+### `database`
+
+The files that make the tests' databases. These rules are shaped for PostgreSQL, and they need a test kit that writes the use lines of the [test-kit protocol](kit.md).
+
+| key | type | default | refused |
+|---|---|---|---|
+| `database.roles` | list of files | `[]` | see patterns (files only) |
+| `database.migrations` | list of patterns | `[]` | see patterns |
+| `database.fixtures` | list of patterns | `[]` | see patterns |
+| `database.fixturesDir` | directory | none | see directories |
+| `database.defaultSchema` | schema name | `public` | a name holding `.`, a space, a tab or `"` |
+| `database.filesMap` | section | absent | see below |
+| `database.setupCode` | list of patterns | `[]` | see patterns |
+| `database.argumentFunctions` | map of function name to digest | `{}` | a blank name; a digest that is not 12 lower-case hex digits |
+
+- `roles`, `migrations`, `fixtures`: the files of each kind. A migration and a fixture must also end in `.sql`.
+  A changed file of these kinds is judged by what each test used of its database, in a map that holds a catalog.
+  In a map without one, `otherFiles: full` counts it as a file no rule lists; with `otherFiles: reached`, every test that holds a database runs for it.
+- `fixturesDir`: the directory the kit seeds from. Without it the fixtures cannot be listed, what Seed writes is unknown, and every migration reaches every test that seeds its database.
+- `defaultSchema`: the schema of a name written without one.
+- `filesMap`: the functions whose execution shows that a test read the embedded migrations (`embeddedOpen`), read the embedded roles (`embeddedRoles`) or applied migrations itself (`migrate`).
+  When the section is present, all three are required function keys.
+  Without it, every map is read as one of tests on a shared database, and the tests that read or embed the files are still picked.
+- `setupCode`: the Go code that sets every test's database up the same way, such as the kit's own package.
+  Its reads of the catalog are not taken as a test's own.
+- `argumentFunctions`: database functions that a migration calls as a statement of its own, `SELECT f('<table>')`, and that change only the table their argument names.
+  The key is the function's name without its schema.
+  The value is the digest of its body as reviewed: the first 12 hex digits of the SHA-256 of each of its bodies in the catalog, each followed by a zero byte.
+  When a migration replaces the function, its calls count as unknown until the digest is reviewed again.
+
+`database.legacySeed` also exists. It reads maps recorded by kits that did not yet write `seededFromRows`; a new repository leaves it out.
+
+### `kit`
+
+The test kit: the code that hands each test its database.
+The section is absent by default: the recorder then sets no variable and copies nothing.
+
+| key | type | default | refused |
+|---|---|---|---|
+| `kit.protocol` | text | required when `kit` is present | any value but `use-v1` |
+| `kit.useVar` | environment variable name | `TESTIMPACT_DB_USE` | see names |
+| `kit.catalogVar` | environment variable name | `TESTIMPACT_DB_CATALOG` | see names |
+| `kit.dirVar` | environment variable name | none | see names |
+| `kit.copy` | section | absent | given without `kit.dirVar` |
+| `kit.seedFailure` | section | absent | see below |
+| `kit.seedSource` | text | `the test kit` | |
+
+- `useVar`: the recorder sets it, for each test process, to a file where the kit appends one JSON line per database the test used.
+- `catalogVar`: the recorder sets it, once per recording, to a file where the kit writes the catalog of the first database it hands over.
+- `dirVar` and `copy`: before it starts watching the files tests open, the recorder copies the kit's own setup files to a scratch directory, and sets `dirVar` to it.
+  The kit then reads its setup files from there, so its reads do not count as every test's reads.
+  - `copy.from`: directory, required.
+  - `copy.dirs` and `copy.files`: path elements under `from` to copy; missing ones are skipped.
+  - `copy.requires`: a path element; the copy is made only when `<from>/<requires>` is a directory. Without it, `from` must be a directory.
+- `seedFailure`: how the kit fails a test whose fixtures could not be applied: one message `<prefix><fixture path>: <error>`.
+  - `prefix`: required, not blank.
+  - `keep`: an integer of at least 1: how many trailing elements of the fixture path are kept.
+
+  With it, `backstop` and `compare` can tell a failure that a stand-in test already showed (`ANSWERED`) from a miss. Without it, no failure is answered that way, which is stricter.
+- `seedSource`: names, in the reason of a stand-in test, the code that writes the same rows into every test.
+
+Keep `otherFiles: full` until `testimpact uses -a <map> -b <map>` shows that two recordings of the same tests agree on what they used of their databases.
+
+```yaml
+kit:
+  protocol: use-v1
+  useVar: SHOP_TEST_DB_USE
+  catalogVar: SHOP_TEST_DB_CATALOG
+  dirVar: SHOP_TEST_DB_DIR
+  copy:
+    from: db
+    dirs: [migrations, fixtures]
+    files: [roles.sql]
+    requires: migrations
+  seedFailure: {prefix: "testdb: apply fixture ", keep: 2}
+  seedSource: "internal/testdb seed.go"
+```
+
+### `nx`
+
+For a workspace that Nx runs through the `@nx-go/nx-go` plugin. See [testimpact with Nx and nx-go](nx.md).
+The section is absent by default: a project file is then an ordinary file, and `prune` refuses to run.
+
+| key | type | default | refused |
+|---|---|---|---|
+| `nx.projectFile` | path element | required when `nx` is present | see path elements |
+| `nx.jobInputs` | list of `{path, why}` | `[]` | see patterns and reasons |
+| `nx.judgedInputs` | list of texts | `[]` | a blank text |
+| `nx.implicitDependencies` | list of texts | `[]` | a blank text |
+| `nx.testsOnly` | list of `<project>:<target>` | `[]` | an entry without a project or a target |
+
+- `projectFile`: the base name of a project's file, usually `project.json`.
+  A changed project file runs every test of the planned module when it is the root's, the module's own, one of a directory the module lies under, or one inside the module.
+- `jobInputs`: files that every Go job reads beside the code, such as Nx's named inputs. For `prune`, a change to one keeps every job.
+- `judgedInputs`: named inputs of `nx.json` whose files `prune` already judges, such as `goModule` or `goWorkspace`.
+- `implicitDependencies`: projects a module may name in its project file's `implicitDependencies` without keeping its job.
+- `testsOnly`: the jobs of the matrix, by their `project` field, whose only work is tests run by a plan. Only these can be left out when their plan picks no test.
+
+### `github`
+
+Names of the recording and of the CI check on GitHub, read by `fetch` and `selections`.
+
+| key | type | default | refused |
+|---|---|---|---|
+| `github.trunk` | text | none | a blank text |
+| `github.mapWorkflow` | file | none | see patterns (files only) |
+| `github.gateWorkflow` | file | none | see patterns (files only) |
+| `github.mapArtifact` | text | `test-impact-map-` | a blank text |
+| `github.selectionArtifact` | text | `test-impact-selection-` | a blank text |
+
+- `trunk` and `mapWorkflow`: the branch and the workflow file whose push runs publish the maps. `fetch -branch` and `fetch -workflow` override them; without either, `fetch` refuses.
+- `gateWorkflow`: the workflow file of the CI check that runs plans. `selections -workflow` overrides it; without either, `selections` refuses.
+- `mapArtifact`: a map is published as the artifact `<mapArtifact><module>`, with each `/` of the module's directory replaced by `-`.
+- `selectionArtifact`: the names of the artifacts that hold the CI check's plans start with it.
+
+### `names`
+
+| key | type | default | refused |
+|---|---|---|---|
+| `names.gate` | text | `gate` | a blank text |
+
+How the outputs of `plan`, `backstop` and `selections` name the CI check that runs plans.
+
+### `record`
+
+| key | type | default | refused |
+|---|---|---|---|
+| `record.maxAutoLanes` | integer | `16` | below 1 |
+
+The most tests a recording runs at one time with `-jobs auto`.
+The recorder may run fewer, by the processors and memory of the container it runs in.
+
+## The neutral defaults
+
+Without a file, or for every key a file leaves out, the defaults hold.
+The rule behind them: where nothing says what a file reaches, every test runs.
+
+- The module prefix is derived, and refused when it does not fit every module.
+- `otherFiles: full`: a changed file outside the Go code and outside the module runs every test.
+- `build.constraints: all`: every test file counts.
+- No `tooling`, `shared` or `registries`: an `init` change reaches every test that links its package.
+- No database rules and no kit: database files are judged like any other file, so `otherFiles: full` applies.
+- No `nx`: project files are ordinary files, and `prune` refuses.
+- No `github.trunk` or workflows: `fetch` and `selections` need their flags.
+
+The cost is breadth: an untuned repository sees many full plans.
+Run in shadow mode first, read the reasons the full plans give, and add `quiet`, `fullRun`, `tooling` and the kit as they show.
+One thing no default can know: state that one test process builds and others use. Declare it under `shared`.
+
+## A complete small example
+
+```yaml
+version: 1
+
+fullRun:
+  - path: Makefile
+    why: "it decides how every test is built and run"
+  - path: .github/workflows/tests.yml
+    why: "it decides how every test runs in CI"
+  - path: .github/workflows/record-maps.yml
+    why: "it decides how the maps are recorded"
+    recordingOnly: true
+
+quiet:
+  - README.md
+  - docs/
+  - .github/workflows/record-maps.yml
+
+shared:
+  - paths: [internal/testdb/]
+    package: internal/testdb
+    entry: internal/testdb/testdb.go#Open
+    why: "the template database every test copies"
+
+github:
+  trunk: main
+  mapWorkflow: .github/workflows/record-maps.yml
+  gateWorkflow: .github/workflows/tests.yml
+```

@@ -1,0 +1,204 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package config
+
+import (
+	"fmt"
+
+	"go.yaml.in/yaml/v4"
+)
+
+// fileKeys is the file as YAML holds it: every key the file may have.
+// It is apart from testimpact.Config so that the file's keys may grow
+// without changing the library's API.
+type fileKeys struct {
+	Version    *int           `yaml:"version"`
+	Module     moduleKeys     `yaml:"module"`
+	FullRun    []fullRunKeys  `yaml:"fullRun"`
+	Tooling    []toolKeys     `yaml:"tooling"`
+	Shared     []shareKeys    `yaml:"shared"`
+	Registries []registryKeys `yaml:"registries"`
+	OtherFiles text           `yaml:"otherFiles"`
+	Quiet      []text         `yaml:"quiet"`
+	Build      buildKeys      `yaml:"build"`
+	Generated  generatedKeys  `yaml:"generated"`
+	Database   databaseKeys   `yaml:"database"`
+	Kit        *kitKeys       `yaml:"kit"`
+	Nx         *nxKeys        `yaml:"nx"`
+	GitHub     gitHubKeys     `yaml:"github"`
+	Names      namesKeys      `yaml:"names"`
+	Record     recordKeys     `yaml:"record"`
+}
+
+type moduleKeys struct {
+	Prefix text `yaml:"prefix"`
+}
+
+type fullRunKeys struct {
+	Path          text `yaml:"path"`
+	Why           text `yaml:"why"`
+	Selector      bool `yaml:"selector"`
+	RecordingOnly bool `yaml:"recordingOnly"`
+}
+
+type toolKeys struct {
+	Path    text `yaml:"path"`
+	Package text `yaml:"package"`
+	Why     text `yaml:"why"`
+}
+
+type shareKeys struct {
+	Paths    []text `yaml:"paths"`
+	Package  text   `yaml:"package"`
+	Entry    text   `yaml:"entry"`
+	Builders []text `yaml:"builders"`
+	Why      text   `yaml:"why"`
+}
+
+type registryKeys struct {
+	Package text   `yaml:"package"`
+	Var     text   `yaml:"var"`
+	Writers []text `yaml:"writers"`
+	Helpers []text `yaml:"helpers"`
+	Readers []text `yaml:"readers"`
+	Why     text   `yaml:"why"`
+}
+
+type buildKeys struct {
+	Constraints text   `yaml:"constraints"`
+	Cgo         bool   `yaml:"cgo"`
+	Tags        []text `yaml:"tags"`
+}
+
+type generatedKeys struct {
+	Dirs           []text    `yaml:"dirs"`
+	From           []text    `yaml:"from"`
+	FromContaining []text    `yaml:"fromContaining"`
+	Proto          protoKeys `yaml:"proto"`
+	Sqlc           *sqlcKeys `yaml:"sqlc"`
+}
+
+type protoKeys struct {
+	Root         text   `yaml:"root"`
+	ImportsEvery []text `yaml:"importsEvery"`
+}
+
+type sqlcKeys struct {
+	Queries        text        `yaml:"queries"`
+	Gen            text        `yaml:"gen"`
+	Configs        text        `yaml:"configs"`
+	ConfigOut      text        `yaml:"configOut"`
+	QueriesPackage replaceKeys `yaml:"queriesPackage"`
+}
+
+type replaceKeys struct {
+	From text `yaml:"from"`
+	To   text `yaml:"to"`
+}
+
+type databaseKeys struct {
+	Roles             []text          `yaml:"roles"`
+	Migrations        []text          `yaml:"migrations"`
+	Fixtures          []text          `yaml:"fixtures"`
+	FixturesDir       text            `yaml:"fixturesDir"`
+	DefaultSchema     text            `yaml:"defaultSchema"`
+	FilesMap          *filesMapKeys   `yaml:"filesMap"`
+	SetupCode         []text          `yaml:"setupCode"`
+	ArgumentFunctions map[text]text   `yaml:"argumentFunctions"`
+	LegacySeed        *legacySeedKeys `yaml:"legacySeed"`
+}
+
+type filesMapKeys struct {
+	EmbeddedOpen  text `yaml:"embeddedOpen"`
+	EmbeddedRoles text `yaml:"embeddedRoles"`
+	Migrate       text `yaml:"migrate"`
+}
+
+type legacySeedKeys struct {
+	Func text                 `yaml:"func"`
+	Ways map[text]seedWayKeys `yaml:"ways"`
+}
+
+type seedWayKeys struct {
+	Blocks int   `yaml:"blocks"`
+	Rows   int   `yaml:"rows"`
+	Other  []int `yaml:"other"`
+}
+
+type kitKeys struct {
+	Protocol    text             `yaml:"protocol"`
+	UseVar      text             `yaml:"useVar"`
+	CatalogVar  text             `yaml:"catalogVar"`
+	DirVar      text             `yaml:"dirVar"`
+	Copy        *kitCopyKeys     `yaml:"copy"`
+	SeedFailure *seedFailureKeys `yaml:"seedFailure"`
+	SeedSource  text             `yaml:"seedSource"`
+}
+
+type kitCopyKeys struct {
+	From     text   `yaml:"from"`
+	Dirs     []text `yaml:"dirs"`
+	Files    []text `yaml:"files"`
+	Requires text   `yaml:"requires"`
+}
+
+type seedFailureKeys struct {
+	Prefix text `yaml:"prefix"`
+	Keep   int  `yaml:"keep"`
+}
+
+type nxKeys struct {
+	ProjectFile          text           `yaml:"projectFile"`
+	JobInputs            []jobInputKeys `yaml:"jobInputs"`
+	JudgedInputs         []text         `yaml:"judgedInputs"`
+	ImplicitDependencies []text         `yaml:"implicitDependencies"`
+	TestsOnly            []text         `yaml:"testsOnly"`
+}
+
+type jobInputKeys struct {
+	Path text `yaml:"path"`
+	Why  text `yaml:"why"`
+}
+
+type gitHubKeys struct {
+	Trunk             text `yaml:"trunk"`
+	MapWorkflow       text `yaml:"mapWorkflow"`
+	GateWorkflow      text `yaml:"gateWorkflow"`
+	MapArtifact       text `yaml:"mapArtifact"`
+	SelectionArtifact text `yaml:"selectionArtifact"`
+}
+
+type namesKeys struct {
+	Gate text `yaml:"gate"`
+}
+
+type recordKeys struct {
+	MaxAutoLanes *int `yaml:"maxAutoLanes"`
+}
+
+// text is a YAML text, and nothing else: a number or a boolean where a text
+// is wanted is refused, not turned into its text, since a pattern or a
+// reason is taken byte for byte.
+type text string
+
+// UnmarshalYAML takes a node that is a text and refuses any other.
+func (t *text) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!str" {
+		return fmt.Errorf("a text is wanted here, not %s %q: put it in quotes if it is one", node.ShortTag(), node.Value)
+	}
+	*t = text(node.Value)
+	return nil
+}
+
+// texts turns a list of texts into strings; nil for none.
+func texts(list []text) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]string, len(list))
+	for i, t := range list {
+		out[i] = string(t)
+	}
+	return out
+}

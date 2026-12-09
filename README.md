@@ -1,0 +1,269 @@
+# testimpact
+
+testimpact selects the Go tests that a change can affect.
+It records what each test executed and which files of the repository it opened, and keeps that record as a map per Go module.
+For a change, it plans the tests the changed code and files reach, gives the reason for each pick, and runs a test whenever it cannot tell.
+
+It works on a `go.work` workspace. Recording needs Linux.
+
+## Why
+
+In a large Go workspace, most changes reach a small part of the tests, yet CI runs all of them.
+The usual ways to run fewer fall short:
+
+- **Go's test cache** keys a result by the test binary, its arguments, the environment variables it read, and the files it opened inside its own module.
+  A change outside the module, such as a migration, a fixture or a data file another module owns, is answered from the cache with the result of a tree without it.
+- **Package or project selection** (`go test` of the changed packages and their importers, or a task runner's affected projects) runs every test of every package it lists, and still misses tests that read a changed file at run time.
+
+testimpact judges each test by what that test did when it was recorded: the functions it executed, the files it opened and, with a test kit, what it used of its databases.
+Every picked test comes with the reason it was picked, so a CI log shows why each test runs.
+Where the selection cannot tell, the test runs.
+
+## Install
+
+```sh
+go install github.com/forgecart/test-impact/cmd/testimpact@latest
+```
+
+This needs Go 1.27 or later.
+No version is tagged yet, so `@latest` installs the newest commit of the default branch. Tagged versions will follow; pin one in CI once it exists.
+
+## Quickstart
+
+The example workspace has two modules:
+
+```
+go.work           use ./libs/greet, ./services/hello
+libs/greet/       module example.com/demo/libs/greet
+services/hello/   module example.com/demo/services/hello, imports libs/greet;
+                  its tests read services/hello/testdata/name.txt
+```
+
+From the workspace root, on a clean checkout of a commit:
+
+```sh
+# 1. Record: run each test of the module in a process of its own (Linux).
+testimpact record -module services/hello -out hello.shard.json.gz
+
+# 2. Map: fold the recorded shards into the module's map.
+testimpact merge -out hello.json.gz hello.shard.json.gz
+
+# ... change some code, or a file a test reads ...
+
+# 3. Plan: which tests does the change reach?
+testimpact plan -module services/hello -map hello.json.gz -out plan.json
+
+# 4. Run: ask what to do with the plan, then run the picked tests.
+testimpact action -plan plan.json -mode on   # picked, none, every, affected or shadow
+testimpact run -plan plan.json               # for a picked plan
+```
+
+After a change to `Hello` in `libs/greet`, the plan prints:
+
+```
+testimpact: services/hello: 1 of 2 tests run (0 s of 0 s as recorded, each test in a process of its own)
+  services/hello
+    TestGreeting: executed libs/greet/greet.go Hello, which changed
+```
+
+and `testimpact run` calls `go test -count=1 -run '^(TestGreeting)$' ./` in `services/hello`.
+A change to `testdata/name.txt` picks `TestGreeting` too, since the test opened it.
+A change to a function no test of `services/hello` executed picks nothing.
+
+A plan has one of three modes: `picked`, `empty` (no test runs) or `full` (every test runs, with each reason).
+`run` takes only a picked plan. `action` prints what to do:
+
+| `action` prints | when | what to do |
+|---|---|---|
+| `picked` | mode `on`, plan `picked` | `testimpact run -plan plan.json` |
+| `none` | mode `on`, plan `empty` | nothing |
+| `every` | mode `on`, plan `full`, made from a map | run every test of the module |
+| `affected` | no map the plan could trust, in any mode | run every test of the module |
+| `shadow` | any mode but `on`, with a map | run every test, then `testimpact compare` |
+
+`-mode` defaults to `shadow`: start there.
+Every test still runs, and `testimpact compare -plan plan.json -log <go test output>` prints a `MISS` line for each failed test the plan had not picked.
+Switch to `-mode on` once the shadow runs show no misses.
+
+## How it works
+
+1. **record** builds each package's test binary with coverage of every package of the workspace, and runs each top-level test in a process of its own.
+   The test's coverage profile says which functions it executed. inotify on the repository's directories says which files it opened.
+   A test kit can also report what each test used of its databases (the `kit` section of the config).
+   Tests run side by side, as many as the container's processors and memory allow (`-jobs`); `-shard k/n` records one part of a module.
+2. **merge** folds the shards into the module's map: one gzipped JSON file that names the commit it was recorded at.
+   With `-previous` and `-plan`, it carries the tests that were not recorded again from the map before.
+3. **plan** compares the map's commit with the tree under test (or, with `-base`, only the change from that base) and applies its rules to each changed file:
+   changed functions and the tests that executed them (with `-base`, by the blocks of the function each test executed, where the map holds them); package-level state and `init` functions; files the tests opened or packages embed; module versions in `go.mod` and `go.sum`; the paths the config lists; and, with a kit, migrations and fixtures by what each test used.
+   It writes a plan as JSON and prints it, with the reason for every pick and the changed files that reach no test.
+4. **run** calls `go test -count=1 -run <pattern>` for the picked tests in the module's directory, so Go's test cache never answers for them.
+5. After changes land, a recording of every test (`plan -every`) can be held against what the plans picked: `backstop`, with the plans that `selections` reads from GitHub, prints each failure a plan would have missed.
+
+Where it cannot tell, it runs the test: a test the map does not hold (new, or never recorded), one that failed or skipped itself when recorded, one that opened more files than the recording could follow.
+And it runs every test when it has no map it can trust (none, one of another module, one whose commit the clone does not hold or, with `-trunk`, that the trunk does not hold), or when a changed file outside the module is one no rule covers.
+
+## Commands
+
+`testimpact <command> -h` lists every flag of a command. The commands that read the config take `-config <file>`.
+
+| command | what it does |
+|---|---|
+| `record -module <dir> -out <file>` | records the tests of a module, or of one shard (`-shard k/n`), or the tests a plan picks (`-plan`); Linux only |
+| `merge -out <map> <shard>...` | folds shards into a map |
+| `fetch -repo <owner/name> -module <dir> -out <map>` | downloads the newest map that a push run of the recording workflow on the trunk published as an artifact; reads the token from `GH_TOKEN` |
+| `plan -module <dir> -map <map> -out <plan>` | plans the tests a change reaches; `-base`, `-head` and `-trunk` say which change, and which maps to trust |
+| `action -plan <plan> -mode on\|shadow` | prints what to do with a plan |
+| `run -plan <plan>` | runs the picked tests; `-n` prints the `go test` calls only |
+| `compare -plan <plan> -log <file>` | holds a plan against the output of a run of every test; `-summary` appends Markdown, `-out` writes JSON |
+| `modules` | prints the modules of `go.work`, each of which has a map of its own |
+| `matrix -dir <plans> -out <file>` | turns the recording plans of the modules (`plan -shards`) into the jobs of a recording workflow |
+| `backstop -plan <plan> -recorded <file>` | holds a recording of every test against what was selected before the merge |
+| `selections -repo <owner/name> -dir <plans> -out <file>` | reads from GitHub what the CI check's plans selected for the changes since the last recording |
+| `prune -matrix <file> -plans <dir> -out <file>` | leaves out of an Nx job matrix the jobs whose plan runs no test |
+| `import -module <dir> -serves <dir> -profiles <file> -out <map>` | makes a map from coverage profiles taken outside `go test`, such as browser tests against a Go server |
+| `uses -a <map> -b <map>` | compares what the tests of two recordings used of their databases |
+| `version` | prints the commit the binary was built from |
+
+Exit codes: 0 on success, 1 on a failure (failed tests included), 64 on a wrong command line or a refused config.
+
+## Configuration
+
+A repository describes itself in `.testimpact.yaml` at its root: the files whose change must run every test, the files that need no test, shared state, generated code, its test kit, its CI names.
+Without the file, the neutral defaults hold: where nothing says what a changed file reaches, every test runs.
+
+See [docs/config.md](docs/config.md) for every key, its default and what is refused, and [docs/kit.md](docs/kit.md) for the protocol a test kit speaks to report what each test used of its databases.
+
+## Nx
+
+For a workspace that Nx runs through the `@nx-go/nx-go` plugin, Nx decides which projects a change affects and testimpact decides which tests of those projects run.
+See [docs/nx.md](docs/nx.md).
+
+## CI on GitHub-hosted runners
+
+A sketch for a workspace with the modules `libs/greet` and `services/hello`.
+Two workflows: one records the maps after each push to the trunk, one plans and runs the tests of a pull request.
+
+`.github/workflows/record-maps.yml`:
+
+```yaml
+name: record-maps
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: record-maps        # one recording at a time
+  cancel-in-progress: false
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [libs/greet, services/hello]   # testimpact modules lists them
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+      - run: go install github.com/forgecart/test-impact/cmd/testimpact@latest
+      - id: record
+        env:
+          MODULE: ${{ matrix.module }}
+        run: |
+          slug="${MODULE//\//-}"
+          testimpact record -module "$MODULE" -out shard.json.gz
+          testimpact merge -out "$slug.json.gz" shard.json.gz
+          echo "slug=$slug" >> "$GITHUB_OUTPUT"
+      # fetch looks for the artifact test-impact-map-<module, with - for each />.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-impact-map-${{ steps.record.outputs.slug }}
+          path: ${{ steps.record.outputs.slug }}.json.gz
+```
+
+`.github/workflows/tests.yml`:
+
+```yaml
+name: tests
+on:
+  pull_request:
+permissions:
+  contents: read
+  actions: read             # fetch lists and downloads the map artifacts
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [libs/greet, services/hello]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0    # the map's commit, the base and the trunk must be in the clone
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+      - run: go install github.com/forgecart/test-impact/cmd/testimpact@latest
+      - name: Plan and run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODULE: ${{ matrix.module }}
+          MODE: shadow      # "on" once the shadow runs show no misses
+        run: |
+          base="$(git merge-base origin/main HEAD)"
+          # Without a map the plan is full and says why.
+          testimpact fetch -repo "$GITHUB_REPOSITORY" -module "$MODULE" \
+            -branch main -workflow .github/workflows/record-maps.yml -out map.json.gz || true
+          testimpact plan -module "$MODULE" -map map.json.gz \
+            -base "$base" -head HEAD -trunk origin/main -out plan.json
+          case "$(testimpact action -plan plan.json -mode "$MODE")" in
+            picked) testimpact run -plan plan.json ;;
+            none) echo "the change reaches no test of $MODULE" ;;
+            every | affected) (cd "$MODULE" && go test -count=1 ./...) ;;
+            shadow)
+              status=0
+              (cd "$MODULE" && go test -count=1 ./...) 2>&1 | tee test.log || status=1
+              testimpact compare -plan plan.json -log test.log -summary "$GITHUB_STEP_SUMMARY"
+              exit "$status"
+              ;;
+          esac
+```
+
+Notes:
+
+- `fetch` trusts a map only from a run of the recording workflow, for a push to the trunk, in this repository, and only when the map names that run's commit.
+- With `-base`, the plan judges only the files the pull request changed, each from the map's commit.
+- `record` fails when a test fails. The map of the last push that recorded cleanly then stays the newest, and the plans judge every change since it.
+- Commit `.testimpact.yaml` first: a change to it makes every plan full, and so does a change to a workflow file no rule lists.
+
+## Limitations
+
+- `record` runs on Linux only: it uses inotify, cgroup v2, pidfd and `/proc`. The other commands also build for macOS, Windows and FreeBSD.
+  It watches every directory that holds a tracked file; a large repository may need a higher `fs.inotify.max_user_watches`.
+- The workspace is a `go.work` workspace whose modules are directories under the root, each with the import path of one prefix plus its directory.
+  A module at the root (`use .`) is not supported, and neither is a repository without `go.work`.
+- It records Go tests, each top-level test in a process of its own, so a recording takes longer than `go test`.
+  Tests of other kinds come in through `import`, as coverage profiles of the Go program they ran against.
+- It records the functions the test process executed. Functions that child processes of the test execute are not recorded; files they open are.
+- A test is judged by what it did when it was recorded. A path it takes only in some runs counts once a recording has seen it.
+- State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.
+- Generated code must be in place before `record`.
+- `fetch` and `selections` speak to GitHub's REST API and read GitHub Actions artifacts only.
+- The database rules are shaped for PostgreSQL, and they need a test kit that writes use lines ([docs/kit.md](docs/kit.md)).
+- The base, the map's commit and the trunk must be in the clone. In a shallow clone they may be missing, and the plan is then full.
+
+## Development
+
+On Linux: `gofmt -l .`, `go vet ./...` and `go test ./...`.
+CI runs these on GitHub-hosted runners, and builds the module for macOS, Windows and FreeBSD.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

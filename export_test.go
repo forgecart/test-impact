@@ -1,0 +1,34 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package testimpact
+
+import "sort"
+
+// NameUseWalks is NameUse, and says how many walks of a unit's text and of
+// what it names it made (textIndex.walks).
+func NameUseWalks(cfg *Config, m *Map, src TextSource) int {
+	ix := nameUse(cfg, m, src)
+	if ix == nil {
+		return 0
+	}
+	return ix.walks
+}
+
+// PathToPrefix is pathToPrefix: the linker's symbol prefix of an import
+// path, by which the order check sorts packages.
+var PathToPrefix = pathToPrefix
+
+// FuncTokens returns the tokens of a function of the file, by name, as the
+// blocks of its layout count them.
+func FuncTokens(f *FileFuncs, name string) ([]string, bool) {
+	s, ok := f.spanOf(name)
+	if !ok {
+		return nil, false
+	}
+	f.lay()
+	return f.tokens.texts[sort.SearchInts(f.tokens.offsets, s.from):sort.SearchInts(f.tokens.offsets, s.to)], true
+}
+
+// Spans is spans: the blocks' token places of a layout, read from its At.
+var Spans = spans

@@ -1,0 +1,41 @@
+# Binaries built from this module
+/testimpact
+/testimpact.exe
+/cmd/testimpact/testimpact
+/cmd/testimpact/testimpact.exe
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binaries, profiles and coverage
+*.test
+*.out
+*.prof
+*.pprof
+*.coverprofile
+coverage.*
+/covdata/
+
+# Half-written files of the map writer
+*.json.gz.tmp
+
+# A local workspace over this module
+/go.work
+/go.work.sum
+
+# Editors and operating systems
+.idea/
+.vscode/
+.fleet/
+.zed/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Fixtures under testdata/ are never ignored, whatever their names.
+!**/testdata/**

@@ -1,0 +1,713 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+// The net after the merge. Before a merge the gate runs the tests a change
+// selects; after it, a workflow records every test of every module (plan
+// -every). A test that fails there was either selected before the merge,
+// and then it is a flake or a fault of the queue, or it was left out, and
+// then the selection let a failure through: a MISS.
+//
+// What was selected is read where it was decided: each gate job keeps the
+// plans it ran by as an artifact named <github.selectionArtifact><job>-
+// <attempt>, one <module>.plan.json a module, and the merge queue's run of
+// a pull request has the commit that landed as its head. selections reads
+// them for every commit of the trunk since the recording before; backstop
+// -selections holds the failed tests against them.
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/forgecart/test-impact"
+	"github.com/forgecart/test-impact/internal/entry"
+	"github.com/forgecart/test-impact/internal/fail"
+	"github.com/forgecart/test-impact/internal/secret"
+)
+
+// everyTest is why a plan asked with -every is of every test.
+const everyTest = "the run after a merge records every test: the net for what a selection before the merge left out"
+
+// afterMerge is what plan -every adds to a plan.
+type afterMerge struct {
+	// Since is the commit every test of the module was last recorded
+	// together on: the recording is the first whole one after the landings
+	// since it. Empty without a map before.
+	Since string `json:"since,omitempty"`
+	// Reasons says, for each test the rules picked for every file since the
+	// map's commit, "<package> <name>", the first reason. A plan of every
+	// test that a file no map can follow asked for has none.
+	Reasons map[string]string `json:"reasons,omitempty"`
+}
+
+// wholeRecording turns the plan of a recording into one of every test and
+// returns what it was: the picks' reasons, and the commit the module's
+// tests were all last recorded on.
+func wholeRecording(g *git, m *testimpact.Map, result *testimpact.Plan) afterMerge {
+	whole := afterMerge{Since: m.Commit}
+	if isCommitID(m.FullCommit) && m.FullCommit != m.Commit && g.isAncestor(m.FullCommit, m.Commit) {
+		// The map before was carried on from a recording of a part: the
+		// tests it did not reach last ran at the whole one before it.
+		whole.Since = m.FullCommit
+	}
+	if result.Mode == testimpact.ModeFull {
+		return whole
+	}
+	whole.Reasons = map[string]string{}
+	for _, pick := range result.Picks {
+		whole.Reasons[pick.Package+" "+pick.Name] = pick.Reason
+	}
+	result.Stead()
+	result.Full = []string{everyTest}
+	return whole
+}
+
+// gateSelection is what one run of the gate selected of a module's tests.
+type gateSelection struct {
+	// Run is the run's number on GitHub.
+	Run int64 `json:"run"`
+	// Mode, MapCommit, Changed and Tests are the plan's own.
+	Mode      string `json:"mode"`
+	MapCommit string `json:"mapCommit,omitempty"`
+	Changed   int    `json:"changed"`
+	Tests     int    `json:"tests"`
+	// Picks are the selected tests of a picked plan, "<package> <name>".
+	Picks []string `json:"picks,omitempty"`
+	// Unreached are the first changed files that reached no test, and
+	// UnreachedMore how many more there are.
+	Unreached     []string `json:"unreached,omitempty"`
+	UnreachedMore int      `json:"unreachedMore,omitempty"`
+	// SeedStandIns are the tests the plan ran to answer for Seed in place
+	// of others (testimpact.Plan.SeedStandIns).
+	SeedStandIns []string `json:"seedStandIns,omitempty"`
+}
+
+// selects reports whether the run ran the test.
+func (s gateSelection) selects(id string) bool {
+	return s.Mode == testimpact.ModeFull || contains(s.Picks, id)
+}
+
+// landing is one commit of the trunk and what the gate's merge-queue run
+// of it selected.
+type landing struct {
+	Commit  string `json:"commit"`
+	Subject string `json:"subject,omitempty"`
+	// PullRequest is the number the squashed commit's subject ends with.
+	PullRequest int `json:"pullRequest,omitempty"`
+	// Runs are the gate's merge-queue runs read, and Conclusion what the
+	// newest of them ended as.
+	Runs       []int64 `json:"runs,omitempty"`
+	Conclusion string  `json:"conclusion,omitempty"`
+	// Problem says why the selections of this commit are not known.
+	Problem string `json:"problem,omitempty"`
+	// Selections are the plans the runs kept, by module. A module without
+	// one had no job that planned its tests.
+	Selections map[string]gateSelection `json:"selections,omitempty"`
+}
+
+// name is how a landing is named to a reader: its pull request, or its
+// commit where the subject names none.
+func (l landing) name() string {
+	if l.PullRequest > 0 {
+		return "#" + strconv.Itoa(l.PullRequest)
+	}
+	return "commit " + short(l.Commit)
+}
+
+func short(commit string) string {
+	if len(commit) > 12 {
+		return commit[:12]
+	}
+	return commit
+}
+
+// selectionsRead is the file selections writes and backstop reads.
+type selectionsRead struct {
+	// Head is the commit the recording is of.
+	Head string `json:"head"`
+	// Landings are the commits of the trunk since the oldest recording
+	// before, oldest first, Head last.
+	Landings []landing `json:"landings"`
+	// After says, by module, how many of the newest landings came after
+	// the commit the module's tests were all last recorded on. A module
+	// without a map before is not in it.
+	After map[string]int `json:"after"`
+	// Cut are the modules whose recording before is older than the
+	// landings read: there are more landings than Landings holds.
+	Cut []string `json:"cut,omitempty"`
+}
+
+// pullRequestOf finds the number a squashed commit's subject ends with.
+var pullRequestOf = regexp.MustCompile(`\(#(\d+)\)$`)
+
+// gateSelections reads what the gate's merge-queue runs selected for the
+// landings since the recordings before. It fails only for what the caller
+// got wrong (a flag, no token, a clone that does not answer): a commit
+// whose run or artifacts GitHub does not hand over is written with the
+// reason, and backstop then says that it could not judge by it.
+func gateSelections(ctx context.Context, args []string, w world, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("testimpact selections", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	root := flags.String("root", ".", "workspace root")
+	configFile := configFlag(flags)
+	repo := flags.String("repo", "", "the repository, owner/name")
+	api := flags.String("api", "https://api.github.com", "the base of GitHub's REST API")
+	dir := flags.String("dir", "", "the directory of the recording's plans, one directory a module (plan -every -out <dir>/<module>/plan.json)")
+	workflow := flags.String("workflow", "", "the workflow file whose merge-queue runs selected the tests (default: the config's github.gateWorkflow)")
+	most := flags.Int("most", 30, "the most landings read: an older recording before is held against the newest of them only, and says so")
+	requests := flags.Int("requests", 600, "the most requests to GitHub; the landings not read by then, the oldest, say so")
+	out := flags.String("out", "", "write the selections to this file as JSON")
+	if err := flags.Parse(args); err != nil {
+		return fail.Wrap(err, entry.CodeUsage, "parse flags")
+	}
+	base, err := url.Parse(*api)
+	if err != nil || base.Host == "" || *repo == "" || *dir == "" || *out == "" || *most < 1 {
+		return fail.New(entry.CodeUsage, "selections takes -repo owner/name, -dir <plans>, -out <file>, an -api URL and -most of at least 1")
+	}
+	cfg, err := readConfig(*configFile, *root)
+	if err != nil {
+		return err
+	}
+	if *workflow == "" {
+		*workflow = cfg.GitHub.GateWorkflow
+	}
+	if *workflow == "" {
+		return fail.New(entry.CodeUsage, "selections takes -workflow <file>, or the config's github.gateWorkflow: the workflow file whose merge-queue runs selected the tests")
+	}
+	token := secret.FromString(w.getenv(tokenVariable))
+	defer token.Wipe()
+	if token.IsEmpty() {
+		return fail.New(entry.CodeUsage, "set "+tokenVariable+" to a token that may read the repository's runs and artifacts; a token is never a flag")
+	}
+	plans, err := filepath.Glob(filepath.Join(*dir, "*", "plan.json"))
+	if err != nil {
+		return fail.Wrap(err, entry.CodeUsage, "list the plans of "+*dir)
+	}
+	sort.Strings(plans)
+	since := map[string]string{}
+	for _, file := range plans {
+		p, _, err := readRecordingPlan(file)
+		if err != nil {
+			return err
+		}
+		if p.Tests > 0 && p.Since != "" {
+			since[p.Module] = p.Since
+		}
+	}
+	// The trunk's newest commits, newest first: one more than the most
+	// landings, so that a recording before exactly that far back is found.
+	g := &git{ctx: ctx, root: *root, programs: w.programs}
+	log, err := g.output("log", "--first-parent", "--format=%H%x09%s", "-n", strconv.Itoa(*most+1), "HEAD")
+	if err != nil {
+		return err
+	}
+	var trunk []landing
+	for line := range strings.Lines(string(log)) {
+		commit, subject, _ := strings.Cut(strings.TrimRight(line, "\r\n"), "\t")
+		if !isCommitID(commit) {
+			continue
+		}
+		l := landing{Commit: commit, Subject: subject}
+		if number := pullRequestOf.FindStringSubmatch(subject); number != nil {
+			l.PullRequest, _ = strconv.Atoi(number[1])
+		}
+		trunk = append(trunk, l)
+	}
+	if len(trunk) == 0 {
+		return fail.New(codeGit, "git log names no commit of HEAD")
+	}
+	read := selectionsRead{Head: trunk[0].Commit, After: map[string]int{}}
+	need := 0
+	for _, module := range slices.Sorted(maps.Keys(since)) {
+		after := slices.IndexFunc(trunk, func(l landing) bool { return l.Commit == since[module] })
+		if after < 0 {
+			after = min(len(trunk), *most)
+			read.Cut = append(read.Cut, module)
+		}
+		read.After[module] = after
+		need = max(need, after)
+	}
+	read.Landings = slices.Clone(trunk[:need])
+	slices.Reverse(read.Landings)
+	reader := &gateReader{
+		ctx: ctx, client: &http.Client{Transport: w.transport, Timeout: requestTimeout}, token: token, base: base, repo: *repo, workflow: *workflow, left: *requests,
+		gate: cfg.GateName(), artifact: cfg.GitHub.SelectionArtifact,
+	}
+	// The newest first: a failed test is judged from the newest landing
+	// back, and the requests may run out.
+	unread := 0
+	for i := len(read.Landings) - 1; i >= 0; i-- {
+		l := &read.Landings[i]
+		if err := reader.read(l); err != nil {
+			l.Problem, l.Selections = err.Error(), nil
+		}
+		if l.Problem != "" {
+			unread++
+			_, _ = fmt.Fprintf(stdout, "testimpact: selections: %s (%s): not read: %s\n", l.name(), short(l.Commit), l.Problem)
+			continue
+		}
+		_, _ = fmt.Fprintf(stdout, "testimpact: selections: %s (%s): the %s's merge-queue run %s kept the plans of %d modules\n", l.name(), short(l.Commit), cfg.GateName(), runNames(l.Runs), len(l.Selections))
+	}
+	_, _ = fmt.Fprintf(stdout, "testimpact: selections: %d landings since the recordings before of %d modules, %d of them not read; %d modules' recording before is older than the %d landings read\n", len(read.Landings), len(since), unread, len(read.Cut), *most)
+	data, err := json.MarshalIndent(read, "", " ")
+	if err != nil {
+		return fail.Wrap(err, codeRead, "write the selections")
+	}
+	return writeFile(*out, data)
+}
+
+func runNames(runs []int64) string {
+	names := make([]string, len(runs))
+	for i, run := range runs {
+		names[i] = strconv.FormatInt(run, 10)
+	}
+	return strings.Join(names, ", ")
+}
+
+// gateReader reads the gate's runs and their artifacts from GitHub.
+type gateReader struct {
+	ctx      context.Context
+	client   *http.Client
+	token    secret.Value
+	base     *url.URL
+	repo     string
+	workflow string
+	// left is how many requests may still be sent.
+	left int
+	// gate is how outputs name the CI check (names.gate), artifact what
+	// the names of the artifacts of its jobs' plans start with
+	// (github.selectionArtifact).
+	gate, artifact string
+}
+
+// tries is how often one question is put to GitHub: an answer of its
+// servers' own trouble (500 and above) or none at all is asked for again,
+// at once, since such an answer is most often gone with the next request.
+const tries = 3
+
+func (r *gateReader) get(target string) ([]byte, error) {
+	var body []byte
+	var err error
+	for range tries {
+		var again bool
+		if body, again, err = r.ask(target); !again {
+			break
+		}
+	}
+	return body, err
+}
+
+// ask puts one question once; again says that the answer was GitHub's own
+// trouble, which another try may not meet.
+func (r *gateReader) ask(target string) (body []byte, again bool, err error) {
+	if r.left <= 0 {
+		return nil, false, fail.New(codeFetch, "the limit of requests to GitHub was reached before this landing")
+	}
+	r.left--
+	req, err := http.NewRequestWithContext(r.ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, false, fail.Wrap(err, codeFetch, "build the request")
+	}
+	req.Header.Set("Authorization", "Bearer "+string(r.token.Reveal()))
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return nil, true, fail.New(codeFetch, "GitHub did not answer")
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, resp.StatusCode >= http.StatusInternalServerError, fail.Newf(codeFetch, "GitHub answered %d", resp.StatusCode)
+	}
+	body, err = io.ReadAll(io.LimitReader(resp.Body, 256<<20))
+	if err != nil {
+		return nil, true, fail.New(codeFetch, "GitHub's answer broke off")
+	}
+	return body, false, nil
+}
+
+// read fills a landing with the plans the gate's merge-queue runs of its
+// commit kept. Only a run of this repository, of the gate's workflow file,
+// for the merge queue, with the commit as its head, is read: an artifact's
+// name is what any run can give itself.
+func (r *gateReader) read(l *landing) error {
+	listing, err := r.get(r.base.JoinPath("repos", r.repo, "actions", "runs").String() + "?event=merge_group&per_page=100&head_sha=" + url.QueryEscape(l.Commit))
+	if err != nil {
+		return err
+	}
+	var list struct {
+		Runs []struct {
+			ID         int64  `json:"id"`
+			Path       string `json:"path"`
+			Event      string `json:"event"`
+			HeadSHA    string `json:"head_sha"`
+			Conclusion string `json:"conclusion"`
+			Repository struct {
+				FullName string `json:"full_name"`
+			} `json:"repository"`
+		} `json:"workflow_runs"`
+	}
+	if err := json.Unmarshal(listing, &list); err != nil {
+		return fail.Wrap(err, codeFetch, "read the list of runs")
+	}
+	sort.Slice(list.Runs, func(i, j int) bool { return list.Runs[i].ID < list.Runs[j].ID })
+	l.Selections = map[string]gateSelection{}
+	for _, run := range list.Runs {
+		// A run's path may carry the ref it was read at: "<file>@<ref>".
+		file, _, _ := strings.Cut(run.Path, "@")
+		if file != r.workflow || run.Event != "merge_group" || run.HeadSHA != l.Commit || run.Repository.FullName != r.repo {
+			continue
+		}
+		l.Runs, l.Conclusion = append(l.Runs, run.ID), run.Conclusion
+		if err := r.plans(run.ID, l.Selections); err != nil {
+			return err
+		}
+	}
+	if len(l.Runs) == 0 {
+		l.Problem, l.Selections = "no merge-queue run of the "+r.gate+" has the commit as its head", nil
+	}
+	return nil
+}
+
+// plans reads the plans a run's jobs kept into selections, by module; a
+// later attempt's plan of a module takes the place of an earlier one's.
+func (r *gateReader) plans(run int64, selections map[string]gateSelection) error {
+	type artifact struct {
+		ID        int64  `json:"id"`
+		Name      string `json:"name"`
+		Expired   bool   `json:"expired"`
+		CreatedAt string `json:"created_at"`
+	}
+	var kept []artifact
+	for page := 1; ; page++ {
+		listing, err := r.get(r.base.JoinPath("repos", r.repo, "actions", "runs", strconv.FormatInt(run, 10), "artifacts").String() + "?per_page=100&page=" + strconv.Itoa(page))
+		if err != nil {
+			return err
+		}
+		var list struct {
+			Artifacts []artifact `json:"artifacts"`
+		}
+		if err := json.Unmarshal(listing, &list); err != nil {
+			return fail.Wrap(err, codeFetch, "read the list of artifacts")
+		}
+		for _, a := range list.Artifacts {
+			if strings.HasPrefix(a.Name, r.artifact) {
+				if a.Expired {
+					return fail.Newf(codeFetch, "the artifact %s of the run %d has expired", a.Name, run)
+				}
+				kept = append(kept, a)
+			}
+		}
+		if len(list.Artifacts) < 100 {
+			break
+		}
+	}
+	// created_at is RFC 3339 in UTC: the later text is the later time.
+	sort.SliceStable(kept, func(i, j int) bool { return kept[i].CreatedAt < kept[j].CreatedAt })
+	for _, a := range kept {
+		archive, err := r.get(r.base.JoinPath("repos", r.repo, "actions", "artifacts", strconv.FormatInt(a.ID, 10), "zip").String())
+		if err != nil {
+			return err
+		}
+		unzipped, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+		if err != nil {
+			return fail.Newf(codeFetch, "the artifact %s of the run %d is no zip archive", a.Name, run)
+		}
+		for _, file := range unzipped.File {
+			if !strings.HasSuffix(file.Name, ".plan.json") {
+				continue
+			}
+			body, err := file.Open()
+			if err != nil {
+				return fail.Newf(codeFetch, "open %s of the artifact %s", file.Name, a.Name)
+			}
+			data, err := io.ReadAll(io.LimitReader(body, 256<<20))
+			_ = body.Close()
+			if err != nil {
+				return fail.Newf(codeFetch, "read %s of the artifact %s", file.Name, a.Name)
+			}
+			var p testimpact.Plan
+			if err := json.Unmarshal(data, &p); err != nil || p.Module == "" {
+				return fail.Newf(codeFetch, "%s of the artifact %s is no plan", file.Name, a.Name)
+			}
+			selections[p.Module] = selectionOf(run, p)
+		}
+	}
+	return nil
+}
+
+// unreachedKept is how many of a plan's unreached files are kept.
+const unreachedKept = 5
+
+func selectionOf(run int64, p testimpact.Plan) gateSelection {
+	s := gateSelection{Run: run, Mode: p.Mode, MapCommit: p.MapCommit, Changed: p.Changed, Tests: p.Tests, SeedStandIns: p.SeedStandIns}
+	for _, pick := range p.Picks {
+		s.Picks = append(s.Picks, pick.Package+" "+pick.Name)
+	}
+	sort.Strings(s.Picks)
+	s.Unreached = p.Unreached
+	if len(s.Unreached) > unreachedKept {
+		s.Unreached, s.UnreachedMore = s.Unreached[:unreachedKept], len(s.Unreached)-unreachedKept
+	}
+	return s
+}
+
+// ---- holding a recording against the selections
+
+// The classes of a failed test of the run after a merge.
+const (
+	// classMiss: the newest landings' runs of the gate left it out.
+	classMiss = "miss"
+	// classSelected: the newest landing's run selected it, or nothing
+	// landed since it last ran: a flake, or a fault of the queue.
+	classSelected = "selected"
+	// classUnjudged: what the newest landing's run selected is not known.
+	classUnjudged = "unjudged"
+)
+
+// leftOut is one landing whose run of the gate did not select a test, and
+// the rule that left it out, in words.
+type leftOut struct {
+	landing landing
+	rule    string
+}
+
+// verdict is what is said of one failed test.
+type verdict struct {
+	test  string
+	class string
+	// left are the landings that left the test out, newest first: any of
+	// them may have broken it.
+	left []leftOut
+	// why says, for a test that is no miss, what makes it none; for a
+	// miss, what the plan of every file since the map's commit says of it.
+	why string
+}
+
+// heldAgainst is a module's recording after a merge held against what the
+// gate selected before it.
+type heldAgainst struct {
+	module, since string
+	// gate is how outputs name the CI check (names.gate).
+	gate string
+	// landings are those since the module's recording before, oldest
+	// first; cut is set when there are more than were read.
+	landings []landing
+	cut      bool
+	verdicts []verdict
+	// seeds are how the recording's failed tests failed in Seed
+	// (recordedTests.SeedFailures).
+	seeds map[string]string
+}
+
+// holdAgainst judges the failed tests of a module's recording by the
+// selections read; without a readable file it returns why.
+func holdAgainst(file string, whole *recordingPlan, done recordedTests, gate string) (*heldAgainst, string) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, "no file " + filepath.Base(file)
+	}
+	var read selectionsRead
+	if err := json.Unmarshal(data, &read); err != nil {
+		return nil, filepath.Base(file) + " is no list of selections"
+	}
+	if read.Head != done.Commit {
+		return nil, "the selections are of " + short(read.Head) + ", the recording of " + short(done.Commit)
+	}
+	held := &heldAgainst{module: whole.Module, since: whole.Since, gate: gate, cut: contains(read.Cut, whole.Module), seeds: done.SeedFailures}
+	after, known := read.After[whole.Module]
+	if known && after <= len(read.Landings) {
+		held.landings = read.Landings[len(read.Landings)-after:]
+	}
+	failed := slices.Clone(done.Failed)
+	sort.Strings(failed)
+	for _, id := range failed {
+		v := verdict{test: id}
+		switch {
+		case !known:
+			v.class, v.why = classUnjudged, "the module had no map before this recording: nothing says since when its tests had not all run"
+		case len(held.landings) == 0:
+			v.class, v.why = classSelected, "nothing landed since every test of the module was last recorded: a flake, or a test that was red before"
+		default:
+			held.judge(&v, whole)
+		}
+		held.verdicts = append(held.verdicts, v)
+	}
+	return held, ""
+}
+
+// judge walks the landings from the newest: the test passed where a run of
+// the gate selected it and that pull request landed, so only the landings
+// after the newest such run can have broken it unseen. None after it: the
+// test ran green on the very tree that landed last, and its failure now is
+// a flake or a fault of the queue. One or more: each left it out, and that
+// is a miss of those pull requests.
+func (h *heldAgainst) judge(v *verdict, whole *recordingPlan) {
+	for i := len(h.landings) - 1; i >= 0; i-- {
+		l := h.landings[i]
+		selection, planned := l.Selections[h.module]
+		switch {
+		case l.Problem != "":
+			if len(v.left) == 0 {
+				v.class, v.why = classUnjudged, "what the "+h.gate+" selected for "+l.name()+" is not known: "+l.Problem
+				return
+			}
+		case planned && selection.selects(v.test):
+			if len(v.left) == 0 {
+				v.class, v.why = classSelected, fmt.Sprintf("the %s's merge-queue run %d of %s selected it: a flake, or a fault of the queue", h.gate, selection.Run, l.name())
+				return
+			}
+		default:
+			v.left = append(v.left, leftOut{landing: l, rule: ruleOf(h.module, l, selection, planned)})
+			continue
+		}
+		break
+	}
+	v.class = classMiss
+	switch reason, picked := whole.Reasons[v.test]; {
+	case picked:
+		v.why = fmt.Sprintf("The plan of every file since the map's commit %s picks it (%s): the plan from the change's base is what left it out.", short(whole.MapCommit), reason)
+	case whole.Instead != nil && contains(whole.Instead.Picks, v.test):
+		v.why = fmt.Sprintf("The plan of every file since the map's commit %s picks it: the plan from the change's base is what left it out.", short(whole.MapCommit))
+	case whole.Instead != nil:
+		v.why = fmt.Sprintf("The plan of every file since the map's commit %s does not pick it either: no rule of the selection links those changes to this test.", short(whole.MapCommit))
+	}
+	// A stand-in for Seed answers for a test only in the run it ran in: the
+	// gate's run that left this test out passed, the stand-in with it. One
+	// that failed alike here is named, and the test stays a miss.
+	if seed := h.seeds[v.test]; seed != "" {
+		for _, left := range v.left {
+			for _, standIn := range left.landing.Selections[h.module].SeedStandIns {
+				if standIn != v.test && h.seeds[standIn] == seed {
+					v.why = strings.TrimSpace(v.why + fmt.Sprintf(" The stand-in %s failed alike in the recording but passed in the %s (%s): %s.", standIn, h.gate, left.landing.name(), seed))
+					return
+				}
+			}
+		}
+	}
+}
+
+// ruleOf says in words why a landing's run of the gate did not run a test.
+func ruleOf(module string, l landing, selection gateSelection, planned bool) string {
+	if !planned {
+		ended := ""
+		if l.Conclusion != "" && l.Conclusion != "success" {
+			ended = ", which ended as " + l.Conclusion + ","
+		}
+		return fmt.Sprintf("run %s%s kept no plan of %s: no job planned the module's tests for the change", runNames(l.Runs), ended, module)
+	}
+	rule := fmt.Sprintf("run %d picked %d of %d tests of %s for %d changed files, and not this one", selection.Run, len(selection.Picks), selection.Tests, module, selection.Changed)
+	if selection.Mode == testimpact.ModeEmpty {
+		rule = fmt.Sprintf("run %d: the plan reached none of the %d tests of %s for %d changed files", selection.Run, selection.Tests, module, selection.Changed)
+	}
+	if len(selection.Unreached) > 0 {
+		rule += " (changed files that reached no test: " + strings.Join(selection.Unreached, ", ")
+		if selection.UnreachedMore > 0 {
+			rule += fmt.Sprintf(" and %d more", selection.UnreachedMore)
+		}
+		rule += ")"
+	}
+	return rule
+}
+
+// missed are the tests that failed and that the selection had left out.
+func (h *heldAgainst) missed() []string {
+	var missed []string
+	for _, v := range h.verdicts {
+		if v.class == classMiss {
+			missed = append(missed, v.test)
+		}
+	}
+	return missed
+}
+
+// rulesNamed is how many landings a miss names with their rule; the others
+// are named alone.
+const rulesNamed = 5
+
+// print writes the comparison: to text, one "::error title=Missed by the
+// selection::" line a missed test, which GitHub shows on the run, and one
+// line for each other failed test; to mark, the same for the job's summary.
+func (h *heldAgainst) print(text, mark *strings.Builder) {
+	names := make([]string, len(h.landings))
+	for i, l := range h.landings {
+		names[i] = l.name()
+	}
+	landed := "nothing landed since"
+	if len(names) > 0 {
+		landed = fmt.Sprintf("%d landed since: %s", len(names), strings.Join(names, ", "))
+		if h.cut {
+			landed += ", and more that were not read"
+		}
+	}
+	count := map[string]int{}
+	for _, v := range h.verdicts {
+		count[v.class]++
+	}
+	_, _ = fmt.Fprintf(text, "testimpact: %s: backstop: every test was recorded after the merge; every test was last recorded together at %s, %s; held against what the %s's merge-queue runs selected: %d MISS, %d failed though selected, %d not judged\n",
+		h.module, orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged])
+	_, _ = fmt.Fprintf(mark, "Every test was recorded after the merge. Every test was last recorded together at `%s`; %s. Held against what the %s's merge-queue runs selected before the merge: **MISS: %d** (a test that failed and that the newest pull requests' runs had left out), failed though selected: %d, not judged: %d.\n\n",
+		orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged])
+	for _, v := range h.verdicts {
+		switch v.class {
+		case classMiss:
+			said := h.missText(v)
+			_, _ = fmt.Fprintf(text, "::error title=Missed by the selection::%s\n", commandData(said))
+			_, _ = fmt.Fprintf(mark, "- MISS `%s`: %s\n", v.test, strings.TrimPrefix(said, "MISS "+h.module+": "+v.test+" "))
+		case classSelected:
+			_, _ = fmt.Fprintf(text, "testimpact: %s: failed though selected, not a miss: %s: %s\n", h.module, v.test, v.why)
+			_, _ = fmt.Fprintf(mark, "- failed though selected, not a miss: `%s`: %s\n", v.test, v.why)
+		default:
+			_, _ = fmt.Fprintf(text, "testimpact: %s: failed, not judged: %s: %s\n", h.module, v.test, v.why)
+			_, _ = fmt.Fprintf(mark, "- failed, not judged: `%s`: %s\n", v.test, v.why)
+		}
+	}
+}
+
+// missText is the one line of a missed test: the test, the pull requests
+// whose runs left it out, and the rule of each.
+func (h *heldAgainst) missText(v verdict) string {
+	var requests, rules []string
+	for i, left := range v.left {
+		requests = append(requests, left.landing.name())
+		if i < rulesNamed {
+			rules = append(rules, left.landing.name()+": "+left.rule)
+		}
+	}
+	said := fmt.Sprintf("MISS %s: %s failed after the merge, and the %s selected it for none of the pull requests of the push: %s. The rule that left it out: %s.", h.module, v.test, h.gate, strings.Join(requests, ", "), strings.Join(rules, "; "))
+	if len(v.left) > rulesNamed {
+		said += fmt.Sprintf(" (the rules of the %d older ones are not printed.)", len(v.left)-rulesNamed)
+	}
+	if v.why != "" {
+		said += " " + v.why
+	}
+	return said
+}
+
+func orNone(text string) string {
+	if text == "" {
+		return "no commit the map names"
+	}
+	return text
+}
+
+// commandData escapes text for the data of a workflow command, as GitHub's
+// runner reads it.
+func commandData(text string) string {
+	return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(text)
+}

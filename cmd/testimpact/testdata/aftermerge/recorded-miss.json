@@ -1,0 +1,32 @@
+{
+ "commit": "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b",
+ "recorded": [
+  "e2e/boot TestNoWaitOfTheModuleIsLongerThanTheCeiling",
+  "e2e/boot TestTheWholeServerStartsInOneProcess",
+  "e2e/boot/routes TestNoTestBinaryStandsInForAPublicRoute",
+  "e2e/cart TestACartOutlivesItsSession",
+  "e2e/cart TestACartWhoseItemIsHeldIsNoOrderDue",
+  "e2e/cart TestACheckoutWaitsForThePayment",
+  "e2e/cart TestADiscountAppliesOncePerOrder",
+  "e2e/cart TestAGuestCartJoinsTheUsersOnSignIn",
+  "e2e/cart TestAPaymentFailureKeepsTheCart",
+  "e2e/cart TestAPriceChangeIsShownFirst",
+  "e2e/cart TestARemovedItemLowersTheTotal",
+  "e2e/cart TestATaxRateIsReadPerRegion",
+  "e2e/cart TestAnEmptyCartChecksOutNothing",
+  "e2e/cart TestAnExpiredDiscountIsRefused",
+  "e2e/cart TestAnItemAddedTwiceCountsTwice",
+  "e2e/cart TestAnOutOfStockItemCannotBeOrdered",
+  "e2e/cart TestTheCartsClockMovesOnlyWhenTheTestMovesIt",
+  "e2e/cart TestTheShippingCostFollowsTheAddress",
+  "e2e/cart TestTheTotalRoundsToTheCurrencysUnit",
+  "e2e/cart TestTwoTabsShareOneCart",
+  "e2e/mail TestAFailedMailIsSentAgain",
+  "e2e/search TestASearchFindsTheNewestItemFirst",
+  "e2e/stock TestAReservedItemIsReleasedInTime",
+  "e2e/users TestARoleChangeShowsAtOnce"
+ ],
+ "failed": [
+  "e2e/boot TestTheWholeServerStartsInOneProcess"
+ ]
+}

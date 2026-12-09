@@ -1,0 +1,288 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+
+	"golang.org/x/mod/modfile"
+
+	"github.com/forgecart/test-impact"
+	"github.com/forgecart/test-impact/internal/fail"
+)
+
+// The names of the files that say which modules, at which versions, the
+// workspace is built from.
+var moduleFiles = []string{"go.mod", "go.sum", "go.work", "go.work.sum"}
+
+// buildList works out what a change of go.mod and go.sum files did to the
+// versions every test binary is built from (testimpact.BuildList), nil
+// when no such file changed.
+//
+// The go command resolves one version of each module for the whole
+// workspace. So the versions of both trees are asked of it, "go list -m
+// all" in a directory that holds the tree's module files and nothing else,
+// without the network (GOPROXY=off): the module cache answers, and when it
+// cannot, or anything else stands in the way, the answer is a Problem and
+// every test runs. What differs between the two answers is what moved.
+//
+// A go.mod also says things no list of versions shows: its go and
+// toolchain lines, a replace, an exclude. A changed go.mod whose text
+// differs in more than its requirements is a Problem too. The one replace
+// let through is of a module by a directory the workspace file uses: in a
+// workspace that module is built from that directory with or without it.
+func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.BuildList {
+	var changed []testimpact.Change
+	for _, c := range changes {
+		if base := path.Base(c.Path); base == "go.mod" || base == "go.sum" {
+			changed = append(changed, c)
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	problem := func(why string) *testimpact.BuildList { return &testimpact.BuildList{Problem: why} }
+	work, err := modfile.ParseWork("go.work", src.New("go.work"), nil)
+	if err != nil {
+		return problem("the workspace file of the tree under test does not parse")
+	}
+	uses := map[string]bool{}
+	for _, use := range work.Use {
+		uses[path.Clean(filepath.ToSlash(use.Path))] = true
+	}
+	for _, c := range changed {
+		if path.Base(c.Path) == "go.mod" && c.Status != 'M' {
+			return problem("a go.mod was added or removed")
+		}
+		// A module the workspace file does not use is built on its own
+		// (GOWORK=off: the pinned tools), from versions the workspace's
+		// list does not hold.
+		if dir := path.Dir(c.Path); !uses[dir] {
+			return problem(dir + " is no module of the workspace file: it is built with versions of its own")
+		}
+		if path.Base(c.Path) == "go.sum" {
+			if differs := otherSum(src.Old(c.Path), src.New(c.Path)); differs != "" {
+				return problem("the sum of " + differs + " differs: the same version with other contents")
+			}
+			continue
+		}
+		before, err := beyondRequirements(c.Path, src.Old(c.Path), uses, src.Old)
+		if err != nil {
+			return problem("it did not parse at the map's commit")
+		}
+		after, err := beyondRequirements(c.Path, src.New(c.Path), uses, src.New)
+		if err != nil {
+			return problem("it does not parse")
+		}
+		if before != after {
+			return problem("more than its requirements: the go or toolchain line, a replace of anything but a module of the workspace by its own directory, an exclude, a retract, a godebug line, a comment")
+		}
+	}
+	old, err := resolve(g, src, true)
+	if err != nil {
+		return problem("the versions of the map's commit could not be resolved without the network (" + firstLine(err) + ")")
+	}
+	head, err := resolve(g, src, false)
+	if err != nil {
+		return problem("the versions of the tree under test could not be resolved without the network (" + firstLine(err) + ")")
+	}
+	build := &testimpact.BuildList{}
+	for module, was := range old {
+		now, still := head[module]
+		switch {
+		case was.main != now.main:
+			return problem("the modules of the workspace differ: " + module)
+		case !still:
+			build.Moved = append(build.Moved, testimpact.Moved{Path: module, From: was.version})
+		case was.version != now.version:
+			build.Moved = append(build.Moved, testimpact.Moved{Path: module, From: was.version, To: now.version})
+		}
+	}
+	for module, now := range head {
+		if _, was := old[module]; !was {
+			if now.main {
+				return problem("the modules of the workspace differ: " + module)
+			}
+			build.Moved = append(build.Moved, testimpact.Moved{Path: module, To: now.version})
+		}
+	}
+	sort.Slice(build.Moved, func(i, j int) bool { return build.Moved[i].Path < build.Moved[j].Path })
+	return build
+}
+
+// firstLine is the first line of an error's text.
+func firstLine(err error) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
+	return line
+}
+
+// beyondRequirements returns a go.mod's text without its requirements and
+// without the replaces of a module by a directory of the workspace (uses,
+// from the workspace file): what is left must be the same in both trees.
+//
+// The replace that is left out is exactly this: the module replaced is the
+// one whose go.mod (read) lies in the directory, and the workspace file
+// uses that directory.
+func beyondRequirements(file string, data []byte, uses map[string]bool, read func(string) []byte) (string, error) {
+	f, err := modfile.Parse(file, data, nil)
+	if err != nil {
+		return "", fail.Wrap(err, codeRead, "parse "+file)
+	}
+	for _, require := range slices.Clone(f.Require) {
+		if err := f.DropRequire(require.Mod.Path); err != nil {
+			return "", fail.Wrap(err, codeRead, "read "+file)
+		}
+	}
+	for _, replace := range slices.Clone(f.Replace) {
+		target := path.Join(path.Dir(file), filepath.ToSlash(replace.New.Path))
+		if replace.New.Version == "" && modfile.IsDirectoryPath(replace.New.Path) && uses[target] && modfile.ModulePath(read(target+"/go.mod")) == replace.Old.Path {
+			if err := f.DropReplace(replace.Old.Path, replace.Old.Version); err != nil {
+				return "", fail.Wrap(err, codeRead, "read "+file)
+			}
+		}
+	}
+	f.Cleanup()
+	out, err := f.Format()
+	if err != nil {
+		return "", fail.Wrap(err, codeRead, "read "+file)
+	}
+	return string(out), nil
+}
+
+// resolved is a module as the workspace is built with it: its version,
+// with what replaces it, or that it is a module of the workspace.
+type resolved struct {
+	version string
+	main    bool
+}
+
+// resolve asks the go command for the versions a tree is built from: the
+// map's commit (old) or the tree under test. It writes the tree's module
+// files, and no other file, into a directory of their own and lists the
+// modules there: no source is read, and none is needed.
+func resolve(g *git, src *trees, old bool) (map[string]resolved, error) {
+	var listing [][]byte
+	switch {
+	case old:
+		out, err := g.output("ls-tree", "-r", "--name-only", "-z", src.base)
+		if err != nil {
+			return nil, err
+		}
+		listing = append(listing, out)
+	case src.head != "":
+		out, err := g.output("ls-tree", "-r", "--name-only", "-z", src.head)
+		if err != nil {
+			return nil, err
+		}
+		listing = append(listing, out)
+	default:
+		for _, args := range [][]string{{"ls-files", "-z"}, {"ls-files", "--others", "--exclude-standard", "-z"}} {
+			out, err := g.output(args...)
+			if err != nil {
+				return nil, err
+			}
+			listing = append(listing, out)
+		}
+	}
+	files := map[string][]byte{}
+	for _, out := range listing {
+		for _, file := range splitZero(out) {
+			if !slices.Contains(moduleFiles, path.Base(file)) {
+				continue
+			}
+			data := src.New(file)
+			if old {
+				data = src.Old(file)
+			}
+			// Listed and not there: removed in the working tree.
+			if data != nil {
+				files[file] = data
+			}
+		}
+	}
+	return resolveFiles(g.ctx, g.programs, files)
+}
+
+// otherSum returns the "<module> <version>" that two go.sum files give a
+// different sum for, "" when they agree on all they share. A line that
+// came or went says which versions are in use, which the resolution
+// answers; another sum for the same version says its contents changed,
+// which nothing else would show.
+func otherSum(before, after []byte) string {
+	sums := func(data []byte) map[string]string {
+		out := map[string]string{}
+		for line := range strings.Lines(string(data)) {
+			if fields := strings.Fields(line); len(fields) == 3 {
+				out[fields[0]+" "+fields[1]] = fields[2]
+			}
+		}
+		return out
+	}
+	was := sums(before)
+	var differ []string
+	for key, sum := range sums(after) {
+		if old, both := was[key]; both && old != sum {
+			differ = append(differ, key)
+		}
+	}
+	sort.Strings(differ)
+	if len(differ) == 0 {
+		return ""
+	}
+	return differ[0]
+}
+
+// resolveFiles writes module files, by their path in the repository, into
+// a directory of their own and asks the go command there for the versions
+// the workspace is built from.
+//
+// env are settings of the go command beyond those below, for a test that
+// brings a proxy of files and a module cache of its own.
+func resolveFiles(ctx context.Context, programs programs, files map[string][]byte, env ...string) (map[string]resolved, error) {
+	dir, err := os.MkdirTemp("", "testimpact-build-")
+	if err != nil {
+		return nil, fail.Wrap(err, codeRead, "make a directory for the module files")
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	for file, data := range files {
+		target := filepath.Join(dir, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return nil, fail.Wrap(err, codeRead, "write the module files")
+		}
+		if err := os.WriteFile(target, data, 0o600); err != nil {
+			return nil, fail.Wrap(err, codeRead, "write the module files")
+		}
+	}
+	// env: the go command with the network off, this directory's workspace
+	// file, no settings or flags of the caller's (GOENV=off, as the
+	// release build has it) and no other toolchain fetched.
+	args := append([]string{"GOENV=off", "GOPROXY=off", "GOFLAGS=", "GOTOOLCHAIN=local", "GOWORK=" + filepath.Join(dir, "go.work")}, env...)
+	args = append(args, "go", "list", "-m", "-f", "{{.Path}}\t{{.Version}}\t{{with .Replace}}{{.Path}} {{.Version}}{{end}}\t{{.Main}}", "all")
+	out, err := programs.output(ctx, dir, false, "env", args...)
+	if err != nil {
+		return nil, fail.Wrap(err, codeProgram, "go list -m all")
+	}
+	modules := map[string]resolved{}
+	for line := range strings.Lines(string(out)) {
+		fields := strings.Split(strings.TrimRight(line, "\n"), "\t")
+		if len(fields) != 4 || fields[0] == "" {
+			return nil, fail.Newf(codeProgram, "go list -m all answered %q", line)
+		}
+		version := fields[1]
+		if fields[2] != "" {
+			version += " => " + strings.TrimSpace(fields[2])
+		}
+		modules[fields[0]] = resolved{version: version, main: fields[3] == "true"}
+	}
+	if len(modules) == 0 {
+		return nil, fail.New(codeProgram, "go list -m all answered nothing")
+	}
+	return modules, nil
+}

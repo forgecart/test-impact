@@ -1,0 +1,140 @@
+# The config of the tests' example repository: a Go workspace whose modules
+# live under libs/, apps/ and e2e/, with Nx for its tasks, sqlc and protoc for
+# its generated code, a PostgreSQL test kit and the selector kept in its own
+# tree. The tests' synthetic trees and maps are written for it, and the
+# assertions name its paths and reasons. Every key of the schema is set.
+version: 1
+module:
+  prefix: example.com/repo/
+fullRun:
+  - {path: buf.yaml, why: "it decides how every proto file is read"}
+  - {path: buf.gen.yaml, why: "it decides the generated code of every proto file"}
+  - {path: tools/codegen.sh, why: "it generates the code of every proto file"}
+  - {path: db/codegen.sh, why: "it generates every typed query"}
+  - {path: tools/tool.sh, why: "it builds the pinned tools, the code generators among them"}
+  - {path: tools/pins/, why: "a pinned tool's version: the code generators are among them"}
+  # The selector's own code and the libraries its command is built on, kept in
+  # the repository's tree.
+  - {path: tools/selector/, why: "the selector itself", selector: true}
+  - {path: tools/cmd/selector/, why: "the selector itself", selector: true}
+  - {path: tools/modlist/, why: "the selector reads the workspace's modules with it", selector: true}
+  - {path: libs/pkg/entry/, why: "the selector's command is built on it", selector: true}
+  - {path: libs/pkg/fail/, why: "the selector's command is built on it", selector: true}
+  - {path: libs/pkg/secret/, why: "the selector's command is built on it", selector: true}
+  - {path: libs/pkg/clock/, why: "the selector's command is built on it", selector: true}
+  - {path: tools/ci.sh, why: "it decides which tests the gate runs and how"}
+  - {path: tools/steps/, why: "it decides which steps of the gate run"}
+  - {path: tools/cmd/steps/, why: "it decides which steps of the gate run"}
+  - {path: tools/jscache.sh, why: "it sets up the workspace the gate's tasks run in"}
+  - {path: .github/workflows/ci.yml, why: "the job that runs the tests"}
+  # The recording runs after a push to the trunk alone; the gate neither runs it
+  # nor reads it.
+  - {path: .github/workflows/record.yml, why: "the job that records the map", recordingOnly: true}
+  - {path: nx.json, why: "it decides how every task of the workspace runs"}
+  # The only targets a target of another project runs first are the codegen
+  # targets of db and proto.
+  - {path: db/project.json, why: "its codegen target, which every Go target runs first (nx.json), generates every typed query"}
+  - {path: proto/project.json, why: "its codegen target, which every Go target runs first (nx.json), generates the code of every proto file"}
+  - {path: package.json, why: "the versions of the workspace's task runner"}
+  - {path: pnpm-lock.yaml, why: "the versions of the workspace's task runner"}
+  - {path: pnpm-workspace.yaml, why: "the versions of the workspace's task runner"}
+tooling:
+  - {path: tools/kubeenv.sh, package: libs/pkg/k8s/clustertest, why: "the version of the Kubernetes test servers"}
+  - {path: tools/pins/kubeenv/, package: libs/pkg/k8s/clustertest, why: "the installer of the Kubernetes test servers"}
+  - {path: tools/sqlenv.sh, package: libs/pkg/dbtest, why: "the tests' PostgreSQL and its settings"}
+shared:
+  # The test databases, and what their builders reach by name. db/embed.go is
+  # listed by hand: the migrator opens the migrations through an fs.FS value of
+  # that file (files.Open), which no name leads the guard's walk to.
+  - paths: [libs/pkg/dbtest/, libs/pkg/db/, libs/pkg/ids/, db/embed.go]
+    package: libs/pkg/dbtest
+    entry: libs/pkg/dbtest/dbtest.go#server.makeTemplate
+    builders: [libs/pkg/dbtest/dbtest.go#server.makeTemplate, libs/pkg/dbtest/pool.go#server.lend]
+    why: "the database template every test process copies is built and migrated by the first one alone, and the pool hands databases from one process to the next"
+registries:
+  - package: libs/rules/api
+    var: registeredHooks
+    writers: [RegisterHook, RegisterClosingHook]
+    helpers: [registerHook]
+    readers: [libs/rules/api/hook.go#RegisteredHooks]
+    why: "the engine reads the hooks when it starts; nothing else sees them"
+otherFiles: reached
+quiet: [docs/]
+build: {constraints: gate, cgo: false, tags: []}
+generated:
+  dirs: [gen]
+  from: [proto/, db/sqlc/, db/migrations/, tools/protolint/, tools/cmd/protolint/]
+  fromContaining: [/internal/store/queries/]
+  proto: {root: proto, importsEvery: [apps/fleetctl/internal/contract/gen]}
+  sqlc:
+    queries: queries
+    gen: gen
+    configs: db/sqlc
+    configOut: "libs/{name}/internal/store/gen"
+    queriesPackage: {from: /internal/store/queries/, to: /internal/store/gen}
+database:
+  roles: [db/roles.sql]
+  migrations: [db/migrations/]
+  fixtures: [db/fixtures/]
+  fixturesDir: db/fixtures
+  defaultSchema: public
+  # A map that holds all three functions is one whose tests make their
+  # databases from the files.
+  filesMap:
+    embeddedOpen: "db/embed.go#files.Open"
+    embeddedRoles: "db/embed.go#Roles"
+    migrate: "libs/pkg/db/migrate.go#Migrate"
+  # The tests' kit, and the binding of an end-to-end scenario's slots.
+  setupCode: [libs/pkg/dbtest/, e2e/helpers/bind.go]
+  argumentFunctions:
+    # It checks the table's key, turns row-level security on for it and makes
+    # its policy row_policy; it reads the system catalogs and writes nothing
+    # else.
+    enable_row_policy: "5e1ec7ab1e00"
+  # Maps recorded before the kit wrote how a test seeded hold seeded records
+  # that say neither way: their way is read from the blocks they executed of the
+  # kit's Seed at this text (blocks 0-6; 3 the rows were written).
+  legacySeed:
+    func: libs/pkg/dbtest/dbtest.go#DB.Seed
+    ways:
+      "5eedb10cca11": {blocks: 7, rows: 3, other: [1, 4, 5, 6]}
+kit:
+  protocol: use-v1
+  useVar: APP_TEST_DB_USE
+  catalogVar: APP_TEST_DB_CATALOG
+  dirVar: APP_TEST_DB_DIR
+  copy: {from: db, dirs: [migrations, fixtures], files: [roles.sql], requires: migrations}
+  seedFailure: {prefix: "dbtest: apply fixture ", keep: 2}
+  seedSource: "libs/pkg/dbtest seed.go"
+nx:
+  projectFile: project.json
+  jobInputs:
+    - {path: go.work, why: "the workspace file"}
+    - {path: go.work.sum, why: "the workspace file"}
+    - {path: .golangci.yml, why: "the lint configuration"}
+    - {path: tools/lint.sh, why: "the lint's script"}
+    - {path: tools/tool.sh, why: "it builds the pinned tools"}
+    - {path: tools/pins/, why: "a pinned tool's version"}
+    - {path: tools/analyzers/, why: "the lint's own analyzers"}
+    - {path: tools/cmd/lint/, why: "the lint's own analyzers"}
+    - {path: tools/querylint/, why: "the lint's own analyzers"}
+    - {path: proto/, why: "code is generated from it"}
+    - {path: tools/protolint/, why: "the code generation of every proto file runs it"}
+    - {path: tools/cmd/protolint/, why: "the code generation of every proto file runs it"}
+    - {path: buf.yaml, why: "code is generated by it"}
+    - {path: buf.gen.yaml, why: "code is generated by it"}
+    - {path: db/, why: "code is generated from it, and the tests' databases are built from it"}
+    - {path: tools/kubeenv.sh, why: "it fetches the Kubernetes test servers"}
+    - {path: golden/, why: "the golden files are inputs of the Go tests"}
+  judgedInputs: [goModule, ^goModule, goWorkspace, generatedFrom, lintSetup]
+  implicitDependencies: [db, proto]
+  # The end-to-end scenarios of the module e2e, in a job of their own.
+  testsOnly: ["e2e:e2e"]
+github:
+  trunk: main
+  mapWorkflow: .github/workflows/record.yml
+  gateWorkflow: .github/workflows/ci.yml
+  mapArtifact: test-impact-map-
+  selectionArtifact: test-impact-selection-
+names: {gate: gate}
+record: {maxAutoLanes: 16}

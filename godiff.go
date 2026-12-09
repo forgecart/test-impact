@@ -1,0 +1,935 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package testimpact
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/scanner"
+	"go/token"
+	"go/types"
+	"path"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// GoChange is what differs between two versions of a Go file, in the terms
+// a recording knows: functions by name, declarations by name. Comments
+// (but for //go: directives), blank lines and where a declaration stands in
+// the file do not count.
+type GoChange struct {
+	// Package is the name in the file's package clause.
+	Package string
+	// Funcs are the functions whose text changed and those the new version
+	// no longer has: the tests that executed one are reached.
+	Funcs []string
+	// Added are the functions only the new version has.
+	Added []string
+	// NewInit is true when the new version has an init function the old one
+	// had not: every process that links the package runs it.
+	NewInit bool
+	// InitChanged is true when the text of the file's init functions, all
+	// of them in the order of the file, differs between the versions: an
+	// init function came, changed or went. Unlike "init" among Funcs it is
+	// never set only because File lists every function the file had.
+	InitChanged bool
+	// HasInit is true when either version has an init function.
+	HasInit bool
+	// Names are the package-level names whose declaration changed or went:
+	// a type whose fields, methods or their order changed or that got a new
+	// method, a variable whose declaration changed, a constant whose value
+	// changed. A constant of a block is what the block makes it: the
+	// expression it repeats and, where that counts with iota, its place.
+	Names []string
+	// Members are the fields of structs and the methods that changed, went
+	// or came: code may read one on a value without naming its type.
+	Members []string
+	// Vars are the package-level variables whose declaration changed, went
+	// or came.
+	Vars []string
+	// Live is true when one of Vars has, in either version, an initialiser
+	// that calls or receives (inert): it runs in every process that links
+	// the package, whatever the process executes after.
+	Live bool
+	// LiveStrict is true when one of Vars has, in either version, an
+	// initialiser that may run code or fail by the stricter judgement of
+	// inertStrict. Only a rule that narrows reads it (registryOnly): the
+	// rule Live keeps its own judgement, so that the narrowing widens no
+	// selection it made.
+	LiveStrict bool
+	// Imports are the import paths the new version has and the old had not:
+	// a path new to the package brings its initialisation into every
+	// process that links the package.
+	Imports []string
+	// File is true when the file as a whole changed its meaning: an import
+	// went or changed (a path may be swapped under one name), a //go:
+	// directive changed (a build constraint, an embed pattern), or a
+	// version does not parse. Every function and every declaration of the
+	// file then counts as changed. An import that only came changes no
+	// function that was there, unless it takes a predeclared name.
+	File bool
+	// Directives is true when a //go: directive changed: the file may have
+	// joined or left the build, or embed other files.
+	Directives bool
+	// Unreadable is true when a version does not parse.
+	Unreadable bool
+}
+
+// Empty reports whether the two versions differ in nothing that counts.
+func (c GoChange) Empty() bool {
+	return !c.Unreadable && !c.File && len(c.Funcs)+len(c.Added)+len(c.Names)+len(c.Members)+len(c.Vars)+len(c.Imports) == 0
+}
+
+// goFile is one version of a Go file, taken apart.
+type goFile struct {
+	pkg string
+	// funcs are the functions' texts by name; receivers the type of each
+	// method by the function's name.
+	funcs      map[string]string
+	receivers  map[string]string
+	signatures map[string]string
+	// decls are the texts of the package-level constants, variables and
+	// types by name; vars marks the variables, live those whose
+	// initialiser calls or receives (inert), strict those whose initialiser
+	// may run code or fail (inertStrict).
+	decls  map[string]string
+	vars   map[string]bool
+	live   map[string]bool
+	strict map[string]bool
+	// imports are the import specs, "name path"; directives the //go:
+	// comment lines.
+	imports    []string
+	directives []string
+	// blanks counts the blank variables read so far (blankKey).
+	blanks int
+}
+
+// blankKey is the key in goFile.decls of a file's blank variable number n,
+// in the order of the file. No code names a blank variable, so it is no
+// name to follow; and a file may hold many (a package may register by
+// them, beside assertions that only make a value), so each one is compared
+// with the one at its place, not only the last of the file with the last.
+func blankKey(n int) string { return "_#" + strconv.Itoa(n) }
+
+// blank reports whether a key of goFile.decls is no name any code can use:
+// a blank variable, constant or type.
+func blank(key string) bool { return key == "_" || strings.HasPrefix(key, "_#") }
+
+// varName is a variable's name as GoChange.Vars gives it.
+func varName(key string) string {
+	if blank(key) {
+		return "_"
+	}
+	return key
+}
+
+// readGo takes a Go file apart: the text of each function and of each
+// package-level declaration, as its tokens. known knows the file's package
+// in the file's tree; nil knows nothing of it.
+func readGo(src []byte, known *typeResolver) (*goFile, bool) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution|parser.ParseComments)
+	if err != nil {
+		return nil, false
+	}
+	tokens := scanTokens(src)
+	text := func(node ast.Node) string {
+		return tokens.between(fset.Position(node.Pos()).Offset, fset.Position(node.End()).Offset)
+	}
+	out := &goFile{
+		pkg: file.Name.Name, funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{},
+		decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{},
+	}
+	for _, group := range file.Comments {
+		for _, comment := range group.List {
+			if strings.HasPrefix(comment.Text, "//go:") {
+				out.directives = append(out.directives, strings.TrimSpace(comment.Text))
+			}
+		}
+	}
+	for _, spec := range file.Imports {
+		name := ""
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		out.imports = append(out.imports, name+" "+spec.Path.Value)
+	}
+	sort.Strings(out.imports)
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			name := funcName(d)
+			// Two init functions of one file share the name: their texts add up.
+			out.funcs[name] += text(d)
+			if d.Recv != nil && len(d.Recv.List) > 0 {
+				out.receivers[name] = typeName(d.Recv.List[0].Type)
+				out.signatures[name] = text(d.Type)
+			}
+		case *ast.GenDecl:
+			readGenDecl(out, d, text, newInitScope(file, known, nilConversions{isStruct: known.structTypes(), bare: true}))
+		}
+	}
+	return out, true
+}
+
+func readGenDecl(out *goFile, d *ast.GenDecl, text func(ast.Node) string, scope initScope) {
+	// governing is the constant specification the ones without a value
+	// repeat.
+	var governing *ast.ValueSpec
+	for at, spec := range d.Specs {
+		switch s := spec.(type) {
+		case *ast.TypeSpec:
+			out.decls[s.Name.Name] = text(s)
+		case *ast.ValueSpec:
+			if d.Tok == token.VAR {
+				body := text(s)
+				for _, name := range s.Names {
+					key := name.Name
+					if key == "_" {
+						key = blankKey(out.blanks)
+						out.blanks++
+					}
+					out.decls[key] = body
+					out.vars[key] = true
+					out.live[key] = !inert(s, scope.conversions)
+					out.strict[key] = !inertStrict(s, scope)
+				}
+				continue
+			}
+			if governing == nil || s.Type != nil || len(s.Values) > 0 {
+				governing = s
+			}
+			for i, name := range s.Names {
+				body := "const"
+				if governing.Type != nil {
+					body += " " + text(governing.Type)
+				}
+				if i < len(governing.Values) {
+					body += " = " + text(governing.Values[i])
+				}
+				if strings.Contains(body, "iota") {
+					body = strconv.Itoa(at) + ": " + body
+				}
+				out.decls[name.Name] = body
+			}
+		}
+	}
+}
+
+// inert reports whether the initialisers of a variable specification do
+// nothing but make a value: no call, no receive. A conversion reads as a
+// call and counts as one, but for a nil converted to a pointer to one of the
+// struct types conversions names, which executes nothing.
+func inert(spec *ast.ValueSpec, conversions nilConversions) bool {
+	quiet := true
+	for _, value := range spec.Values {
+		ast.Inspect(value, func(n ast.Node) bool {
+			switch e := n.(type) {
+			case *ast.CallExpr:
+				if conversions.runsNothing(e) {
+					return false
+				}
+				quiet = false
+			case *ast.UnaryExpr:
+				if e.Op == token.ARROW {
+					quiet = false
+				}
+			case *ast.FuncLit:
+				// A function that is only made runs nothing.
+				return false
+			}
+			return quiet
+		})
+	}
+	return quiet
+}
+
+// typeResolver answers, for the files of one package in one tree, what an
+// initialiser's text alone does not say (inertStrict): the names the
+// package declares, its struct types, and the package clause and the
+// struct types of each workspace package it imports, all read from the
+// same tree as the file.
+type typeResolver struct {
+	// prefix is the workspace's module prefix (Config.ModulePrefix): an
+	// import path that starts with it is a workspace package's.
+	prefix string
+	// declares reports whether the package declares a name at package
+	// level in some file of some build, its test files among them.
+	declares func(name string) bool
+	// structs reports whether the package declares a name as a struct type
+	// (structTypes).
+	structs func(name string) bool
+	// clause returns the name in the package clause of the workspace
+	// package at an import path, "" when that cannot be told.
+	clause func(importPath string) string
+	// importedStructs reports whether the workspace package at an import
+	// path declares a name as a struct type.
+	importedStructs func(importPath, name string) bool
+}
+
+// structTypes is the resolver's struct types of the package; nil for a nil
+// resolver, which knows none.
+func (r *typeResolver) structTypes() func(string) bool {
+	if r == nil {
+		return nil
+	}
+	return r.structs
+}
+
+// initScope is what inertStrict reads beside an initialiser: the imports of
+// its file, whether one of them is a dot import, what the resolver knows of
+// its package, and the nil conversions that run nothing.
+type initScope struct {
+	types       *typeResolver
+	imports     []*ast.ImportSpec
+	dot         bool
+	conversions nilConversions
+}
+
+func newInitScope(file *ast.File, known *typeResolver, conversions nilConversions) initScope {
+	scope := initScope{types: known, imports: file.Imports, conversions: conversions}
+	for _, spec := range file.Imports {
+		scope.dot = scope.dot || (spec.Name != nil && spec.Name.Name == ".")
+	}
+	return scope
+}
+
+// The operators inertStrict allows on operands it allows: none of them
+// calls or can fail, whatever values its operands hold. Division, the
+// remainder, the shifts and the comparisons can fail at run time (a zero
+// divisor, a negative shift count, interfaces that hold values that cannot
+// be compared), and are allowed only between two literals, which the
+// compiler evaluates.
+var (
+	inertUnary    = map[token.Token]bool{token.AND: true, token.SUB: true, token.ADD: true, token.XOR: true, token.NOT: true}
+	inertBinary   = map[token.Token]bool{token.ADD: true, token.SUB: true, token.MUL: true, token.AND: true, token.OR: true, token.XOR: true, token.AND_NOT: true, token.LAND: true, token.LOR: true}
+	literalBinary = map[token.Token]bool{
+		token.QUO: true, token.REM: true, token.SHL: true, token.SHR: true,
+		token.EQL: true, token.NEQ: true, token.LSS: true, token.LEQ: true, token.GTR: true, token.GEQ: true,
+	}
+)
+
+// basicKeys are the predeclared types a map can be keyed by without a key
+// that fails to hash: no interface among them.
+var basicKeys = map[string]bool{
+	"string": true, "bool": true, "byte": true, "rune": true, "uintptr": true,
+	"int": true, "int8": true, "int16": true, "int32": true, "int64": true,
+	"uint": true, "uint8": true, "uint16": true, "uint32": true, "uint64": true,
+	"float32": true, "float64": true, "complex64": true, "complex128": true,
+}
+
+// inertStrict reports whether the initialisers of a variable specification
+// only make a value and cannot fail when the process starts. It is a list of
+// what is allowed, every other node counting as work: a literal; a name (a
+// constant, a variable, a function: copying any of them cannot fail); a
+// name of a package of the file and one of its names; parentheses; the
+// unary operators & - + ^ !; the binary + - * & | ^ &^ && ||, and the
+// other binary operators between two literals; a function literal, whose
+// body is not entered; a nil converted to a pointer to a struct type
+// (nilConversions); and a composite literal of allowed elements, whose keys
+// are literals, field names of a struct type, indices, or keys of a map
+// keyed by a predeclared type that hashing cannot fail on. A field or a
+// method selected on a value (a nil pointer, a nil interface), a call, a
+// receive, an index, a slice, a type assertion and a dereference count as
+// work.
+func inertStrict(spec *ast.ValueSpec, scope initScope) bool {
+	for _, value := range spec.Values {
+		if !scope.inert(value, nil) {
+			return false
+		}
+	}
+	return true
+}
+
+// inert is inertStrict for one expression. elided is the type a composite
+// literal without one takes from the literal around it; nil where there is
+// none.
+func (sc initScope) inert(e ast.Expr, elided ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.BasicLit, *ast.Ident, *ast.FuncLit:
+		return true
+	case *ast.SelectorExpr:
+		name, ok := x.X.(*ast.Ident)
+		return ok && sc.packageName(name.Name)
+	case *ast.ParenExpr:
+		return sc.inert(x.X, nil)
+	case *ast.UnaryExpr:
+		return inertUnary[x.Op] && sc.inert(x.X, nil)
+	case *ast.BinaryExpr:
+		if inertBinary[x.Op] {
+			return sc.inert(x.X, nil) && sc.inert(x.Y, nil)
+		}
+		_, left := x.X.(*ast.BasicLit)
+		_, right := x.Y.(*ast.BasicLit)
+		return literalBinary[x.Op] && left && right
+	case *ast.CallExpr:
+		return sc.conversions.runsNothing(x)
+	case *ast.CompositeLit:
+		return sc.inertLiteral(x, elided)
+	}
+	return false
+}
+
+// packageName reports whether a name that a selector stands on can only be
+// a package the file imports: the package declares no such name in any
+// file, it is no predeclared name, and no dot import can have brought it
+// into the file (an exported name). In a file that compiles, a name at the
+// package level that is neither the package's nor predeclared is the
+// file's own: an import. A nil resolver knows none of the package's names.
+func (sc initScope) packageName(name string) bool {
+	return sc.types != nil && !sc.types.declares(name) && types.Universe.Lookup(name) == nil && (!ast.IsExported(name) || !sc.dot)
+}
+
+// The ways a composite literal's keys are read.
+const (
+	keysUnknown = iota
+	keysFields
+	keysIndices
+	keysBasic
+)
+
+// inertLiteral: a composite literal is inert when its elements are, and
+// each key is a literal or is read as the literal's type says.
+func (sc initScope) inertLiteral(lit *ast.CompositeLit, elided ast.Expr) bool {
+	typ := lit.Type
+	if typ == nil {
+		typ = elided
+	}
+	keys, elem := sc.literalKeys(typ)
+	for _, element := range lit.Elts {
+		pair, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			if !sc.inert(element, elem) {
+				return false
+			}
+			continue
+		}
+		if !sc.inertKey(pair.Key, keys) || !sc.inert(pair.Value, elem) {
+			return false
+		}
+	}
+	return true
+}
+
+// inertKey reports whether evaluating a key of a composite literal can
+// fail: a literal never does; a field's name is no value; an index is a
+// constant; a key of a map keyed by a predeclared type that is no interface
+// hashes whatever it holds. A key of a literal whose type is not known may
+// be an interface holding a value that cannot be hashed.
+func (sc initScope) inertKey(key ast.Expr, keys int) bool {
+	if _, ok := key.(*ast.BasicLit); ok {
+		return true
+	}
+	switch keys {
+	case keysFields:
+		_, ok := key.(*ast.Ident)
+		return ok
+	case keysIndices, keysBasic:
+		return sc.inert(key, nil)
+	}
+	return false
+}
+
+// literalKeys says how the keys of a composite literal of the type typ are
+// read, and the type an element or a value without one takes. A type is
+// resolved by its text: a struct type the package or a workspace package it
+// imports declares, a struct, array, slice or map type literal.
+func (sc initScope) literalKeys(typ ast.Expr) (keys int, elem ast.Expr) {
+	switch t := typ.(type) {
+	case *ast.ParenExpr:
+		return sc.literalKeys(t.X)
+	case *ast.StarExpr:
+		// The &T an element of []*T may leave out.
+		return sc.literalKeys(t.X)
+	case *ast.StructType:
+		return keysFields, nil
+	case *ast.ArrayType:
+		return keysIndices, t.Elt
+	case *ast.MapType:
+		if key, ok := t.Key.(*ast.Ident); ok && basicKeys[key.Name] && sc.types != nil && !sc.types.declares(key.Name) {
+			return keysBasic, t.Value
+		}
+		return keysUnknown, t.Value
+	case *ast.Ident:
+		if sc.types != nil && sc.types.structs != nil && sc.types.structs(t.Name) {
+			return keysFields, nil
+		}
+	case *ast.SelectorExpr:
+		if q, ok := t.X.(*ast.Ident); ok && sc.types != nil {
+			if importPath := sc.importOf(q.Name); importPath != "" && sc.types.importedStructs(importPath, t.Sel.Name) {
+				return keysFields, nil
+			}
+		}
+	}
+	return keysUnknown, nil
+}
+
+// importOf returns the path of the file's import that a name stands for:
+// the import of that name, or a workspace package's whose package clause is
+// that name; "" when neither.
+func (sc initScope) importOf(name string) string {
+	for _, spec := range sc.imports {
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		if spec.Name != nil {
+			if spec.Name.Name == name {
+				return importPath
+			}
+			continue
+		}
+		if strings.HasPrefix(importPath, sc.types.prefix) && sc.types.clause(importPath) == name {
+			return importPath
+		}
+	}
+	return ""
+}
+
+// members returns the names of the fields of a struct type or of the
+// methods of an interface type, in order, from the text of its declaration
+// parsed again; nil for any other type. An embedded member is named by its
+// type.
+func members(src []byte, name string) []string {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		spec, ok := n.(*ast.TypeSpec)
+		if !ok || spec.Name.Name != name {
+			return true
+		}
+		var list *ast.FieldList
+		switch t := spec.Type.(type) {
+		case *ast.StructType:
+			list = t.Fields
+		case *ast.InterfaceType:
+			list = t.Methods
+		}
+		if list == nil {
+			return false
+		}
+		for _, field := range list.List {
+			if len(field.Names) == 0 {
+				names = append(names, typeName(field.Type))
+			}
+			for _, n := range field.Names {
+				names = append(names, n.Name)
+			}
+		}
+		return false
+	})
+	return names
+}
+
+// DiffGo compares two versions of a Go file. A nil version is a file that
+// is not there: an added file has no old version, a removed one no new.
+// Knowing nothing of the file's package, it counts every selector and
+// every key of a map in an initialiser as work for LiveStrict (inertStrict).
+func DiffGo(old, updated []byte) GoChange {
+	return diffGo(old, updated, nil, nil)
+}
+
+// diffGo is DiffGo that also knows the file's package in each tree
+// (typeResolver), which inertStrict asks of the initialisers.
+func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
+	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}}
+	before, after := empty, empty
+	if old != nil {
+		file, ok := readGo(old, oldTypes)
+		if !ok {
+			return GoChange{Unreadable: true, File: true}
+		}
+		before = file
+	}
+	if updated != nil {
+		file, ok := readGo(updated, newTypes)
+		if !ok {
+			return GoChange{Unreadable: true, File: true}
+		}
+		after = file
+	}
+	change := GoChange{Package: after.pkg}
+	if updated == nil {
+		change.Package = before.pkg
+	}
+	if old == nil && updated == nil {
+		return change
+	}
+	_, hadInit := before.funcs["init"]
+	_, hasInit := after.funcs["init"]
+	change.HasInit = hadInit || hasInit
+	change.InitChanged = before.funcs["init"] != after.funcs["init"]
+
+	names := map[string]bool{}
+	fields := map[string]bool{}
+	for name, body := range before.funcs {
+		if after.funcs[name] != body {
+			change.Funcs = append(change.Funcs, name)
+			if receiver, method := before.receivers[name]; method {
+				// A method that went or changed its signature changes what
+				// its type can do: the interfaces it satisfies.
+				if _, kept := after.funcs[name]; !kept || after.signatures[name] != before.signatures[name] {
+					names[receiver] = true
+					fields[name[strings.LastIndexByte(name, '.')+1:]] = true
+				}
+			}
+		}
+	}
+	for name := range after.funcs {
+		if _, had := before.funcs[name]; had {
+			continue
+		}
+		change.Added = append(change.Added, name)
+		if name == "init" {
+			change.NewInit = true
+		}
+		if types.Universe.Lookup(name) != nil {
+			names[name] = true
+		}
+		if receiver, method := after.receivers[name]; method {
+			// A new method changes its type: a String, a MarshalJSON, one
+			// that shadows a promoted method, one that makes the type
+			// satisfy an interface. Not so the method of a type this
+			// version of the file declares and the old one did not: the
+			// type is new with it, and nothing that was there names it.
+			_, declared := after.decls[receiver]
+			_, was := before.decls[receiver]
+			if !declared || was {
+				names[receiver] = true
+				fields[name[strings.LastIndexByte(name, '.')+1:]] = true
+			}
+		}
+	}
+
+	had := map[string]bool{}
+	for _, spec := range before.imports {
+		had[spec[strings.IndexByte(spec, ' ')+1:]] = true
+	}
+	for _, spec := range after.imports {
+		local, importPath, _ := strings.Cut(spec, " ")
+		if !had[importPath] {
+			change.Imports = append(change.Imports, strings.Trim(importPath, `"`))
+		}
+		if slices.Contains(before.imports, spec) || old == nil {
+			continue
+		}
+		// An import that came: no function that was there names it, unless
+		// it takes the name of something predeclared or of everything.
+		if local == "" {
+			local = path.Base(strings.Trim(importPath, `"`))
+		}
+		if local == "." || types.Universe.Lookup(local) != nil {
+			change.File = true
+		}
+	}
+	for _, spec := range before.imports {
+		// An import that went or changed: a path swapped under one name.
+		if updated != nil && !slices.Contains(after.imports, spec) {
+			change.File = true
+		}
+	}
+	if old != nil && updated != nil && !slices.Equal(before.directives, after.directives) {
+		change.File, change.Directives = true, true
+	}
+
+	for name, body := range before.decls {
+		now, kept := after.decls[name]
+		if kept && now == body {
+			continue
+		}
+		if !blank(name) {
+			names[name] = true
+		}
+		if before.vars[name] || after.vars[name] {
+			change.Vars = append(change.Vars, varName(name))
+			change.Live = change.Live || before.live[name] || after.live[name]
+			change.LiveStrict = change.LiveStrict || before.strict[name] || after.strict[name]
+		}
+		// The members of a struct or an interface that changed, went or
+		// came: all of them when their order changed.
+		was, is := members(old, name), members(updated, name)
+		common := func(of, in []string) []string {
+			return slices.DeleteFunc(slices.Clone(of), func(member string) bool { return !slices.Contains(in, member) })
+		}
+		reordered := !slices.Equal(common(was, is), common(is, was))
+		// A member that came or went is one no code that was there and
+		// still is reads on this type: it would not have compiled before,
+		// or would not now. But for a type that embeds another: there the
+		// name may have been, or now be, the embedded one's member.
+		embedding := embeds(old, name) || embeds(updated, name)
+		for _, member := range append(append([]string(nil), was...), is...) {
+			before, after := memberText(old, name, member), memberText(updated, name, member)
+			if reordered || (before != after && (embedding || (before != "" && after != ""))) {
+				fields[member] = true
+			}
+		}
+	}
+	for name := range after.decls {
+		if _, had := before.decls[name]; had {
+			continue
+		}
+		// A new declaration reaches nothing a function that was there
+		// reads, unless it takes a predeclared name; a new variable is
+		// initialised in every process.
+		if types.Universe.Lookup(name) != nil {
+			names[name] = true
+		}
+		if after.vars[name] {
+			change.Vars = append(change.Vars, varName(name))
+			change.Live = change.Live || after.live[name]
+			change.LiveStrict = change.LiveStrict || after.strict[name]
+		}
+	}
+	if change.File {
+		for name := range before.decls {
+			if !blank(name) {
+				names[name] = true
+			}
+		}
+		for name := range after.decls {
+			if !blank(name) {
+				names[name] = true
+			}
+		}
+		for name := range before.funcs {
+			if !slices.Contains(change.Funcs, name) {
+				change.Funcs = append(change.Funcs, name)
+			}
+		}
+	}
+	for name := range names {
+		change.Names = append(change.Names, name)
+	}
+	for name := range fields {
+		change.Members = append(change.Members, name)
+	}
+	sort.Strings(change.Funcs)
+	sort.Strings(change.Added)
+	sort.Strings(change.Names)
+	sort.Strings(change.Members)
+	sort.Strings(change.Imports)
+	change.Vars = sortedSet(change.Vars)
+	return change
+}
+
+// embeds reports whether the struct or interface type of that name in a
+// file embeds another type.
+func embeds(src []byte, name string) bool {
+	if src == nil {
+		return false
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+	if err != nil {
+		return true
+	}
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		spec, ok := n.(*ast.TypeSpec)
+		if !ok || spec.Name.Name != name {
+			return true
+		}
+		var list *ast.FieldList
+		switch t := spec.Type.(type) {
+		case *ast.StructType:
+			list = t.Fields
+		case *ast.InterfaceType:
+			list = t.Methods
+		}
+		if list != nil {
+			for _, field := range list.List {
+				found = found || len(field.Names) == 0
+			}
+		}
+		return false
+	})
+	return found
+}
+
+// memberText returns the tokens of one member of a struct or interface
+// type of a file, empty when the type has none of that name.
+func memberText(src []byte, typ, member string) string {
+	if src == nil {
+		return ""
+	}
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
+	if err != nil {
+		return ""
+	}
+	tokens := scanTokens(src)
+	found := ""
+	ast.Inspect(file, func(n ast.Node) bool {
+		spec, ok := n.(*ast.TypeSpec)
+		if !ok || spec.Name.Name != typ {
+			return true
+		}
+		var list *ast.FieldList
+		switch t := spec.Type.(type) {
+		case *ast.StructType:
+			list = t.Fields
+		case *ast.InterfaceType:
+			list = t.Methods
+		}
+		if list == nil {
+			return false
+		}
+		for _, field := range list.List {
+			named := len(field.Names) == 0 && typeName(field.Type) == member
+			for _, n := range field.Names {
+				named = named || n.Name == member
+			}
+			if named {
+				// Its type and its tag: the other names of one line of
+				// fields are not part of it.
+				found = "member " + tokens.between(fset.Position(field.Type.Pos()).Offset, fset.Position(field.End()).Offset)
+			}
+		}
+		return false
+	})
+	return found
+}
+
+func sortedSet(values []string) []string {
+	sort.Strings(values)
+	out := values[:0]
+	for i, v := range values {
+		if i == 0 || v != values[i-1] {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// tokens are a file's tokens with where each starts, comments left out.
+type tokens struct {
+	offsets []int
+	texts   []string
+}
+
+func scanTokens(src []byte) tokens {
+	fset := token.NewFileSet()
+	file := fset.AddFile("", fset.Base(), len(src))
+	var s scanner.Scanner
+	s.Init(file, src, nil, 0)
+	var out tokens
+	for {
+		pos, tok, lit := s.Scan()
+		if tok == token.EOF {
+			return out
+		}
+		if tok == token.SEMICOLON && lit == "\n" {
+			continue
+		}
+		body := lit
+		if body == "" {
+			body = tok.String()
+		}
+		out.offsets = append(out.offsets, file.Offset(pos))
+		out.texts = append(out.texts, body)
+	}
+}
+
+// between joins the tokens that start in [from, to).
+func (t tokens) between(from, to int) string {
+	first := sort.SearchInts(t.offsets, from)
+	last := sort.SearchInts(t.offsets, to)
+	return strings.Join(t.texts[first:last], " ")
+}
+
+// Queries returns the queries of a sqlc query file by name ("-- name: X
+// :one"), each with its text without comments and with single spaces.
+func Queries(src []byte) map[string]string {
+	queries := map[string]string{}
+	name := ""
+	var body []string
+	flush := func() {
+		if name != "" {
+			queries[name] = strings.Join(body, " ")
+		}
+		body = nil
+	}
+	for line := range strings.Lines(string(src)) {
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "-- name:"); ok {
+			flush()
+			fields := strings.Fields(rest)
+			name = ""
+			if len(fields) > 0 {
+				name = fields[0]
+				body = append(body, fields[1:]...)
+			}
+			continue
+		}
+		if at := strings.Index(line, "--"); at >= 0 {
+			line = strings.TrimSpace(line[:at])
+		}
+		if line != "" {
+			body = append(body, strings.Join(strings.Fields(line), " "))
+		}
+	}
+	flush()
+	return queries
+}
+
+// GoPackageDir returns the directory a proto file's Go code is generated
+// into, from its option go_package, and false when the file names none
+// under the workspace, whose import paths start with prefix.
+func GoPackageDir(src []byte, prefix string) (string, bool) {
+	dir, _, ok := goPackage(src, prefix)
+	return dir, ok
+}
+
+// goPackage reads a proto file's option go_package: the directory its Go
+// code is generated into and the name in that code's package clause (what
+// follows the semicolon, or the import path's last element), and false when
+// the file names no directory under the workspace, whose import paths start
+// with prefix.
+func goPackage(src []byte, prefix string) (dir, name string, ok bool) {
+	for line := range strings.Lines(string(src)) {
+		line = strings.TrimSpace(line)
+		rest, ok := strings.CutPrefix(line, "option go_package")
+		if !ok {
+			continue
+		}
+		first := strings.IndexByte(rest, '"')
+		last := strings.LastIndexByte(rest, '"')
+		if first < 0 || last <= first {
+			return "", "", false
+		}
+		importPath, name, named := strings.Cut(rest[first+1:last], ";")
+		if !named {
+			name = path.Base(importPath)
+		}
+		dir, ok := strings.CutPrefix(importPath, prefix)
+		return path.Clean(dir), name, ok && dir != ""
+	}
+	return "", "", false
+}
+
+// DescriptorVars returns the names the generated Go code of a proto file
+// may give the variable that holds the file's descriptor: File_ and the
+// file's path as the code generator was given it, every character that is
+// no letter or digit an underscore. The generator's root is not read here:
+// one name for the path from each of its directories on, of which the
+// generated code declares one.
+func DescriptorVars(file string) []string {
+	parts := strings.Split(file, "/")
+	names := make([]string, 0, len(parts))
+	for from := range parts {
+		name := strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+				return r
+			}
+			return '_'
+		}, strings.Join(parts[from:], "/"))
+		names = append(names, "File_"+name)
+	}
+	return names
+}

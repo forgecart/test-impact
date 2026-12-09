@@ -1,0 +1,544 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package testimpact
+
+import (
+	"bytes"
+	"go/build"
+	"io"
+	"path"
+	"slices"
+	"strings"
+)
+
+// DefaultConfigFile is the config's file at the repository's root, read
+// when no other file is named.
+const DefaultConfigFile = ".testimpact.yaml"
+
+// configWhy says why a change to the config runs every test.
+const configWhy = "the selector's config decides every rule"
+
+// The neutral values of the config's keys that have one: what holds where a
+// repository says nothing (package config applies them).
+const (
+	// NeutralUseVar and NeutralCatalogVar are the variables a test kit
+	// is told its use file and its catalog file by, where the config's kit
+	// names none.
+	NeutralUseVar     = "TESTIMPACT_DB_USE"
+	NeutralCatalogVar = "TESTIMPACT_DB_CATALOG"
+	// NeutralMapArtifact and NeutralSelectionArtifact start the names of
+	// the artifacts a map and a gate job's plans are published as.
+	NeutralMapArtifact       = "test-impact-map-"
+	NeutralSelectionArtifact = "test-impact-selection-"
+	// NeutralGate is how outputs name the CI check that runs plans.
+	NeutralGate = "gate"
+	// NeutralSchema is the schema of a database object named without one.
+	NeutralSchema = "public"
+	// NeutralSeedSource names, in the reason of a stand-in, where Seed
+	// writes the same rows into every test.
+	NeutralSeedSource = "the test kit"
+	// NeutralMaxAutoLanes bounds the tests a recording runs at one time
+	// where -jobs does not say.
+	NeutralMaxAutoLanes = 16
+	// KitProtocol is the one test-kit protocol this version reads: use
+	// lines and a catalog (README, the test-kit protocol).
+	KitProtocol = "use-v1"
+)
+
+// Config is what a repository tells the selector and the recorder about
+// itself: its module paths, the files no map can follow, its test kit.
+// Package config reads it from the repository's file; its zero value
+// holds the neutral defaults but for the module prefix.
+type Config struct {
+	// ModulePrefix is what every module path of the workspace starts with;
+	// the rest of a package's import path is its directory under the root.
+	ModulePrefix string
+	// FullRun are the repository's own paths whose change runs every test,
+	// read in order after the built-in ones (BuiltinFullRun): the first
+	// that matches gives the reason.
+	FullRun []Rule
+	// Tooling are the files outside the Go code that stand behind one
+	// package. They are read before FullRun.
+	Tooling []Tool
+	// Shared is the state test processes share and one of them builds.
+	Shared []Share
+	// Registries are the registries whose writers an init function may call
+	// and still be seen by the readers' tests alone.
+	Registries []Registry
+	// OtherFiles says what a changed file outside the planned module that
+	// no rule of the config lists reaches; Quiet are the patterns of files
+	// exempt from OtherFilesFull.
+	OtherFiles OtherFiles
+	Quiet      []string
+	// Build says which test files the tests are built from.
+	Build BuildSettings
+	// Generated says which code is generated and from what.
+	Generated Generated
+	// Database says which files make the tests' databases.
+	Database Database
+	// Kit is the tests' kit and the protocol it writes; nil for none.
+	Kit *Kit
+	// Nx is the workspace's task runner; nil for none.
+	Nx *Nx
+	// GitHub names the branch, the workflows and the artifacts of the
+	// recording and of the gate.
+	GitHub GitHub
+	// Names are how outputs name the repository's CI.
+	Names Names
+	// Record bounds a recording.
+	Record Record
+	// File is the config's own path under the root, "" when it lies
+	// outside the root or there is none: a change to it runs every test.
+	File string
+}
+
+// OtherFiles is what a changed file reaches that no rule of the config
+// lists: not Go, not under the planned module, of no rule, embedded by no
+// package.
+type OtherFiles string
+
+// The values of OtherFiles.
+const (
+	// OtherFilesFull runs every test: nothing says what the file decides.
+	OtherFilesFull OtherFiles = "full"
+	// OtherFilesReached leaves the file to the rules of any change: the
+	// tests that opened it, and the packages that embed it.
+	OtherFilesReached OtherFiles = "reached"
+)
+
+// Constraints says which test files count as declaring tests.
+type Constraints string
+
+// The values of Constraints.
+const (
+	// ConstraintsAll counts every test file, whatever its build
+	// constraint: a test of a file the run does not build matches nothing.
+	ConstraintsAll Constraints = "all"
+	// ConstraintsGate counts the test files the gate's build holds, by
+	// Build.Cgo and Build.Tags.
+	ConstraintsGate Constraints = "gate"
+)
+
+// BuildSettings is how the tests are built.
+type BuildSettings struct {
+	// Constraints says which test files declare tests.
+	Constraints Constraints
+	// Cgo and Tags are the gate's build, read with ConstraintsGate; Tags
+	// are also given to go test as -tags where there are any.
+	Cgo  bool
+	Tags []string
+}
+
+// Generated is the repository's generated code.
+type Generated struct {
+	// Dirs are the path elements of packages that are generated code the
+	// tree under test does not hold.
+	Dirs []string
+	// From are the patterns, and FromContaining the parts, of the files
+	// code is generated from; a .proto file always is one.
+	From           []string
+	FromContaining []string
+	// Proto is where the proto files lie.
+	Proto Proto
+	// Sqlc is the layout of the typed queries; nil for none.
+	Sqlc *Sqlc
+}
+
+// Proto is the layout of the proto files.
+type Proto struct {
+	// Root is the directory of the proto files whose imports prune reads;
+	// "" for none.
+	Root string
+	// ImportsEvery are the generated packages that import every package of
+	// proto code.
+	ImportsEvery []string
+}
+
+// Sqlc is the layout of the typed queries.
+type Sqlc struct {
+	// Queries is the name of the directories of query files, Gen that of
+	// the directories beside them their code is generated into.
+	Queries, Gen string
+	// Configs is the directory of the generator's files, and ConfigOut
+	// the package each writes, "{name}" standing for the file's name
+	// without ".yaml".
+	Configs, ConfigOut string
+	// QueriesPackage turns a query file's path into its generated
+	// package's: the path up to From, then To.
+	QueriesPackage Replace
+}
+
+// Replace is a part of a path and what stands for it.
+type Replace struct {
+	From, To string
+}
+
+// Database is what makes the tests' databases.
+type Database struct {
+	// Roles, Migrations and Fixtures are the patterns of the files of each
+	// kind (dbKind); a migration and a fixture end in .sql.
+	Roles, Migrations, Fixtures []string
+	// FixturesDir is the directory the kit seeds from; "" when the
+	// fixtures cannot be listed.
+	FixturesDir string
+	// DefaultSchema is the schema of an object named without one.
+	DefaultSchema string
+	// FilesMap names the functions whose execution says that a test read
+	// the embedded migrations or roles, or applied migrations itself; nil
+	// reads every map as one of tests on a shared database.
+	FilesMap *FilesMap
+	// SetupCode are the patterns of the code that sets a test's database
+	// up the same way for every test that runs it.
+	SetupCode []string
+	// ArgumentFunctions are the database functions believed to change only
+	// the table their argument names, each with the digest of the body it
+	// was reviewed at.
+	ArgumentFunctions map[string]string
+	// LegacySeed reads the way a record of an older kit seeded from the
+	// blocks it executed of the kit's Seed; nil reads such a record as
+	// seeded by the fixtures.
+	LegacySeed *LegacySeed
+}
+
+// FilesMap names, by key, the functions that read the embedded migrations
+// and roles and the one that applies migrations.
+type FilesMap struct {
+	EmbeddedOpen, EmbeddedRoles, Migrate string
+}
+
+// LegacySeed is how the blocks of the kit's Seed said the way a test
+// seeded, before the kit wrote it itself.
+type LegacySeed struct {
+	// Func is Seed's key.
+	Func string
+	// Ways are the blocks of each text of Seed, by the sum of the text
+	// (FuncBlocks.Sum).
+	Ways map[string]SeedWay
+}
+
+// SeedWay are the blocks of one text of Seed that tell how it seeded:
+// Blocks is how many the text has, Rows the block that runs only where it
+// wrote the fixtures' rows, Other those that run only where it seeded
+// otherwise.
+type SeedWay struct {
+	Blocks, Rows int
+	Other        []int
+}
+
+// Kit is the tests' kit: the variables the recorder sets for it, the files
+// it reads for its own setup, and how it fails in Seed.
+type Kit struct {
+	// Protocol is what the kit writes (KitProtocol).
+	Protocol string
+	// UseVar, CatalogVar and DirVar name the variables of the use file,
+	// the catalog file and the copy of the kit's files; DirVar "" makes no
+	// copy.
+	UseVar, CatalogVar, DirVar string
+	// Copy is what the recorder copies for the kit; nil for nothing.
+	Copy *KitCopy
+	// SeedFailure is the kit's one failure in Seed; nil for none.
+	SeedFailure *SeedFailure
+	// SeedSource names where Seed writes the same rows into every test.
+	SeedSource string
+}
+
+// KitCopy is the kit's own setup files, copied before the recording's
+// watch starts: From's Dirs and Files, made only where From/Requires is a
+// directory (From itself where Requires is "").
+type KitCopy struct {
+	From     string
+	Dirs     []string
+	Files    []string
+	Requires string
+}
+
+// SeedFailure is the message by which the kit fails a test in Seed:
+// "<Prefix><fixture path>: <error>", of whose path the last Keep elements
+// are kept.
+type SeedFailure struct {
+	Prefix string
+	Keep   int
+}
+
+// Nx is the workspace's task runner.
+type Nx struct {
+	// ProjectFile is the base name of a project's file.
+	ProjectFile string
+	// JobInputs are the files every Go job reads beside the code.
+	JobInputs []Rule
+	// JudgedInputs are the named inputs whose files are judged already;
+	// ImplicitDependencies the projects a module may depend on beyond its
+	// code.
+	JudgedInputs, ImplicitDependencies []string
+	// TestsOnly are the project jobs, "<project>:<target>", whose only
+	// work is tests that run by a plan.
+	TestsOnly []string
+}
+
+// GitHub names what the recording and the gate publish.
+type GitHub struct {
+	// Trunk is the branch the recording runs on; MapWorkflow its workflow
+	// file, GateWorkflow the gate's.
+	Trunk, MapWorkflow, GateWorkflow string
+	// MapArtifact and SelectionArtifact start the artifacts' names.
+	MapArtifact, SelectionArtifact string
+}
+
+// Names are how outputs name the repository's CI.
+type Names struct {
+	// Gate is the CI check that runs plans.
+	Gate string
+}
+
+// Record bounds a recording.
+type Record struct {
+	// MaxAutoLanes is the most tests a recording runs at one time where
+	// -jobs does not say.
+	MaxAutoLanes int
+}
+
+// BuiltinFullRun are the rules every config has, before its own: a
+// module's files, the workspace's, and the config's own file.
+func BuiltinFullRun() []Rule {
+	return []Rule{
+		{Pattern: "**/go.mod", Why: "a module's requirements decide what every test binary is built from", moduleFile: true},
+		{Pattern: "**/go.sum", Why: "a module's requirements decide what every test binary is built from", moduleFile: true},
+		{Pattern: "go.work", Why: "the workspace decides which modules every test binary is built from"},
+		{Pattern: "go.work.sum", Why: "the workspace decides which modules every test binary is built from"},
+		{Pattern: DefaultConfigFile, Why: configWhy},
+	}
+}
+
+// fullRules are the rules of every test in the order they are read: the
+// built-in ones, the config's file where it lies under the root elsewhere
+// than DefaultConfigFile, then the config's own.
+func (c *Config) fullRules() []Rule {
+	rules := BuiltinFullRun()
+	if c.File != "" && c.File != DefaultConfigFile {
+		rules = append(rules, Rule{Pattern: c.File, Why: configWhy})
+	}
+	return append(rules, c.FullRun...)
+}
+
+// FullRule returns the rule of every test that file falls under, as the
+// recording after a landing asks.
+func (c *Config) FullRule(file string) (Rule, bool) { return c.fullRuleBut(file, false, false) }
+
+// fullRuleBut is FullRule, without the two rules for a module's go.mod and
+// go.sum when butModuleFiles is set, and without the rules only the
+// recording runs when fromBase is set (Input.Blocks: the change is judged
+// from its base). A test file the go command builds into its package's
+// test binary (packageTestFile) falls under no rule of the selector's own
+// code (Rule.Selector).
+func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase bool) (Rule, bool) {
+	for _, rule := range c.fullRules() {
+		if butModuleFiles && rule.moduleFile {
+			continue
+		}
+		if fromBase && rule.RecordingOnly {
+			continue
+		}
+		if rule.Selector && packageTestFile(file) {
+			continue
+		}
+		if matches(rule.Pattern, file) {
+			return rule, true
+		}
+	}
+	return Rule{}, false
+}
+
+// toolOf returns the tool file falls under.
+func (c *Config) toolOf(file string) (Tool, bool) {
+	for _, tool := range c.Tooling {
+		if matches(tool.Path, file) {
+			return tool, true
+		}
+	}
+	return Tool{}, false
+}
+
+// sharedBy returns the Share a Go file is a path of.
+func (c *Config) sharedBy(file string) (Share, bool) {
+	for _, share := range c.Shared {
+		for _, pattern := range share.Paths {
+			if start, ok := strings.CutSuffix(pattern, "*"); (ok && strings.HasPrefix(file, start)) || (!ok && matches(pattern, file)) {
+				return share, true
+			}
+		}
+	}
+	return Share{}, false
+}
+
+// GeneratedFrom reports whether code is generated from file: a proto file,
+// or a file the config's Generated.From or Generated.FromContaining names.
+func (c *Config) GeneratedFrom(file string) bool {
+	if anyMatches(c.Generated.From, file) || strings.HasSuffix(file, ".proto") {
+		return true
+	}
+	for _, part := range c.Generated.FromContaining {
+		if strings.Contains(file, part) {
+			return true
+		}
+	}
+	return false
+}
+
+// generatedDir reports whether the package in dir is generated code the
+// tree under test does not hold: one of its path elements is one of
+// Generated.Dirs.
+func (c *Config) generatedDir(dir string) bool {
+	for _, part := range strings.Split(dir, "/") {
+		if slices.Contains(c.Generated.Dirs, part) {
+			return true
+		}
+	}
+	return false
+}
+
+// queryFile reports whether file is a file of typed queries:
+// "<dir>/<Sqlc.Queries>/<name>.sql".
+func (c *Config) queryFile(file string) bool {
+	return c.Generated.Sqlc != nil && strings.HasSuffix(file, ".sql") && path.Base(path.Dir(file)) == c.Generated.Sqlc.Queries
+}
+
+// sqlcConfig reports whether file is one of the query generator's files,
+// and returns the package it writes.
+func (c *Config) sqlcConfig(file string) (string, bool) {
+	sqlc := c.Generated.Sqlc
+	if sqlc == nil || path.Dir(file) != sqlc.Configs || !strings.HasSuffix(file, ".yaml") {
+		return "", false
+	}
+	return strings.ReplaceAll(sqlc.ConfigOut, "{name}", strings.TrimSuffix(path.Base(file), ".yaml")), true
+}
+
+// IsProjectFile reports whether file is a project's file of the
+// workspace's task runner: its targets, their inputs and the projects it
+// depends on. Without Nx no file is one.
+func (c *Config) IsProjectFile(file string) bool {
+	return c.Nx != nil && path.Base(file) == c.Nx.ProjectFile
+}
+
+// ProjectOf says why a changed project file runs every test of the module
+// in dir module, or "" when it does not: the file is the project of the
+// module, of a directory the module lies under, or of one under the module.
+// A project's targets decide how its own tests run and no other project's;
+// the projects whose targets every target runs first belong under FullRun.
+// The projects a file names as dependencies decide which jobs the task
+// runner lists for a change, not what a test executes. A test that opened
+// the file is picked as the reader of any file.
+func (c *Config) ProjectOf(file, module string) string {
+	if !c.IsProjectFile(file) {
+		return ""
+	}
+	dir := path.Dir(file)
+	switch {
+	case dir == ".":
+		return "the project file of the workspace's root, which every module lies under"
+	case dir == module:
+		return "the module's own project file: its targets decide how its tests run"
+	case strings.HasPrefix(module+"/", dir+"/"):
+		return "the project file of " + dir + ", which the module lies under: its targets decide how the module's tests run"
+	case strings.HasPrefix(dir+"/", module+"/"):
+		return "a project file inside the module: its targets run the module's code"
+	}
+	return ""
+}
+
+// Built reports whether a test file declares tests of the tree: with
+// ConstraintsGate, whether the gate's build holds the file (its build
+// constraint and the system or processor in its name match the system the
+// tests run on, with Build.Tags and Build.Cgo); with ConstraintsAll, every
+// file. A file that cannot be judged is held.
+func (c *Config) Built(file string, src []byte) bool {
+	switch c.Build.Constraints {
+	case ConstraintsGate:
+		ctx := build.Default
+		ctx.CgoEnabled = c.Build.Cgo
+		ctx.BuildTags = slices.Clone(c.Build.Tags)
+		ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
+		match, err := ctx.MatchFile(path.Dir(file), path.Base(file))
+		return err != nil || match
+	case ConstraintsAll:
+		return true
+	}
+	return true
+}
+
+// AllConstraints reports whether every test file counts, whatever its
+// build constraint (ConstraintsAll): two files may then declare a test of
+// one name.
+func (c *Config) AllConstraints() bool { return c.Build.Constraints != ConstraintsGate }
+
+// otherFilesFull reports whether a file no rule lists runs every test.
+func (c *Config) otherFilesFull() bool {
+	switch c.OtherFiles {
+	case OtherFilesReached:
+		return false
+	case OtherFilesFull:
+		return true
+	}
+	return true
+}
+
+// dbKind says what a changed file is to the database: "migration",
+// "fixture", "roles", or empty.
+func (c *Config) dbKind(file string) string {
+	switch {
+	case anyMatches(c.Database.Roles, file):
+		return "roles"
+	case !strings.HasSuffix(file, ".sql"):
+		return ""
+	case anyMatches(c.Database.Migrations, file):
+		return "migration"
+	case anyMatches(c.Database.Fixtures, file):
+		return "fixture"
+	}
+	return ""
+}
+
+// dbFile reports whether file lies under a pattern of the database's roles,
+// migrations or fixtures, whatever its name: what the kit reads of the
+// repository for its own setup.
+func (c *Config) dbFile(file string) bool {
+	return anyMatches(c.Database.Roles, file) || anyMatches(c.Database.Migrations, file) || anyMatches(c.Database.Fixtures, file)
+}
+
+// setupCode reports whether a Go file is of Database.SetupCode.
+func (c *Config) setupCode(file string) bool { return anyMatches(c.Database.SetupCode, file) }
+
+// schema is the schema of an object named without one.
+func (c *Config) schema() string {
+	if c.Database.DefaultSchema == "" {
+		return NeutralSchema
+	}
+	return c.Database.DefaultSchema
+}
+
+// GateName is how outputs name the CI check that runs plans.
+func (c *Config) GateName() string {
+	if c.Names.Gate == "" {
+		return NeutralGate
+	}
+	return c.Names.Gate
+}
+
+// standInReason starts the reason of the test that answers for Seed.
+func (c *Config) standInReason() string {
+	source := NeutralSeedSource
+	if c.Kit != nil && c.Kit.SeedSource != "" {
+		source = c.Kit.SeedSource
+	}
+	return "the cheapest test that seeds its database by the fixtures' rows: Seed writes the same rows into every such test of the module (" + source + "), so it fails in this one as it would in every other, and "
+}
+
+// anyMatches reports whether file falls under one of the patterns.
+func anyMatches(patterns []string, file string) bool {
+	return slices.ContainsFunc(patterns, func(pattern string) bool { return matches(pattern, file) })
+}
+
+// Matches reports whether file falls under a pattern of the config: a
+// file, a directory with its closing slash, or "**/<name>" for a file of
+// that name in any directory.
+func Matches(pattern, file string) bool { return matches(pattern, file) }
