@@ -1,15 +1,9 @@
-FROM <base>@sha256:<digest>
-# The stack image of this repository: a starting text the factory proposed
-# when the repository was onboarded, from the toolchains its files show. The
-# factory has no base image and no default recipe, so this is no working
-# image until you finish it:
-#
-#   - Replace the line above with the base image you choose: any glibc image
-#     with apt-get, dnf or pacman, named by its digest, as in
-#     debian:13@sha256:<64 hexadecimal characters>. The bake refuses a base
-#     named by a tag alone.
-#   - Choose the size of the stack's machines in the stack block of
-#     .factory/repository.yaml: resources, with cpu and memory.
+FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+# The stack image of this repository: Debian 13 slim with git and Go. The
+# base is named by the digest of its image index, from which a linux amd64
+# build takes the amd64 image; the bake refuses a base named by a tag alone.
+# The size of the stack's machines is stack.resources in
+# .factory/repository.yaml.
 #
 # Every stack image ends as uid 1000 over an empty home, with a shell and
 # git 2.38 or newer, and holds no credential. The factory's own runtime
@@ -45,8 +39,9 @@ RUN if command -v apt-get >/dev/null; then \
 # checked against the SHA-256 go.dev publishes beside it. GOTOOLCHAIN=local
 # holds the go command to this release: a machine fetches no other
 # toolchain.
-# The tree states no Go release: write the one to install as this ARG's value.
-ARG GO_VERSION
+# go.mod states go 1.27 and no toolchain line: GO_VERSION is a Go 1.27
+# release.
+ARG GO_VERSION=1.27.5
 ENV GOTOOLCHAIN=local
 RUN cd /tmp \
   && curl -fsSLo go.tar.gz "https://dl.google.com/go/go${GO_VERSION}.linux-amd64.tar.gz" \

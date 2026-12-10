@@ -1,7 +1,9 @@
-# The starting profile of this repository, proposed by the factory when its onboarding
-# began. Finish it before you merge: the stack's size (stack.resources), the base of
-# .factory/stack/Dockerfile, the gate commands and the probe.
-stack: { recipe: .factory/stack/, resources: {}, seeds: [go] }
+# The factory profile of this repository: the stack its work runs in (the
+# image recipe in .factory/stack/ and the size of its machines), the
+# workflows it runs, how its changes land, and its gate: the gofmt check,
+# go vet and go test, as CI runs them. The factory opens pull requests; the
+# owner merges them.
+stack: { recipe: .factory/stack/, resources: { cpu: 2, memory: 4Gi }, seeds: [go] }
 
 workflows:
   enabled: [feature, env-probe]
@@ -12,4 +14,4 @@ landing:
 
 gate:
   - name: go
-    run: go vet ./... && go test ./...
+    run: test -z "$(gofmt -l .)" && go vet ./... && go test -count=1 ./...
