@@ -1,0 +1,39 @@
+{
+  "name": "env-probe",
+  "version": 1,
+  "max_attempts": 1,
+  "entry": "go",
+  "limits": {
+    "maxAttempts": 1,
+    "maxRunMinutes": 120
+  },
+  "steps": {
+    "go": {
+      "kind": "command",
+      "phase": "verify",
+      "argv": [
+        "sh",
+        "-c",
+        "go vet ./... && go test ./..."
+      ],
+      "cwd": ".",
+      "env": {},
+      "fence": {
+        "memoryMax": "infinity",
+        "swapMax": "0",
+        "cpuWeight": 100,
+        "timeoutSec": 1800
+      },
+      "verdict": {
+        "exitCodes": [
+          0
+        ],
+        "artifacts": []
+      },
+      "capture": [],
+      "on_pass": "done",
+      "on_fail": "fail",
+      "on_error": "blocker"
+    }
+  }
+}
