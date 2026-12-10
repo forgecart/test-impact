@@ -14,7 +14,7 @@
       "argv": [
         "sh",
         "-c",
-        "go vet ./... && go test ./..."
+        "test -z \"$(gofmt -l .)\" && go vet ./... && go test -count=1 ./..."
       ],
       "cwd": ".",
       "env": {},

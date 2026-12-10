@@ -27,4 +27,8 @@ ask() {
 
 ask git git --version
 ask go go version
-echo "probe: 2 tools answer"
+# The gate's format check, test -z "$(gofmt -l .)", passes when gofmt is
+# absent, so the probe asks for it too. gofmt has no version flag: it
+# answers by formatting a one-line file.
+ask gofmt sh -c 'echo package probe | gofmt'
+echo "probe: 3 tools answer"
