@@ -1,0 +1,30 @@
+#!/bin/sh
+# The probe of this repository's stack image: the repository's own check of
+# a new image. The bake runs it in a fresh sandbox of the image, as uid 1000
+# and without network, before it serves the image. It asks every tool the
+# Dockerfile installs for its version and ends with exit 1 at the first that
+# is absent, fails or answers nothing. Add the checks the repository needs.
+set -eu
+
+nl='
+'
+
+# ask NAME COMMAND...: run COMMAND, which asks the tool NAME for its version.
+ask() {
+  name=$1
+  shift
+  if ! answer=$("$@" 2>&1); then
+    echo "probe: $name: refused: $* is absent or failed" >&2
+    exit 1
+  fi
+  first=${answer%%"$nl"*}
+  if [ -z "$first" ]; then
+    echo "probe: $name: refused: $* answered nothing" >&2
+    exit 1
+  fi
+  echo "probe: $name: $first"
+}
+
+ask git git --version
+ask go go version
+echo "probe: 2 tools answer"

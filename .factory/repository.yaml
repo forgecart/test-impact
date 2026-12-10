@@ -1,0 +1,15 @@
+# The starting profile of this repository, proposed by the factory when its onboarding
+# began. Finish it before you merge: the stack's size (stack.resources), the base of
+# .factory/stack/Dockerfile, the gate commands and the probe.
+stack: { recipe: .factory/stack/, resources: {}, seeds: [go] }
+
+workflows:
+  enabled: [feature, env-probe]
+  default: feature
+
+landing:
+  mode: none
+
+gate:
+  - name: go
+    run: go vet ./... && go test ./...
