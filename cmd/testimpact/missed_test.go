@@ -49,18 +49,24 @@ func recordedFile(t *testing.T, name string) []byte {
 
 // gitHubOfLanding answers as GitHub does for the landing of #22 (the files
 // of testdata/aftermerge: the list of runs with the commit as their head,
-// the list of the run's artifacts, and the plan its e2e job kept), and for
-// every other commit that no run has it.
-func gitHubOfLanding(t *testing.T, asked *[]string) *httptest.Server {
+// the list of the run's artifacts, and the plan its e2e job kept, with the
+// files of beside next to it, after it where beside does not place it), and
+// for every other commit that no run has it.
+func gitHubOfLanding(t *testing.T, asked *[]string, beside ...string) *httptest.Server {
 	t.Helper()
 	var archive bytes.Buffer
 	zipped := zip.NewWriter(&archive)
-	file, err := zipped.Create("e2e.plan.json")
-	if err != nil {
-		t.Fatalf("zip: %v", err)
+	if !slices.Contains(beside, "e2e.plan.json") {
+		beside = append([]string{"e2e.plan.json"}, beside...)
 	}
-	if _, err := file.Write(recordedFile(t, "e2e.plan.json")); err != nil {
-		t.Fatalf("zip: %v", err)
+	for _, name := range beside {
+		file, err := zipped.Create(name)
+		if err != nil {
+			t.Fatalf("zip: %v", err)
+		}
+		if _, err := file.Write(recordedFile(t, name)); err != nil {
+			t.Fatalf("zip: %v", err)
+		}
 	}
 	if err := zipped.Close(); err != nil {
 		t.Fatalf("zip: %v", err)
