@@ -11,9 +11,10 @@
 //	testimpact modules
 //	testimpact matrix -dir <plans> -out <outputs file>
 //	testimpact merge [-previous <map.json.gz> -plan <plan.json> [-tests <tests.json>]] -out <map.json.gz> <shard.json.gz>...
-//	testimpact backstop -plan <plan.json> -recorded <file> [-selections <file>] [-summary <file>]
-//	testimpact selections -repo owner/name -dir <plans> -out <file>
-//	testimpact levels -module e2e -before <levels.json> -selections <file> -plan <plan.json> -recorded <file> -map-before <map.json.gz> -map <map.json.gz> -out <levels.json>
+//	testimpact backstop -plan <plan.json> -recorded <file> [-selections <file> [-attribution <file>]] [-summary <file>]
+//	testimpact selections -repo owner/name -dir <plans> [-pull-request-runs] -out <file>
+//	testimpact attribute -module e2e -plan <plan.json> -recorded <file> -selections <file> -map-before <map.json.gz> [-reruns <n>] [-budget <duration>] -out <file>
+//	testimpact levels -module e2e -before <levels.json> -selections <file> -plan <plan.json> -recorded <file> -map-before <map.json.gz> -map <map.json.gz> [-attribution <file>] -out <levels.json>
 //	testimpact fetch -repo owner/name -module e2e -out <map.json.gz> [-levels-out <levels.json>]
 //	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-base <commit> [-levels <levels.json>]] [-every | -full-after <d> -min-age <d>] -out <plan.json>
 //	testimpact action -plan <plan.json> -mode shadow|on
@@ -113,6 +114,13 @@
 // read holds it as failed or skipped, the pull request's own otherwise, and
 // nontest where no test is named. It writes <module>.verdict.json beside
 // the plan in the selection artifact, and never fails for what it finds.
+//
+// attribute gives each failed test of a recording of every test one class
+// and the landing that broke it (attribute.go): a flake, one that fails
+// under the recorder alone, one inherited from the map before, one its
+// landing's gate ran and landed red, a narrowing miss of the rule that
+// left it out, a rule gap, or unknown. backstop -attribution prints the
+// class beside each verdict, and levels -attribution widens by it.
 package main
 
 import (
@@ -163,7 +171,7 @@ const (
 	codeProgram fail.Code = "testimpact.program"
 )
 
-const subcommands = "record, import, merge, backstop, selections, levels, fetch, plan, action, run, compare, verdict, prune, modules, matrix or uses"
+const subcommands = "record, import, merge, backstop, selections, attribute, levels, fetch, plan, action, run, compare, verdict, prune, modules, matrix or uses"
 
 // tokenVariable is the environment variable that holds GitHub's token.
 const tokenVariable = "GH_TOKEN"
@@ -269,6 +277,8 @@ func command(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 		return backstop(ctx, args[1:], w, stdout, stderr)
 	case "selections":
 		return gateSelections(ctx, args[1:], w, stdout, stderr)
+	case "attribute":
+		return attribute(ctx, args[1:], w, stdout, stderr)
 	case "levels":
 		return sharedLevels(ctx, args[1:], w, stdout, stderr)
 	case "import":
@@ -1071,6 +1081,12 @@ func readRecordingPlan(file string) (*recordingPlan, map[string][]string, error)
 // failure is answered by a stand-in there: the gate's run that left the
 // test out passed, its stand-in with it; a stand-in that failed alike in
 // the recording is named with the MISS.
+//
+// With -attribution (what attribute said of the recording's failed tests)
+// each verdict is printed with the failed test's class beside it, "MISS
+// (inherited)". The classes change no verdict and not the exit status; a
+// file that cannot be read, or is of another recording, is said so and
+// passed over.
 func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("testimpact backstop", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -1081,6 +1097,7 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	summary := flags.String("summary", "", "append the comparison to this file as Markdown (the job's summary)")
 	testsFile := flags.String("tests", "", "the tests of the tree, as plan -tests takes them, for tests that are no Go tests")
 	selectionsFile := flags.String("selections", "", "what the gate's merge-queue runs selected for the landings since the recording before (testimpact selections): a failed test is held against them, pull request by pull request")
+	attributionPath := flags.String("attribution", "", "what testimpact attribute said of the recording's failed tests: each one's class is printed beside its verdict, which it does not change")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
@@ -1139,6 +1156,19 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	if *selectionsFile != "" {
 		held, unread = holdAgainst(*selectionsFile, whole, done, cfg.GateName())
 	}
+	// What attribute said of each failed test, printed beside the verdict.
+	var classes map[string]testimpact.FailureClass
+	unattributed := ""
+	if *attributionPath != "" {
+		if a, err := readAttribution(*attributionPath, p.Module, done.Commit); err != nil {
+			unattributed = err.Error()
+		} else {
+			classes = a.classes()
+		}
+	}
+	if held != nil {
+		held.classes = classes
+	}
 	switch {
 	case held != nil:
 		missed = held.missed()
@@ -1164,6 +1194,9 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	if unread != "" {
 		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: what the %s selected before the merge was not read (%s): the recording is held against its own plan\n", p.Module, cfg.GateName(), unread)
 	}
+	if unattributed != "" {
+		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: the attribution was not read (%s): no class is printed\n", p.Module, unattributed)
+	}
 	switch {
 	case held != nil:
 		held.print(&text, &mark)
@@ -1180,12 +1213,12 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 			// held.print named each with its pull requests and its rule.
 			break
 		}
-		_, _ = fmt.Fprintf(&text, "testimpact: MISS %s: it failed in the recording of every test, and the plan for the changes since the map's commit had not picked it\n", id)
-		_, _ = fmt.Fprintf(&mark, "- MISS `%s`\n", id)
+		_, _ = fmt.Fprintf(&text, "testimpact: MISS%s %s: it failed in the recording of every test, and the plan for the changes since the map's commit had not picked it\n", classTag(classes, id), id)
+		_, _ = fmt.Fprintf(&mark, "- MISS%s `%s`\n", classTag(classes, id), id)
 	}
 	for _, id := range slices.Sorted(maps.Keys(answered)) {
-		_, _ = fmt.Fprintf(&text, "testimpact: ANSWERED %s: it failed in Seed as the stand-in %s did: %s\n", id, answered[id], done.SeedFailures[id])
-		_, _ = fmt.Fprintf(&mark, "- ANSWERED `%s`: it failed in Seed as the stand-in `%s` did: %s\n", id, answered[id], done.SeedFailures[id])
+		_, _ = fmt.Fprintf(&text, "testimpact: ANSWERED%s %s: it failed in Seed as the stand-in %s did: %s\n", classTag(classes, id), id, answered[id], done.SeedFailures[id])
+		_, _ = fmt.Fprintf(&mark, "- ANSWERED%s `%s`: it failed in Seed as the stand-in `%s` did: %s\n", classTag(classes, id), id, answered[id], done.SeedFailures[id])
 	}
 	_, _ = io.WriteString(stdout, text.String())
 	if *summary != "" {

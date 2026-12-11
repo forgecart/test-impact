@@ -9,14 +9,14 @@ The examples use made-up paths.
 
 ## Where the file is read from
 
-These subcommands read the config: `plan`, `record`, `merge`, `fetch`, `selections`, `backstop`, `compare`, `verdict`, `prune`, `run`, `modules` and `import`.
+These subcommands read the config: `plan`, `record`, `merge`, `fetch`, `selections`, `backstop`, `attribute`, `levels`, `compare`, `verdict`, `prune`, `run`, `modules` and `import`.
 Each takes the file in this order:
 
 1. The file that `-config <file>` names. A relative path is taken from the current directory.
 2. Otherwise `.testimpact.yaml` under the workspace root (`-root`, default `.`), when it exists.
 3. Otherwise the neutral defaults.
 
-Each of them checks every section. Of the [`trust`](#trust) section, only `plan` acts on the mode, and only for a plan made with `-base`; and `levels`, which moves the shared level; `verdict` reads `checks`.
+Each of them checks every section. Of the [`trust`](#trust) section, only `plan` acts on the mode, and only for a plan made with `-base`; and `levels`, which moves the shared level; `verdict` and `attribute` read `checks.rerun`, and `verdict` reads `checks.base`.
 
 The file is always read from the file system, never from git.
 With `-head <commit>`, `plan` still uses the config in the working tree.
@@ -511,12 +511,22 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 - `shared`: what moves the level that every pull request shares. Only a recording of every test after a landing moves it.
   - `narrow`: a rule narrows by `step` levels when its last `window` exposures (landings whose plan its next level would have narrowed) hold at most `maxReachMisses` reach misses and no narrowing miss, at most once each `every`. A function that `fewRunners` or more tests execute makes no reach miss.
   - `onMiss`: a test the narrower level left out that then failed widens the rule to its widest (`reset`), or by `steps` levels (`step`).
-  - `ruleGap`: what a failure that even the widest level would have left out does to the rule: nothing (`none`), `step` or `reset`.
+  - `ruleGap`: what a failure that even the widest level would have left out does to the rules the landing's plan was judged narrower than their widest at: nothing (`none`), `steps` levels toward the widest (`step`), or to the widest (`reset`). It acts with `levels -attribution` alone.
   - `cooldown`: no rule narrows for this long after it widened.
   - `testimpact levels` moves the shared level after a recording of every test (`plan -every`), from the level file before, the gate plans of the landings since (`selections`), the recording's failed tests and the maps before and after it. It writes the next level file of the new map's commit; `fetch -levels-out` hands it to the gate with the map.
     An exposure of a rule is a landing whose plan, judged at the rule's current shared level, its next level would have narrowed. A reach miss is a test that next level left out whose record in the new map runs a function the landing changed or added that its record before did not run and that fewer than `fewRunners` tests of the new map run.
     Times are the new map's `recordedAt`, never the clock. Any step of a level starts its window empty.
-    Until each failure is classified, a failed test of the recording that a landing's levels left out (`levels.dropped`) widens that rule by `onMiss`.
+    With `-attribution <file>`, what `testimpact attribute` wrote of the recording, each failed test moves the level by its class: only a `narrowing-miss` widens, and only the rules that left the test out (a test under `combined` widens each rule `combinedBy` names, or each rule the plan was judged narrower at); a `rule-gap` moves by `ruleGap`; `flake`, `recorder-only`, `inherited`, `landed-red` and `unknown` move nothing; and a landing that an `unknown` failure may be of is no exposure.
+    Without `-attribution`, a failed test of the recording that a landing's levels left out (`levels.dropped`) widens that rule by `onMiss`, whatever made it fail.
+  - `testimpact attribute` gives each failed test of a recording of every test one class, checked in this order:
+    `flake`, when a run of it again under the recorder (`record -plan` of that test alone, up to `-reruns`, default `checks.rerun`) at the recording's commit passes;
+    `recorder-only`, when those fail and `go test -run` passes;
+    `inherited`, when the map before holds it as failed or skipped;
+    then the landing that broke it is searched for among the landings since the module's recording of every test before: one is that landing; among two or three the test runs at each landing's commit, in a worktree, from the oldest; among more it is bisected, at most 4 runs for 14 landings.
+    By that landing's gate run: `landed-red` when the run ran the test and it failed there; `narrowing-miss` when its plan's levels left it out (`levels.dropped`); `rule-gap` when even the widest levels left it out.
+    `unknown` when no landing can be found, the runs pass `-budget`, what its gate ran cannot be read, or the gate ran the test and it passed there.
+    A landing without a merge-queue run (an admin merge) is judged by its pull request's newest `pull_request` run, which `selections -pull-request-runs` reads.
+    `backstop -attribution <file>` prints each failed test's class beside its verdict; its verdicts and exit status do not change.
     A recording that is not of every test is no evidence: the level file is carried on to the new map's commit unchanged. In mode `off` `levels` writes nothing; in `shadow` it moves the level as in `on`.
 - `pr`: what moves a pull request's own level. Only its own gate runs move it.
   - `onRed`: the pull request's own red widens the level to the widest (`reset`), or by `steps` levels (`step`).
