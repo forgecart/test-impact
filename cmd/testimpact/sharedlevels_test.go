@@ -143,6 +143,8 @@ type fullRun struct {
 	// every landing.
 	head  string
 	after map[string]int
+	// args are more arguments of levels, after the fixture's.
+	args []string
 }
 
 func newFullRun(t *testing.T, trust string) *fullRun {
@@ -227,9 +229,10 @@ func (r *fullRun) levels(out string) (string, []byte, error) {
 	}
 	selections := r.write("selections.json", selectionsRead{Head: head, Landings: r.landings, After: after})
 	var stdout bytes.Buffer
-	err := r.clone.do(&stdout, "levels", "-config", r.clone.config, "-root", r.clone.root, "-module", "e2e",
+	args := []string{"levels", "-config", r.clone.config, "-root", r.clone.root, "-module", "e2e",
 		"-before", before, "-selections", selections, "-plan", r.write("plan.json", r.plan), "-recorded", r.write("recorded.json", r.done),
-		"-map-before", r.clone.writeMap("before.json.gz", r.before), "-map", r.clone.writeMap("map.json.gz", fresh), "-out", out)
+		"-map-before", r.clone.writeMap("before.json.gz", r.before), "-map", r.clone.writeMap("map.json.gz", fresh), "-out", out}
+	err := r.clone.do(&stdout, append(args, r.args...)...)
 	data, readErr := os.ReadFile(out)
 	if errors.Is(readErr, fs.ErrNotExist) {
 		return stdout.String(), nil, err

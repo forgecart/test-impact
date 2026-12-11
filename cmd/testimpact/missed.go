@@ -140,6 +140,26 @@ type landing struct {
 	// Selections are the plans the runs kept, by module. A module without
 	// one had no job that planned its tests.
 	Selections map[string]gateSelection `json:"selections,omitempty"`
+	// ByPullRequest is, for a landing no merge-queue run has (an admin
+	// merge), what the gate's newest pull_request run of its pull
+	// request's head commit kept, where selections -pull-request-runs read
+	// it. Problem still says that no merge-queue run has it: backstop and
+	// levels judge by merge-queue runs alone, and attribute by this too.
+	ByPullRequest *pullRequestRun `json:"byPullRequest,omitempty"`
+}
+
+// pullRequestRun is the gate's newest pull_request run of a pull request's
+// head commit, read for a landing without a merge-queue run.
+type pullRequestRun struct {
+	// Head is the pull request's head commit, and Run the newest run of
+	// the gate's workflow file for a pull request with it as its head.
+	Head       string `json:"head,omitempty"`
+	Run        int64  `json:"run,omitempty"`
+	Conclusion string `json:"conclusion,omitempty"`
+	// Problem says why the run or its plans are not known.
+	Problem string `json:"problem,omitempty"`
+	// Selections are the plans the run kept, by module.
+	Selections map[string]gateSelection `json:"selections,omitempty"`
 }
 
 // name is how a landing is named to a reader: its pull request, or its
@@ -194,6 +214,7 @@ func gateSelections(ctx context.Context, args []string, w world, stdout, stderr 
 	most := flags.Int("most", 30, "the most landings read: an older recording before is held against the newest of them only, and says so")
 	requests := flags.Int("requests", 600, "the most requests to GitHub; the landings not read by then, the oldest, say so")
 	out := flags.String("out", "", "write the selections to this file as JSON")
+	pullRequestRuns := flags.Bool("pull-request-runs", false, "for a landing no merge-queue run has (an admin merge), also read the gate's newest pull_request run of its pull request's head commit, which testimpact attribute judges the landing by; backstop and levels do not")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
@@ -268,7 +289,7 @@ func gateSelections(ctx context.Context, args []string, w world, stdout, stderr 
 	slices.Reverse(read.Landings)
 	reader := &gateReader{
 		ctx: ctx, client: &http.Client{Transport: w.transport, Timeout: requestTimeout}, token: token, base: base, repo: *repo, workflow: *workflow, left: *requests,
-		gate: cfg.GateName(), artifact: cfg.GitHub.SelectionArtifact,
+		gate: cfg.GateName(), artifact: cfg.GitHub.SelectionArtifact, pullRequests: *pullRequestRuns,
 	}
 	// The newest first: a failed test is judged from the newest landing
 	// back, and the requests may run out.
@@ -281,6 +302,11 @@ func gateSelections(ctx context.Context, args []string, w world, stdout, stderr 
 		if l.Problem != "" {
 			unread++
 			_, _ = fmt.Fprintf(stdout, "testimpact: selections: %s (%s): not read: %s\n", l.name(), short(l.Commit), l.Problem)
+			if pr := l.ByPullRequest; pr != nil && pr.Problem != "" {
+				_, _ = fmt.Fprintf(stdout, "testimpact: selections: %s (%s): its pull request's run not read either: %s\n", l.name(), short(l.Commit), pr.Problem)
+			} else if pr != nil {
+				_, _ = fmt.Fprintf(stdout, "testimpact: selections: %s (%s): the %s's pull_request run %d of its head %s kept the plans of %d modules, which attribute judges it by\n", l.name(), short(l.Commit), cfg.GateName(), pr.Run, short(pr.Head), len(pr.Selections))
+			}
 			continue
 		}
 		_, _ = fmt.Fprintf(stdout, "testimpact: selections: %s (%s): the %s's merge-queue run %s kept the plans of %d modules\n", l.name(), short(l.Commit), cfg.GateName(), runNames(l.Runs), len(l.Selections))
@@ -317,6 +343,9 @@ type gateReader struct {
 	// the names of the artifacts of its jobs' plans start with
 	// (github.selectionArtifact).
 	gate, artifact string
+	// pullRequests makes a landing without a merge-queue run read its pull
+	// request's newest pull_request run (pullRequestRun).
+	pullRequests bool
 }
 
 // tries is how often one question is put to GitHub: an answer of its
@@ -370,33 +399,12 @@ func (r *gateReader) ask(target string) (body []byte, again bool, err error) {
 // for the merge queue, with the commit as its head, is read: an artifact's
 // name is what any run can give itself.
 func (r *gateReader) read(l *landing) error {
-	listing, err := r.get(r.base.JoinPath("repos", r.repo, "actions", "runs").String() + "?event=merge_group&per_page=100&head_sha=" + url.QueryEscape(l.Commit))
+	runs, err := r.runs("merge_group", l.Commit)
 	if err != nil {
 		return err
 	}
-	var list struct {
-		Runs []struct {
-			ID         int64  `json:"id"`
-			Path       string `json:"path"`
-			Event      string `json:"event"`
-			HeadSHA    string `json:"head_sha"`
-			Conclusion string `json:"conclusion"`
-			Repository struct {
-				FullName string `json:"full_name"`
-			} `json:"repository"`
-		} `json:"workflow_runs"`
-	}
-	if err := json.Unmarshal(listing, &list); err != nil {
-		return fail.Wrap(err, codeFetch, "read the list of runs")
-	}
-	sort.Slice(list.Runs, func(i, j int) bool { return list.Runs[i].ID < list.Runs[j].ID })
 	l.Selections = map[string]gateSelection{}
-	for _, run := range list.Runs {
-		// A run's path may carry the ref it was read at: "<file>@<ref>".
-		file, _, _ := strings.Cut(run.Path, "@")
-		if file != r.workflow || run.Event != "merge_group" || run.HeadSHA != l.Commit || run.Repository.FullName != r.repo {
-			continue
-		}
+	for _, run := range runs {
 		l.Runs, l.Conclusion = append(l.Runs, run.ID), run.Conclusion
 		if err := r.plans(run.ID, l.Selections); err != nil {
 			return err
@@ -404,8 +412,86 @@ func (r *gateReader) read(l *landing) error {
 	}
 	if len(l.Runs) == 0 {
 		l.Problem, l.Selections = "no merge-queue run of the "+r.gate+" has the commit as its head", nil
+		if r.pullRequests && l.PullRequest > 0 {
+			l.ByPullRequest = r.pullRequestRun(l.PullRequest)
+		}
 	}
 	return nil
+}
+
+// gateRun is a run of the gate's workflow, as GitHub lists it.
+type gateRun struct {
+	ID         int64  `json:"id"`
+	Path       string `json:"path"`
+	Event      string `json:"event"`
+	HeadSHA    string `json:"head_sha"`
+	Conclusion string `json:"conclusion"`
+	Repository struct {
+		FullName string `json:"full_name"`
+	} `json:"repository"`
+}
+
+// runs lists the runs of this repository, of the gate's workflow file, for
+// the event, with the commit as their head, oldest first.
+func (r *gateReader) runs(event, commit string) ([]gateRun, error) {
+	listing, err := r.get(r.base.JoinPath("repos", r.repo, "actions", "runs").String() + "?event=" + event + "&per_page=100&head_sha=" + url.QueryEscape(commit))
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		Runs []gateRun `json:"workflow_runs"`
+	}
+	if err := json.Unmarshal(listing, &list); err != nil {
+		return nil, fail.Wrap(err, codeFetch, "read the list of runs")
+	}
+	sort.Slice(list.Runs, func(i, j int) bool { return list.Runs[i].ID < list.Runs[j].ID })
+	var runs []gateRun
+	for _, run := range list.Runs {
+		// A run's path may carry the ref it was read at: "<file>@<ref>".
+		file, _, _ := strings.Cut(run.Path, "@")
+		if file != r.workflow || run.Event != event || run.HeadSHA != commit || run.Repository.FullName != r.repo {
+			continue
+		}
+		runs = append(runs, run)
+	}
+	return runs, nil
+}
+
+// pullRequestRun reads the gate's newest pull_request run of a pull
+// request's head commit, and the plans it kept: what an admin merge, which
+// has no merge-queue run, is judged by. What is not read is its Problem.
+func (r *gateReader) pullRequestRun(number int) *pullRequestRun {
+	pr := &pullRequestRun{}
+	body, err := r.get(r.base.JoinPath("repos", r.repo, "pulls", strconv.Itoa(number)).String())
+	if err != nil {
+		pr.Problem = err.Error()
+		return pr
+	}
+	var pull struct {
+		Head struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	if err := json.Unmarshal(body, &pull); err != nil || !isCommitID(pull.Head.SHA) {
+		pr.Problem = fmt.Sprintf("GitHub's answer names no head commit of #%d", number)
+		return pr
+	}
+	pr.Head = pull.Head.SHA
+	runs, err := r.runs("pull_request", pr.Head)
+	if err != nil {
+		pr.Problem = err.Error()
+		return pr
+	}
+	if len(runs) == 0 {
+		pr.Problem = "no pull_request run of the " + r.gate + " has the pull request's head " + short(pr.Head) + " as its head"
+		return pr
+	}
+	newest := runs[len(runs)-1]
+	pr.Run, pr.Conclusion, pr.Selections = newest.ID, newest.Conclusion, map[string]gateSelection{}
+	if err := r.plans(newest.ID, pr.Selections); err != nil {
+		pr.Problem, pr.Selections = err.Error(), nil
+	}
+	return pr
 }
 
 // plans reads the plans a run's jobs kept into selections, by module; a
@@ -581,6 +667,10 @@ type heldAgainst struct {
 	// seeds are how the recording's failed tests failed in Seed
 	// (recordedTests.SeedFailures).
 	seeds map[string]string
+	// classes are what attribute said of the failed tests, printed beside
+	// each verdict (backstop -attribution); nil without it. They change no
+	// verdict.
+	classes map[string]testimpact.FailureClass
 }
 
 // holdAgainst judges the failed tests of a module's recording by the
@@ -732,17 +822,18 @@ func (h *heldAgainst) print(text, mark *strings.Builder) {
 	_, _ = fmt.Fprintf(mark, "Every test was recorded after the merge. Every test was last recorded together at `%s`; %s. Held against what the %s's merge-queue runs selected before the merge: **MISS: %d** (a test that failed and that the newest pull requests' runs had left out), failed though selected: %d, not judged: %d.\n\n",
 		orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged])
 	for _, v := range h.verdicts {
+		class := classTag(h.classes, v.test)
 		switch v.class {
 		case classMiss:
 			said := h.missText(v)
 			_, _ = fmt.Fprintf(text, "::error title=Missed by the selection::%s\n", commandData(said))
-			_, _ = fmt.Fprintf(mark, "- MISS `%s`: %s\n", v.test, strings.TrimPrefix(said, "MISS "+h.module+": "+v.test+" "))
+			_, _ = fmt.Fprintf(mark, "- MISS%s `%s`: %s\n", class, v.test, strings.TrimPrefix(said, "MISS"+class+" "+h.module+": "+v.test+" "))
 		case classSelected:
-			_, _ = fmt.Fprintf(text, "testimpact: %s: failed though selected, not a miss: %s: %s\n", h.module, v.test, v.why)
-			_, _ = fmt.Fprintf(mark, "- failed though selected, not a miss: `%s`: %s\n", v.test, v.why)
+			_, _ = fmt.Fprintf(text, "testimpact: %s: failed though selected, not a miss%s: %s: %s\n", h.module, class, v.test, v.why)
+			_, _ = fmt.Fprintf(mark, "- failed though selected, not a miss%s: `%s`: %s\n", class, v.test, v.why)
 		default:
-			_, _ = fmt.Fprintf(text, "testimpact: %s: failed, not judged: %s: %s\n", h.module, v.test, v.why)
-			_, _ = fmt.Fprintf(mark, "- failed, not judged: `%s`: %s\n", v.test, v.why)
+			_, _ = fmt.Fprintf(text, "testimpact: %s: failed, not judged%s: %s: %s\n", h.module, class, v.test, v.why)
+			_, _ = fmt.Fprintf(mark, "- failed, not judged%s: `%s`: %s\n", class, v.test, v.why)
 		}
 	}
 }
@@ -757,7 +848,7 @@ func (h *heldAgainst) missText(v verdict) string {
 			rules = append(rules, left.landing.name()+": "+left.rule)
 		}
 	}
-	said := fmt.Sprintf("MISS %s: %s failed after the merge, and the %s selected it for none of the pull requests of the push: %s. The rule that left it out: %s.", h.module, v.test, h.gate, strings.Join(requests, ", "), strings.Join(rules, "; "))
+	said := fmt.Sprintf("MISS%s %s: %s failed after the merge, and the %s selected it for none of the pull requests of the push: %s. The rule that left it out: %s.", classTag(h.classes, v.test), h.module, v.test, h.gate, strings.Join(requests, ", "), strings.Join(rules, "; "))
 	if len(v.left) > rulesNamed {
 		said += fmt.Sprintf(" (the rules of the %d older ones are not printed.)", len(v.left)-rulesNamed)
 	}
@@ -765,6 +856,15 @@ func (h *heldAgainst) missText(v verdict) string {
 		said += " " + v.why
 	}
 	return said
+}
+
+// classTag is what is printed beside the verdict of a failed test: its
+// class by attribute, " (<class>)"; "" without one.
+func classTag(classes map[string]testimpact.FailureClass, id string) string {
+	if class, ok := classes[id]; ok {
+		return " (" + string(class) + ")"
+	}
+	return ""
 }
 
 func orNone(text string) string {

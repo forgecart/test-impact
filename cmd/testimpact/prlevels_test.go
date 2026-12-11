@@ -40,12 +40,12 @@ const (
 // for: the command must pass over what is not the pull request's own.
 type gateGitHub struct {
 	t     *testing.T
-	runs  []gateRun
+	runs  []fakeGateRun
 	asked []string
 }
 
-// gateRun is one run of the fake and what its jobs kept.
-type gateRun struct {
+// fakeGateRun is one run of the fake and what its jobs kept.
+type fakeGateRun struct {
 	id         int64
 	event      string
 	branch     string
@@ -82,13 +82,13 @@ func createdAt(id int64) string {
 }
 
 // pullRun is a gate run of a pull request of the head branch.
-func pullRun(id int64, conclusion string, kept ...keptArtifact) gateRun {
-	return gateRun{id: id, event: "pull_request", branch: ownHeadRef, path: ".github/workflows/ci.yml", repo: "owner/repo", conclusion: conclusion, attempts: 1, prs: []int{ownPR}, kept: kept}
+func pullRun(id int64, conclusion string, kept ...keptArtifact) fakeGateRun {
+	return fakeGateRun{id: id, event: "pull_request", branch: ownHeadRef, path: ".github/workflows/ci.yml", repo: "owner/repo", conclusion: conclusion, attempts: 1, prs: []int{ownPR}, kept: kept}
 }
 
 // queueRun is a merge-queue run of a pull request on main.
-func queueRun(id int64, pr int, conclusion string, kept ...keptArtifact) gateRun {
-	return gateRun{id: id, event: "merge_group", branch: "gh-readonly-queue/main/pr-" + strconv.Itoa(pr) + "-1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c", path: ".github/workflows/ci.yml", repo: "owner/repo", conclusion: conclusion, attempts: 1, kept: kept}
+func queueRun(id int64, pr int, conclusion string, kept ...keptArtifact) fakeGateRun {
+	return fakeGateRun{id: id, event: "merge_group", branch: "gh-readonly-queue/main/pr-" + strconv.Itoa(pr) + "-1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c", path: ".github/workflows/ci.yml", repo: "owner/repo", conclusion: conclusion, attempts: 1, kept: kept}
 }
 
 // planned is an artifact of the first attempt with a plan of e2e and a
@@ -114,7 +114,7 @@ func (g *gateGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	case r.URL.Path == "/repos/owner/repo/actions/workflows/ci.yml/runs":
 		var list []map[string]any
 		newest := slices.Clone(g.runs)
-		slices.SortStableFunc(newest, func(a, b gateRun) int { return int(b.id - a.id) })
+		slices.SortStableFunc(newest, func(a, b fakeGateRun) int { return int(b.id - a.id) })
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		from, to := min(max(page-1, 0)*100, len(newest)), min(max(page, 0)*100, len(newest))
 		{
@@ -164,7 +164,7 @@ func (g *gateGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	return answer(http.StatusNotFound, nil)
 }
 
-func (g *gateGitHub) run(id string) *gateRun {
+func (g *gateGitHub) run(id string) *fakeGateRun {
 	for i := range g.runs {
 		if strconv.FormatInt(g.runs[i].id, 10) == id {
 			return &g.runs[i]
@@ -295,16 +295,16 @@ func TestPrLevelsReplaysThePullRequestsOwnRuns(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		pr      string
-		runs    []gateRun
+		runs    []fakeGateRun
 		want    string
 		classes []string
 	}{
 		{"an own red resets", "{onRed: reset}",
-			[]gateRun{pullRun(101, "failure", ownRed)}, "widest", []string{"101/1 pull_request own"}},
+			[]fakeGateRun{pullRun(101, "failure", ownRed)}, "widest", []string{"101/1 pull_request own"}},
 		{"step with steps 2", "{onRed: step, steps: 2}",
-			[]gateRun{pullRun(101, "failure", ownRed)}, "widest", []string{"101/1 pull_request own"}},
+			[]fakeGateRun{pullRun(101, "failure", ownRed)}, "widest", []string{"101/1 pull_request own"}},
 		{"flake, inherited, nontest, unpicked, cancelled and a missing verdict move nothing", "{onRed: reset}",
-			[]gateRun{
+			[]fakeGateRun{
 				pullRun(101, "failure", planned("flake")),
 				pullRun(102, "failure", planned("inherited", "flake")),
 				pullRun(103, "failure", planned("nontest")),
@@ -315,22 +315,22 @@ func TestPrLevelsReplaysThePullRequestsOwnRuns(t *testing.T) {
 			}, atFloor,
 			[]string{"101/1 pull_request flake", "102/1 pull_request inherited", "103/1 pull_request nontest", "104/1 pull_request unpicked", "105/1 pull_request cancelled", "106/1 pull_request none", "107/1 pull_request none"}},
 		{"onGreen step goes one level back toward shared", "{onRed: reset, onGreen: step}",
-			[]gateRun{pullRun(101, "failure", ownRed), pullRun(102, "success", planned())}, atFloor,
+			[]fakeGateRun{pullRun(101, "failure", ownRed), pullRun(102, "success", planned())}, atFloor,
 			[]string{"101/1 pull_request own", "102/1 pull_request green"}},
 		{"onGreen shared goes straight back", "{onRed: reset, onGreen: shared}",
-			[]gateRun{pullRun(101, "failure", ownRed), pullRun(102, "success", keptArtifact{attempt: 1})}, atFloor,
+			[]fakeGateRun{pullRun(101, "failure", ownRed), pullRun(102, "success", keptArtifact{attempt: 1})}, atFloor,
 			[]string{"101/1 pull_request own", "102/1 pull_request green"}},
 		{"onGreen stay keeps it wide", "{onRed: reset, onGreen: stay}",
-			[]gateRun{pullRun(101, "failure", ownRed), pullRun(102, "success", planned())}, "widest",
+			[]fakeGateRun{pullRun(101, "failure", ownRed), pullRun(102, "success", planned())}, "widest",
 			[]string{"101/1 pull_request own", "102/1 pull_request green"}},
 		{"a success that did not plan the module is no green", "{onRed: reset, onGreen: shared}",
-			[]gateRun{pullRun(101, "failure", ownRed), pullRun(102, "success", keptArtifact{attempt: 1, module: "web"})}, "widest",
+			[]fakeGateRun{pullRun(101, "failure", ownRed), pullRun(102, "success", keptArtifact{attempt: 1, module: "web"})}, "widest",
 			[]string{"101/1 pull_request own", "102/1 pull_request none"}},
 		{"a merge-queue run counts", "{onRed: reset}",
-			[]gateRun{pullRun(101, "success", planned()), queueRun(102, ownPR, "failure", ownRed)}, "widest",
+			[]fakeGateRun{pullRun(101, "success", planned()), queueRun(102, ownPR, "failure", ownRed)}, "widest",
 			[]string{"101/1 pull_request green", "102/1 merge_group own"}},
 		{"oldest first", "{onRed: reset, onGreen: shared}",
-			[]gateRun{pullRun(102, "success", planned()), pullRun(101, "failure", ownRed)}, atFloor,
+			[]fakeGateRun{pullRun(102, "success", planned()), pullRun(101, "failure", ownRed)}, atFloor,
 			[]string{"101/1 pull_request own", "102/1 pull_request green"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -364,7 +364,7 @@ func TestPrLevelsReadsEachAttemptOfARun(t *testing.T) {
 	run := pullRun(101, "success", keptArtifact{attempt: 1, tests: []string{"own"}}, keptArtifact{attempt: 2, tests: withVerdict})
 	run.attempts = 2
 	run.ended = map[int]string{1: "failure"}
-	g := &gateGitHub{t: t, runs: []gateRun{run}}
+	g := &gateGitHub{t: t, runs: []fakeGateRun{run}}
 	printed, own, err := prLevelsRun(t, g, ownTrust(t, "{onRed: reset, onGreen: stay}"), sharedAtFloor)
 	if err != nil {
 		t.Fatalf("prlevels: %v", err)
@@ -381,7 +381,7 @@ func TestPrLevelsReadsEachAttemptOfARun(t *testing.T) {
 	run = pullRun(101, "failure", keptArtifact{attempt: 1, tests: withVerdict}, keptArtifact{attempt: 2, tests: []string{"own"}})
 	run.attempts = 2
 	run.ended = map[int]string{1: "success"}
-	g = &gateGitHub{t: t, runs: []gateRun{run}}
+	g = &gateGitHub{t: t, runs: []fakeGateRun{run}}
 	_, own, err = prLevelsRun(t, g, ownTrust(t, "{onRed: reset, onGreen: shared}"), sharedAtFloor)
 	if err != nil || ownOf(t, own) != "widest" || !slices.Equal(eventsOf(own), []string{"101/1 pull_request green", "101/2 pull_request own"}) {
 		t.Errorf("%v: own %q, events %q; want green then own", err, ownOf(t, own), eventsOf(own))
@@ -397,7 +397,7 @@ func TestPrLevelsReadsOnlyThePullRequestsOwnRuns(t *testing.T) {
 	t.Parallel()
 	other := pullRun(201, "failure", planned("own"))
 	other.branch, other.prs = "another-branch", []int{13}
-	runs := []gateRun{other, queueRun(202, 13, "failure", planned("own")), pullRun(101, "success", planned())}
+	runs := []fakeGateRun{other, queueRun(202, 13, "failure", planned("own")), pullRun(101, "success", planned())}
 	g := &gateGitHub{t: t, runs: runs}
 	printed, own, err := prLevelsRun(t, g, ownTrust(t, "{onRed: reset, onGreen: shared}"), sharedAtFloor)
 	if err != nil {
@@ -438,27 +438,27 @@ func TestPrLevelsReadsOnlyThePullRequestsOwnRuns(t *testing.T) {
 func TestPrLevelsReadsNoRunOfAnotherRepositoryWorkflowEventOrBranch(t *testing.T) {
 	t.Parallel()
 	red := planned("own")
-	decoy := func(id int64, change func(*gateRun)) gateRun {
+	decoy := func(id int64, change func(*fakeGateRun)) fakeGateRun {
 		r := pullRun(id, "failure", red)
 		change(&r)
 		return r
 	}
-	runs := []gateRun{
-		decoy(301, func(r *gateRun) { r.repo = "another/repository" }),
-		decoy(302, func(r *gateRun) { r.path = ".github/workflows/record.yml" }),
-		decoy(303, func(r *gateRun) { r.path = ".github/workflows/other/ci.yml" }),
-		decoy(304, func(r *gateRun) { r.event = "push" }),
-		decoy(305, func(r *gateRun) { r.event = "workflow_dispatch" }),
-		decoy(306, func(r *gateRun) { r.branch = "another-branch" }),
-		decoy(307, func(r *gateRun) { r.prs = []int{13} }),
-		decoy(308, func(r *gateRun) { r.prs = nil }),
+	runs := []fakeGateRun{
+		decoy(301, func(r *fakeGateRun) { r.repo = "another/repository" }),
+		decoy(302, func(r *fakeGateRun) { r.path = ".github/workflows/record.yml" }),
+		decoy(303, func(r *fakeGateRun) { r.path = ".github/workflows/other/ci.yml" }),
+		decoy(304, func(r *fakeGateRun) { r.event = "push" }),
+		decoy(305, func(r *fakeGateRun) { r.event = "workflow_dispatch" }),
+		decoy(306, func(r *fakeGateRun) { r.branch = "another-branch" }),
+		decoy(307, func(r *fakeGateRun) { r.prs = []int{13} }),
+		decoy(308, func(r *fakeGateRun) { r.prs = nil }),
 		queueRun(309, 120, "failure", red),
 		queueRun(310, 1, "failure", red),
-		decoy(311, func(r *gateRun) {
+		decoy(311, func(r *fakeGateRun) {
 			r.event, r.branch = "merge_group", "gh-readonly-queue/release/pr-12-1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"
 		}),
-		decoy(312, func(r *gateRun) { r.event, r.branch = "merge_group", ownHeadRef }),
-		decoy(313, func(r *gateRun) {
+		decoy(312, func(r *fakeGateRun) { r.event, r.branch = "merge_group", ownHeadRef }),
+		decoy(313, func(r *fakeGateRun) {
 			r.event, r.branch = "push", "gh-readonly-queue/main/pr-12-1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"
 		}),
 		pullRun(101, "success", planned()),
@@ -492,11 +492,11 @@ func TestPrLevelsFallsBackToTheSharedLevel(t *testing.T) {
 	expired := keptArtifact{attempt: 1, tests: []string{"own"}, expired: true}
 	for _, c := range []struct {
 		name, args, why string
-		runs            []gateRun
+		runs            []fakeGateRun
 	}{
-		{"an expired artifact", "", "the artifact test-impact-selection-e2e-e2e-1 of the run 100 has expired", []gateRun{pullRun(100, "failure", expired), pullRun(101, "failure", red)}},
+		{"an expired artifact", "", "the artifact test-impact-selection-e2e-e2e-1 of the run 100 has expired", []fakeGateRun{pullRun(100, "failure", expired), pullRun(101, "failure", red)}},
 		{"no run", "", "no gate run of the pull request can be read", nil},
-		{"the request limit", "-requests 4", "the limit of 4 requests to GitHub was reached", []gateRun{pullRun(101, "failure", red), pullRun(102, "failure", red)}},
+		{"the request limit", "-requests 4", "the limit of 4 requests to GitHub was reached", []fakeGateRun{pullRun(101, "failure", red), pullRun(102, "failure", red)}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -515,7 +515,7 @@ func TestPrLevelsFallsBackToTheSharedLevel(t *testing.T) {
 	}
 	// Two runs need six requests: two lists of runs, then the artifacts and
 	// one archive of each. Six read them; five stop at five, and fall back.
-	runs := []gateRun{pullRun(101, "failure", red), pullRun(102, "success", planned())}
+	runs := []fakeGateRun{pullRun(101, "failure", red), pullRun(102, "success", planned())}
 	g := &gateGitHub{t: t, runs: runs}
 	_, own, err := prLevelsRun(t, g, ownTrust(t, "{onRed: reset}"), sharedAtFloor, "-requests", "6")
 	if err != nil || own.Fallback != "" || len(g.asked) != 6 || ownOf(t, own) != "widest" {
@@ -530,7 +530,7 @@ func TestPrLevelsFallsBackToTheSharedLevel(t *testing.T) {
 	}
 	// An expired artifact met on the last request allowed is said to be
 	// one, not the limit.
-	g = &gateGitHub{t: t, runs: []gateRun{pullRun(100, "failure", expired)}}
+	g = &gateGitHub{t: t, runs: []fakeGateRun{pullRun(100, "failure", expired)}}
 	_, own, _ = prLevelsRun(t, g, ownTrust(t, "{onRed: reset}"), sharedAtFloor, "-requests", "3")
 	if len(g.asked) != 3 || !strings.Contains(own.Fallback, "has expired") || strings.Contains(own.Fallback, "limit") {
 		t.Errorf("an expired artifact on the third of 3 requests: %d asked, fallback %q; want it said to have expired", len(g.asked), own.Fallback)
@@ -748,7 +748,7 @@ func TestPlanWithOwnTakesOnlyAnOwnFileOfItsModule(t *testing.T) {
 // plan, and a shared level that narrows after it leaves it wide.
 func TestPrLevelsWritesWhatPlanOwnReads(t *testing.T) {
 	t.Parallel()
-	g := &gateGitHub{t: t, runs: []gateRun{pullRun(101, "failure", planned("own"))}}
+	g := &gateGitHub{t: t, runs: []fakeGateRun{pullRun(101, "failure", planned("own"))}}
 	_, own, err := prLevelsRun(t, g, ownTrust(t, "{onRed: reset}"), strings.ReplaceAll(sharedAtFloor, ownMapCommit, firstCommit))
 	if err != nil || own == nil {
 		t.Fatalf("prlevels: %v", err)
@@ -775,7 +775,7 @@ func TestPrLevelsMovesNothingButOnAnOwnRedOrASuccess(t *testing.T) {
 	const atFloor = "sometimes=function,stale=came"
 	for _, c := range []struct {
 		name string
-		then gateRun
+		then fakeGateRun
 		want string
 	}{
 		{"a flake", pullRun(102, "failure", planned("flake")), "widest"},
@@ -789,14 +789,14 @@ func TestPrLevelsMovesNothingButOnAnOwnRedOrASuccess(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			g := &gateGitHub{t: t, runs: []gateRun{pullRun(101, "failure", planned("own")), c.then}}
+			g := &gateGitHub{t: t, runs: []fakeGateRun{pullRun(101, "failure", planned("own")), c.then}}
 			printed, own, err := prLevelsRun(t, g, ownTrust(t, "{onRed: reset, onGreen: shared}"), sharedAtFloor)
 			if err != nil || ownOf(t, own) != c.want {
 				t.Errorf("%v: own %q, want %q\n%s", err, ownOf(t, own), c.want, printed)
 			}
 		})
 	}
-	g := &gateGitHub{t: t, runs: []gateRun{pullRun(101, "cancelled", planned("own"))}}
+	g := &gateGitHub{t: t, runs: []fakeGateRun{pullRun(101, "cancelled", planned("own"))}}
 	_, own, err := prLevelsRun(t, g, ownTrust(t, "{onRed: reset}"), sharedAtFloor)
 	if err != nil || ownOf(t, own) != "widest" || !slices.Equal(eventsOf(own), []string{"101/1 pull_request own"}) {
 		t.Errorf("a cancelled run with an own red: %v, own %q, events %q; want it widened", err, ownOf(t, own), eventsOf(own))
@@ -808,7 +808,7 @@ func TestPrLevelsMovesNothingButOnAnOwnRedOrASuccess(t *testing.T) {
 func TestPrLevelsReadsEachArtifactOfAnAttemptOnItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, kept := range [][]keptArtifact{{planned("own"), planned()}, {planned(), planned("own")}, {planned("flake"), {attempt: 1}, planned("own")}} {
-		g := &gateGitHub{t: t, runs: []gateRun{pullRun(101, "failure", kept...)}}
+		g := &gateGitHub{t: t, runs: []fakeGateRun{pullRun(101, "failure", kept...)}}
 		_, own, err := prLevelsRun(t, g, ownTrust(t, "{onRed: reset}"), sharedAtFloor)
 		if err != nil || ownOf(t, own) != "widest" || !slices.Equal(eventsOf(own), []string{"101/1 pull_request own"}) {
 			t.Errorf("%+v: %v, own %q, events %q; want the red of one job", kept, err, ownOf(t, own), eventsOf(own))
@@ -823,7 +823,7 @@ func TestPrLevelsReplaysAttemptsInTheOrderTheyRan(t *testing.T) {
 	t.Parallel()
 	old := pullRun(100, "failure", planned(), keptArtifact{attempt: 2, tests: []string{"own"}, at: createdAt(110)})
 	old.attempts, old.ended = 2, map[int]string{1: "success"}
-	g := &gateGitHub{t: t, runs: []gateRun{old, pullRun(101, "success", planned())}}
+	g := &gateGitHub{t: t, runs: []fakeGateRun{old, pullRun(101, "success", planned())}}
 	printed, own, err := prLevelsRun(t, g, ownTrust(t, "{onRed: reset, onGreen: shared}"), sharedAtFloor)
 	if err != nil || ownOf(t, own) != "widest" || !slices.Equal(eventsOf(own), []string{"100/1 pull_request green", "101/1 pull_request green", "100/2 pull_request own"}) {
 		t.Errorf("%v: own %q, events %q; want the re-run's red last\n%s", err, ownOf(t, own), eventsOf(own), printed)
@@ -836,11 +836,11 @@ func TestPrLevelsReplaysAttemptsInTheOrderTheyRan(t *testing.T) {
 // page alone.
 func TestPrLevelsReadsTheListsOfRunsPageByPage(t *testing.T) {
 	t.Parallel()
-	var runs []gateRun
+	var runs []fakeGateRun
 	for id := int64(700); id < 1150; id++ {
 		runs = append(runs, queueRun(id, 13, "failure"))
 	}
-	runs = slices.DeleteFunc(runs, func(r gateRun) bool { return r.id == 900 || r.id == 950 })
+	runs = slices.DeleteFunc(runs, func(r fakeGateRun) bool { return r.id == 900 || r.id == 950 })
 	runs = append(runs, pullRun(900, "success", planned()), queueRun(950, ownPR, "failure", planned("own")))
 	g := &gateGitHub{t: t, runs: runs}
 	printed, own, err := prLevelsRun(t, g, ownTrust(t, "{onRed: reset}"), sharedAtFloor, "-requests", "100")
@@ -856,7 +856,7 @@ func TestPrLevelsReadsTheListsOfRunsPageByPage(t *testing.T) {
 		t.Errorf("asked\n%q\nwant first\n%q: page 3 of the queue's holds runs older than run 900, and is the last", got, want)
 	}
 	// Without a pull request run of its own, one page of the queue's.
-	runs = slices.DeleteFunc(slices.Clone(runs), func(r gateRun) bool { return r.id == 900 })
+	runs = slices.DeleteFunc(slices.Clone(runs), func(r fakeGateRun) bool { return r.id == 900 })
 	g = &gateGitHub{t: t, runs: runs}
 	if _, _, err := prLevelsRun(t, g, ownTrust(t, "{onRed: reset}"), sharedAtFloor, "-requests", "100"); err != nil {
 		t.Fatalf("prlevels: %v", err)
@@ -871,7 +871,7 @@ func TestPrLevelsReadsTheListsOfRunsPageByPage(t *testing.T) {
 // run is read.
 func TestPrLevelsStartsAtTheSharedLevelClampedToTheFloors(t *testing.T) {
 	t.Parallel()
-	g := &gateGitHub{t: t, runs: []gateRun{pullRun(101, "failure", planned("own"))}}
+	g := &gateGitHub{t: t, runs: []fakeGateRun{pullRun(101, "failure", planned("own"))}}
 	_, own, err := prLevelsRun(t, g, shadowConfig(t, "{mode: shadow}"), sharedAtFloor)
 	if err != nil || ownOf(t, own) != "widest" || len(g.asked) != 0 {
 		t.Errorf("%v: own %q, asked %q; want the widest, and no request", err, ownOf(t, own), g.asked)

@@ -57,8 +57,15 @@ type LevelEvidence struct {
 	// levels would do.
 	Landings []LevelLanding
 	// Missed are, by rule, the failed tests of the recording that a
-	// landing's levels left out (PlanLevels.Dropped): each widens its rule.
+	// landing's levels left out (PlanLevels.Dropped): each widens its rule
+	// by trust.shared.onMiss. With testimpact attribute's classes, only
+	// the narrowing misses.
 	Missed map[RuleID][]string
+	// Gaps are, by rule, the failed tests attribute found to be rule gaps
+	// that the rule was judged narrower than its widest at: even the
+	// widest levels would have left them out. Each moves its rule by
+	// trust.shared.ruleGap.
+	Gaps map[RuleID][]string
 }
 
 // LevelMove is what a full run did to one rule's shared level.
@@ -122,6 +129,9 @@ func (t Trust) NextLevels(f *LevelFile, module, mapCommit string, ev LevelEviden
 //   - A rule that Missed names widens by trust.shared.onMiss: to its
 //     widest, or by trust.shared.steps levels. It counts no exposure of
 //     this run and does not narrow in it.
+//   - A rule that Gaps names, and Missed does not, moves so by
+//     trust.shared.ruleGap: not at all (none), by trust.shared.steps
+//     levels (step), or to its widest (reset).
 //   - Each landing whose plan was judged at the rule's level and whose
 //     next level left out a test is an exposure; the last
 //     trust.shared.narrow.window are kept, and a landing is counted once.
@@ -156,13 +166,23 @@ func (t Trust) moveShared(ladders []Ladder, before map[RuleID]RuleState, ev Leve
 			place, state.Exposures = floor, nil
 			whys = append(whys, "put back to its floor "+ladder.Levels[floor])
 		}
-		if missed := ev.Missed[rule]; len(missed) > 0 {
-			place = widened(place, t.Shared.OnMiss, t.Shared.Steps)
+		gaps := ev.Gaps[rule]
+		gap := len(gaps) > 0 && (t.Shared.RuleGap == MoveStep || t.Shared.RuleGap == MoveReset)
+		if missed := ev.Missed[rule]; len(missed) > 0 || gap {
+			if len(missed) > 0 {
+				place = widened(place, t.Shared.OnMiss, t.Shared.Steps)
+				whys = append(whys, fmt.Sprintf("widened: %d failed tests its narrower level left out (%s)", len(missed), missed[0]))
+			} else {
+				place = widened(place, t.Shared.RuleGap, t.Shared.Steps)
+				whys = append(whys, fmt.Sprintf("widened by ruleGap %s: %d failed tests even the widest levels left out (%s)", t.Shared.RuleGap, len(gaps), gaps[0]))
+			}
 			state.Level, state.Exposures, state.LastWiden = ladder.Levels[place], nil, now
-			whys = append(whys, fmt.Sprintf("widened: %d failed tests its narrower level left out (%s)", len(missed), missed[0]))
 			move.To, move.Why = state.Level, strings.Join(whys, "; ")
 			after[rule], moves = state, append(moves, move)
 			continue
+		}
+		if len(gaps) > 0 {
+			whys = append(whys, fmt.Sprintf("ruleGap none: %d failed tests even the widest levels left out (%s) move nothing", len(gaps), gaps[0]))
 		}
 		state.Level = ladder.Levels[place]
 		for _, l := range ev.Landings {
