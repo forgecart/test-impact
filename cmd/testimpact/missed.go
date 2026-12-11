@@ -408,28 +408,45 @@ func (r *gateReader) read(l *landing) error {
 // plans reads the plans a run's jobs kept into selections, by module; a
 // later attempt's plan of a module takes the place of an earlier one's.
 func (r *gateReader) plans(run int64, selections map[string]gateSelection) error {
-	type artifact struct {
-		ID        int64  `json:"id"`
-		Name      string `json:"name"`
-		Expired   bool   `json:"expired"`
-		CreatedAt string `json:"created_at"`
+	kept, err := r.artifacts(run)
+	if err != nil {
+		return err
 	}
-	var kept []artifact
+	for _, a := range kept {
+		if err := r.archive(run, a, selections); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// runArtifact is one artifact of a run, as GitHub lists it.
+type runArtifact struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Expired   bool   `json:"expired"`
+	CreatedAt string `json:"created_at"`
+}
+
+// artifacts lists the artifacts of a run whose names start with the
+// selection artifact's, oldest first. One that has expired fails it.
+func (r *gateReader) artifacts(run int64) ([]runArtifact, error) {
+	var kept []runArtifact
 	for page := 1; ; page++ {
 		listing, err := r.get(r.base.JoinPath("repos", r.repo, "actions", "runs", strconv.FormatInt(run, 10), "artifacts").String() + "?per_page=100&page=" + strconv.Itoa(page))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var list struct {
-			Artifacts []artifact `json:"artifacts"`
+			Artifacts []runArtifact `json:"artifacts"`
 		}
 		if err := json.Unmarshal(listing, &list); err != nil {
-			return fail.Wrap(err, codeFetch, "read the list of artifacts")
+			return nil, fail.Wrap(err, codeFetch, "read the list of artifacts")
 		}
 		for _, a := range list.Artifacts {
 			if strings.HasPrefix(a.Name, r.artifact) {
 				if a.Expired {
-					return fail.Newf(codeFetch, "the artifact %s of the run %d has expired", a.Name, run)
+					return nil, fail.Newf(codeFetch, "the artifact %s of the run %d has expired", a.Name, run)
 				}
 				kept = append(kept, a)
 			}
@@ -440,53 +457,57 @@ func (r *gateReader) plans(run int64, selections map[string]gateSelection) error
 	}
 	// created_at is RFC 3339 in UTC: the later text is the later time.
 	sort.SliceStable(kept, func(i, j int) bool { return kept[i].CreatedAt < kept[j].CreatedAt })
-	for _, a := range kept {
-		archive, err := r.get(r.base.JoinPath("repos", r.repo, "actions", "artifacts", strconv.FormatInt(a.ID, 10), "zip").String())
+	return kept, nil
+}
+
+// archive reads the plans one artifact of a run holds into selections, by
+// module, each with the verdict beside it.
+func (r *gateReader) archive(run int64, a runArtifact, selections map[string]gateSelection) error {
+	archive, err := r.get(r.base.JoinPath("repos", r.repo, "actions", "artifacts", strconv.FormatInt(a.ID, 10), "zip").String())
+	if err != nil {
+		return err
+	}
+	unzipped, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	if err != nil {
+		return fail.Newf(codeFetch, "the artifact %s of the run %d is no zip archive", a.Name, run)
+	}
+	// A verdict is of the plan of its module and map commit beside it in
+	// the same artifact, in whichever order the archive holds them; an
+	// artifact without one reads as before. A verdict that does not read,
+	// or is of another format, is passed over: it costs no plan.
+	planned, verdicts := map[string]bool{}, map[string]verdictFile{}
+	for _, file := range unzipped.File {
+		isVerdict := strings.HasSuffix(file.Name, ".verdict.json")
+		if !isVerdict && !strings.HasSuffix(file.Name, ".plan.json") {
+			continue
+		}
+		body, err := file.Open()
 		if err != nil {
-			return err
+			return fail.Newf(codeFetch, "open %s of the artifact %s", file.Name, a.Name)
 		}
-		unzipped, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+		data, err := io.ReadAll(io.LimitReader(body, 256<<20))
+		_ = body.Close()
 		if err != nil {
-			return fail.Newf(codeFetch, "the artifact %s of the run %d is no zip archive", a.Name, run)
+			return fail.Newf(codeFetch, "read %s of the artifact %s", file.Name, a.Name)
 		}
-		// A verdict is of the plan of its module and map commit beside it in
-		// the same artifact, in whichever order the archive holds them; an
-		// artifact without one reads as before. A verdict that does not read,
-		// or is of another format, is passed over: it costs no plan.
-		planned, verdicts := map[string]bool{}, map[string]verdictFile{}
-		for _, file := range unzipped.File {
-			isVerdict := strings.HasSuffix(file.Name, ".verdict.json")
-			if !isVerdict && !strings.HasSuffix(file.Name, ".plan.json") {
-				continue
+		if isVerdict {
+			var v verdictFile
+			if err := json.Unmarshal(data, &v); err == nil && v.Format == verdictFormat && v.Module != "" {
+				verdicts[v.Module] = v
 			}
-			body, err := file.Open()
-			if err != nil {
-				return fail.Newf(codeFetch, "open %s of the artifact %s", file.Name, a.Name)
-			}
-			data, err := io.ReadAll(io.LimitReader(body, 256<<20))
-			_ = body.Close()
-			if err != nil {
-				return fail.Newf(codeFetch, "read %s of the artifact %s", file.Name, a.Name)
-			}
-			if isVerdict {
-				var v verdictFile
-				if err := json.Unmarshal(data, &v); err == nil && v.Format == verdictFormat && v.Module != "" {
-					verdicts[v.Module] = v
-				}
-				continue
-			}
-			var p testimpact.Plan
-			if err := json.Unmarshal(data, &p); err != nil || p.Module == "" {
-				return fail.Newf(codeFetch, "%s of the artifact %s is no plan", file.Name, a.Name)
-			}
-			selections[p.Module] = selectionOf(run, p)
-			planned[p.Module] = true
+			continue
 		}
-		for module, v := range verdicts {
-			if s := selections[module]; planned[module] && v.MapCommit == s.MapCommit {
-				s.Verdict = &v
-				selections[module] = s
-			}
+		var p testimpact.Plan
+		if err := json.Unmarshal(data, &p); err != nil || p.Module == "" {
+			return fail.Newf(codeFetch, "%s of the artifact %s is no plan", file.Name, a.Name)
+		}
+		selections[p.Module] = selectionOf(run, p)
+		planned[p.Module] = true
+	}
+	for module, v := range verdicts {
+		if s := selections[module]; planned[module] && v.MapCommit == s.MapCommit {
+			s.Verdict = &v
+			selections[module] = s
 		}
 	}
 	return nil

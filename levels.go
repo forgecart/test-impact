@@ -354,11 +354,15 @@ type PlanLevels struct {
 	// From is the level file the shared levels were read from; nil
 	// without one.
 	From *LevelFrom `json:"from,omitempty"`
-	// Shared are the levels of the file, and Effective those the plan is
-	// judged at: Shared with no rule narrower than its floor. Each names
-	// every rule.
+	// Shared are the levels of the file, Own the pull request's own level
+	// (plan -own; nil without it), and Effective those the plan is judged
+	// at: the wider of Shared and Own, rule by rule (Wider), with no rule
+	// narrower than its floor. Each names every rule.
 	Shared    map[RuleID]string `json:"shared"`
+	Own       map[RuleID]string `json:"own,omitempty"`
 	Effective map[RuleID]string `json:"effective"`
+	// OwnFrom is the own level file Own was read from; nil without -own.
+	OwnFrom *OwnFrom `json:"ownFrom,omitempty"`
 	// Problem says why every rule is at its widest: no file, or one of
 	// another map commit or module.
 	Problem string `json:"problem,omitempty"`
@@ -400,6 +404,40 @@ type LevelFrom struct {
 	SHA256 string `json:"sha256"`
 }
 
+// OwnFrom names the own level file a plan's own levels were read from
+// (testimpact prlevels).
+type OwnFrom struct {
+	// PR is the pull request the file is of, and MapCommit the map commit
+	// of the shared level file it was worked out from.
+	PR        int    `json:"pr,omitempty"`
+	MapCommit string `json:"mapCommit,omitempty"`
+	// SHA256 is the first 12 hex digits of the SHA-256 of the file; empty
+	// where none was read.
+	SHA256 string `json:"sha256,omitempty"`
+	// Problem says why the own level is the shared one: the file's own
+	// fallback, or why the plan did not take the file.
+	Problem string `json:"problem,omitempty"`
+}
+
+// OwnLevels is a pull request's own level of a module as a plan takes it.
+type OwnLevels struct {
+	// Levels are the own levels: the shared ones where From.Problem says
+	// why.
+	Levels Levels
+	From   OwnFrom
+}
+
+// Wider returns, rule by rule, the wider of the levels a and b: the one
+// nearer the widest of the rule's ladder.
+func Wider(a, b Levels) Levels {
+	var out Levels
+	for _, ladder := range ladders {
+		at := min(slices.Index(ladder.Levels, a.Of(ladder.Rule)), slices.Index(ladder.Levels, b.Of(ladder.Rule)))
+		out = out.With(ladder.Rule, ladder.Levels[max(at, 0)])
+	}
+	return out
+}
+
 // NextLevel is the plan at a rule's next narrower level.
 type NextLevel struct {
 	// Level is the rule's next level.
@@ -425,9 +463,24 @@ type NextLevel struct {
 // beside widest. A plan of every test stays one at every level: it is
 // judged at none, and the levels say so.
 func ShadowLevels(in Input, widest Plan, shared Levels, problem string, from *LevelFrom) (levels *PlanLevels, selections int) {
+	return ShadowOwnLevels(in, widest, shared, nil, problem, from)
+}
+
+// ShadowOwnLevels is ShadowLevels with a pull request's own level: the
+// effective levels are the wider of shared and own, rule by rule (Wider),
+// clamped to the config's floors. A nil own is ShadowLevels.
+func ShadowOwnLevels(in Input, widest Plan, shared Levels, own *OwnLevels, problem string, from *LevelFrom) (levels *PlanLevels, selections int) {
 	trust := in.Config.Trust
-	effective := trust.Clamp(shared)
+	judged := shared
+	if own != nil {
+		judged = Wider(shared, own.Levels)
+	}
+	effective := trust.Clamp(judged)
 	levels = &PlanLevels{Mode: trust.Mode, Scope: trust.Scope, From: from, Shared: shared.byRule(), Effective: effective.byRule(), Problem: problem}
+	if own != nil {
+		ownFrom := own.From
+		levels.Own, levels.OwnFrom = own.Levels.byRule(), &ownFrom
+	}
 	if levels.Mode == "" {
 		levels.Mode = TrustOff
 	}

@@ -16,7 +16,7 @@ Each takes the file in this order:
 2. Otherwise `.testimpact.yaml` under the workspace root (`-root`, default `.`), when it exists.
 3. Otherwise the neutral defaults.
 
-Each of them checks every section. Of the [`trust`](#trust) section, only `plan` acts on the mode, and only for a plan made with `-base`; and `levels`, which moves the shared level; `verdict` reads `checks`.
+Each of them checks every section. Of the [`trust`](#trust) section, only `plan` acts on the mode, and only for a plan made with `-base`; and `levels`, which moves the shared level, and `prlevels`, which works out a pull request's own level; `verdict` reads `checks`.
 
 The file is always read from the file system, never from git.
 With `-head <commit>`, `plan` still uses the config in the working tree.
@@ -522,6 +522,11 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
   - `onRed`: the pull request's own red widens the level to the widest (`reset`), or by `steps` levels (`step`).
   - `onGreen`: a green run brings it one level back toward the shared level (`step`), straight back (`shared`), or leaves it until the pull request lands (`stay`).
   - `counts`: the failures that count as the pull request's own red. Only `test`, a picked test that failed, exists for now.
+  - `testimpact prlevels` works out the own level before the gate plans. It reads the gate's runs of this repository and workflow that are the pull request's own: its `pull_request` runs of its head branch that GitHub ties to it, and its `merge_group` runs, whose head branch starts with `gh-readonly-queue/<trunk>/pr-<n>-`. Each attempt of a run is read on its own, oldest first.
+    It starts at the shared level, clamped to the floors. An attempt whose verdict holds an `own` failure of a test the plan picked applies `onRed`; an attempt that ended in `success` and planned the module applies `onGreen`; a flake, an inherited or nontest failure, a cancelled run and a missing verdict move nothing. After each the level is put back to the shared level wherever it is narrower.
+    Where an artifact has expired, no run can be read, or the request limit is reached, the own level is the shared level, and the file's `fallback` and the output say why. The file holds `format`, `pr`, `module`, the shared file's `mapCommit`, the levels by scope key and rule, and `events` (run, attempt, event, module, class, the level after) to audit by.
+    `plan -levels … -own <file>` judges each rule at the wider of its shared and its own level; the plan's `levels` block records `shared`, `own`, `ownFrom` and `effective`. An own file of another map commit is taken all the same: the wider of the two is never narrower than the shared level.
+    In this version each module's own level is moved by that module's verdicts alone, also under `scope: repo`.
 - `checks.rerun`: how often a failed test runs again before it counts as red. `checks.base`: `known` takes a test known to fail on the base as not the pull request's own; `off` asks nothing of the base.
   `verdict` applies them to a gate job's failures, in this order: a test that passes on a run again is a `flake`; with `base: known`, one that the map the plan read holds as failed or skipped is `inherited`; any other is the pull request's `own`. A package that failed without naming a test, and an empty log, are `nontest`, never `own`.
   `rerun: 0` with `base: off` makes every failure `own`, flakes and inherited ones among them: unsafe.

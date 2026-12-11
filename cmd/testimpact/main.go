@@ -15,7 +15,8 @@
 //	testimpact selections -repo owner/name -dir <plans> -out <file>
 //	testimpact levels -module e2e -before <levels.json> -selections <file> -plan <plan.json> -recorded <file> -map-before <map.json.gz> -map <map.json.gz> -out <levels.json>
 //	testimpact fetch -repo owner/name -module e2e -out <map.json.gz> [-levels-out <levels.json>]
-//	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-base <commit> [-levels <levels.json>]] [-every | -full-after <d> -min-age <d>] -out <plan.json>
+//	testimpact prlevels -repo owner/name -pr <n> -head-ref <branch> -shared <levels.json> -out <own.json> [-requests 60]
+//	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-base <commit> [-levels <levels.json> [-own <own.json>]]] [-every | -full-after <d> -min-age <d>] -out <plan.json>
 //	testimpact action -plan <plan.json> -mode shadow|on
 //	testimpact run [-count <n>] -plan <plan.json>
 //	testimpact compare -plan <plan.json> -log <file> [-summary <file>] [-out <file>]
@@ -86,7 +87,10 @@
 // With -base and the config's trust.mode shadow, -levels names the shared
 // level file: the plan stays the one at the widest levels, and records what
 // the impact levels would have saved and left out (testimpact.ShadowLevels),
-// which compare then holds against the run's failures (LEVELS).
+// which compare then holds against the run's failures (LEVELS). -own
+// names the pull request's own level file, which prlevels works out from
+// that pull request's earlier gate runs alone (prlevels.go): each rule is
+// then judged at the wider of its shared and its own level.
 //
 // modules prints the Go modules of the workspace, each of which has a map
 // of its own, and matrix turns their recording plans into the jobs of the
@@ -163,7 +167,7 @@ const (
 	codeProgram fail.Code = "testimpact.program"
 )
 
-const subcommands = "record, import, merge, backstop, selections, levels, fetch, plan, action, run, compare, verdict, prune, modules, matrix or uses"
+const subcommands = "record, import, merge, backstop, selections, levels, prlevels, fetch, plan, action, run, compare, verdict, prune, modules, matrix or uses"
 
 // tokenVariable is the environment variable that holds GitHub's token.
 const tokenVariable = "GH_TOKEN"
@@ -271,6 +275,8 @@ func command(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 		return gateSelections(ctx, args[1:], w, stdout, stderr)
 	case "levels":
 		return sharedLevels(ctx, args[1:], w, stdout, stderr)
+	case "prlevels":
+		return prLevels(ctx, args[1:], w, stdout, stderr)
 	case "import":
 		return importProfiles(ctx, args[1:], w, stdout, stderr)
 	}
@@ -299,6 +305,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	out := flags.String("out", "", "write the plan to this file as JSON")
 	attribution := flags.Bool("attribution", false, "with -out: write with each pick every reason it was picked for and every reason the files since the map's commit gave it (All and Stale, places in pickReasons); a plan of many stale tests grows by megabytes")
 	levelsFile := flags.String("levels", "", "the shared level file, which the map's workflow publishes beside the map: read with -base where the config's trust.mode is shadow or on; without it every rule is at its widest")
+	ownFile := flags.String("own", "", "the pull request's own level file (testimpact prlevels -out), read with -levels: each rule is judged at the wider of its shared and its own level")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
@@ -410,14 +417,20 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	if *base != "" && (cfg.Trust.Mode == testimpact.TrustShadow || cfg.Trust.Mode == testimpact.TrustOn) {
 		var shared testimpact.Levels
 		var from *testimpact.LevelFrom
+		var own *testimpact.OwnLevels
 		problem := "no map: " + in.MapProblem
 		if m != nil {
 			if shared, problem, from, err = readLevels(*levelsFile, in.Module, result.MapCommit, cfg.Trust.Scope); err != nil {
 				return err
 			}
+			if *ownFile != "" {
+				if own, err = readOwn(*ownFile, in.Module, cfg.Trust, shared); err != nil {
+					return err
+				}
+			}
 		}
 		start := w.clock.Now()
-		result.Levels, levelSelections = testimpact.ShadowLevels(in, result, shared, problem, from)
+		result.Levels, levelSelections = testimpact.ShadowOwnLevels(in, result, shared, own, problem, from)
 		levelsTook = w.clock.Now().Sub(start)
 		if g.failed != nil {
 			return g.failed

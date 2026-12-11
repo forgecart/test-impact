@@ -1942,14 +1942,7 @@ func (p Plan) printLevels(line func(format string, args ...any)) {
 	if l == nil {
 		return
 	}
-	effective := "widest"
-	var at Levels
-	for rule, level := range l.Effective {
-		at = at.With(rule, level)
-	}
-	if text := at.String(); text != "" {
-		effective = text
-	}
+	effective := levelsText(l.Effective)
 	left := 0
 	for _, tests := range l.Dropped {
 		left += len(tests)
@@ -1959,6 +1952,17 @@ func (p Plan) printLevels(line func(format string, args ...any)) {
 		p.Module, mode, effective, l.Picked, p.Tests, float64(l.PickedMillis)/1000, float64(p.Millis)/1000, left)
 	if l.Problem != "" {
 		line("testimpact: %s: levels (%s): every rule is at its widest: %s", p.Module, mode, l.Problem)
+	}
+	if l.Own != nil {
+		pr := ""
+		if l.OwnFrom != nil && l.OwnFrom.PR > 0 {
+			pr = fmt.Sprintf(" of #%d", l.OwnFrom.PR)
+		}
+		line("testimpact: %s: levels (%s): the pull request's own level%s: %s; the shared level: %s; the plan is judged at the wider of the two",
+			p.Module, mode, pr, levelsText(l.Own), levelsText(l.Shared))
+		if l.OwnFrom != nil && l.OwnFrom.Problem != "" {
+			line("testimpact: %s: levels (%s): the own level is the shared level: %s", p.Module, mode, l.OwnFrom.Problem)
+		}
 	}
 	for _, ladder := range ladders {
 		next, ok := l.Next[ladder.Rule]
@@ -1972,6 +1976,19 @@ func (p Plan) printLevels(line func(format string, args ...any)) {
 		line("testimpact: %s: levels (%s): next %s=%s%s: %d of %d tests would run (%.0f s as recorded), %d more left out",
 			p.Module, mode, ladder.Rule, next.Level, beyond, next.Picks, p.Tests, float64(next.Millis)/1000, len(next.Dropped))
 	}
+}
+
+// levelsText writes levels by rule as Levels.String does, "widest" where
+// every rule is at its widest.
+func levelsText(byRule map[RuleID]string) string {
+	var at Levels
+	for rule, level := range byRule {
+		at = at.With(rule, level)
+	}
+	if text := at.String(); text != "" {
+		return text
+	}
+	return "widest"
 }
 
 // Run is one go test call of a picked plan.

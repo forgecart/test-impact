@@ -53,3 +53,9 @@ var (
 func MoveSharedOn(t Trust, ladders []Ladder, before map[RuleID]RuleState, ev LevelEvidence, at time.Time) (map[RuleID]RuleState, []LevelMove) {
 	return t.moveShared(ladders, before, ev, at)
 }
+
+// MoveOwnOn is Trust.MoveOwn on the ladders given, which may be longer
+// than any rule's is yet.
+func MoveOwnOn(t Trust, ladders []Ladder, own, shared map[RuleID]string, outcome OwnOutcome) map[RuleID]string {
+	return t.moveOwn(ladders, own, shared, outcome)
+}
