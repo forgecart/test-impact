@@ -126,7 +126,7 @@ func routePlan(t *testing.T, m *testimpact.Map, old, updated string, blocks bool
 	for _, test := range m.Tests {
 		recorded = append(recorded, test.Name)
 	}
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 		Map: m, Blocks: blocks,
 		Tests:   map[string][]string{"libs/p": recorded},
 		Source:  source{old: map[string]string{routePath: old}, updated: map[string]string{routePath: updated}},
@@ -217,7 +217,7 @@ func TestAStatementWhereNoBlockStandsIsAnsweredByTheStatementAroundIt(t *testing
 	rec := testimpact.Recorded{Test: testimpact.Test{Package: "libs/p", Name: "TestIdle", Passed: true}}
 	profiles.Add(blocks, true, &rec)
 	m := testimpact.BuildBlocks("c0", "libs/p", nil, []testimpact.Recorded{rec}, routePackages, profiles.Layouts())
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 		Map: m, Blocks: true, Tests: map[string][]string{"libs/p": {"TestIdle"}},
 		Source:  source{old: map[string]string{routePath: before}, updated: map[string]string{routePath: after}},
 		Changes: []testimpact.Change{{Path: routePath, Status: 'M'}},
@@ -347,7 +347,7 @@ func TestATestRecordedTwiceKeepsTheBlocksOfBothRecordings(t *testing.T) {
 	if m, err = testimpact.Carry(fixtureConfig(t), before(), fresh, false, head, never, nil); err != nil {
 		t.Fatalf("Carry: %v", err)
 	}
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 		Map: m, Blocks: true, Tests: head,
 		Source:  source{old: map[string]string{routePath: changed}, updated: map[string]string{routePath: strings.Replace(changed, `"refused"`, `"no"`, 1)}},
 		Changes: []testimpact.Change{{Path: routePath, Status: 'M'}},

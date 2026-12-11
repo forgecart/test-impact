@@ -143,7 +143,7 @@ func TestAReachedTestIsNotLeftOut(t *testing.T) {
 				updated[file] = body
 			}
 			change := c.edit(t, updated)
-			plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+			plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 				Map: m, Tests: tests, Source: source{old: tree, updated: updated}, Changes: []testimpact.Change{change},
 			})
 			var got []string
@@ -168,7 +168,7 @@ func TestASkippedTestIsAlwaysPicked(t *testing.T) {
 		{Test: testimpact.Test{Package: "e2e/a", Name: "TestSkipped", Passed: true, Skipped: true}},
 		{Test: testimpact.Test{Package: "e2e/a", Name: "TestRan", Passed: true}},
 	}, nil)
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: map[string][]string{"e2e/a": {"TestRan", "TestSkipped"}}, Source: source{}})
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: map[string][]string{"e2e/a": {"TestRan", "TestSkipped"}}, Source: source{}})
 	if len(plan.Picks) != 1 || plan.Picks[0].Name != "TestSkipped" {
 		t.Errorf("picked %+v, want TestSkipped alone: a test that skipped when recorded executed nothing a change could be held against", plan.Picks)
 	}
@@ -188,7 +188,7 @@ func TestANewImportPicksOnlyTheBinariesThatDoNotLinkItYet(t *testing.T) {
 		updated[file] = body
 	}
 	updated["libs/p/t.go"] = strings.Replace(tree["libs/p/t.go"], "package p\n", "package p\n\nimport _ \"example.com/driver\"\n", 1)
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 		Map: m, Tests: tests, Source: source{old: tree, updated: updated}, Changes: []testimpact.Change{{Path: "libs/p/t.go", Status: 'M'}},
 	})
 	var got []string

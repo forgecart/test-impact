@@ -4,11 +4,127 @@
 package testimpact_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/forgecart/test-impact"
 	"github.com/forgecart/test-impact/internal/fail"
 )
+
+// selectPlan is testimpact.Select for every selection of the package's
+// tests. Where in leaves every rule at its widest, it also selects
+// with every rule at its widest by name, and fails the test unless both
+// plans are the same JSON bytes: no level changes a plan until it narrows
+// a rule. And it selects with each rule at each narrower level on its own,
+// the others at their widest, and fails the test unless every test that
+// plan picks is one the widest plan picks.
+func selectPlan(t testing.TB, in testimpact.Input) testimpact.Plan {
+	t.Helper()
+	plan := testimpact.Select(in)
+	if in.Levels != (testimpact.Levels{}) {
+		return plan
+	}
+	named := in
+	named.Levels = widestByName
+	want, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatalf("marshal the plan: %v", err)
+	}
+	got, err := json.Marshal(testimpact.Select(named))
+	if err != nil {
+		t.Fatalf("marshal the plan at every rule's widest level by name: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("at every rule's widest level by name (%+v) the plan is\n%s\nwant the plan of Levels{}\n%s", named.Levels, got, want)
+	}
+	widest := pickedIDs(plan)
+	_, wideReached := testimpact.SelectReached(in)
+	for _, l := range testimpact.Rules() {
+		for _, level := range l.Levels[1:] {
+			narrow := in
+			narrow.Levels = testimpact.Levels{}.With(l.Rule, level)
+			narrowPlan, reached := testimpact.SelectReached(narrow)
+			for id := range pickedIDs(narrowPlan) {
+				if !widest[id] {
+					t.Errorf("at %s=%s the plan picks %s, which the widest plan does not", l.Rule, level, id)
+				}
+			}
+			// What a narrower level leaves out it withholds: the tests
+			// reached by code, which no stand-in for Seed may be, are the
+			// widest level's.
+			if !maps.Equal(reached, wideReached) {
+				t.Errorf("at %s=%s the tests reached by code are %v, want the widest level's %v", l.Rule, level, slices.Sorted(maps.Keys(reached)), slices.Sorted(maps.Keys(wideReached)))
+			}
+		}
+	}
+	return plan
+}
+
+// Every selection of the package's tests goes through selectPlan: so each
+// is held to the same plan at every rule's widest level by name, and to the
+// picks of each narrower level being among the widest plan's.
+func TestEverySelectionOfTheTestsGoesThroughSelectPlan(t *testing.T) {
+	t.Parallel()
+	// The test files that selected before the levels came.
+	selecting := []string{
+		"base_test.go", "blocks_test.go", "build_test.go", "dbshared_test.go", "dbuse_test.go", "initialiser_test.go", "neutral_test.go",
+		"precision_test.go", "reach_test.go", "recording_test.go", "select_test.go", "shared_test.go", "standin_test.go", "startup_test.go",
+	}
+	files, err := filepath.Glob("*_test.go")
+	if err != nil {
+		t.Fatalf("list the test files: %v", err)
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		text := string(data)
+		if file == "levels_test.go" {
+			// selectPlan's own body is the one place that selects.
+			start := strings.Index(text, "func selectPlan(")
+			if start < 0 {
+				t.Fatalf("%s holds no selectPlan", file)
+			}
+			end := strings.Index(text[start:], "\n}\n")
+			if end < 0 {
+				t.Fatalf("%s: selectPlan has no end", file)
+			}
+			text = text[:start] + text[start+end:]
+		}
+		if calls := strings.Count(text, "testimpact."+"Select("); calls != 0 {
+			t.Errorf("%s calls testimpact.Select %d times beside selectPlan", file, calls)
+		}
+		if slices.Contains(selecting, file) && !strings.Contains(text, "selectPlan(t, ") {
+			t.Errorf("%s does not select through selectPlan", file)
+		}
+	}
+}
+
+// widestByName is every rule at its widest, each level written out in its
+// field (With would keep it as the empty one).
+var widestByName = testimpact.Levels{Sometimes: "package", Stale: "db+came", Registration: "readers+probe", Startup: "every-linker", DeclUses: "transitive"}
+
+// pickedIDs are the tests a plan picks, "<package> <name>": for a plan of
+// every test, those it would have picked otherwise (Plan.Instead).
+func pickedIDs(p testimpact.Plan) map[string]bool {
+	ids := map[string]bool{}
+	for _, pick := range p.Picks {
+		ids[pick.Package+" "+pick.Name] = true
+	}
+	if p.Instead != nil {
+		for _, id := range p.Instead.Picks {
+			ids[id] = true
+		}
+	}
+	return ids
+}
 
 // The zero levels are every rule at the first level of its ladder: the
 // widest, the selection as it always was.
@@ -25,6 +141,15 @@ func TestTheZeroLevelsAreEveryRuleAtItsWidest(t *testing.T) {
 	}
 	if zero.String() != "" {
 		t.Errorf("Levels{}.String() = %q, want \"\"", zero.String())
+	}
+	// selectPlan's levels by name are each rule at its widest, written out.
+	for _, l := range testimpact.Rules() {
+		if got := widestByName.Of(l.Rule); got != l.Levels[0] {
+			t.Errorf("widestByName.Of(%s) = %q, want %q", l.Rule, got, l.Levels[0])
+		}
+	}
+	if widestByName == (testimpact.Levels{}) || widestByName.String() != "" {
+		t.Errorf("widestByName = %+v (%q), want every field written out at the widest", widestByName, widestByName.String())
 	}
 }
 

@@ -750,7 +750,7 @@ func (s *selection) initChange(c Change, change GoChange) bool {
 			why = "its binary links the package " + dir + ", which gets a new init function in " + c.Path
 		}
 	}
-	return s.pickLinks(dir, why)
+	return s.pickStart(dir, why)
 }
 
 // registryOnly reports whether the init functions of a file, in both
@@ -928,7 +928,8 @@ func registryArg(e ast.Expr, scope initScope) bool {
 // are seen by the tests that executed a reader of the registries it writes
 // (pickKey, which keeps the spread of a reader executed only sometimes);
 // and it runs when every binary that links its package starts, which the
-// cheapest test of each binary shows.
+// cheapest test of each binary shows, except at the level
+// registration=readers, where that probe is withheld (withhold).
 func (s *selection) pickRegistry(c Change, touched []Registry) bool {
 	dir := path.Dir(c.Path)
 	reached := false
@@ -941,14 +942,24 @@ func (s *selection) pickRegistry(c Change, touched []Registry) bool {
 			reached = s.pickKey(key, "executed "+show(key)+", "+which+" of "+r.Var+", into which the init function of "+c.Path+", new or changed, only registers") || reached
 		}
 	}
+	if s.narrowed(RuleRegistration, levelReaders) {
+		s.withhold(func() bool { return s.pickProbes(dir, c.Path) })
+		return reached
+	}
 	return s.pickProbes(dir, c.Path) || reached
 }
 
 // pickProbes picks the cheapest test of each binary that links the package
-// in dir, by its recorded time and then its name, among the tests of the
-// tree under test that passed when recorded; where none did, the cheapest
-// of the tree under test.
+// in dir (pickCheapest) for the init function of file, new or changed.
 func (s *selection) pickProbes(dir, file string) bool {
+	return s.pickCheapest(dir, "the cheapest test of its binary, which links the package "+dir+": the init function of "+file+", new or changed, runs when the binary starts, and a failure there fails every test of the binary alike")
+}
+
+// pickCheapest picks the cheapest test of each binary that links the
+// package in dir, by its recorded time and then its name, among the tests
+// of the tree under test that passed when recorded; where none did, the
+// cheapest of the tree under test.
+func (s *selection) pickCheapest(dir, reason string) bool {
 	binaries := map[string][]int{}
 	for _, at := range s.ix.linkers[dir] {
 		binary := s.in.Map.Tests[at].Package
@@ -974,7 +985,7 @@ func (s *selection) pickProbes(dir, file string) bool {
 			probe = cheapest(binaries[binary], false)
 		}
 		if probe >= 0 {
-			picked = s.pick(probe, "the cheapest test of its binary, which links the package "+dir+": the init function of "+file+", new or changed, runs when the binary starts, and a failure there fails every test of the binary alike") || picked
+			picked = s.pick(probe, reason) || picked
 		}
 	}
 	return picked

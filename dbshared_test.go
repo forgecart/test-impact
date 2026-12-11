@@ -153,7 +153,7 @@ func TestAMigrationOrFixtureReachesTheTestsOnTheSharedDatabaseThatNameWhatItTouc
 			if c.old != "" {
 				old[c.change.Path] = c.old
 			}
-			plan := testimpact.Select(testimpact.Input{Config: cfg, Map: m, Tests: tests, Changes: []testimpact.Change{c.change}, Source: listed{source{old: old, updated: updated}}})
+			plan := selectPlan(t, testimpact.Input{Config: cfg, Map: m, Tests: tests, Changes: []testimpact.Change{c.change}, Source: listed{source{old: old, updated: updated}}})
 			var got []string
 			reasons := map[string]string{}
 			for _, pick := range plan.Picks {
@@ -184,7 +184,7 @@ func TestAMapWithoutACatalogRunsEveryTestThatHoldsADatabase(t *testing.T) {
 		}
 	}
 	picked := func(c testimpact.Change, old, body string) []string {
-		plan := testimpact.Select(testimpact.Input{Config: cfg, Map: m, Tests: tests, Changes: []testimpact.Change{c}, Source: listed{source{
+		plan := selectPlan(t, testimpact.Input{Config: cfg, Map: m, Tests: tests, Changes: []testimpact.Change{c}, Source: listed{source{
 			old: map[string]string{c.Path: old}, updated: map[string]string{c.Path: body},
 		}}})
 		var got []string
@@ -212,7 +212,7 @@ func TestAMapOfTestsThatMakeTheirDatabasesFromTheFilesKeepsItsRules(t *testing.T
 	// migration, as one whose use is not known, and Seed is a use of every
 	// test that seeds.
 	m, tests := sharedFixture("db/embed.go#files.Open", "db/embed.go#Roles", "libs/pkg/db/migrate.go#Migrate")
-	plan := testimpact.Select(testimpact.Input{Config: cfg, Map: m, Tests: tests, Changes: []testimpact.Change{{Path: "db/migrations/drafts/2.sql", Status: 'A'}}, Source: listed{source{
+	plan := selectPlan(t, testimpact.Input{Config: cfg, Map: m, Tests: tests, Changes: []testimpact.Change{{Path: "db/migrations/drafts/2.sql", Status: 'A'}}, Source: listed{source{
 		updated: map[string]string{
 			"db/fixtures/archive/1.sql":  sharedFixtures,
 			"db/migrations/drafts/2.sql": "ALTER TABLE draft_links RENAME COLUMN applied_round_id TO lifted_round_id;\n",
@@ -226,7 +226,7 @@ func TestAMapOfTestsThatMakeTheirDatabasesFromTheFilesKeepsItsRules(t *testing.T
 	if !slices.Equal(got, want) {
 		t.Errorf("in a map with the embedded-file functions the renamed column picked %q, want %q", got, want)
 	}
-	plan = testimpact.Select(testimpact.Input{Config: cfg, Map: m, Tests: tests, Changes: []testimpact.Change{{Path: "db/migrations/costs/2.sql", Status: 'A'}}, Source: listed{source{
+	plan = selectPlan(t, testimpact.Input{Config: cfg, Map: m, Tests: tests, Changes: []testimpact.Change{{Path: "db/migrations/costs/2.sql", Status: 'A'}}, Source: listed{source{
 		updated: map[string]string{
 			"db/fixtures/archive/1.sql": sharedFixtures,
 			"db/migrations/costs/2.sql": "ALTER TABLE speed_targets ADD COLUMN note text;\n",
@@ -261,7 +261,7 @@ func TestADatabaseOfItsOwnWhoseCountsAreNotKnownIsNotStoodInForByNames(t *testin
 			m.Tests[at].DB = use
 		}
 	}
-	plan := testimpact.Select(testimpact.Input{Config: cfg, Map: m, Tests: tests, Changes: []testimpact.Change{{Path: "db/migrations/drafts/2.sql", Status: 'A'}}, Source: listed{source{
+	plan := selectPlan(t, testimpact.Input{Config: cfg, Map: m, Tests: tests, Changes: []testimpact.Change{{Path: "db/migrations/drafts/2.sql", Status: 'A'}}, Source: listed{source{
 		updated: map[string]string{"db/migrations/drafts/2.sql": "ALTER TABLE draft_links ADD COLUMN note text;\n"},
 	}}})
 	var got []string

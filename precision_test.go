@@ -38,7 +38,7 @@ func TestAProjectFileRunsEveryTestOfItsOwnModuleAlone(t *testing.T) {
 			t.Parallel()
 			m, tests, tree := fixture()
 			m.Module = c.module
-			plan := testimpact.Select(testimpact.Input{Config: cfg,
+			plan := selectPlan(t, testimpact.Input{Config: cfg,
 				Map: m, Tests: tests, Source: source{old: tree, updated: tree}, Changes: []testimpact.Change{{Path: c.file, Status: 'M'}},
 			})
 			if plan.Mode != c.wantMode {
@@ -60,7 +60,7 @@ func TestATestThatOpenedAProjectFileRunsWhenItChanges(t *testing.T) {
 		{Test: testimpact.Test{Package: "e2e/a", Name: "TestReadsNothing", Passed: true}},
 	}, nil)
 	tests := map[string][]string{"e2e/a": {"TestReadsNothing", "TestReadsTheProject"}}
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests, Source: source{}, Changes: []testimpact.Change{{Path: "libs/host/project.json", Status: 'M'}}})
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests, Source: source{}, Changes: []testimpact.Change{{Path: "libs/host/project.json", Status: 'M'}}})
 	if plan.Mode != testimpact.ModePicked || len(plan.Picks) != 1 || plan.Picks[0].Name != "TestReadsTheProject" {
 		t.Errorf("mode %q, picked %+v: want TestReadsTheProject alone, as the reader of the file", plan.Mode, plan.Picks)
 	}
@@ -162,7 +162,7 @@ func TestATestFileOfAnotherPackageIsNoCodeOfAStaleTestsBinary(t *testing.T) {
 				in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: 'A'})
 			}
 			in.Source = source{old: tree, updated: updated}
-			plan := testimpact.Select(in)
+			plan := selectPlan(t, in)
 			var got []string
 			for _, pick := range plan.Picks {
 				got = append(got, pick.Package+" "+pick.Name)
@@ -193,7 +193,7 @@ func TestAChangedTestFunctionBesideAnOlderRecordRunsItsOwnTestAlone(t *testing.T
 	// is TestBoot alone. TestTask's record is older than its code, and the
 	// file is one of its own binary; its record does not reach TestBoot.
 	updated["e2e/team/team_test.go"] = "package team\n\nfunc TestTask(t *testing.T) {}\n\nfunc TestBoot(t *testing.T) { t.Log(1) }\n"
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 		Map: m, Tests: tests, Source: source{old: tree, updated: updated},
 		Since:   []testimpact.Change{{Path: "libs/team/board/board.go", Status: 'M'}},
 		Changes: []testimpact.Change{{Path: "e2e/team/team_test.go", Status: 'M'}},
@@ -281,7 +281,7 @@ func TestAProtoFileReachesTheTestsThatReadItsDescriptor(t *testing.T) {
 				updated[file] = body
 			}
 			updated["proto/host.proto"] = proto
-			plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+			plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 				Map: m, Tests: tests, Source: source{old: tree, updated: updated},
 				Changes: []testimpact.Change{{Path: "proto/host.proto", Status: 'M'}},
 			})
@@ -443,7 +443,7 @@ func TestATestFileOfTheSelectorReachesWhatAnyTestFileReaches(t *testing.T) {
 				in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: status})
 			}
 			in.Source = source{old: tree, updated: updated}
-			plan := testimpact.Select(in)
+			plan := selectPlan(t, in)
 			if plan.Mode != c.wantMode {
 				t.Fatalf("mode %q (%v), want %q", plan.Mode, plan.Full, c.wantMode)
 			}
@@ -513,7 +513,7 @@ func TestATestFileOfALibraryTheSelectorIsBuiltOnIsNoFullRun(t *testing.T) {
 				status = 'A'
 			}
 			updated[c.file] = c.body
-			plan := testimpact.Select(testimpact.Input{Config: cfg,
+			plan := selectPlan(t, testimpact.Input{Config: cfg,
 				Map: m, Tests: map[string][]string{c.dir: {"TestA", "TestB"}}, Blocks: true,
 				Source:  source{old: tree, updated: updated},
 				Changes: []testimpact.Change{{Path: c.file, Status: status}},
@@ -588,7 +588,7 @@ func TestTheRecordingsWorkflowRunsEveryTestOnlyForTheRecording(t *testing.T) {
 				in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: 'M'})
 			}
 			in.Source = source{old: tree, updated: updated}
-			plan := testimpact.Select(in)
+			plan := selectPlan(t, in)
 			if plan.Mode != c.wantMode {
 				t.Fatalf("mode %q (%v), want %q", plan.Mode, plan.Full, c.wantMode)
 			}
