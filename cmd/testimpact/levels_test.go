@@ -82,18 +82,32 @@ func planBytes(t *testing.T, c *clone, args ...string) (printed, written []byte)
 
 // With no trust section, or with mode off whatever else the section and
 // the command line say, the plan prints and writes exactly what it did
-// before the levels; so does a plan without -base in shadow.
+// before the levels; so does a plan without -base in shadow. What it did
+// before is in testdata/levelsoff, written by this command before the
+// levels came.
 func TestPlanInModeOffIsByteForByteWhatItWas(t *testing.T) {
 	t.Parallel()
 	levels := levelFile(t, atFunction)
 	for _, withBase := range []bool{true, false} {
 		args := []string{"-module", "e2e", "-trunk", "trunk"}
+		golden := filepath.Join("testdata", "levelsoff", "without-base")
 		if withBase {
 			args = append(args, "-base", secondCommit)
+			golden = filepath.Join("testdata", "levelsoff", "with-base")
 		}
 		c, file := sometimesClone(t)
 		args = append(args, "-map", file)
-		todayPrinted, todayWritten := planBytes(t, c, args...)
+		todayPrinted, err := os.ReadFile(golden + ".txt")
+		if err != nil {
+			t.Fatalf("read what plan printed before: %v", err)
+		}
+		todayWritten, err := os.ReadFile(golden + ".json")
+		if err != nil {
+			t.Fatalf("read what plan wrote before: %v", err)
+		}
+		if printed, written := planBytes(t, c, args...); !bytes.Equal(printed, todayPrinted) || !bytes.Equal(written, todayWritten) {
+			t.Errorf("-base %v, no trust section: printed\n%s\nwrote\n%s\nwant byte for byte\n%s\n%s", withBase, printed, written, todayPrinted, todayWritten)
+		}
 		var plan testimpact.Plan
 		if err := json.Unmarshal(todayWritten, &plan); err != nil || len(plan.Picks) != 2 {
 			t.Fatalf("the plan without a trust section: %v, %+v; want TestF and TestG", err, plan.Picks)
