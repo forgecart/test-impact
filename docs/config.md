@@ -16,6 +16,8 @@ Each takes the file in this order:
 2. Otherwise `.testimpact.yaml` under the workspace root (`-root`, default `.`), when it exists.
 3. Otherwise the neutral defaults.
 
+Each of them checks every section, the `trust` section among them, though no subcommand acts on [`trust`](#trust) yet.
+
 The file is always read from the file system, never from git.
 With `-head <commit>`, `plan` still uses the config in the working tree.
 The command prints nothing about which file it read.
@@ -454,6 +456,68 @@ How the outputs of `plan`, `backstop` and `selections` name the CI check that ru
 The most tests a recording runs at one time with `-jobs auto`.
 The recorder may run fewer, by the processors and memory of the container it runs in.
 
+### `trust`
+
+Impact levels: how far the selector's broad rules may narrow, and what moves their levels.
+The section is absent by default, and then every key below has its default: mode `off`, and every rule locked at its widest level.
+No subcommand acts on the section yet; every one that reads the config checks it.
+
+Some rules of the selector are broad on purpose. Each has a ladder of levels, widest first: the widest is the rule as it always was, and the level after it picks fewer tests.
+
+| rule | ladder, widest first | the narrower level |
+|---|---|---|
+| `sometimes` | `package`, `function` | a changed function that a test executes only sometimes picks the tests that executed it, not every test that executed its package |
+| `stale` | `db+came`, `came` | an older record is picked again only for a file in a package that came after the map's commit, not for a migration, a fixture or the roles |
+| `registration` | `readers+probe`, `readers` | an init function that only registers picks the readers' tests, without the cheapest test of each binary |
+| `startup` | `every-linker`, `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
+| `declUses` | `transitive`, `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |
+
+| key | type | default | refused |
+|---|---|---|---|
+| `trust.mode` | `off`, `shadow` or `on` | `off` | any other value; `shadow` or `on` without `github.trunk`, `github.mapWorkflow` and `github.gateWorkflow` |
+| `trust.scope` | `repo` or `module` | `module` | any other value |
+| `trust.ladders.<rule>` | list of levels | the rule's widest level alone | a rule not in the table above; an empty list; a level not of the rule's ladder; a list that does not start at the widest level, or skips, repeats or reorders levels |
+| `trust.shared.narrow.window` | integer | `30` | below 1 |
+| `trust.shared.narrow.maxReachMisses` | integer | `0` | below 0 |
+| `trust.shared.narrow.fewRunners` | integer | `50` | below 1 |
+| `trust.shared.narrow.step` | integer | `1` | below 1 |
+| `trust.shared.narrow.every` | duration | `24h` | see durations |
+| `trust.shared.onMiss` | `reset` or `step` | `reset` | any other value |
+| `trust.shared.steps` | integer | `1` | below 1 |
+| `trust.shared.ruleGap` | `none`, `step` or `reset` | `none` | any other value |
+| `trust.shared.cooldown` | duration | `7d` | see durations |
+| `trust.pr.onRed` | `reset` or `step` | `reset` | any other value |
+| `trust.pr.steps` | integer | `1` | below 1 |
+| `trust.pr.onGreen` | `step`, `shared` or `stay` | `stay` | any other value |
+| `trust.pr.counts` | list of `test` | `[test]` | an empty list; any other value |
+| `trust.checks.rerun` | integer | `1` | below 0 |
+| `trust.checks.base` | `known` or `off` | `known` | any other value |
+
+**Duration.** A whole number of at least 1 followed by `m`, `h` or `d`, such as `90m`, `24h` or `7d`.
+`1w`, `0h`, `24` (no unit) and `1.5h` are refused.
+
+- `mode`: `off` leaves every plan as it is without the section. `shadow` works out the plans at the levels and still runs the plan without them. `on` runs the plan at the levels.
+- `scope`: a level is kept for the whole repository (`repo`) or for each module (`module`).
+- `ladders`: the levels a rule may take, widest first. The last one is the rule's floor: no level narrows it further. A ladder of one level locks the rule at its widest, and so does leaving the rule out.
+- `shared`: what moves the level that every pull request shares. Only a recording of every test after a landing moves it.
+  - `narrow`: a rule narrows by `step` levels when its last `window` exposures (landings whose plan its next level would have narrowed) hold at most `maxReachMisses` reach misses and no narrowing miss, at most once each `every`. A function that `fewRunners` or more tests execute makes no reach miss.
+  - `onMiss`: a test the narrower level left out that then failed widens the rule to its widest (`reset`), or by `steps` levels (`step`).
+  - `ruleGap`: what a failure that even the widest level would have left out does to the rule: nothing (`none`), `step` or `reset`.
+  - `cooldown`: no rule narrows for this long after it widened.
+- `pr`: what moves a pull request's own level. Only its own gate runs move it.
+  - `onRed`: the pull request's own red widens the level to the widest (`reset`), or by `steps` levels (`step`).
+  - `onGreen`: a green run brings it one level back toward the shared level (`step`), straight back (`shared`), or leaves it until the pull request lands (`stay`).
+  - `counts`: the failures that count as the pull request's own red. Only `test`, a picked test that failed, exists for now.
+- `checks.rerun`: how often a failed test runs again before it counts as red. `checks.base`: `known` takes a test known to fail on the base as not the pull request's own; `off` asks nothing of the base.
+
+```yaml
+trust:
+  mode: shadow
+  ladders:
+    sometimes: [package, function]
+    stale: [db+came, came]
+```
+
 ## The neutral defaults
 
 Without a file, or for every key a file leaves out, the defaults hold.
@@ -466,6 +530,7 @@ The rule behind them: where nothing says what a file reaches, every test runs.
 - No database rules and no kit: database files are judged like any other file, so `otherFiles: full` applies.
 - No `nx`: project files are ordinary files, and `prune` refuses.
 - No `github.trunk` or workflows: `fetch` and `selections` need their flags.
+- `trust.mode: off`: no impact level narrows a plan, and every rule is locked at its widest level.
 
 The cost is breadth: an untuned repository sees many full plans.
 Run in shadow mode first, read the reasons the full plans give, and add `quiet`, `fullRun`, `tooling` and the kit as they show.
