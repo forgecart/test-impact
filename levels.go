@@ -354,11 +354,15 @@ type PlanLevels struct {
 	// From is the level file the shared levels were read from; nil
 	// without one.
 	From *LevelFrom `json:"from,omitempty"`
-	// Shared are the levels of the file, and Effective those the plan is
-	// judged at: Shared with no rule narrower than its floor. Each names
-	// every rule.
+	// Shared are the levels of the file, Own the pull request's own level
+	// (plan -own; nil without it), and Effective those the plan is judged
+	// at: the wider of Shared and Own, rule by rule (Wider), with no rule
+	// narrower than its floor. Each names every rule.
 	Shared    map[RuleID]string `json:"shared"`
+	Own       map[RuleID]string `json:"own,omitempty"`
 	Effective map[RuleID]string `json:"effective"`
+	// OwnFrom is the own level file Own was read from; nil without -own.
+	OwnFrom *OwnFrom `json:"ownFrom,omitempty"`
 	// Problem says why every rule is at its widest: no file, or one of
 	// another map commit or module.
 	Problem string `json:"problem,omitempty"`
@@ -366,6 +370,10 @@ type PlanLevels struct {
 	// their time as recorded.
 	Picked       int   `json:"picked"`
 	PickedMillis int64 `json:"pickedMillis"`
+	// Widest is, in mode on, the plan at the widest levels, which the plan
+	// written is not: how many tests it picks and their time as recorded.
+	// Nil in shadow, where the plan written is that plan.
+	Widest *WidestPlan `json:"widest,omitempty"`
 	// Dropped are the tests, each "<package> <name>", that the plan at the
 	// widest levels picks and the effective levels do not, by the rule
 	// that owns each: the one rule that, put back to its widest alone,
@@ -383,13 +391,17 @@ type PlanLevels struct {
 	Next map[RuleID]NextLevel `json:"next,omitempty"`
 }
 
-// ModeText words the levels' mode for the plan's lines: mode on runs the
-// plan at the widest levels in this version, as shadow does.
+// ModeText words the levels' mode for the plan's lines.
 func (l *PlanLevels) ModeText() string {
-	if l.Mode == TrustOn {
-		return "on, run as shadow"
-	}
 	return string(l.Mode)
+}
+
+// WidestPlan is the size of the plan at the widest levels.
+type WidestPlan struct {
+	// Picks is how many tests it picks, every test for a plan of every
+	// test; Millis their time as recorded.
+	Picks  int   `json:"picks"`
+	Millis int64 `json:"millis"`
 }
 
 // LevelFrom names the level file a plan's shared levels were read from.
@@ -398,6 +410,40 @@ type LevelFrom struct {
 	MapCommit string `json:"mapCommit"`
 	// SHA256 is the first 12 hex digits of the SHA-256 of the file.
 	SHA256 string `json:"sha256"`
+}
+
+// OwnFrom names the own level file a plan's own levels were read from
+// (testimpact prlevels).
+type OwnFrom struct {
+	// PR is the pull request the file is of, and MapCommit the map commit
+	// of the shared level file it was worked out from.
+	PR        int    `json:"pr,omitempty"`
+	MapCommit string `json:"mapCommit,omitempty"`
+	// SHA256 is the first 12 hex digits of the SHA-256 of the file; empty
+	// where none was read.
+	SHA256 string `json:"sha256,omitempty"`
+	// Problem says why the own level is the shared one: the file's own
+	// fallback, or why the plan did not take the file.
+	Problem string `json:"problem,omitempty"`
+}
+
+// OwnLevels is a pull request's own level of a module as a plan takes it.
+type OwnLevels struct {
+	// Levels are the own levels: the shared ones where From.Problem says
+	// why.
+	Levels Levels
+	From   OwnFrom
+}
+
+// Wider returns, rule by rule, the wider of the levels a and b: the one
+// nearer the widest of the rule's ladder.
+func Wider(a, b Levels) Levels {
+	var out Levels
+	for _, ladder := range ladders {
+		at := min(slices.Index(ladder.Levels, a.Of(ladder.Rule)), slices.Index(ladder.Levels, b.Of(ladder.Rule)))
+		out = out.With(ladder.Rule, ladder.Levels[max(at, 0)])
+	}
+	return out
 }
 
 // NextLevel is the plan at a rule's next narrower level.
@@ -425,9 +471,56 @@ type NextLevel struct {
 // beside widest. A plan of every test stays one at every level: it is
 // judged at none, and the levels say so.
 func ShadowLevels(in Input, widest Plan, shared Levels, problem string, from *LevelFrom) (levels *PlanLevels, selections int) {
+	return ShadowOwnLevels(in, widest, shared, nil, problem, from)
+}
+
+// ShadowOwnLevels is ShadowLevels with a pull request's own level: the
+// effective levels are the wider of shared and own, rule by rule (Wider),
+// clamped to the config's floors. A nil own is ShadowLevels.
+func ShadowOwnLevels(in Input, widest Plan, shared Levels, own *OwnLevels, problem string, from *LevelFrom) (levels *PlanLevels, selections int) {
+	levels, _, selections = judgeLevels(in, widest, shared, own, problem, from)
+	return levels, selections
+}
+
+// OnLevels is ShadowOwnLevels for trust mode on: it returns the plan the
+// gate runs, the plan at the effective levels, with what the levels say of
+// it. Its levels block is ShadowOwnLevels' and Widest, the size of the
+// plan at the widest levels, which it no longer is. A plan of every test
+// stays one, and the widest plan is returned as it is, levels added, where
+// the effective levels are every rule's widest: where the level file had a
+// problem among them. The plan at the effective levels picks no test where
+// it has none to pick, ModeEmpty. selections is how many selections it
+// made beside widest.
+func OnLevels(in Input, widest Plan, shared Levels, own *OwnLevels, problem string, from *LevelFrom) (plan Plan, selections int) {
+	levels, at, selections := judgeLevels(in, widest, shared, own, problem, from)
+	n, millis := picked(widest)
+	levels.Widest = &WidestPlan{Picks: n, Millis: millis}
+	plan = widest
+	if widest.Mode != ModeFull {
+		plan = at
+		// What the caller learnt of the map beside the selection is the
+		// widest plan's, and the same for every level.
+		plan.MapRecordedAt, plan.MapCommitsBehind = widest.MapRecordedAt, widest.MapCommitsBehind
+	}
+	plan.Levels = levels
+	return plan, selections
+}
+
+// judgeLevels is ShadowOwnLevels, and returns too the plan at the
+// effective levels: widest for a plan of every test, and where they are
+// every rule's widest.
+func judgeLevels(in Input, widest Plan, shared Levels, own *OwnLevels, problem string, from *LevelFrom) (levels *PlanLevels, plan Plan, selections int) {
 	trust := in.Config.Trust
-	effective := trust.Clamp(shared)
+	judged := shared
+	if own != nil {
+		judged = Wider(shared, own.Levels)
+	}
+	effective := trust.Clamp(judged)
 	levels = &PlanLevels{Mode: trust.Mode, Scope: trust.Scope, From: from, Shared: shared.byRule(), Effective: effective.byRule(), Problem: problem}
+	if own != nil {
+		ownFrom := own.From
+		levels.Own, levels.OwnFrom = own.Levels.byRule(), &ownFrom
+	}
 	if levels.Mode == "" {
 		levels.Mode = TrustOff
 	}
@@ -436,7 +529,7 @@ func ShadowLevels(in Input, widest Plan, shared Levels, problem string, from *Le
 		if levels.Problem == "" {
 			levels.Problem = "the plan runs every test, which no level narrows"
 		}
-		return levels, 0
+		return levels, widest, 0
 	}
 	plans := map[Levels]Plan{{}: widest}
 	at := func(l Levels) Plan {
@@ -449,7 +542,7 @@ func ShadowLevels(in Input, widest Plan, shared Levels, problem string, from *Le
 		plans[l] = Select(with)
 		return plans[l]
 	}
-	plan := at(effective)
+	plan = at(effective)
 	levels.Picked, levels.PickedMillis = picked(plan)
 	picks := pickSet(plan)
 	dropped := missing(pickSet(widest), picks)
@@ -501,7 +594,7 @@ func ShadowLevels(in Input, widest Plan, shared Levels, problem string, from *Le
 		}
 		levels.Next[ladder.Rule] = n
 	}
-	return levels, selections
+	return levels, plan, selections
 }
 
 // byRule returns the level of every rule, by rule.

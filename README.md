@@ -98,6 +98,9 @@ Switch to `-mode on` once the shadow runs show no misses.
    It writes a plan as JSON and prints it, with the reason for every pick and the changed files that reach no test.
 4. **run** calls `go test -count=1 -run <pattern>` for the picked tests in the module's directory, so Go's test cache never answers for them.
 5. After changes land, a recording of every test (`plan -every`) can be held against what the plans picked: `backstop`, with the plans that `selections` reads from GitHub, prints each failure a plan would have missed.
+6. **Impact levels** (optional, the `trust` section) narrow the selector's broad rules one step at a time: `levels` moves a shared level after each recording of every test, `prlevels` a pull request's own level from its own gate runs, and `plan -levels … -own …` judges the change at the wider of the two.
+   In `trust.mode: shadow` the plan still runs the widest picks and records what the levels would have left out; in `on` it runs the picks at the levels.
+   See [docs/levels.md](docs/levels.md).
 
 Where it cannot tell, it runs the test: a test the map does not hold (new, or never recorded), one that failed or skipped itself when recorded, one that opened more files than the recording could follow.
 And it runs every test when it has no map it can trust (none, one of another module, one whose commit the clone does not hold or, with `-trunk`, that the trunk does not hold), or when a changed file outside the module is one no rule covers.
@@ -111,7 +114,7 @@ And it runs every test when it has no map it can trust (none, one of another mod
 | `record -module <dir> -out <file>` | records the tests of a module, or of one shard (`-shard k/n`), or the tests a plan picks (`-plan`); Linux only |
 | `merge -out <map> <shard>...` | folds shards into a map |
 | `fetch -repo <owner/name> -module <dir> -out <map>` | downloads the newest map that a push run of the recording workflow on the trunk published as an artifact; reads the token from `GH_TOKEN`; `-levels-out <file>` also writes the shared level file the same artifact holds, where it is of the map's module and commit |
-| `plan -module <dir> -map <map> -out <plan>` | plans the tests a change reaches; `-base`, `-head` and `-trunk` say which change, and which maps to trust; with `-base` and `trust.mode: shadow`, `-levels <file>` names the shared level file, and the plan records what the impact levels would have saved and left out |
+| `plan -module <dir> -map <map> -out <plan>` | plans the tests a change reaches; `-base`, `-head` and `-trunk` say which change, and which maps to trust; with `-base` and `trust.mode: shadow` or `on`, `-levels <file>` names the shared level file, and `-own <file>` the pull request's own level; each rule is judged at the wider of the two; in `shadow` the plan records what the impact levels would have saved and left out, in `on` it picks at the levels ([docs/levels.md](docs/levels.md)) |
 | `action -plan <plan> -mode on\|shadow` | prints what to do with a plan |
 | `run -plan <plan>` | runs the picked tests; `-n` prints the `go test` calls only |
 | `compare -plan <plan> -log <file>` | holds a plan against the output of a run of every test, and names each failed test the impact levels would have left out (`LEVELS`); `-summary` appends Markdown, `-out` writes JSON |
@@ -122,6 +125,7 @@ And it runs every test when it has no map it can trust (none, one of another mod
 | `selections -repo <owner/name> -dir <plans> -out <file>` | reads from GitHub what the CI check's plans selected for the changes since the last recording; with `-pull-request-runs`, a landing without a merge-queue run (an admin merge) also gets its pull request's newest `pull_request` run |
 | `attribute -module <dir> -plan <plan> -recorded <file> -selections <file> -map-before <map> -out <file>` | gives each failed test of a recording of every test one class (`flake`, `recorder-only`, `inherited`, `landed-red`, `unknown`, `narrowing-miss`, `rule-gap`) and the landing that broke it, re-running it under the recorder (`-reruns`) and at the landings' commits in worktrees, bisected, within `-budget`; exits 0 whatever it finds |
 | `levels -module <dir> -before <file> -selections <file> -plan <plan> -recorded <file> -map-before <map> -map <map> -out <file>` | after a recording of every test (`plan -every`), works out the module's next shared level file, which the recording workflow uploads beside the map as `<module, with - for each />.levels.json`; with `-attribution <file>` only a narrowing miss widens, and only its rule; in `trust.mode: off` it writes nothing |
+| `prlevels -repo <owner/name> -pr <n> -head-ref <branch> -shared <file> -out <file>` | works out a pull request's own level from its earlier gate runs alone (its pull request runs and its merge-queue runs, each attempt on its own): its own red widens it by `trust.pr.onRed`, a green run brings it back by `trust.pr.onGreen`, and it is never narrower than the shared level; where an artifact has expired, no run can be read or the `-requests` limit (default 60) is reached, it is the shared level, and the file says why; reads the token from `GH_TOKEN` |
 | `prune -matrix <file> -plans <dir> -out <file>` | leaves out of an Nx job matrix the jobs whose plan runs no test |
 | `import -module <dir> -serves <dir> -profiles <file> -out <map>` | makes a map from coverage profiles taken outside `go test`, such as browser tests against a Go server |
 | `uses -a <map> -b <map>` | compares what the tests of two recordings used of their databases |
@@ -134,7 +138,7 @@ Exit codes: 0 on success, 1 on a failure (failed tests included), 64 on a wrong 
 A repository describes itself in `.testimpact.yaml` at its root: the files whose change must run every test, the files that need no test, shared state, generated code, its test kit, its CI names.
 Without the file, the neutral defaults hold: where nothing says what a changed file reaches, every test runs.
 
-See [docs/config.md](docs/config.md) for every key, its default and what is refused, and [docs/kit.md](docs/kit.md) for the protocol a test kit speaks to report what each test used of its databases.
+See [docs/config.md](docs/config.md) for every key, its default and what is refused, [docs/kit.md](docs/kit.md) for the protocol a test kit speaks to report what each test used of its databases, and [docs/levels.md](docs/levels.md) for impact levels and their CI wiring.
 
 ## Nx
 

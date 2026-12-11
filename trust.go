@@ -358,3 +358,89 @@ func (r *ReachJudge) Misses(changed, dropped []string, fewRunners int) []string 
 func executes(m *Map, test, f int) bool {
 	return slices.Contains(m.Tests[test].Executed, f)
 }
+
+// A pull request's own level. Before the gate plans, testimpact prlevels
+// works out the pull request's own level of each rule from that pull
+// request's earlier gate runs, and from them alone: its own red widens it,
+// its green runs bring it back by policy, and it is never narrower than the
+// shared level. A plan then takes the wider of the two (Wider). One pull
+// request's runs never move another's level, nor the shared one.
+
+// OwnOutcome is what one gate run of a pull request says of its own level
+// of a module.
+type OwnOutcome string
+
+// The values of OwnOutcome.
+const (
+	// OwnNothing moves nothing: a flake, a failure inherited from the
+	// trunk, one that names no test, a cancelled run, a run without a
+	// verdict, or one that did not plan the module.
+	OwnNothing OwnOutcome = ""
+	// OwnRed is a run whose verdict holds the pull request's own red in
+	// the module: trust.pr.onRed.
+	OwnRed OwnOutcome = "red"
+	// OwnGreen is a run that ended in success and planned the module:
+	// trust.pr.onGreen.
+	OwnGreen OwnOutcome = "green"
+)
+
+// ReplayOwn works out a pull request's own level of a module from its gate
+// runs, oldest first: it starts at shared and moves by each run's outcome
+// (MoveOwn). It returns the own level after the last run, and after each.
+func (t Trust) ReplayOwn(shared Levels, outcomes []OwnOutcome) (Levels, []Levels) {
+	own := shared
+	after := make([]Levels, 0, len(outcomes))
+	for _, outcome := range outcomes {
+		own = t.MoveOwn(own, shared, outcome)
+		after = append(after, own)
+	}
+	return own, after
+}
+
+// MoveOwn returns a pull request's own level of a module after one of its
+// gate runs, from the own level before and the shared level. Each rule
+// moves on its own:
+//
+//   - OwnRed widens it by trust.pr.onRed: to its widest (MoveReset), or by
+//     trust.pr.steps levels toward it (MoveStep).
+//   - OwnGreen brings it back by trust.pr.onGreen: one level toward the
+//     shared level (MoveStep), straight back to it (MoveShared), or not at
+//     all (MoveStay).
+//   - Any other outcome leaves it.
+//
+// After the move no rule is narrower than its shared level.
+func (t Trust) MoveOwn(own, shared Levels, outcome OwnOutcome) Levels {
+	before, at := own.byRule(), shared.byRule()
+	moved := t.moveOwn(ladders, before, at, outcome)
+	var out Levels
+	for rule, level := range moved {
+		out = out.With(rule, level)
+	}
+	return out
+}
+
+// moveOwn is MoveOwn on the ladders given, widest level first, with each
+// rule's level by name: those of Rules, or, in a test, ladders longer than
+// any rule has yet. A level a ladder does not hold is read as its widest.
+func (t Trust) moveOwn(ladders []Ladder, own, shared map[RuleID]string, outcome OwnOutcome) map[RuleID]string {
+	out := map[RuleID]string{}
+	for _, ladder := range ladders {
+		rule := ladder.Rule
+		floor := max(slices.Index(ladder.Levels, shared[rule]), 0)
+		place := max(slices.Index(ladder.Levels, own[rule]), 0)
+		switch outcome {
+		case OwnRed:
+			place = widened(place, t.PR.OnRed, t.PR.Steps)
+		case OwnGreen:
+			switch t.PR.OnGreen {
+			case MoveStep:
+				place = min(place+1, floor)
+			case MoveShared:
+				place = floor
+			}
+		}
+		// Never narrower than the shared level.
+		out[rule] = ladder.Levels[min(place, floor)]
+	}
+	return out
+}

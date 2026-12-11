@@ -9,14 +9,14 @@ The examples use made-up paths.
 
 ## Where the file is read from
 
-These subcommands read the config: `plan`, `record`, `merge`, `fetch`, `selections`, `backstop`, `attribute`, `levels`, `compare`, `verdict`, `prune`, `run`, `modules` and `import`.
+These subcommands read the config: `plan`, `record`, `merge`, `fetch`, `selections`, `backstop`, `attribute`, `levels`, `prlevels`, `compare`, `verdict`, `prune`, `run`, `modules` and `import`.
 Each takes the file in this order:
 
 1. The file that `-config <file>` names. A relative path is taken from the current directory.
 2. Otherwise `.testimpact.yaml` under the workspace root (`-root`, default `.`), when it exists.
 3. Otherwise the neutral defaults.
 
-Each of them checks every section. Of the [`trust`](#trust) section, only `plan` acts on the mode, and only for a plan made with `-base`; and `levels`, which moves the shared level; `verdict` and `attribute` read `checks.rerun`, and `verdict` reads `checks.base`.
+Each of them checks every section. Of the [`trust`](#trust) section, only `plan` acts on the mode, and only for a plan made with `-base`; and `levels`, which moves the shared level, and `prlevels`, which works out a pull request's own level; `verdict` and `attribute` read `checks.rerun`, and `verdict` reads `checks.base`.
 
 The file is always read from the file system, never from git.
 With `-head <commit>`, `plan` still uses the config in the working tree.
@@ -464,7 +464,7 @@ The recorder may run fewer, by the processors and memory of the container it run
 Impact levels: how far the selector's broad rules may narrow, and what moves their levels.
 The section is absent by default, and then every key below has its default: mode `off`, and every rule locked at its widest level.
 `plan` acts on the mode, for a plan made with `-base` alone, and `levels` after a recording of every test; every subcommand that reads the config checks the section.
-In this version `on` runs as `shadow`: the plan is the one at the widest levels.
+[levels.md](levels.md) tells the tiers, the modes, the evidence and the CI wiring as one story.
 
 Some rules of the selector are broad on purpose. Each has a ladder of levels, widest first: the widest is the rule as it always was, and the level after it picks fewer tests.
 
@@ -498,13 +498,15 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | `trust.checks.base` | `known` or `off` | `known` | any other value |
 
 - `mode`: `off` leaves every plan as it is without the section. `shadow` works out the plans at the levels and still runs the plan without them. `on` runs the plan at the levels.
-  In `shadow`, `plan -base … -levels <file>` reads the shared level file, which the map's workflow publishes beside the map.
+  In `shadow` and `on`, `plan -base … -levels <file>` reads the shared level file, which the map's workflow publishes beside the map.
   It takes the file's levels for the module (`scope: module`) or for the whole repository (`scope: repo`), and no rule narrower than its floor.
   Without a file, or with one of another map commit or module, every rule is at its widest and the plan says why; a file that is not JSON, or that names a rule or a level this version does not know, fails the plan.
-  The plan stays the one at the widest levels. Its `levels` block records the levels, how many tests they would run, the tests they would leave out by the rule that owns each, and each rule's next level, also past its floor.
+  In `shadow` the plan stays the one at the widest levels. Its `levels` block records the levels, how many tests they would run, the tests they would leave out by the rule that owns each, and each rule's next level, also past its floor.
   A test is owned by the one rule that, put back to its widest alone, picks it again; where none does, or more than one, it goes under `combined`, and `combinedBy` names the rules.
   A plan of every test stays one: the levels make no selection for it.
   `compare` then prints a `LEVELS` line for each failed test the levels would have left out; its exit status does not change.
+  In `on`, the plan's `mode`, `picks`, `pickedMillis` and `runs` are those of the plan at the effective levels; its `levels` block is the one of `shadow`, `dropped` included, plus `widest`: the pick count and time of the plan at the widest levels.
+  A plan of every test stays one, and a plan at the levels that picks no test is `empty`. Where a level file is in doubt (any problem that leaves every rule at its widest in `shadow`, an own file the plan cannot take, or one that fell back to the shared level for any reason), every rule is at its widest and `levels.problem` says why.
 - `scope`: a level is kept for the whole repository (`repo`) or for each module (`module`).
   In this version each module's level file holds its own levels under the key of `repo` too, moved only by that module's recordings: a miss in one module does not widen another's.
 - `ladders`: the levels a rule may take, widest first. The last one is the rule's floor: no level narrows it further. A ladder of one level locks the rule at its widest, and so does leaving the rule out.
@@ -526,7 +528,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
     By that landing's gate run: `landed-red` when the run ran the test and it failed there; `narrowing-miss` when its plan's levels left it out (`levels.dropped`); `rule-gap` when even the widest levels left it out.
     `unknown` when no landing can be found, the runs pass `-budget`, what its gate ran cannot be read, or the gate ran the test and it passed there.
     The search takes the test to be red under `go test -run` at the recording's commit (with `-reruns 0` it runs there once for that); where it is not, the class is `unknown`. The runs at the landings need a clone at the recording's commit that holds the landings' history (`git worktree add`).
-    In `shadow` the gate runs the widest plan, so it ran every test its levels would leave out: a failure that broke there is `landed-red` or `unknown`, and a `narrowing-miss` comes only from a gate that ran the plan at its levels.
+    In `shadow` the gate runs the widest plan, so it ran every test its levels would leave out: a failure that broke there is `landed-red` or `unknown`, and a `narrowing-miss` comes only from a gate in `on`, which runs the plan at its levels.
     A landing without a merge-queue run (an admin merge) is judged by its pull request's newest `pull_request` run, which `selections -pull-request-runs` reads; the pull request is the number a squashed commit's subject ends with, `(#N)`.
     `backstop -attribution <file>` prints each failed test's class beside its verdict; its verdicts and exit status do not change.
     A recording that is not of every test is no evidence: the level file is carried on to the new map's commit unchanged. In mode `off` `levels` writes nothing; in `shadow` it moves the level as in `on`.
@@ -534,6 +536,13 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
   - `onRed`: the pull request's own red widens the level to the widest (`reset`), or by `steps` levels (`step`).
   - `onGreen`: a green run brings it one level back toward the shared level (`step`), straight back (`shared`), or leaves it until the pull request lands (`stay`).
   - `counts`: the failures that count as the pull request's own red. Only `test`, a picked test that failed, exists for now.
+  - `testimpact prlevels` works out the own level before the gate plans. It reads the gate's runs of this repository and workflow that are the pull request's own: its `pull_request` runs of its head branch that GitHub ties to it, and its `merge_group` runs, whose head branch starts with `gh-readonly-queue/<trunk>/pr-<n>-`. Each attempt of a run is read on its own, and each job's artifact of it; attempts are replayed in the order their artifacts were kept, so a run run again comes after the runs between.
+    The queue's runs are listed down to the first page older than the pull request's oldest run of its own; without one (GitHub ties a fork's runs to no pull request), the newest page alone.
+    It starts at the shared level, clamped to the floors. An attempt whose verdict holds an `own` failure of a test the plan picked applies `onRed`, even in a run that was cancelled after; an attempt that ended in `success` and planned the module applies `onGreen`, whatever flakes its verdict holds; a flake, an inherited or nontest failure, a cancelled run and a missing verdict move nothing. After each the level is put back to the shared level wherever it is narrower.
+    Where an artifact has expired, no run can be read, or the request limit is reached, the own level is the shared level, and the file's `fallback` and the output say why; the events read before are kept, and moved nothing. Each run costs a request for its artifacts and one for each job's archive: raise `-requests` for a gate of many jobs.
+    The file holds `format`, `pr`, `module`, the shared file's `mapCommit`, the levels by scope key and rule, and `events` (run, attempt, event, module, class, why, the level after) to audit by.
+    `plan -levels … -own <file>` judges each rule at the wider of its shared and its own level; the plan's `levels` block records `shared`, `own`, `ownFrom` and `effective`. An own file of another map commit is taken all the same: the wider of the two is never narrower than the shared level.
+    In this version each module's own level is moved by that module's verdicts alone, also under `scope: repo`.
 - `checks.rerun`: how often a failed test runs again before it counts as red. `checks.base`: `known` takes a test known to fail on the base as not the pull request's own; `off` asks nothing of the base.
   `verdict` applies them to a gate job's failures, in this order: a test that passes on a run again is a `flake`; with `base: known`, one that the map the plan read holds as failed or skipped is `inherited`; any other is the pull request's `own`. A package that failed without naming a test, and an empty log, are `nontest`, never `own`.
   `rerun: 0` with `base: off` makes every failure `own`, flakes and inherited ones among them: unsafe.
