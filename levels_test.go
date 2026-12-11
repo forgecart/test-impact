@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,30 +62,33 @@ func selectPlan(t testing.TB, in testimpact.Input) testimpact.Plan {
 // picks of each narrower level being among the widest plan's.
 func TestEverySelectionOfTheTestsGoesThroughSelectPlan(t *testing.T) {
 	t.Parallel()
+	// The test files that selected before the levels came.
+	selecting := []string{
+		"base_test.go", "blocks_test.go", "build_test.go", "dbshared_test.go", "dbuse_test.go", "initialiser_test.go", "neutral_test.go",
+		"precision_test.go", "reach_test.go", "recording_test.go", "select_test.go", "shared_test.go", "standin_test.go", "startup_test.go",
+	}
 	files, err := filepath.Glob("*_test.go")
 	if err != nil {
 		t.Fatalf("list the test files: %v", err)
 	}
-	through := 0
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatalf("read %s: %v", file, err)
 		}
-		calls := strings.Count(string(data), "testimpact."+"Select(")
+		text := string(data)
 		if file == "levels_test.go" {
-			// selectPlan's own three.
-			calls -= 3
+			// selectPlan's own body is the one place that selects.
+			start := strings.Index(text, "func selectPlan(")
+			end := start + strings.Index(text[start:], "\n}\n")
+			text = text[:start] + text[end:]
 		}
-		if calls != 0 {
+		if calls := strings.Count(text, "testimpact."+"Select("); calls != 0 {
 			t.Errorf("%s calls testimpact.Select %d times beside selectPlan", file, calls)
 		}
-		if strings.Contains(string(data), "selectPlan(t, ") {
-			through++
+		if slices.Contains(selecting, file) && !strings.Contains(text, "selectPlan(t, ") {
+			t.Errorf("%s does not select through selectPlan", file)
 		}
-	}
-	if through < 14 {
-		t.Errorf("%d test files select through selectPlan, want the 14 that select at least", through)
 	}
 }
 

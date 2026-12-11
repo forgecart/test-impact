@@ -309,7 +309,9 @@ type Input struct {
 	// Levels narrows the rules that have levels (levels.go): the zero
 	// value is every rule at its widest, the selection as it always was. A
 	// reason that only a narrower level gives ends with
-	// " [level <rule>=<level>]".
+	// " [level <rule>=<level>]". A narrower level only leaves tests out:
+	// Seed's stand-in and the records judged old are those of the widest
+	// levels (withhold).
 	Levels Levels
 }
 
@@ -432,6 +434,9 @@ type selection struct {
 	staleStandIns []int
 	staleDropped  map[int]bool
 	staleAnswered []answeredSeed
+	// withholding is set while what a rule's widest level picks runs
+	// where a narrower level leaves it out (withhold).
+	withholding bool
 }
 
 // seedCall is a call of Seed's rule for an object a migration reaches,
@@ -740,9 +745,10 @@ func Select(in Input) Plan {
 // not what one executes). Such a test is picked for that only where a file
 // of the change says what no record can answer: a migration, a fixture or
 // the roles (dbKind), which reach a test by what its record says it used of
-// its database, or a file in or under a package that came after the map's
-// commit, which no record knows; a file of the change that picks one is
-// reached. For any other file of the change an older record is trusted as
+// its database (but at the level stale=came), or a file in or under a
+// package that came after the map's commit, which no record knows; a file
+// of the change that picks one is reached. Which records are old is judged
+// at every rule's widest level. For any other file of the change an older record is trusted as
 // it stands: its test runs where the record reaches the file by the rules
 // of a change, as every test does, and that its binary links the file's
 // package picks it no more (in a large workspace an end-to-end binary
@@ -857,7 +863,7 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		return true
 	}
 	for _, c := range changes {
-		if s.in.Config.dbKind(c.Path) != "" && s.in.Levels.at(RuleStale, levelCame) {
+		if s.in.Config.dbKind(c.Path) != "" && s.narrowed(RuleStale, levelCame) {
 			// At the level stale=came an older record is trusted for a
 			// migration, a fixture or the roles as for any other file that
 			// lies in no package that came after the map's commit.
@@ -949,13 +955,18 @@ func packageTestFile(file string) bool {
 }
 
 // pick selects the recorded test at place at, if the tree under test still
-// has it, and reports whether it does.
+// has it, and reports whether it does. While a narrower level withholds a
+// pick (withhold) it selects nothing and reports false, and the test still
+// counts as reached by code.
 func (s *selection) pick(at int, reason string) bool {
 	if !s.head[s.in.Map.Tests[at].ID()] {
 		return false
 	}
 	if !s.inDB {
 		s.codeReached[at] = true
+	}
+	if s.withholding {
+		return false
 	}
 	if s.reasons[at] == nil {
 		s.reasons[at] = map[string]bool{}
@@ -1013,14 +1024,41 @@ func (s *selection) pickKey(key, reason string) bool {
 		return false
 	}
 	picked := s.pickFuncs([]int{at}, func(string) string { return reason })
-	if s.ix.sometimes[at] && !s.in.Levels.at(RuleSometimes, levelFunction) {
+	if s.ix.sometimes[at] {
 		file, _ := splitKey(key)
 		dir := path.Dir(file)
-		picked = s.pickFuncs(s.ix.byDir[dir], func(string) string {
-			return "executed the package " + dir + ", and " + show(key) + " changed, which a test executes in one run and not in another"
-		}) || picked
+		spread := func() bool {
+			return s.pickFuncs(s.ix.byDir[dir], func(string) string {
+				return "executed the package " + dir + ", and " + show(key) + " changed, which a test executes in one run and not in another"
+			})
+		}
+		if s.narrowed(RuleSometimes, levelFunction) {
+			s.withhold(spread)
+		} else {
+			picked = spread() || picked
+		}
 	}
 	return picked
+}
+
+// narrowed reports whether a rule is at a narrower level, but while what
+// the widest levels pick is withheld (withhold): every rule is then at its
+// widest.
+func (s *selection) narrowed(rule RuleID, level string) bool {
+	return !s.withholding && s.in.Levels.at(rule, level)
+}
+
+// withhold runs what a rule's widest level picks where a narrower level
+// leaves it out: it picks nothing and reaches nothing, and each test it
+// would have picked still counts as reached by code (codeReached). So Seed's
+// stand-in, and what the stale pass judges old, are those of the widest
+// levels: a narrower level leaves tests out, and never makes another test
+// a stand-in.
+func (s *selection) withhold(widest func() bool) {
+	was := s.withholding
+	s.withholding = true
+	widest()
+	s.withholding = was
 }
 
 // sharers returns the functions whose tests stand on a Share's state.
@@ -1235,7 +1273,8 @@ func (s *selection) pickLinks(dir, reason string) bool {
 // package answers for every test of it (pickCheapest): what runs when the
 // binary starts runs in each of its tests alike.
 func (s *selection) pickStart(dir, reason string) bool {
-	if s.in.Levels.at(RuleStartup, levelProbe) {
+	if s.narrowed(RuleStartup, levelProbe) {
+		s.withhold(func() bool { return s.pickLinks(dir, reason) })
 		return s.pickCheapest(dir, reason+": the cheapest test of its binary, for what runs when the binary starts runs in every test of it alike"+levelTag(RuleStartup, levelProbe))
 	}
 	return s.pickLinks(dir, reason)
@@ -1349,6 +1388,9 @@ type batch struct {
 	names    map[string]bool
 	members  map[string]bool
 	origin   string
+	// withheld marks a batch that only the widest level of declUses
+	// follows: at declUses=direct its picks are withheld (withhold).
+	withheld bool
 }
 
 // users follows changed declarations to the code that names them, and that
@@ -1367,23 +1409,35 @@ func (s *selection) users(dir, pkg string, names, members []string, origin strin
 	reached := false
 	for queue := []batch{first}; len(queue) > 0; queue = queue[1:] {
 		b := queue[0]
+		// A withheld batch is followed apart: what it names is still
+		// followed in full where the change itself names it.
+		withheld := ""
+		if b.withheld {
+			withheld = "withheld "
+		}
 		for name := range b.names {
-			if s.spread[b.dir+" "+name] {
+			if s.spread[withheld+b.dir+" "+name] {
 				delete(b.names, name)
 			}
-			s.spread[b.dir+" "+name] = true
+			s.spread[withheld+b.dir+" "+name] = true
 		}
 		for member := range b.members {
-			if s.spread[b.dir+" ."+member] {
+			if s.spread[withheld+b.dir+" ."+member] {
 				delete(b.members, member)
 			}
-			s.spread[b.dir+" ."+member] = true
+			s.spread[withheld+b.dir+" ."+member] = true
 		}
 		if len(b.names)+len(b.members) == 0 {
 			continue
 		}
-		next, hit := s.usersOf(b)
-		reached = reached || hit
+		var next []batch
+		if b.withheld {
+			s.withhold(func() bool { next, _ = s.usersOf(b); return false })
+		} else {
+			var hit bool
+			next, hit = s.usersOf(b)
+			reached = reached || hit
+		}
 		queue = append(queue, next...)
 	}
 	return reached
@@ -1394,7 +1448,7 @@ func (s *selection) users(dir, pkg string, names, members []string, origin strin
 // any package that imports it through others.
 func (s *selection) usersOf(b batch) ([]batch, bool) {
 	what := strings.Join(append(sortedKeys(b.names), sortedKeys(b.members)...), ", ")
-	onlyDirect := s.in.Levels.at(RuleDeclUses, levelDirect)
+	onlyDirect := s.narrowed(RuleDeclUses, levelDirect)
 	direct := map[string]bool{b.dir: true}
 	for _, importer := range s.ix.importers[b.dir] {
 		direct[importer] = true
@@ -1435,7 +1489,9 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 		if len(s.in.Tests[user]) > 0 {
 			files = append(files, s.in.Source.TestFiles(user)...)
 		}
-		follow := batch{dir: user, names: map[string]bool{}, origin: b.origin}
+		// At the level declUses=direct, the declarations that name one are
+		// followed only to withhold what they reach.
+		follow := batch{dir: user, names: map[string]bool{}, origin: b.origin, withheld: b.withheld || onlyDirect}
 		for _, file := range files {
 			src := s.in.Source.New(file)
 			if src == nil || !mentions(src, exported, members) {
@@ -1451,29 +1507,32 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 			}
 			why := ", which uses " + what + ", changed in " + b.origin
 			if strings.HasSuffix(file, "_test.go") {
-				// At the level declUses=direct, a declaration of a test
-				// file that names one is followed no further: only a
-				// helper that names one reaches the whole package.
-				whole := len(uses.Decls) > 0 && !onlyDirect
+				decls, helper := len(uses.Decls) > 0, false
 				for _, fn := range uses.Funcs {
 					if !isTestName(fn) {
-						whole = true
+						helper = true
 						continue
 					}
 					reached = s.pickTest(user, fn, "its test function in "+file+" uses "+what+", changed in "+b.origin) || reached
 				}
-				if whole {
-					reached = s.pickPackage(user, "the test file "+file+" of its package uses "+what+" outside its test functions, changed in "+b.origin) || reached
+				whole := func() bool {
+					return s.pickPackage(user, "the test file "+file+" of its package uses "+what+" outside its test functions, changed in "+b.origin)
+				}
+				switch {
+				case helper || (decls && !onlyDirect):
+					reached = whole() || reached
+				case decls:
+					// At the level declUses=direct, a declaration of a test
+					// file that names one reaches no test: only a helper
+					// that names one reaches the whole package.
+					s.withhold(whole)
 				}
 				continue
 			}
 			for _, fn := range uses.Funcs {
 				reached = s.pickKey(FuncKey(file, fn), "executed "+file+" "+fn+why) || reached
 			}
-			if len(uses.Decls) == 0 || onlyDirect {
-				// At the level declUses=direct, the declarations that name
-				// one are not followed to their users, nor to the functions
-				// of their initialisers, nor to what runs at start.
+			if len(uses.Decls) == 0 {
 				continue
 			}
 			follow.pkg = uses.Package
@@ -1484,11 +1543,28 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 					follow.names[name] = true
 				}
 			}
+			// At the level declUses=direct, the declarations that name one
+			// reach neither the functions of their initialisers nor what
+			// runs at start: what those pick is withheld.
 			if uses.Vars {
-				reached = s.pickKey(FuncKey(file, VarsFunc), "executed a function of a package-level variable of "+file+why) || reached
+				vars := func() bool {
+					return s.pickKey(FuncKey(file, VarsFunc), "executed a function of a package-level variable of "+file+why)
+				}
+				if onlyDirect {
+					s.withhold(vars)
+				} else {
+					reached = vars() || reached
+				}
 			}
 			if uses.Live {
-				reached = s.pickStart(user, "its binary links the package "+user+", and the initialiser of a variable of "+file+" uses "+what+", changed in "+b.origin) || reached
+				live := func() bool {
+					return s.pickStart(user, "its binary links the package "+user+", and the initialiser of a variable of "+file+" uses "+what+", changed in "+b.origin)
+				}
+				if onlyDirect {
+					s.withhold(live)
+				} else {
+					reached = live() || reached
+				}
 			}
 		}
 		if len(follow.names) > 0 {

@@ -533,3 +533,108 @@ func TestDeclUsesAtDirectFollowsNoFurtherThanWhatNamesIt(t *testing.T) {
 		}
 	}
 }
+
+// standInInput is the input of a stand-in case (selectStandIn), with the
+// ways of its seeded tests.
+func standInInput(t *testing.T, c standInCase) testimpact.Input {
+	t.Helper()
+	m, tests := dbFixture()
+	c.edit(m, tests)
+	seedWays(m, c.ways)
+	before, updated := map[string]string{}, map[string]string{}
+	for file, body := range standInFixtures {
+		before[file], updated[file] = body, body
+	}
+	var changes, since []testimpact.Change
+	for _, file := range slices.Sorted(maps.Keys(c.change)) {
+		updated[file] = c.change[file]
+		changes = append(changes, testimpact.Change{Path: file, Status: 'A'})
+	}
+	for _, file := range slices.Sorted(maps.Keys(c.edits)) {
+		before[file], updated[file] = c.edits[file][0], c.edits[file][1]
+		changes = append(changes, testimpact.Change{Path: file, Status: 'M'})
+	}
+	for _, file := range slices.Sorted(maps.Keys(c.since)) {
+		before[file], updated[file] = c.since[file][0], c.since[file][1]
+		status := byte('M')
+		if c.since[file][0] == "" {
+			delete(before, file)
+			status = 'A'
+		}
+		since = append(since, testimpact.Change{Path: file, Status: status})
+	}
+	return testimpact.Input{Map: m, Tests: tests, Changes: changes, Since: since, Source: listed{source{old: before, updated: updated}},
+		Config: withArguments(exampleConfig(t), map[string]string{"enable_row_policy": policyDigest()})}
+}
+
+// A narrower level leaves tests out and moves no stand-in for Seed: a test
+// that only the widest level reaches by code is still none, in the plan and
+// in the stale pass, so the stand-in, its reason and the records judged old
+// are those of the widest level.
+func TestANarrowerLevelMovesNoStandIn(t *testing.T) {
+	t.Parallel()
+	const (
+		migration = "db/migrations/team/2.sql"
+		helpers   = "e2e/helpers/helpers.go"
+	)
+	// TestHolds executed New, which a test executes only sometimes;
+	// TestCheap, the cheapest that seeds by the fixtures' rows, executed
+	// Old of the same package: only the widest level of sometimes reaches
+	// it by code.
+	edit := func(m *testimpact.Map, tests map[string][]string) {
+		seedingTests(m, tests)
+		addFunc(m, helpers+"#New", "TestHolds")
+		addFunc(m, helpers+"#Old", "TestCheap")
+		m.Sometimes = []int{slices.Index(m.Funcs, helpers+"#New")}
+	}
+	kit := [2]string{"package helpers\n\nfunc New() int { return 1 }\n\nfunc Old() int { return 1 }\n", "package helpers\n\nfunc New() int { return 2 }\n\nfunc Old() int { return 1 }\n"}
+	for _, c := range []struct {
+		standInCase
+		// dropped are the tests sometimes=function leaves out, nil where
+		// it leaves out none; stale whether the plan picks old records.
+		dropped []string
+		stale   bool
+	}{
+		{standInCase{name: "the change", edit: edit, change: map[string]string{migration: renameHolds}, edits: map[string][2]string{helpers: kit}}, []string{"e2e/db TestSetupToo"}, false},
+		{standInCase{name: "a landing since the map", edit: edit, change: map[string]string{migration: renameHolds}, since: map[string][2]string{helpers: kit}}, nil, true},
+		{standInCase{
+			name: "the change, and a migration since the map", edit: edit,
+			since: map[string][2]string{migration: {"", renameHolds}},
+			edits: map[string][2]string{helpers: kit, "db/fixtures/team/1.sql": {standInFixtures["db/fixtures/team/1.sql"], "INSERT INTO task_notes VALUES (2, 2);\n"}},
+		}, []string{"e2e/db TestSetupToo"}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			in := standInInput(t, c.standInCase)
+			wide := selectPlan(t, in)
+			in.Levels = testimpact.Levels{Sometimes: "function"}
+			narrow := selectPlan(t, in)
+			got, want := slices.Sorted(maps.Keys(pickedIDs(narrow))), slices.Sorted(maps.Keys(pickedIDs(wide)))
+			if c.dropped != nil {
+				checkKnob(t, testimpact.RuleSometimes, "function", knob{name: c.name, in: standInInput(t, c.standInCase), dropped: c.dropped, controls: []string{"e2e/db TestCheap", "e2e/db TestHolds"}})
+			} else if !slices.Equal(got, want) {
+				t.Errorf("picks %q, want the widest plan's %q", got, want)
+			}
+			if !slices.Equal(narrow.SeedStandIns, wide.SeedStandIns) || !slices.Contains(wide.SeedStandIns, seedStandIn) {
+				t.Errorf("stand-ins %q, want the widest plan's %q, %s among them", narrow.SeedStandIns, wide.SeedStandIns, seedStandIn)
+			}
+			// The records judged old, and why, are the widest plan's.
+			wideOld, narrowOld := attributed(t, wide), attributed(t, narrow)
+			old := 0
+			for id, got := range narrowOld {
+				if !slices.Equal(got[1], wideOld[id][1]) {
+					t.Errorf("%s: Stale %q, want the widest plan's %q", id, got[1], wideOld[id][1])
+				}
+				if len(got[1]) > 0 {
+					old++
+				}
+			}
+			if (old > 0) != c.stale {
+				t.Errorf("%d picks of old records, want some: %v", old, c.stale)
+			}
+			if got := tagged(narrow); len(got) != 0 {
+				t.Errorf("tagged reasons %q: sometimes=function gives none of its own", got)
+			}
+		})
+	}
+}

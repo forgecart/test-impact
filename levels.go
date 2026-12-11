@@ -78,7 +78,8 @@ func Rules() []Ladder {
 	return out
 }
 
-// The narrower level of each rule, as the selection asks for it.
+// The narrower level of each rule, as the selection asks for it. The
+// widest levels need no name of their own: an empty Levels field is one.
 const (
 	// levelFunction: a changed function that a test executes only
 	// sometimes reaches the tests that executed it, of any block (pickKey).
