@@ -13,7 +13,8 @@
 //	testimpact merge [-previous <map.json.gz> -plan <plan.json> [-tests <tests.json>]] -out <map.json.gz> <shard.json.gz>...
 //	testimpact backstop -plan <plan.json> -recorded <file> [-selections <file>] [-summary <file>]
 //	testimpact selections -repo owner/name -dir <plans> -out <file>
-//	testimpact fetch -repo owner/name -module e2e -out <map.json.gz>
+//	testimpact levels -module e2e -before <levels.json> -selections <file> -plan <plan.json> -recorded <file> -map-before <map.json.gz> -map <map.json.gz> -out <levels.json>
+//	testimpact fetch -repo owner/name -module e2e -out <map.json.gz> [-levels-out <levels.json>]
 //	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-base <commit> [-levels <levels.json>]] [-every | -full-after <d> -min-age <d>] -out <plan.json>
 //	testimpact action -plan <plan.json> -mode shadow|on
 //	testimpact run [-count <n>] -plan <plan.json>
@@ -60,7 +61,10 @@
 // name is passed over, with a line on standard error, for the next newest,
 // up to maxArtifactPages pages of GitHub's list and maxRunLookups runs asked
 // about; one that the list itself shows to be another repository's is
-// passed over without asking for its run.
+// passed over without asking for its run. With -levels-out it also writes
+// the shared level file the same artifact holds beside the map (levels),
+// where that file is of the map's module and commit; an artifact without
+// one still gives the map, and says so.
 //
 // plan compares the map's commit with the working tree (or, with -head, a
 // commit; -base names the base of the change being judged, whose files
@@ -159,7 +163,7 @@ const (
 	codeProgram fail.Code = "testimpact.program"
 )
 
-const subcommands = "record, import, merge, backstop, selections, fetch, plan, action, run, compare, verdict, prune, modules, matrix or uses"
+const subcommands = "record, import, merge, backstop, selections, levels, fetch, plan, action, run, compare, verdict, prune, modules, matrix or uses"
 
 // tokenVariable is the environment variable that holds GitHub's token.
 const tokenVariable = "GH_TOKEN"
@@ -265,6 +269,8 @@ func command(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 		return backstop(ctx, args[1:], w, stdout, stderr)
 	case "selections":
 		return gateSelections(ctx, args[1:], w, stdout, stderr)
+	case "levels":
+		return sharedLevels(ctx, args[1:], w, stdout, stderr)
 	case "import":
 		return importProfiles(ctx, args[1:], w, stdout, stderr)
 	}
@@ -1317,6 +1323,7 @@ func fetch(ctx context.Context, args []string, getenv func(string) string, trans
 	branch := flags.String("branch", "", "the branch whose runs publish the map (default: the config's github.trunk)")
 	workflow := flags.String("workflow", "", "the workflow file whose runs publish the map (default: the config's github.mapWorkflow)")
 	out := flags.String("out", "", "write the map to this file")
+	levelsOut := flags.String("levels-out", "", "write the shared level file the map's artifact holds beside the map (<module, with - for each />.levels.json) to this file, where it is of the map's module and commit; without one, nothing is written there and the map is fetched all the same")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
@@ -1444,10 +1451,7 @@ func fetch(ctx context.Context, args []string, getenv func(string) string, trans
 		if err != nil {
 			return nil, fail.Wrap(err, codeFetch, "the artifact is no zip archive")
 		}
-		for _, file := range unzipped.File {
-			if !strings.HasSuffix(file.Name, ".json.gz") {
-				continue
-			}
+		read := func(file *zip.File) ([]byte, error) {
 			body, err := file.Open()
 			if err != nil {
 				return nil, fail.Wrap(err, codeFetch, "open "+file.Name+" of the artifact")
@@ -1456,6 +1460,16 @@ func fetch(ctx context.Context, args []string, getenv func(string) string, trans
 			_ = body.Close()
 			if err != nil {
 				return nil, fail.Wrap(err, codeFetch, "read "+file.Name+" of the artifact")
+			}
+			return data, nil
+		}
+		for _, file := range unzipped.File {
+			if !strings.HasSuffix(file.Name, ".json.gz") {
+				continue
+			}
+			data, err := read(file)
+			if err != nil {
+				return nil, err
 			}
 			m, err := testimpact.ReadBytes(data)
 			if err != nil {
@@ -1468,6 +1482,9 @@ func fetch(ctx context.Context, args []string, getenv func(string) string, trans
 				return nil, err
 			}
 			_, _ = fmt.Fprintf(stdout, "testimpact: fetched the map of %s at %s (%d tests), published %s, into %s\n", m.Module, m.Commit, len(m.Tests), a.CreatedAt, *out)
+			if *levelsOut != "" {
+				return nil, fetchLevels(unzipped, read, *module, m.Commit, *levelsOut, stdout)
+			}
 			return nil, nil
 		}
 		return nil, fail.Newf(codeFetch, "the artifact %s holds no map", name)
@@ -1543,6 +1560,53 @@ func fetch(ctx context.Context, args []string, getenv func(string) string, trans
 		return refusal
 	}
 	return fail.Newf(codeFetch, "no run on %s has published an artifact %s yet", *branch, name)
+}
+
+// levelFileName is the name of a module's shared level file in the map's
+// artifact, beside its map.
+func levelFileName(module string) string {
+	return testimpact.Slug(path.Clean(filepath.ToSlash(module))) + ".levels.json"
+}
+
+// fetchLevels writes the shared level file of the trusted artifact unzipped
+// to out, where it is of the module and of the map's commit. A file of
+// another module or commit, of another format, or one this version cannot
+// read is refused, and no file is left at out: the plans then judge every
+// rule at its widest. The map was fetched either way, and so the fetch
+// succeeds.
+func fetchLevels(unzipped *zip.Reader, read func(*zip.File) ([]byte, error), module, mapCommit, out string, stdout io.Writer) error {
+	want := levelFileName(module)
+	none := func(why string) error {
+		if err := os.Remove(out); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fail.Wrap(err, codeRead, "remove "+out)
+		}
+		_, _ = fmt.Fprintf(stdout, "testimpact: fetched no level file of %s: %s; none is written to %s, and the plans judge every rule at its widest\n", module, why, out)
+		return nil
+	}
+	for _, file := range unzipped.File {
+		if path.Base(file.Name) != want {
+			continue
+		}
+		data, err := read(file)
+		if err != nil {
+			return none(err.Error())
+		}
+		f, err := testimpact.ReadLevelFile(data, want)
+		switch {
+		case err != nil:
+			return none(err.Error())
+		case f.Format != testimpact.LevelFormat:
+			return none(fmt.Sprintf("the artifact's %s is of format %d, and this version reads format %d", want, f.Format, testimpact.LevelFormat))
+		case f.Module != module || f.MapCommit != mapCommit:
+			return none(fmt.Sprintf("the artifact's %s is of %s at %s, its map of %s at %s: refused", want, f.Module, f.MapCommit, module, mapCommit))
+		}
+		if err := writeFile(out, data); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(stdout, "testimpact: fetched the level file of %s at %s (sha256 %s) into %s\n", module, mapCommit, f.Digest, out)
+		return nil
+	}
+	return none("the artifact holds no " + want)
 }
 
 // nextLink returns the URL of rel="next" in a Link header, or "": GitHub

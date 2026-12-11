@@ -16,7 +16,7 @@ Each takes the file in this order:
 2. Otherwise `.testimpact.yaml` under the workspace root (`-root`, default `.`), when it exists.
 3. Otherwise the neutral defaults.
 
-Each of them checks every section. Of the [`trust`](#trust) section, only `plan` acts on the mode, and only for a plan made with `-base`; `verdict` reads `checks`.
+Each of them checks every section. Of the [`trust`](#trust) section, only `plan` acts on the mode, and only for a plan made with `-base`; and `levels`, which moves the shared level; `verdict` reads `checks`.
 
 The file is always read from the file system, never from git.
 With `-head <commit>`, `plan` still uses the config in the working tree.
@@ -463,7 +463,7 @@ The recorder may run fewer, by the processors and memory of the container it run
 
 Impact levels: how far the selector's broad rules may narrow, and what moves their levels.
 The section is absent by default, and then every key below has its default: mode `off`, and every rule locked at its widest level.
-`plan` acts on the mode, for a plan made with `-base` alone; every subcommand that reads the config checks the section.
+`plan` acts on the mode, for a plan made with `-base` alone, and `levels` after a recording of every test; every subcommand that reads the config checks the section.
 In this version `on` runs as `shadow`: the plan is the one at the widest levels.
 
 Some rules of the selector are broad on purpose. Each has a ladder of levels, widest first: the widest is the rule as it always was, and the level after it picks fewer tests.
@@ -506,12 +506,18 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
   A plan of every test stays one: the levels make no selection for it.
   `compare` then prints a `LEVELS` line for each failed test the levels would have left out; its exit status does not change.
 - `scope`: a level is kept for the whole repository (`repo`) or for each module (`module`).
+  In this version each module's level file holds its own levels under the key of `repo` too, moved only by that module's recordings: a miss in one module does not widen another's.
 - `ladders`: the levels a rule may take, widest first. The last one is the rule's floor: no level narrows it further. A ladder of one level locks the rule at its widest, and so does leaving the rule out.
 - `shared`: what moves the level that every pull request shares. Only a recording of every test after a landing moves it.
   - `narrow`: a rule narrows by `step` levels when its last `window` exposures (landings whose plan its next level would have narrowed) hold at most `maxReachMisses` reach misses and no narrowing miss, at most once each `every`. A function that `fewRunners` or more tests execute makes no reach miss.
   - `onMiss`: a test the narrower level left out that then failed widens the rule to its widest (`reset`), or by `steps` levels (`step`).
   - `ruleGap`: what a failure that even the widest level would have left out does to the rule: nothing (`none`), `step` or `reset`.
   - `cooldown`: no rule narrows for this long after it widened.
+  - `testimpact levels` moves the shared level after a recording of every test (`plan -every`), from the level file before, the gate plans of the landings since (`selections`), the recording's failed tests and the maps before and after it. It writes the next level file of the new map's commit; `fetch -levels-out` hands it to the gate with the map.
+    An exposure of a rule is a landing whose plan, judged at the rule's current shared level, its next level would have narrowed. A reach miss is a test that next level left out whose record in the new map runs a function the landing changed or added that its record before did not run and that fewer than `fewRunners` tests of the new map run.
+    Times are the new map's `recordedAt`, never the clock. Any step of a level starts its window empty.
+    Until each failure is classified, a failed test of the recording that a landing's levels left out (`levels.dropped`) widens that rule by `onMiss`.
+    A recording that is not of every test is no evidence: the level file is carried on to the new map's commit unchanged. In mode `off` `levels` writes nothing; in `shadow` it moves the level as in `on`.
 - `pr`: what moves a pull request's own level. Only its own gate runs move it.
   - `onRed`: the pull request's own red widens the level to the widest (`reset`), or by `steps` levels (`step`).
   - `onGreen`: a green run brings it one level back toward the shared level (`step`), straight back (`shared`), or leaves it until the pull request lands (`stay`).

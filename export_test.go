@@ -3,7 +3,10 @@
 
 package testimpact
 
-import "sort"
+import (
+	"sort"
+	"time"
+)
 
 // NameUseWalks is NameUse, and says how many walks of a unit's text and of
 // what it names it made (textIndex.walks).
@@ -37,3 +40,16 @@ var Spans = spans
 // database's reached by code, in the selection or its stale pass, by
 // "<package> <name>".
 var SelectReached = selectReached
+
+// Widened and Narrowed are widened and narrowed: the place on a ladder a
+// level moves to, for a ladder longer than any rule has yet.
+var (
+	Widened  = widened
+	Narrowed = narrowed
+)
+
+// MoveSharedOn is Trust.MoveShared on the ladders given, which may be
+// longer than any rule's is yet.
+func MoveSharedOn(t Trust, ladders []Ladder, before map[RuleID]RuleState, ev LevelEvidence, at time.Time) (map[RuleID]RuleState, []LevelMove) {
+	return t.moveShared(ladders, before, ev, at)
+}

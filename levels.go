@@ -262,6 +262,14 @@ type LevelFile struct {
 type RuleState struct {
 	// Level is the rule's shared level.
 	Level string `json:"level"`
+	// Exposures are the rule's last exposures at Level, oldest first: at
+	// most trust.shared.narrow.window of them. Any step of the level
+	// starts them empty (Trust.MoveShared).
+	Exposures []LevelExposure `json:"exposures,omitempty"`
+	// LastNarrow and LastWiden say when the level last narrowed and last
+	// widened: the RecordedAt of the map of that full run (RFC 3339, UTC).
+	LastNarrow string `json:"lastNarrow,omitempty"`
+	LastWiden  string `json:"lastWiden,omitempty"`
 }
 
 // ReadLevelFile reads a level file; name says the file in what fails. A

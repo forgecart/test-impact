@@ -90,6 +90,10 @@ type gateSelection struct {
 	Tests     int    `json:"tests"`
 	// Picks are the selected tests of a picked plan, "<package> <name>".
 	Picks []string `json:"picks,omitempty"`
+	// Levels are what the impact levels said of the plan, which levels
+	// reads (sharedLevels); nil for a plan without them, and for one an
+	// artifact kept before them.
+	Levels *gateLevels `json:"levels,omitempty"`
 	// Unreached are the first changed files that reached no test, and
 	// UnreachedMore how many more there are.
 	Unreached     []string `json:"unreached,omitempty"`
@@ -103,6 +107,16 @@ type gateSelection struct {
 	// later attempt's takes the place of an earlier one's: a verdict of an
 	// earlier attempt is not kept.
 	Verdict *verdictFile `json:"verdict,omitempty"`
+}
+
+// gateLevels is what a gate plan's levels block said (testimpact.PlanLevels)
+// that the shared level is moved by: the levels the plan was judged at, the
+// tests they left out by rule, and each rule's next level.
+type gateLevels struct {
+	Effective  map[testimpact.RuleID]string               `json:"effective,omitempty"`
+	Dropped    map[string][]string                        `json:"dropped,omitempty"`
+	CombinedBy map[string][]testimpact.RuleID             `json:"combinedBy,omitempty"`
+	Next       map[testimpact.RuleID]testimpact.NextLevel `json:"next,omitempty"`
 }
 
 // selects reports whether the run ran the test.
@@ -487,6 +501,9 @@ func selectionOf(run int64, p testimpact.Plan) gateSelection {
 		s.Picks = append(s.Picks, pick.Package+" "+pick.Name)
 	}
 	sort.Strings(s.Picks)
+	if l := p.Levels; l != nil {
+		s.Levels = &gateLevels{Effective: l.Effective, Dropped: l.Dropped, CombinedBy: l.CombinedBy, Next: l.Next}
+	}
 	s.Unreached = p.Unreached
 	if len(s.Unreached) > unreachedKept {
 		s.Unreached, s.UnreachedMore = s.Unreached[:unreachedKept], len(s.Unreached)-unreachedKept
