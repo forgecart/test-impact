@@ -68,6 +68,9 @@ The file is a clean relative path; the function part is one or two Go identifier
 
 **Environment variable name.** Matches `[A-Z_][A-Z0-9_]*`.
 
+**Duration.** A whole number of at least 1 followed by `m`, `h` or `d`, such as `90m`, `24h` or `7d`.
+`1w`, `0h`, `24` (no unit) and `1.5h` are refused.
+
 ## Keys
 
 ### `version`
@@ -481,20 +484,17 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | `trust.shared.narrow.maxReachMisses` | integer | `0` | below 0 |
 | `trust.shared.narrow.fewRunners` | integer | `50` | below 1 |
 | `trust.shared.narrow.step` | integer | `1` | below 1 |
-| `trust.shared.narrow.every` | duration | `24h` | see durations |
+| `trust.shared.narrow.every` | [duration](#shared-value-rules) | `24h` | see durations |
 | `trust.shared.onMiss` | `reset` or `step` | `reset` | any other value |
 | `trust.shared.steps` | integer | `1` | below 1 |
 | `trust.shared.ruleGap` | `none`, `step` or `reset` | `none` | any other value |
-| `trust.shared.cooldown` | duration | `7d` | see durations |
+| `trust.shared.cooldown` | [duration](#shared-value-rules) | `7d` | see durations |
 | `trust.pr.onRed` | `reset` or `step` | `reset` | any other value |
 | `trust.pr.steps` | integer | `1` | below 1 |
 | `trust.pr.onGreen` | `step`, `shared` or `stay` | `stay` | any other value |
 | `trust.pr.counts` | list of `test` | `[test]` | an empty list; any other value |
 | `trust.checks.rerun` | integer | `1` | below 0 |
 | `trust.checks.base` | `known` or `off` | `known` | any other value |
-
-**Duration.** A whole number of at least 1 followed by `m`, `h` or `d`, such as `90m`, `24h` or `7d`.
-`1w`, `0h`, `24` (no unit) and `1.5h` are refused.
 
 - `mode`: `off` leaves every plan as it is without the section. `shadow` works out the plans at the levels and still runs the plan without them. `on` runs the plan at the levels.
 - `scope`: a level is kept for the whole repository (`repo`) or for each module (`module`).

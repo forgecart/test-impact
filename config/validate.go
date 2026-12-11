@@ -506,7 +506,7 @@ func (v *validator) trust(t *trustKeys, cfg *testimpact.Config) {
 	if trust.Mode != testimpact.TrustOff {
 		g := cfg.GitHub
 		if g.Trunk == "" || g.MapWorkflow == "" || g.GateWorkflow == "" {
-			v.refuse("trust.mode", "is %s, which needs github.trunk, github.mapWorkflow and github.gateWorkflow: the levels are moved by the trunk's recordings and the gate's runs", trust.Mode)
+			v.refuse("trust.mode", "is %q, which needs github.trunk, github.mapWorkflow and github.gateWorkflow: the levels are moved by the trunk's recordings and the gate's runs", string(trust.Mode))
 		}
 	}
 	switch testimpact.TrustScope(t.Scope) {
@@ -551,8 +551,11 @@ func (v *validator) trust(t *trustKeys, cfg *testimpact.Config) {
 			v.refuse("trust.pr.counts", "is empty: name the failures that count as the pull request's own red (%s)", testimpact.CountTest)
 		}
 		for i, c := range *p.Counts {
-			if string(c) != testimpact.CountTest {
+			switch {
+			case string(c) != testimpact.CountTest:
 				v.refuse(fmt.Sprintf("trust.pr.counts[%d]", i), "is %q: the one failure that counts for now is %s", string(c), testimpact.CountTest)
+			case slices.Contains((*p.Counts)[:i], c):
+				v.refuse(fmt.Sprintf("trust.pr.counts[%d]", i), "is %q, which the list holds already", string(c))
 			}
 		}
 		trust.PR.Counts = texts(*p.Counts)
