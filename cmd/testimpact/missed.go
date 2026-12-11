@@ -98,7 +98,10 @@ type gateSelection struct {
 	// of others (testimpact.Plan.SeedStandIns).
 	SeedStandIns []string `json:"seedStandIns,omitempty"`
 	// Verdict is what verdict said of the job's failures, kept beside the
-	// plan; nil where the job kept none (verdict.go).
+	// plan in the same artifact and of its map commit; nil where the job
+	// kept none, or none this version reads (verdict.go). Like the plan, a
+	// later attempt's takes the place of an earlier one's: a verdict of an
+	// earlier attempt is not kept.
 	Verdict *verdictFile `json:"verdict,omitempty"`
 }
 
@@ -433,7 +436,9 @@ func (r *gateReader) plans(run int64, selections map[string]gateSelection) error
 			return fail.Newf(codeFetch, "the artifact %s of the run %d is no zip archive", a.Name, run)
 		}
 		// A verdict is of the plan of its module and map commit beside it in
-		// the same artifact; an artifact without one reads as before.
+		// the same artifact, in whichever order the archive holds them; an
+		// artifact without one reads as before. A verdict that does not read,
+		// or is of another format, is passed over: it costs no plan.
 		planned, verdicts := map[string]bool{}, map[string]verdictFile{}
 		for _, file := range unzipped.File {
 			isVerdict := strings.HasSuffix(file.Name, ".verdict.json")
@@ -451,10 +456,9 @@ func (r *gateReader) plans(run int64, selections map[string]gateSelection) error
 			}
 			if isVerdict {
 				var v verdictFile
-				if err := json.Unmarshal(data, &v); err != nil || v.Module == "" {
-					return fail.Newf(codeFetch, "%s of the artifact %s is no verdict", file.Name, a.Name)
+				if err := json.Unmarshal(data, &v); err == nil && v.Format == verdictFormat && v.Module != "" {
+					verdicts[v.Module] = v
 				}
-				verdicts[v.Module] = v
 				continue
 			}
 			var p testimpact.Plan

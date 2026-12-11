@@ -27,9 +27,14 @@ import (
 const (
 	rerunPasses = "passes"
 	rerunFails  = "fails"
-	// rerunMatchesNone: the -run pattern matched no test, and go test
-	// ended well.
+	// rerunMatchesNone: the -run pattern matched no test, rerunSkips: the
+	// test skipped itself, rerunNoTestFiles: the build found no test file;
+	// go test ended well in each.
 	rerunMatchesNone = "matches none"
+	rerunSkips       = "skips"
+	rerunNoTestFiles = "no test files"
+	// rerunCancels: the command is stopped while the test runs.
+	rerunCancels = "cancels"
 )
 
 // reruns are the programs of verdict's tests: go test runs of a test again,
@@ -44,9 +49,11 @@ type reruns struct {
 	// calls are the programs started, each "<directory under root>: <name>
 	// <arguments>".
 	calls []string
+	// cancel stops the command.
+	cancel context.CancelFunc
 }
 
-func (r *reruns) output(_ context.Context, dir string, _ bool, name string, args ...string) ([]byte, error) {
+func (r *reruns) output(ctx context.Context, dir string, _ bool, name string, args ...string) ([]byte, error) {
 	rel, err := filepath.Rel(r.root, dir)
 	if err != nil {
 		r.t.Errorf("verdict ran a program in %s, outside the root %s", dir, r.root)
@@ -56,7 +63,7 @@ func (r *reruns) output(_ context.Context, dir string, _ bool, name string, args
 	r.calls = append(r.calls, line)
 	refused := fail.New(codeProgram, "refused: "+line)
 	at := slices.Index(args, "-run")
-	if name != "go" || len(args) == 0 || args[0] != "test" || at < 0 || at+2 != len(args)-1 || args[len(args)-1] != "." {
+	if name != "go" || len(args) < 3 || args[0] != "test" || args[2] != "-v" || at < 0 || at+2 != len(args)-1 || args[len(args)-1] != "." {
 		r.t.Errorf("verdict started %q, which is no run of one test again in its package", line)
 		return nil, refused
 	}
@@ -68,13 +75,22 @@ func (r *reruns) output(_ context.Context, dir string, _ bool, name string, args
 		return nil, refused
 	}
 	r.outcomes[id] = left[1:]
+	ran := "=== RUN   " + test + "\n"
+	ok := "ok  \t" + fixturePrefix + pkg + "\t0.010s\n"
 	switch left[0] {
 	case rerunPasses:
-		return []byte("ok  \t" + fixturePrefix + pkg + "\t0.010s\n"), nil
+		return []byte(ran + "--- PASS: " + test + " (0.00s)\nPASS\n" + ok), nil
+	case rerunSkips:
+		return []byte(ran + "    a_test.go:5: the server is not there\n--- SKIP: " + test + " (0.00s)\nPASS\n" + ok), nil
 	case rerunMatchesNone:
-		return []byte("testing: warning: no tests to run\nok  \t" + fixturePrefix + pkg + "\t0.010s [no tests to run]\n"), nil
+		return []byte("testing: warning: no tests to run\nPASS\nok  \t" + fixturePrefix + pkg + "\t0.010s [no tests to run]\n"), nil
+	case rerunNoTestFiles:
+		return []byte("?   \t" + fixturePrefix + pkg + "\t[no test files]\n"), nil
+	case rerunCancels:
+		r.cancel()
+		return []byte(ran), ctx.Err()
 	}
-	return []byte("--- FAIL: " + test + " (0.00s)\nFAIL\nFAIL\t" + fixturePrefix + pkg + "\t0.010s\nFAIL\n"), fail.New(codeProgram, "go: exit status 1")
+	return []byte(ran + "--- FAIL: " + test + " (0.00s)\nFAIL\nFAIL\t" + fixturePrefix + pkg + "\t0.010s\nFAIL\n"), fail.New(codeProgram, "go: exit status 1")
 }
 
 func (r *reruns) stream(_ context.Context, _ string, _, _ io.Writer, name string, args ...string) error {
@@ -148,13 +164,29 @@ func newGateJob(t *testing.T, trust string, p testimpact.Plan, log string, outco
 		j.config = shadowConfig(t, trust)
 	}
 	j.programs = &reruns{t: t, root: j.root, outcomes: outcomes}
+	if err := os.MkdirAll(filepath.Join(j.root, "e2e", "a"), 0o755); err != nil {
+		t.Fatalf("make the package's directory: %v", err)
+	}
 	data, err := json.Marshal(p)
 	if err != nil {
 		t.Fatalf("write the plan: %v", err)
 	}
 	j.plan = filepath.Join(dir, "e2e.plan.json")
 	j.log = filepath.Join(dir, "test.log")
-	m := testimpact.Build(firstCommit, "e2e", nil, []testimpact.Recorded{
+	j.mapFile = writeHeldMap(t, dir, "e2e")
+	for file, body := range map[string][]byte{j.plan: data, j.log: []byte(log)} {
+		if err := os.WriteFile(file, body, 0o600); err != nil {
+			t.Fatalf("write %s: %v", file, err)
+		}
+	}
+	return j
+}
+
+// writeHeldMap writes into dir the map of module at the first commit that
+// the gate's plan read, and returns the file.
+func writeHeldMap(t *testing.T, dir, module string) string {
+	t.Helper()
+	m := testimpact.Build(firstCommit, module, nil, []testimpact.Recorded{
 		{Test: testimpact.Test{Package: "e2e/a", Name: heldPassed, Passed: true}},
 		{Test: testimpact.Test{Package: "e2e/a", Name: heldFailed}},
 		{Test: testimpact.Test{Package: "e2e/a", Name: heldSkipped, Passed: true, Skipped: true}},
@@ -163,13 +195,11 @@ func newGateJob(t *testing.T, trust string, p testimpact.Plan, log string, outco
 	if err := m.Write(&gz); err != nil {
 		t.Fatalf("write the map: %v", err)
 	}
-	j.mapFile = filepath.Join(dir, "e2e.json.gz")
-	for file, body := range map[string][]byte{j.plan: data, j.log: []byte(log), j.mapFile: gz.Bytes()} {
-		if err := os.WriteFile(file, body, 0o600); err != nil {
-			t.Fatalf("write %s: %v", file, err)
-		}
+	file := filepath.Join(dir, testimpact.Slug(module)+".json.gz")
+	if err := os.WriteFile(file, gz.Bytes(), 0o600); err != nil {
+		t.Fatalf("write the map: %v", err)
 	}
-	return j
+	return file
 }
 
 // verdict runs testimpact verdict on the job's files, with the arguments
@@ -180,7 +210,10 @@ func (j *gateJob) verdict(args ...string) (verdictFile, error) {
 	all := append([]string{"verdict", "-root", j.root, "-config", j.config, "-plan", j.plan, "-log", j.log, "-map", j.mapFile, "-out", j.wrote}, args...)
 	var stdout, stderr bytes.Buffer
 	w := world{getenv: func(string) string { return "" }, programs: j.programs, clock: clock.NewFake(theDay)}
-	err := command(context.Background(), all, w, &stdout, &stderr)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	j.programs.cancel = cancel
+	err := command(ctx, all, w, &stdout, &stderr)
 	j.stdout, j.stderr = stdout.String(), stderr.String()
 	var v verdictFile
 	if err != nil {
@@ -205,30 +238,31 @@ func classes(v verdictFile) map[string]verdictTest {
 
 // A failure that passes on a run again is a flake, also where the map
 // holds the test as failed: a flake is checked for before an inherited
-// failure. A run again whose pattern matches no test proves nothing. Each
-// run again is go test -count=1 -run '^<name>$' in the test's package,
-// through the command's programs: no real go test runs here.
+// failure. A run again that matches no test, skips it or finds no test
+// file proves nothing: no flake. Each run again is go test -count=1 -v -run
+// '^<name>$' in the test's package, through the command's programs: no
+// real go test runs here.
 func TestAFailureThatPassesOnARunAgainIsAFlake(t *testing.T) {
 	t.Parallel()
 	j := newGateJob(t, "", gatePlan(), failedLog(heldFailed, heldPassed, heldNot), map[string][]string{
 		"e2e/a " + heldPassed: {rerunFails, rerunPasses},
 		"e2e/a " + heldFailed: {rerunPasses},
-		"e2e/a " + heldNot:    {rerunMatchesNone, rerunMatchesNone},
+		"e2e/a " + heldNot:    {rerunMatchesNone, rerunSkips, rerunNoTestFiles},
 	})
-	v, err := j.verdict("-rerun", "2")
+	v, err := j.verdict("-rerun", "3")
 	if err != nil {
 		t.Fatalf("verdict: %v\n%s", err, j.stderr)
 	}
 	want := map[string]verdictTest{
 		"e2e/a " + heldFailed: {ID: "e2e/a " + heldFailed, Class: classFlake, Picked: true, Reruns: 1},
 		"e2e/a " + heldPassed: {ID: "e2e/a " + heldPassed, Class: classFlake, Picked: true, Reruns: 2},
-		"e2e/a " + heldNot:    {ID: "e2e/a " + heldNot, Class: classOwn, Picked: false, Reruns: 2},
+		"e2e/a " + heldNot:    {ID: "e2e/a " + heldNot, Class: classOwn, Picked: false, Reruns: 3},
 	}
 	if got := classes(v); !reflect.DeepEqual(got, want) {
 		t.Errorf("the classes = %+v, want %+v", got, want)
 	}
-	run := func(name string) string { return "e2e/a: go test -count=1 -run ^" + name + "$ ." }
-	wantCalls := []string{run(heldFailed), run(heldPassed), run(heldPassed), run(heldNot), run(heldNot)}
+	run := func(name string) string { return "e2e/a: go test -count=1 -v -run ^" + name + "$ ." }
+	wantCalls := []string{run(heldFailed), run(heldPassed), run(heldPassed), run(heldNot), run(heldNot), run(heldNot)}
 	if !slices.Equal(j.programs.calls, wantCalls) {
 		t.Errorf("the programs started = %q, want %q: each failed test again in its package, up to the first run that passes", j.programs.calls, wantCalls)
 	}
@@ -236,8 +270,9 @@ func TestAFailureThatPassesOnARunAgainIsAFlake(t *testing.T) {
 		t.Errorf("counts %+v, green %v, want 2 flakes and 1 own: red", v.Counts, v.Green)
 	}
 	for _, line := range []string{
-		"testimpact: e2e: verdict: in e2e/a: go test -count=1 -run '^" + heldFailed + "$' .\n",
-		"testimpact: e2e: verdict: FLAKE e2e/a " + heldPassed + ": it passed on run 2 of 2 again\n",
+		"testimpact: e2e: verdict: in e2e/a: go test -count=1 -v -run '^" + heldFailed + "$' .\n",
+		"testimpact: e2e: verdict: FLAKE e2e/a " + heldPassed + ": it passed on run 2 of 3 again\n",
+		"testimpact: e2e: verdict: OWN e2e/a " + heldNot + " (not picked): it passed on none of 3 runs again, and the map of " + short(firstCommit) + " does not hold it: new, or never recorded\n",
 	} {
 		if !strings.Contains(j.stdout, line) {
 			t.Errorf("verdict printed\n%s\nwant the line %q", j.stdout, line)
@@ -268,8 +303,8 @@ func TestAFailureThatFailsAgainWhileTheMapHoldsItAsFailedIsInherited(t *testing.
 		t.Errorf("counts %+v, green %v, want 2 inherited: green", v.Counts, v.Green)
 	}
 	for _, why := range []string{
-		"testimpact: e2e: verdict: INHERITED e2e/a " + heldFailed + ": it failed again, and the map of " + short(firstCommit) + " holds it as failed\n",
-		"testimpact: e2e: verdict: INHERITED e2e/a " + heldSkipped + ": it failed again, and the map of " + short(firstCommit) + " holds it as skipped\n",
+		"testimpact: e2e: verdict: INHERITED e2e/a " + heldFailed + ": it did not pass again, and the map of " + short(firstCommit) + " holds it as failed\n",
+		"testimpact: e2e: verdict: INHERITED e2e/a " + heldSkipped + ": it did not pass again, and the map of " + short(firstCommit) + " holds it as skipped\n",
 	} {
 		if !strings.Contains(j.stdout, why) {
 			t.Errorf("verdict printed\n%s\nwant the line %q", j.stdout, why)
@@ -290,7 +325,7 @@ func TestAFailureThatFailsAgainWhileTheMapHoldsItAsPassedIsOwn(t *testing.T) {
 	want := verdictFile{
 		Format: verdictFormat, Module: "e2e", MapCommit: firstCommit, Effective: effectiveLevels, Rerun: 1, Base: testimpact.BaseKnown,
 		Tests: []verdictTest{{ID: "e2e/a " + heldPassed, Class: classOwn, Picked: true, Reruns: 1,
-			Why: "it failed again, and the map of " + short(firstCommit) + " holds it as passed"}},
+			Why: "it did not pass again, and the map of " + short(firstCommit) + " holds it as passed"}},
 		Counts: verdictCounts{Own: 1},
 	}
 	if !reflect.DeepEqual(v, want) {
@@ -393,7 +428,7 @@ func TestAPackageFailureWithoutATestNameIsNontestAndSoIsAnEmptyLog(t *testing.T)
 		if want := []verdictTest{{Class: classNontest, Why: "the log is empty: nothing says which test failed"}}; !slices.Equal(v.Tests, want) || v.Counts != (verdictCounts{Nontest: 1}) || !v.Green {
 			t.Errorf("the log %q: tests %+v, counts %+v, green %v, want one nontest failure: green", empty, v.Tests, v.Counts, v.Green)
 		}
-		if !strings.Contains(j.stdout, "testimpact: e2e: verdict: NONTEST the log (not picked): the log is empty") {
+		if !strings.Contains(j.stdout, "testimpact: e2e: verdict: NONTEST the log: the log is empty") {
 			t.Errorf("verdict of the log %q printed\n%s\nwant the nontest line", empty, j.stdout)
 		}
 	}
@@ -427,7 +462,7 @@ func TestAFailureOfATestThePlanDidNotPickIsClassifiedWithPickedFalse(t *testing.
 		if got := classes(v); !reflect.DeepEqual(got, want) {
 			t.Errorf("a plan %s: the classes = %+v, want %+v", mode, got, want)
 		}
-		notPicked := strings.Contains(j.stdout, "OWN e2e/a "+heldNot+" (not picked): it failed again, and the map of "+short(firstCommit)+" does not hold it")
+		notPicked := strings.Contains(j.stdout, "OWN e2e/a "+heldNot+" (not picked): it did not pass again, and the map of "+short(firstCommit)+" does not hold it")
 		if notPicked == (mode == testimpact.ModeFull) {
 			t.Errorf("a plan %s: verdict printed\n%s\nwant the own line of %s to say (not picked): %v", mode, j.stdout, heldNot, mode != testimpact.ModeFull)
 		}
@@ -449,7 +484,10 @@ func TestVerdictFailsOnlyForAnInputItCannotRead(t *testing.T) {
 		{"no plan", []string{"-plan", filepath.Join(t.TempDir(), "none.json")}, codeRead},
 		{"no map file", []string{"-map", filepath.Join(t.TempDir(), "none.json.gz")}, codeRead},
 		{"no map", []string{"-map", ""}, entry.CodeUsage},
+		{"a map of another module", []string{"-map", writeHeldMap(t, t.TempDir(), "libs/other")}, entry.CodeUsage},
 		{"a negative count", []string{"-rerun", "-1"}, entry.CodeUsage},
+		{"no -out", []string{"-out", ""}, entry.CodeUsage},
+		{"a root that is not the workspace's", []string{"-root", t.TempDir()}, codeRead},
 	} {
 		if _, err := j.verdict(c.args...); !fail.Has(err, c.code) {
 			t.Errorf("%s: verdict: %v, want %s", c.name, err, c.code)
@@ -469,6 +507,16 @@ func TestVerdictFailsOnlyForAnInputItCannotRead(t *testing.T) {
 		t.Errorf("a map of another commit than the plan's: %v, want %s naming both", err, entry.CodeUsage)
 	}
 
+	// A command stopped while a test runs again fails, and writes no
+	// verdict that would say the test did not pass.
+	stopped := newGateJob(t, "", gatePlan(), failedLog(heldPassed), map[string][]string{"e2e/a " + heldPassed: {rerunCancels}})
+	if _, err := stopped.verdict(); !fail.Has(err, codeProgram) {
+		t.Errorf("a command stopped during a run again: %v, want %s", err, codeProgram)
+	}
+	if _, err := os.Stat(stopped.wrote); err == nil {
+		t.Errorf("a command stopped during a run again wrote %s, want no verdict", stopped.wrote)
+	}
+
 	// The plan read no map: nothing is inherited, and the map is not read.
 	none := gatePlan()
 	none.MapCommit, none.Mode, none.Picks = "", testimpact.ModeFull, nil
@@ -477,11 +525,32 @@ func TestVerdictFailsOnlyForAnInputItCannotRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verdict of a plan without a map: %v", err)
 	}
-	if v.Problem != "the plan read no map" || len(v.Tests) != 1 || v.Tests[0].Class != classOwn || v.Tests[0].Why != "it failed again, and nothing says how it ended on the base" {
+	if v.Problem != "the plan read no map" || len(v.Tests) != 1 || v.Tests[0].Class != classOwn || v.Tests[0].Why != "it did not pass again, and nothing says how it ended on the base" {
 		t.Errorf("a plan without a map: %+v, want the failure own and the problem said", v)
 	}
 	if !strings.Contains(j.stdout, "testimpact: e2e: verdict: no failed test is inherited: the plan read no map\n") {
 		t.Errorf("verdict printed\n%s\nwant the problem", j.stdout)
+	}
+}
+
+// A failure of a package of another module is that module's verdict's: it
+// does not run again here, and is no red of this one.
+func TestAFailureOfAnotherModuleIsNotJudged(t *testing.T) {
+	t.Parallel()
+	log := failedLog(heldPassed) + "--- FAIL: TestElsewhere (0.00s)\nFAIL\nFAIL\t" + fixturePrefix + "libs/other\t0.010s\n" +
+		"--- FAIL: TestBeside (0.00s)\nFAIL\nFAIL\t" + fixturePrefix + "e2e2/a\t0.010s\n"
+	j := newGateJob(t, "", gatePlan(), log, map[string][]string{"e2e/a " + heldPassed: {rerunPasses}})
+	v, err := j.verdict()
+	if err != nil {
+		t.Fatalf("verdict: %v", err)
+	}
+	if want := map[string]verdictTest{"e2e/a " + heldPassed: {ID: "e2e/a " + heldPassed, Class: classFlake, Picked: true, Reruns: 1}}; !reflect.DeepEqual(classes(v), want) {
+		t.Errorf("the classes = %+v, want %+v alone", classes(v), want)
+	}
+	for _, other := range []string{"libs/other TestElsewhere", "e2e2/a TestBeside"} {
+		if line := "testimpact: e2e: verdict: " + other + " is not of the module: not judged here\n"; !strings.Contains(j.stdout, line) {
+			t.Errorf("verdict printed\n%s\nwant the line %q", j.stdout, line)
+		}
 	}
 }
 
@@ -497,48 +566,65 @@ func TestARunAgainTakesTheConfigsBuildTags(t *testing.T) {
 	if _, err := j.verdict(); err != nil {
 		t.Fatalf("verdict: %v", err)
 	}
-	if want := []string{"e2e/a: go test -count=1 -tags=integration,slow -run ^" + heldPassed + "$ ."}; !slices.Equal(j.programs.calls, want) {
+	if want := []string{"e2e/a: go test -count=1 -v -tags=integration,slow -run ^" + heldPassed + "$ ."}; !slices.Equal(j.programs.calls, want) {
 		t.Errorf("the programs started = %q, want %q", j.programs.calls, want)
 	}
 }
 
 // selections reads a verdict kept beside a plan in the gate's selection
-// artifact into that plan's selection, and an artifact without one reads
-// as it did, with no verdict.
+// artifact into that plan's selection, whether the archive holds it before
+// or after the plan, and an artifact without one reads as it did, with no
+// verdict. A verdict of another map commit than the plan's is not the
+// plan's, and one that does not read or is of another format is passed
+// over: the plan is read all the same.
 func TestSelectionsReadAVerdictBesideItsPlanAndAnArtifactWithoutOne(t *testing.T) {
 	t.Parallel()
 	var fixture verdictFile
 	if err := json.Unmarshal(recordedFile(t, "e2e.verdict.json"), &fixture); err != nil {
 		t.Fatalf("read the fixture's verdict: %v", err)
 	}
-	for _, beside := range [][]string{nil, {"e2e.verdict.json"}} {
-		var asked []string
-		server := gitHubOfLanding(t, &asked, beside...)
-		r := newClone(t)
-		r.log = trunkLog
-		dir := t.TempDir()
-		planOfEveryTest(t, dir, recordingPlan{Plan: testimpact.Plan{Module: "e2e", Tests: 240}, afterMerge: afterMerge{Since: landedBefore}})
-		out := filepath.Join(dir, "selections.json")
-		if err := r.withGitHub(io.Discard, "selections", "-root", r.root, "-repo", "owner/repo", "-api", server.URL, "-dir", dir, "-most", "2", "-out", out); err != nil {
-			t.Fatalf("selections with %q beside the plan: %v", beside, err)
-		}
-		var read selectionsRead
-		if err := json.Unmarshal(mustRead(t, out), &read); err != nil {
-			t.Fatalf("read the selections: %v", err)
-		}
-		if len(read.Landings) != 2 || read.Landings[0].Problem != "" {
-			t.Fatalf("with %q beside the plan: the landings = %+v, want #22 read", beside, read.Landings)
-		}
-		e2e := read.Landings[0].Selections["e2e"]
-		if len(e2e.Picks) != 23 || e2e.MapCommit != fixture.MapCommit {
-			t.Errorf("with %q beside the plan: what run 9000000001 selected of e2e = %+v, want its 23 picks", beside, e2e)
-		}
-		switch {
-		case beside == nil && e2e.Verdict != nil:
-			t.Errorf("an artifact without a verdict: the selection holds the verdict %+v, want none", e2e.Verdict)
-		case beside != nil && (e2e.Verdict == nil || !reflect.DeepEqual(*e2e.Verdict, fixture)):
-			t.Errorf("an artifact with a verdict beside the plan: the selection holds %+v, want %+v", e2e.Verdict, fixture)
-		}
+	for _, c := range []struct {
+		name    string
+		beside  []string
+		verdict bool
+	}{
+		{"no verdict", nil, false},
+		{"a verdict after the plan", []string{"e2e.verdict.json"}, true},
+		{"a verdict before the plan", []string{"e2e.verdict.json", "e2e.plan.json"}, true},
+		{"a verdict of another map commit", []string{"other-map.verdict.json"}, false},
+		{"a verdict of another format", []string{"format-2.verdict.json"}, false},
+		{"a verdict that does not read", []string{"broken.verdict.json"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var asked []string
+			server := gitHubOfLanding(t, &asked, c.beside...)
+			r := newClone(t)
+			r.log = trunkLog
+			dir := t.TempDir()
+			planOfEveryTest(t, dir, recordingPlan{Plan: testimpact.Plan{Module: "e2e", Tests: 240}, afterMerge: afterMerge{Since: landedBefore}})
+			out := filepath.Join(dir, "selections.json")
+			if err := r.withGitHub(io.Discard, "selections", "-root", r.root, "-repo", "owner/repo", "-api", server.URL, "-dir", dir, "-most", "2", "-out", out); err != nil {
+				t.Fatalf("selections: %v", err)
+			}
+			var read selectionsRead
+			if err := json.Unmarshal(mustRead(t, out), &read); err != nil {
+				t.Fatalf("read the selections: %v", err)
+			}
+			if len(read.Landings) != 2 || read.Landings[0].Problem != "" {
+				t.Fatalf("the landings = %+v, want #22 read", read.Landings)
+			}
+			e2e := read.Landings[0].Selections["e2e"]
+			if len(e2e.Picks) != 23 || e2e.MapCommit != fixture.MapCommit {
+				t.Errorf("what run 9000000001 selected of e2e = %+v, want its 23 picks", e2e)
+			}
+			switch {
+			case !c.verdict && e2e.Verdict != nil:
+				t.Errorf("the selection holds the verdict %+v, want none", e2e.Verdict)
+			case c.verdict && (e2e.Verdict == nil || !reflect.DeepEqual(*e2e.Verdict, fixture)):
+				t.Errorf("the selection holds %+v, want %+v", e2e.Verdict, fixture)
+			}
+		})
 	}
 }
 

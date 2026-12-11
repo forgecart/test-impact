@@ -1,0 +1,30 @@
+{
+ "format": 1,
+ "module": "e2e",
+ "mapCommit": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+ "rerun": 1,
+ "base": "known",
+ "tests": [
+  {
+   "id": "e2e/cart TestACartOutlivesItsSession",
+   "class": "flake",
+   "picked": true,
+   "reruns": 1,
+   "why": "it passed on run 1 of 1 again"
+  },
+  {
+   "id": "e2e/boot TestTheWholeServerStartsInOneProcess",
+   "class": "own",
+   "picked": false,
+   "reruns": 1,
+   "why": "it did not pass again, and the map of 0d0d0d0d0d0d holds it as passed"
+  }
+ ],
+ "counts": {
+  "own": 1,
+  "flake": 1,
+  "inherited": 0,
+  "nontest": 0
+ },
+ "green": false
+}

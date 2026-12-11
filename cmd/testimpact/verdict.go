@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -69,8 +70,9 @@ type verdictFile struct {
 	// Problem says why the map the plan read was not asked how a test
 	// ended, where Base is known: no failed test is then inherited.
 	Problem string `json:"problem,omitempty"`
-	// Tests are the failures, as testimpact.Config.Failures reads them
-	// from the log, each with its class.
+	// Tests are the failures of the module's packages, as
+	// testimpact.Config.Failures reads them from the log, each with its
+	// class; another module's failures are left to its own verdict.
 	Tests []verdictTest `json:"tests,omitempty"`
 	// Counts are the failures by class, and Green is set where none is the
 	// pull request's own.
@@ -90,7 +92,7 @@ type verdictTest struct {
 	// the ones the plan did not pick among them.
 	Picked bool `json:"picked"`
 	// Reruns is how often the test ran again: up to the first run that
-	// passed.
+	// passed. A run that failed, skipped the test or ran none is no pass.
 	Reruns int `json:"reruns"`
 	// Why says what made the class.
 	Why string `json:"why"`
@@ -118,13 +120,13 @@ func gateVerdict(ctx context.Context, args []string, w world, stdout, stderr io.
 	logFile := flags.String("log", "", "what the job's go test printed")
 	mapFile := flags.String("map", "", "the map the plan read: a failed test it holds as failed or skipped is inherited, where the config's trust.checks.base is known")
 	out := flags.String("out", "", "write the verdict to this file as JSON, <module>.verdict.json beside the plan")
-	rerun := flags.Int("rerun", 0, "how often a failed test runs again, go test -count=1 -run '^<name>$' in its package, before it is no flake (default: the config's trust.checks.rerun); "+
+	rerun := flags.Int("rerun", 0, "how often a failed test runs again, go test -count=1 -v -run '^<name>$' in its package, before it counts as red: a run that passes makes it a flake (default: the config's trust.checks.rerun); "+
 		"0 runs none, and with trust.checks.base off every failed test is then the pull request's own: unsafe, for each flake and each failure inherited from the trunk then widens the pull request's own level")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
-	if *planFile == "" || *logFile == "" {
-		return fail.New(entry.CodeUsage, "verdict takes -plan <plan> and -log <go test output>")
+	if *planFile == "" || *logFile == "" || *out == "" {
+		return fail.New(entry.CodeUsage, "verdict takes -plan <plan>, -log <go test output> and -out <module>.verdict.json")
 	}
 	cfg, err := readConfig(*configFile, *root)
 	if err != nil {
@@ -152,9 +154,6 @@ func gateVerdict(ctx context.Context, args []string, w world, stdout, stderr io.
 		return fail.Wrap(err, codeRead, "read the log "+*logFile)
 	}
 	v := verdictFile{Format: verdictFormat, Module: p.Module, MapCommit: p.MapCommit, Rerun: runs, Base: cfg.Trust.Checks.Base}
-	if v.Base == "" {
-		v.Base = testimpact.BaseKnown
-	}
 	if p.Levels != nil {
 		v.Effective = p.Levels.Effective
 	}
@@ -176,6 +175,11 @@ func gateVerdict(ctx context.Context, args []string, w world, stdout, stderr io.
 		v.Tests = append(v.Tests, verdictTest{Class: classNontest, Why: "the log is empty: nothing says which test failed"})
 	}
 	for _, f := range cfg.Failures(log) {
+		if !inModule(f.Package, p.Module) {
+			// Another module's failure is its own verdict's.
+			line("testimpact: %s: verdict: %s is not of the module: not judged here", p.Module, f)
+			continue
+		}
 		t := verdictTest{ID: strings.TrimSpace(f.Package + " " + f.Name), Picked: pickedBy(p, f)}
 		if f.Name == "" {
 			t.Class, t.Why = classNontest, "the package failed without naming a test: it did not build, its process died, or it ran out of time"
@@ -194,9 +198,9 @@ func gateVerdict(ctx context.Context, args []string, w world, stdout, stderr io.
 		case passed:
 			t.Class, t.Why = classFlake, fmt.Sprintf("it passed on run %d of %d again", t.Reruns, runs)
 		case known && (recorded.Skipped || !recorded.Passed):
-			t.Class, t.Why = classInherited, fmt.Sprintf("%s, and the map of %s holds it as %s", failedAgain(t.Reruns), short(p.MapCommit), endOf(recorded))
+			t.Class, t.Why = classInherited, fmt.Sprintf("%s, and the map of %s holds it as %s", notPassedAgain(t.Reruns), short(p.MapCommit), endOf(recorded))
 		default:
-			t.Class, t.Why = classOwn, failedAgain(t.Reruns)
+			t.Class, t.Why = classOwn, notPassedAgain(t.Reruns)
 			switch {
 			case v.Base != testimpact.BaseKnown:
 				t.Why += ", and the base is not asked (trust.checks.base off)"
@@ -222,7 +226,7 @@ func gateVerdict(ctx context.Context, args []string, w world, stdout, stderr io.
 			v.Counts.Nontest++
 		}
 		picked := ""
-		if !t.Picked {
+		if !t.Picked && t.ID != "" {
 			picked = " (not picked)"
 		}
 		line("testimpact: %s: verdict: %s %s%s: %s", p.Module, strings.ToUpper(t.Class), orLog(t.ID), picked, t.Why)
@@ -233,9 +237,6 @@ func gateVerdict(ctx context.Context, args []string, w world, stdout, stderr io.
 		said = "red: the pull request's own"
 	}
 	line("testimpact: %s: verdict: %d failed: %d own, %d flake, %d inherited, %d nontest; %s", p.Module, len(v.Tests), v.Counts.Own, v.Counts.Flake, v.Counts.Inherited, v.Counts.Nontest, said)
-	if *out == "" {
-		return nil
-	}
 	data, err := json.MarshalIndent(v, "", " ")
 	if err != nil {
 		return fail.Wrap(err, codeRead, "write the verdict")
@@ -284,38 +285,56 @@ func pickedBy(p *testimpact.Plan, f testimpact.Failure) bool {
 	return false
 }
 
-// noTestsRun is what go test prints when its -run pattern matched no test.
-const noTestsRun = "no tests to run"
+// inModule reports whether a package directory is the module's or under
+// it, and names no parent directory.
+func inModule(pkg, module string) bool {
+	return !slices.Contains(strings.Split(pkg, "/"), "..") && (pkg == module || strings.HasPrefix(pkg, module+"/"))
+}
 
 // rerunTest runs a failed test once again in its package, as the gate ran
 // it: with -count=1, so that Go's test cache does not answer, and the
-// config's build tags. It passed where go test ended well and ran the test:
-// a pattern that matched nothing proves nothing. Only a stopped command
-// fails it.
+// config's build tags; and with -v, so that go test names how the test
+// ended. It passed only where go test ended well and says the test passed:
+// a run that skipped it, matched no test or found no test file proves
+// nothing. A package directory that is not under the root (a wrong -root)
+// and a stopped command fail it.
 func rerunTest(ctx context.Context, w world, cfg *testimpact.Config, root, module string, f testimpact.Failure, stdout io.Writer) (bool, error) {
-	goArgs := []string{"test", "-count=1"}
+	dir := filepath.Join(root, filepath.FromSlash(f.Package))
+	if !isDir(dir) {
+		return false, fail.Newf(codeRead, "run %s again: the package's directory %s is not there: -root is the workspace's root", f, dir)
+	}
+	goArgs := []string{"test", "-count=1", "-v"}
 	if tags := cfg.Build.Tags; len(tags) > 0 {
 		goArgs = append(goArgs, "-tags="+strings.Join(tags, ","))
 	}
 	goArgs = append(goArgs, "-run", "^"+regexp.QuoteMeta(f.Name)+"$", ".")
 	_, _ = fmt.Fprintf(stdout, "testimpact: %s: verdict: in %s: go %s\n", module, f.Package, shellLine(goArgs))
-	printed, err := w.programs.output(ctx, filepath.Join(root, filepath.FromSlash(f.Package)), true, "go", goArgs...)
+	printed, err := w.programs.output(ctx, dir, true, "go", goArgs...)
 	_, _ = stdout.Write(printed)
 	if ctx.Err() != nil {
 		return false, fail.Wrap(ctx.Err(), codeProgram, "run "+f.String()+" again")
 	}
-	return err == nil && !bytes.Contains(printed, []byte(noTestsRun)), nil
+	if err != nil {
+		return false, nil
+	}
+	// go test -v puts a top-level test's end at the start of its line.
+	for line := range strings.Lines(string(printed)) {
+		if strings.HasPrefix(line, "--- PASS: "+f.Name+" ") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
-// failedAgain words how often a failed test failed again.
-func failedAgain(runs int) string {
-	if runs == 0 {
+// notPassedAgain words how often a failed test ran again without passing.
+func notPassedAgain(runs int) string {
+	switch runs {
+	case 0:
 		return "it did not run again (-rerun 0)"
+	case 1:
+		return "it did not pass again"
 	}
-	if runs == 1 {
-		return "it failed again"
-	}
-	return "it failed each of " + strconv.Itoa(runs) + " runs again"
+	return "it passed on none of " + strconv.Itoa(runs) + " runs again"
 }
 
 // endOf words how a map holds a test that did not pass.

@@ -17,7 +17,7 @@
    "class": "own",
    "picked": false,
    "reruns": 1,
-   "why": "it failed again, and the map of 0d0d0d0d0d0d holds it as passed"
+   "why": "it did not pass again, and the map of 0d0d0d0d0d0d holds it as passed"
   }
  ],
  "counts": {
