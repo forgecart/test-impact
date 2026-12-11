@@ -353,9 +353,10 @@ type Narrow struct {
 
 // PRTrust is what moves a pull request's own level of a rule.
 type PRTrust struct {
-	// OnRed is how the pull request's own red widens it: MoveReset or
-	// MoveStep by Steps levels.
+	// OnRed is how the pull request's own red widens it: MoveReset to the
+	// widest, MoveStep by Steps levels.
 	OnRed Move
+	// Steps is how many levels MoveStep widens by.
 	Steps int
 	// OnGreen is what a green run does: MoveStep one level back toward the
 	// shared level, MoveShared straight back, MoveStay nothing until it
@@ -435,14 +436,23 @@ const CountTest = "test"
 // The neutral values of the trust section: what holds where a config has
 // one and leaves a key out (package config applies them).
 const (
-	NeutralWindow         = 30
+	// NeutralWindow is how many exposures a rule narrows by.
+	NeutralWindow = 30
+	// NeutralMaxReachMisses is how many reach misses they may hold.
 	NeutralMaxReachMisses = 0
-	NeutralFewRunners     = 50
-	NeutralStep           = 1
-	NeutralEvery          = 24 * time.Hour
-	NeutralSteps          = 1
-	NeutralCooldown       = 7 * 24 * time.Hour
-	NeutralRerun          = 1
+	// NeutralFewRunners is how many tests of the new map may execute a
+	// function before a test that first executes it makes no reach miss.
+	NeutralFewRunners = 50
+	// NeutralStep is how many levels a rule narrows by.
+	NeutralStep = 1
+	// NeutralEvery is how often a rule may narrow at most.
+	NeutralEvery = 24 * time.Hour
+	// NeutralSteps is how many levels a step widens by.
+	NeutralSteps = 1
+	// NeutralCooldown is how long no rule narrows after it widened.
+	NeutralCooldown = 7 * 24 * time.Hour
+	// NeutralRerun is how often a failed pick runs again.
+	NeutralRerun = 1
 )
 
 // Ladder returns the levels a rule may take, widest first: those of
@@ -450,7 +460,7 @@ const (
 // nil for a rule this version does not know.
 func (t Trust) Ladder(rule RuleID) []string {
 	if ladder, ok := t.Ladders[rule]; ok && len(ladder) > 0 {
-		return ladder
+		return slices.Clone(ladder)
 	}
 	known, ok := LadderOf(rule)
 	if !ok {

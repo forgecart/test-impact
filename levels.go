@@ -20,8 +20,7 @@ import (
 // every test after each landing keep showing that the narrower level left
 // out no test it should have run (the trust section of the config).
 
-// CodeLevels is a level or a rule that is not known, and a level file that
-// cannot be read.
+// CodeLevels is a level or a rule that is not known.
 const CodeLevels fail.Code = "testimpact.levels"
 
 // RuleID names a rule of the selection that has a ladder of levels.
@@ -52,38 +51,56 @@ const (
 
 // Ladder is a rule's levels, widest first.
 type Ladder struct {
-	Rule   RuleID
+	// Rule is the rule the levels are of.
+	Rule RuleID
+	// Levels are its levels, widest first: the first is the rule as it
+	// always was.
 	Levels []string
+}
+
+// ladders are the ladders Rules returns copies of.
+var ladders = []Ladder{
+	{Rule: RuleSometimes, Levels: []string{"package", "function"}},
+	{Rule: RuleStale, Levels: []string{"db+came", "came"}},
+	{Rule: RuleRegistration, Levels: []string{"readers+probe", "readers"}},
+	{Rule: RuleStartup, Levels: []string{"every-linker", "probe"}},
+	{Rule: RuleDeclUses, Levels: []string{"transitive", "direct"}},
 }
 
 // Rules returns every rule that has levels, each with the ladder of every
 // level this version knows, widest first, in the order a level set is
 // written in (Levels.String).
 func Rules() []Ladder {
-	return []Ladder{
-		{Rule: RuleSometimes, Levels: []string{"package", "function"}},
-		{Rule: RuleStale, Levels: []string{"db+came", "came"}},
-		{Rule: RuleRegistration, Levels: []string{"readers+probe", "readers"}},
-		{Rule: RuleStartup, Levels: []string{"every-linker", "probe"}},
-		{Rule: RuleDeclUses, Levels: []string{"transitive", "direct"}},
+	out := make([]Ladder, len(ladders))
+	for i, l := range ladders {
+		out[i] = Ladder{Rule: l.Rule, Levels: slices.Clone(l.Levels)}
 	}
+	return out
 }
 
 // LadderOf returns the ladder of every level this version knows of a rule,
 // widest first; false for a rule it does not know.
 func LadderOf(rule RuleID) ([]string, bool) {
-	for _, l := range Rules() {
+	ladder := ladderOf(rule)
+	return slices.Clone(ladder), ladder != nil
+}
+
+// ladderOf is LadderOf without the copy, for this package's own reading.
+func ladderOf(rule RuleID) []string {
+	for _, l := range ladders {
 		if l.Rule == rule {
-			return l.Levels, true
+			return l.Levels
 		}
 	}
-	return nil, false
+	return nil
 }
 
 // Levels is the level of each rule. A rule whose field is empty is at its
 // widest, so the zero value is every rule at its widest: the selection as
-// it always was. A field that names no level of its rule's ladder is read
-// as the widest too; ParseLevels refuses one.
+// it always was. With and ParseLevels keep the widest level as the empty
+// one, so that two Levels that say the same are equal. A field that names
+// no level of its rule's ladder is read as the widest too; ParseLevels
+// refuses one.
 type Levels struct {
 	Sometimes, Stale, Registration, Startup, DeclUses string
 }
@@ -110,8 +127,8 @@ func (l *Levels) field(rule RuleID) *string {
 // none, or one its ladder does not hold; "" for a rule this version does
 // not know.
 func (l Levels) Of(rule RuleID) string {
-	ladder, ok := LadderOf(rule)
-	if !ok {
+	ladder := ladderOf(rule)
+	if ladder == nil {
 		return ""
 	}
 	if level := *l.field(rule); slices.Contains(ladder, level) {
@@ -120,10 +137,14 @@ func (l Levels) Of(rule RuleID) string {
 	return ladder[0]
 }
 
-// With returns l with the rule at level, as it is given: a rule this
-// version does not know leaves l as it is.
+// With returns l with the rule at level: the widest level as the empty
+// one, any other as it is given. A rule this version does not know leaves
+// l as it is.
 func (l Levels) With(rule RuleID, level string) Levels {
 	if f := l.field(rule); f != nil {
+		if ladder := ladderOf(rule); level == ladder[0] {
+			level = ""
+		}
 		*f = level
 	}
 	return l
@@ -134,7 +155,7 @@ func (l Levels) With(rule RuleID, level string) Levels {
 // Rules: "" when every rule is at its widest.
 func (l Levels) String() string {
 	var parts []string
-	for _, ladder := range Rules() {
+	for _, ladder := range ladders {
 		if level := l.Of(ladder.Rule); level != ladder.Levels[0] {
 			parts = append(parts, string(ladder.Rule)+"="+level)
 		}
@@ -144,8 +165,8 @@ func (l Levels) String() string {
 
 // ParseLevels reads levels written "<rule>=<level>,...": each rule at most
 // once, each a rule of Rules and each level one of its ladder. A rule it
-// does not name is at its widest, so "" is Levels{}. A level is kept as it
-// is written, the widest one among them.
+// does not name is at its widest, so "" is Levels{}, and so is every rule
+// named at its widest (With).
 func ParseLevels(text string) (Levels, error) {
 	var l Levels
 	if text == "" {
@@ -155,7 +176,8 @@ func ParseLevels(text string) (Levels, error) {
 	for _, part := range strings.Split(text, ",") {
 		name, level, ok := strings.Cut(part, "=")
 		rule := RuleID(name)
-		ladder, known := LadderOf(rule)
+		ladder := ladderOf(rule)
+		known := ladder != nil
 		switch {
 		case !ok:
 			return Levels{}, fail.Newf(CodeLevels, "the levels %q hold %q: each is <rule>=<level>", text, part)
@@ -175,7 +197,7 @@ func ParseLevels(text string) (Levels, error) {
 // ruleNames lists the rules, for a message.
 func ruleNames() string {
 	var names []string
-	for _, l := range Rules() {
+	for _, l := range ladders {
 		names = append(names, string(l.Rule))
 	}
 	return strings.Join(names, ", ")

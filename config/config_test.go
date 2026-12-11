@@ -449,6 +449,7 @@ func TestATrustSectionIsRefusedNamingTheKey(t *testing.T) {
 		{"another base", trust("{checks: {base: run}}"), "trust.checks.base is \"run\""},
 		{"another count", trust("{pr: {counts: [test, lint]}}"), "trust.pr.counts[1] is \"lint\""},
 		{"no count", trust("{pr: {counts: []}}"), "trust.pr.counts is empty"},
+		{"a count twice", trust("{pr: {counts: [test, test]}}"), "trust.pr.counts[1] is \"test\", which the list holds already"},
 		{"an unknown rule", trust("{ladders: {flaky: [all]}}"), "trust.ladders.flaky names no rule"},
 		{"an unknown level", trust("{ladders: {sometimes: [package, block]}}"), "trust.ladders.sometimes[1] is \"block\""},
 		{"an empty ladder", trust("{ladders: {stale: []}}"), "trust.ladders.stale is empty"},
@@ -470,9 +471,10 @@ func TestATrustSectionIsRefusedNamingTheKey(t *testing.T) {
 		{"a duration with a sign", trust("{shared: {cooldown: \"+1d\"}}"), "trust.shared.cooldown is \"+1d\""},
 		{"a duration too long", trust("{shared: {cooldown: 999999999999d}}"), "trust.shared.cooldown is \"999999999999d\""},
 		{"a number for a duration", trust("{shared: {cooldown: 24}}"), "trust.shared.cooldown, line 3"},
-		{"shadow without github", "version: 1\ntrust: {mode: shadow}\n", "trust.mode is shadow, which needs github.trunk, github.mapWorkflow and github.gateWorkflow"},
-		{"on without the gate's workflow", "version: 1\ngithub: {trunk: main, mapWorkflow: .github/workflows/map.yml}\ntrust: {mode: on}\n", "trust.mode is on, which needs"},
-		{"shadow without the trunk", "version: 1\ngithub: {mapWorkflow: .github/workflows/map.yml, gateWorkflow: .github/workflows/gate.yml}\ntrust: {mode: shadow}\n", "trust.mode is shadow, which needs"},
+		{"shadow without github", "version: 1\ntrust: {mode: shadow}\n", "trust.mode is \"shadow\", which needs github.trunk, github.mapWorkflow and github.gateWorkflow"},
+		{"on without the gate's workflow", "version: 1\ngithub: {trunk: main, mapWorkflow: .github/workflows/map.yml}\ntrust: {mode: on}\n", "trust.mode is \"on\", which needs"},
+		{"shadow without the map's workflow", "version: 1\ngithub: {trunk: main, gateWorkflow: .github/workflows/gate.yml}\ntrust: {mode: shadow}\n", "trust.mode is \"shadow\", which needs"},
+		{"shadow without the trunk", "version: 1\ngithub: {mapWorkflow: .github/workflows/map.yml, gateWorkflow: .github/workflows/gate.yml}\ntrust: {mode: shadow}\n", "trust.mode is \"shadow\", which needs"},
 	} {
 		_, err := config.Parse([]byte(c.file), "x.yaml")
 		if !fail.Has(err, entry.CodeUsage) || !strings.Contains(err.Error(), c.says) {

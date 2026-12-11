@@ -42,9 +42,9 @@ func TestParseLevelsReadsWhatStringWrites(t *testing.T) {
 		{"sometimes=function,stale=came", "sometimes=function,stale=came", testimpact.Levels{Sometimes: "function", Stale: "came"}},
 		{"stale=came,sometimes=function", "sometimes=function,stale=came", testimpact.Levels{Sometimes: "function", Stale: "came"}},
 		{"registration=readers,startup=probe,declUses=direct", "registration=readers,startup=probe,declUses=direct", testimpact.Levels{Registration: "readers", Startup: "probe", DeclUses: "direct"}},
-		// The widest level by name is kept as written, and is the widest.
-		{"sometimes=package,stale=db+came,registration=readers+probe,startup=every-linker,declUses=transitive", "",
-			testimpact.Levels{Sometimes: "package", Stale: "db+came", Registration: "readers+probe", Startup: "every-linker", DeclUses: "transitive"}},
+		// Every rule named at its widest is Levels{}.
+		{"sometimes=package,stale=db+came,registration=readers+probe,startup=every-linker,declUses=transitive", "", testimpact.Levels{}},
+		{"sometimes=package,stale=came", "stale=came", testimpact.Levels{Stale: "came"}},
 	} {
 		got, err := testimpact.ParseLevels(c.text)
 		if err != nil || got != c.want {
@@ -66,13 +66,22 @@ func TestParseLevelsReadsWhatStringWrites(t *testing.T) {
 	}
 }
 
-// With sets one rule and keeps the others; Of reads a level its ladder
-// does not hold as the widest.
+// With sets one rule and keeps the others, the widest level as the empty
+// one; Of reads a level its ladder does not hold as the widest.
 func TestWithSetsOneRule(t *testing.T) {
 	t.Parallel()
 	l := testimpact.Levels{}.With(testimpact.RuleStartup, "probe").With(testimpact.RuleStale, "came")
 	if l.Of(testimpact.RuleStartup) != "probe" || l.Of(testimpact.RuleStale) != "came" || l.Of(testimpact.RuleSometimes) != "package" {
 		t.Errorf("levels %+v, want startup=probe, stale=came, sometimes at its widest", l)
+	}
+	if back := l.With(testimpact.RuleStartup, "every-linker").With(testimpact.RuleStale, "db+came"); back != (testimpact.Levels{}) {
+		t.Errorf("every rule set back to its widest: %+v, want Levels{}", back)
+	}
+	// Rules and LadderOf hand out copies.
+	rules := testimpact.Rules()
+	rules[0].Levels[0] = "changed"
+	if ladder, ok := testimpact.LadderOf(rules[0].Rule); !ok || ladder[0] == "changed" || testimpact.Rules()[0].Levels[0] == "changed" {
+		t.Errorf("a change to what Rules returned reached the ladders: %q", ladder)
 	}
 	if odd := (testimpact.Levels{Sometimes: "block"}); odd.Of(testimpact.RuleSometimes) != "package" || odd.String() != "" {
 		t.Errorf("an unknown level reads as %q (%q), want the widest", odd.Of(testimpact.RuleSometimes), odd.String())
