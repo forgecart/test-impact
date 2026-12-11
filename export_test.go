@@ -37,3 +37,10 @@ var Spans = spans
 // database's reached by code, in the selection or its stale pass, by
 // "<package> <name>".
 var SelectReached = selectReached
+
+// Widened and Narrowed are widened and narrowed: the place on a ladder a
+// level moves to, for a ladder longer than any rule has yet.
+var (
+	Widened  = widened
+	Narrowed = narrowed
+)

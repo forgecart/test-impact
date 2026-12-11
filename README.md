@@ -110,7 +110,7 @@ And it runs every test when it has no map it can trust (none, one of another mod
 |---|---|
 | `record -module <dir> -out <file>` | records the tests of a module, or of one shard (`-shard k/n`), or the tests a plan picks (`-plan`); Linux only |
 | `merge -out <map> <shard>...` | folds shards into a map |
-| `fetch -repo <owner/name> -module <dir> -out <map>` | downloads the newest map that a push run of the recording workflow on the trunk published as an artifact; reads the token from `GH_TOKEN` |
+| `fetch -repo <owner/name> -module <dir> -out <map>` | downloads the newest map that a push run of the recording workflow on the trunk published as an artifact; reads the token from `GH_TOKEN`; `-levels-out <file>` also writes the shared level file the same artifact holds, where it is of the map's module and commit |
 | `plan -module <dir> -map <map> -out <plan>` | plans the tests a change reaches; `-base`, `-head` and `-trunk` say which change, and which maps to trust; with `-base` and `trust.mode: shadow`, `-levels <file>` names the shared level file, and the plan records what the impact levels would have saved and left out |
 | `action -plan <plan> -mode on\|shadow` | prints what to do with a plan |
 | `run -plan <plan>` | runs the picked tests; `-n` prints the `go test` calls only |
@@ -119,6 +119,7 @@ And it runs every test when it has no map it can trust (none, one of another mod
 | `matrix -dir <plans> -out <file>` | turns the recording plans of the modules (`plan -shards`) into the jobs of a recording workflow |
 | `backstop -plan <plan> -recorded <file>` | holds a recording of every test against what was selected before the merge |
 | `selections -repo <owner/name> -dir <plans> -out <file>` | reads from GitHub what the CI check's plans selected for the changes since the last recording |
+| `levels -module <dir> -before <file> -selections <file> -plan <plan> -recorded <file> -map-before <map> -map <map> -out <file>` | after a recording of every test (`plan -every`), works out the module's next shared level file, which the recording workflow publishes beside the map; in `trust.mode: off` it writes nothing |
 | `prune -matrix <file> -plans <dir> -out <file>` | leaves out of an Nx job matrix the jobs whose plan runs no test |
 | `import -module <dir> -serves <dir> -profiles <file> -out <map>` | makes a map from coverage profiles taken outside `go test`, such as browser tests against a Go server |
 | `uses -a <map> -b <map>` | compares what the tests of two recordings used of their databases |

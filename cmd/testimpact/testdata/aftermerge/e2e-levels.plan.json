@@ -1,0 +1,243 @@
+{
+ "module": "e2e",
+ "mapCommit": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+ "mode": "picked",
+ "picks": [
+  {
+   "Package": "e2e/cart",
+   "Name": "TestACartOutlivesItsSession",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 10000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestACartWhoseItemIsHeldIsNoOrderDue",
+   "Reason": "the map does not hold it: new, or never recorded",
+   "More": 0,
+   "Millis": 0
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestACheckoutWaitsForThePayment",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 12000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestADiscountAppliesOncePerOrder",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 13000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestAGuestCartJoinsTheUsersOnSignIn",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 14000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestAPaymentFailureKeepsTheCart",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 15000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestAPriceChangeIsShownFirst",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 16000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestARemovedItemLowersTheTotal",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 17000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestATaxRateIsReadPerRegion",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 18000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestAnEmptyCartChecksOutNothing",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 19000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestAnExpiredDiscountIsRefused",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 20000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestAnItemAddedTwiceCountsTwice",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 21000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestAnOutOfStockItemCannotBeOrdered",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 22000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestTheCartsClockMovesOnlyWhenTheTestMovesIt",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 23000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestTheShippingCostFollowsTheAddress",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 24000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestTheTotalRoundsToTheCurrencysUnit",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 25000
+  },
+  {
+   "Package": "e2e/cart",
+   "Name": "TestTwoTabsShareOneCart",
+   "Reason": "the test file e2e/cart/fixture_test.go of its package changed outside its test functions",
+   "More": 2,
+   "Millis": 26000
+  },
+  {
+   "Package": "e2e/boot",
+   "Name": "TestNoWaitOfTheModuleIsLongerThanTheCeiling",
+   "Reason": "opened e2e/cart/fixture_test.go, which changed",
+   "More": 1,
+   "Millis": 2000
+  },
+  {
+   "Package": "e2e/boot/routes",
+   "Name": "TestNoTestBinaryStandsInForAPublicRoute",
+   "Reason": "opened e2e/cart/fixture_test.go, which changed",
+   "More": 1,
+   "Millis": 1000
+  },
+  {
+   "Package": "e2e/mail",
+   "Name": "TestAFailedMailIsSentAgain",
+   "Reason": "the map does not hold it: new, or never recorded",
+   "More": 0,
+   "Millis": 0
+  },
+  {
+   "Package": "e2e/search",
+   "Name": "TestASearchFindsTheNewestItemFirst",
+   "Reason": "the map does not hold it: new, or never recorded",
+   "More": 0,
+   "Millis": 0
+  },
+  {
+   "Package": "e2e/stock",
+   "Name": "TestAReservedItemIsReleasedInTime",
+   "Reason": "the map does not hold it: new, or never recorded",
+   "More": 0,
+   "Millis": 0
+  },
+  {
+   "Package": "e2e/users",
+   "Name": "TestARoleChangeShowsAtOnce",
+   "Reason": "the map does not hold it: new, or never recorded",
+   "More": 0,
+   "Millis": 0
+  }
+ ],
+ "changed": 2,
+ "tests": 240,
+ "millis": 4800000,
+ "pickedMillis": 298000,
+ "runs": [
+  {
+   "Packages": [
+    "./boot",
+    "./boot/routes",
+    "./cart",
+    "./mail",
+    "./search",
+    "./stock",
+    "./users"
+   ],
+   "Pattern": "^(TestACartOutlivesItsSession|TestACartWhoseItemIsHeldIsNoOrderDue|TestACheckoutWaitsForThePayment|TestADiscountAppliesOncePerOrder|TestAFailedMailIsSentAgain|TestAGuestCartJoinsTheUsersOnSignIn|TestAPaymentFailureKeepsTheCart|TestAPriceChangeIsShownFirst|TestARemovedItemLowersTheTotal|TestAReservedItemIsReleasedInTime|TestARoleChangeShowsAtOnce|TestASearchFindsTheNewestItemFirst|TestATaxRateIsReadPerRegion|TestAnEmptyCartChecksOutNothing|TestAnExpiredDiscountIsRefused|TestAnItemAddedTwiceCountsTwice|TestAnOutOfStockItemCannotBeOrdered|TestNoTestBinaryStandsInForAPublicRoute|TestNoWaitOfTheModuleIsLongerThanTheCeiling|TestTheCartsClockMovesOnlyWhenTheTestMovesIt|TestTheShippingCostFollowsTheAddress|TestTheTotalRoundsToTheCurrencysUnit|TestTwoTabsShareOneCart)$"
+  }
+ ],
+ "levels": {
+  "mode": "shadow",
+  "scope": "module",
+  "from": {
+   "mapCommit": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+   "sha256": "5e1f0a2b3c4d"
+  },
+  "shared": {
+   "declUses": "transitive",
+   "registration": "readers+probe",
+   "sometimes": "function",
+   "stale": "db+came",
+   "startup": "every-linker"
+  },
+  "effective": {
+   "declUses": "transitive",
+   "registration": "readers+probe",
+   "sometimes": "function",
+   "stale": "db+came",
+   "startup": "every-linker"
+  },
+  "picked": 22,
+  "pickedMillis": 296000,
+  "dropped": {
+   "sometimes": [
+    "e2e/boot TestNoWaitOfTheModuleIsLongerThanTheCeiling"
+   ]
+  },
+  "next": {
+   "declUses": {
+    "level": "direct",
+    "picks": 22,
+    "millis": 296000,
+    "beyondFloor": true
+   },
+   "registration": {
+    "level": "readers",
+    "picks": 22,
+    "millis": 296000,
+    "beyondFloor": true
+   },
+   "stale": {
+    "level": "came",
+    "picks": 21,
+    "millis": 295000,
+    "dropped": [
+     "e2e/boot/routes TestNoTestBinaryStandsInForAPublicRoute"
+    ]
+   },
+   "startup": {
+    "level": "probe",
+    "picks": 22,
+    "millis": 296000,
+    "beyondFloor": true
+   }
+  }
+ }
+}
