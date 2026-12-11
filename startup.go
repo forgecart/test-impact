@@ -928,8 +928,8 @@ func registryArg(e ast.Expr, scope initScope) bool {
 // are seen by the tests that executed a reader of the registries it writes
 // (pickKey, which keeps the spread of a reader executed only sometimes);
 // and it runs when every binary that links its package starts, which the
-// cheapest test of each binary shows, but at the level
-// registration=readers.
+// cheapest test of each binary shows, except at the level
+// registration=readers, where that probe is withheld (withhold).
 func (s *selection) pickRegistry(c Change, touched []Registry) bool {
 	dir := path.Dir(c.Path)
 	reached := false
@@ -942,7 +942,8 @@ func (s *selection) pickRegistry(c Change, touched []Registry) bool {
 			reached = s.pickKey(key, "executed "+show(key)+", "+which+" of "+r.Var+", into which the init function of "+c.Path+", new or changed, only registers") || reached
 		}
 	}
-	if s.in.Levels.at(RuleRegistration, levelReaders) {
+	if s.narrowed(RuleRegistration, levelReaders) {
+		s.withhold(func() bool { return s.pickProbes(dir, c.Path) })
 		return reached
 	}
 	return s.pickProbes(dir, c.Path) || reached
