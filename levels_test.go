@@ -6,6 +6,9 @@ package testimpact_test
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/forgecart/test-impact"
@@ -26,9 +29,7 @@ func selectPlan(t testing.TB, in testimpact.Input) testimpact.Plan {
 		return plan
 	}
 	named := in
-	for _, l := range testimpact.Rules() {
-		named.Levels = named.Levels.With(l.Rule, l.Levels[0])
-	}
+	named.Levels = widestByName
 	want, err := json.Marshal(plan)
 	if err != nil {
 		t.Fatalf("marshal the plan: %v", err)
@@ -54,6 +55,42 @@ func selectPlan(t testing.TB, in testimpact.Input) testimpact.Plan {
 	}
 	return plan
 }
+
+// Every selection of the package's tests goes through selectPlan: so each
+// is held to the same plan at every rule's widest level by name, and to the
+// picks of each narrower level being among the widest plan's.
+func TestEverySelectionOfTheTestsGoesThroughSelectPlan(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob("*_test.go")
+	if err != nil {
+		t.Fatalf("list the test files: %v", err)
+	}
+	through := 0
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		calls := strings.Count(string(data), "testimpact."+"Select(")
+		if file == "levels_test.go" {
+			// selectPlan's own three.
+			calls -= 3
+		}
+		if calls != 0 {
+			t.Errorf("%s calls testimpact.Select %d times beside selectPlan", file, calls)
+		}
+		if strings.Contains(string(data), "selectPlan(t, ") {
+			through++
+		}
+	}
+	if through < 14 {
+		t.Errorf("%d test files select through selectPlan, want the 14 that select at least", through)
+	}
+}
+
+// widestByName is every rule at its widest, each level written out in its
+// field (With would keep it as the empty one).
+var widestByName = testimpact.Levels{Sometimes: "package", Stale: "db+came", Registration: "readers+probe", Startup: "every-linker", DeclUses: "transitive"}
 
 // pickedIDs are the tests a plan picks, "<package> <name>": for a plan of
 // every test, those it would have picked otherwise (Plan.Instead).
@@ -86,6 +123,15 @@ func TestTheZeroLevelsAreEveryRuleAtItsWidest(t *testing.T) {
 	if zero.String() != "" {
 		t.Errorf("Levels{}.String() = %q, want \"\"", zero.String())
 	}
+	// selectPlan's levels by name are each rule at its widest, written out.
+	for _, l := range testimpact.Rules() {
+		if got := widestByName.Of(l.Rule); got != l.Levels[0] {
+			t.Errorf("widestByName.Of(%s) = %q, want %q", l.Rule, got, l.Levels[0])
+		}
+	}
+	if widestByName == (testimpact.Levels{}) || widestByName.String() != "" {
+		t.Errorf("widestByName = %+v (%q), want every field written out at the widest", widestByName, widestByName.String())
+	}
 }
 
 // ParseLevels reads what Levels.String writes, keeps the widest level as
@@ -102,9 +148,9 @@ func TestParseLevelsReadsWhatStringWrites(t *testing.T) {
 		{"sometimes=function,stale=came", "sometimes=function,stale=came", testimpact.Levels{Sometimes: "function", Stale: "came"}},
 		{"stale=came,sometimes=function", "sometimes=function,stale=came", testimpact.Levels{Sometimes: "function", Stale: "came"}},
 		{"registration=readers,startup=probe,declUses=direct", "registration=readers,startup=probe,declUses=direct", testimpact.Levels{Registration: "readers", Startup: "probe", DeclUses: "direct"}},
-		// The widest level by name is kept as written, and is the widest.
-		{"sometimes=package,stale=db+came,registration=readers+probe,startup=every-linker,declUses=transitive", "",
-			testimpact.Levels{Sometimes: "package", Stale: "db+came", Registration: "readers+probe", Startup: "every-linker", DeclUses: "transitive"}},
+		// Every rule named at its widest is Levels{}.
+		{"sometimes=package,stale=db+came,registration=readers+probe,startup=every-linker,declUses=transitive", "", testimpact.Levels{}},
+		{"sometimes=package,stale=came", "stale=came", testimpact.Levels{Stale: "came"}},
 	} {
 		got, err := testimpact.ParseLevels(c.text)
 		if err != nil || got != c.want {
@@ -126,13 +172,22 @@ func TestParseLevelsReadsWhatStringWrites(t *testing.T) {
 	}
 }
 
-// With sets one rule and keeps the others; Of reads a level its ladder
-// does not hold as the widest.
+// With sets one rule and keeps the others, the widest level as the empty
+// one; Of reads a level its ladder does not hold as the widest.
 func TestWithSetsOneRule(t *testing.T) {
 	t.Parallel()
 	l := testimpact.Levels{}.With(testimpact.RuleStartup, "probe").With(testimpact.RuleStale, "came")
 	if l.Of(testimpact.RuleStartup) != "probe" || l.Of(testimpact.RuleStale) != "came" || l.Of(testimpact.RuleSometimes) != "package" {
 		t.Errorf("levels %+v, want startup=probe, stale=came, sometimes at its widest", l)
+	}
+	if back := l.With(testimpact.RuleStartup, "every-linker").With(testimpact.RuleStale, "db+came"); back != (testimpact.Levels{}) {
+		t.Errorf("every rule set back to its widest: %+v, want Levels{}", back)
+	}
+	// Rules and LadderOf hand out copies.
+	rules := testimpact.Rules()
+	rules[0].Levels[0] = "changed"
+	if ladder, ok := testimpact.LadderOf(rules[0].Rule); !ok || ladder[0] == "changed" || testimpact.Rules()[0].Levels[0] == "changed" {
+		t.Errorf("a change to what Rules returned reached the ladders: %q", ladder)
 	}
 	if odd := (testimpact.Levels{Sometimes: "block"}); odd.Of(testimpact.RuleSometimes) != "package" || odd.String() != "" {
 		t.Errorf("an unknown level reads as %q (%q), want the widest", odd.Of(testimpact.RuleSometimes), odd.String())
