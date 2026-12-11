@@ -108,7 +108,7 @@ func TestMoveOwnStepsAlongALadderOfThreeLevels(t *testing.T) {
 		{"nothing", ownTrust(testimpact.MoveReset, 1, testimpact.MoveShared), "a", "c", "a", testimpact.OwnNothing},
 		{"an own level narrower than shared is put back", ownTrust(testimpact.MoveReset, 1, testimpact.MoveStay), "c", "b", "b", testimpact.OwnNothing},
 		{"a green step never goes past shared", ownTrust(testimpact.MoveReset, 1, testimpact.MoveStep), "c", "b", "b", testimpact.OwnGreen},
-		{"a red step from narrower than shared", ownTrust(testimpact.MoveStep, 1, testimpact.MoveStay), "c", "c", "b", testimpact.OwnRed},
+		{"a red step from narrower than shared", ownTrust(testimpact.MoveStep, 2, testimpact.MoveStay), "c", "b", "a", testimpact.OwnRed},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

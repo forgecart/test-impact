@@ -414,7 +414,7 @@ func (t Trust) moveOwn(ladders []Ladder, own, shared map[RuleID]string, outcome 
 		case OwnGreen:
 			switch t.PR.OnGreen {
 			case MoveStep:
-				place = min(place+1, max(floor, place))
+				place = min(place+1, floor)
 			case MoveShared:
 				place = floor
 			}

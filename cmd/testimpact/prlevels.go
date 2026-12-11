@@ -35,6 +35,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -64,8 +65,9 @@ type ownFile struct {
 	// the pull request's runs: an artifact that has expired, no run that
 	// can be read, or the limit of requests reached.
 	Fallback string `json:"fallback,omitempty"`
-	// Events are the module's gate runs read, oldest first, one for each
-	// attempt of a run, to audit the levels by.
+	// Events are the module's gate runs read, one for each attempt of a
+	// run in the order they ran, to audit the levels by; with a fallback,
+	// those read before it.
 	Events []ownEvent `json:"events,omitempty"`
 }
 
@@ -84,8 +86,9 @@ type ownEvent struct {
 	// the module, no verdict, or a verdict of no failure).
 	Class string `json:"class"`
 	Why   string `json:"why"`
-	// Levels are the own level after the attempt, as plan prints them.
-	Levels string `json:"levels"`
+	// Levels are the own level after the attempt, as plan prints them;
+	// empty for the attempts read before a fallback, which moved nothing.
+	Levels string `json:"levels,omitempty"`
 }
 
 // The classes of an own event beside verdict's.
@@ -123,7 +126,7 @@ func prLevels(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	trust := cfg.Trust
 	if trust.Mode == "" || trust.Mode == testimpact.TrustOff {
 		_, _ = fmt.Fprintf(stdout, "testimpact: prlevels: #%d: trust.mode is off: no own level file is written\n", *pr)
-		return nil
+		return removeOwn(*out)
 	}
 	if *workflow == "" {
 		*workflow = cfg.GitHub.GateWorkflow
@@ -144,10 +147,7 @@ func prLevels(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 		// No shared level to start at: plan -own then finds no own file, and
 		// takes the shared level, as plan -levels finds it.
 		_, _ = fmt.Fprintf(stdout, "testimpact: prlevels: #%d: %s: no own level file is written\n", *pr, why)
-		if err := os.Remove(*out); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fail.Wrap(err, codeRead, "remove "+*out)
-		}
-		return nil
+		return removeOwn(*out)
 	}
 	module := shared.Module
 	line := func(format string, args ...any) {
@@ -187,12 +187,13 @@ func prLevels(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	}
 	used := *requests - reader.left
 	if fallback != "" {
-		if reader.left <= 0 {
+		if reader.capped {
 			fallback = fmt.Sprintf("the limit of %d requests to GitHub was reached before every gate run of the pull request was read", *requests)
 		}
+		// The events read before are kept to audit by; they move nothing.
 		at(start)
-		own.Fallback = fallback
-		line("the own level is the shared level, %s: %s (%d requests to GitHub)", levelText(start), fallback, used)
+		own.Fallback, own.Events = fallback, events
+		line("the own level is the shared level, %s: %s (%d requests to GitHub, %d attempts read before)", levelText(start), fallback, used, len(events))
 		return write()
 	}
 	last, after := trust.ReplayOwn(start, outcomes)
@@ -207,8 +208,18 @@ func prLevels(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	return write()
 }
 
+// removeOwn removes an own level file left from before, so that plan -own
+// never reads a stale one.
+func removeOwn(file string) error {
+	if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fail.Wrap(err, codeRead, "remove "+file)
+	}
+	return nil
+}
+
 // readSharedForOwn reads the shared level file the own level starts at.
-// Where there is none, or one of another format, it returns none and why.
+// Where there is none, one that cannot be read, or one of another format,
+// it returns none and why.
 // A file that is not JSON, or that names a rule or a level this version
 // does not know, fails with testimpact.CodeLevels.
 func readSharedForOwn(file string) (*testimpact.LevelFile, string, error) {
@@ -217,7 +228,7 @@ func readSharedForOwn(file string) (*testimpact.LevelFile, string, error) {
 		return nil, "the shared level file " + file + " is not there (none published yet, or none fetched)", nil
 	}
 	if err != nil {
-		return nil, "", fail.Wrap(err, codeRead, "read the shared level file "+file)
+		return nil, "the shared level file " + file + " cannot be read: " + err.Error(), nil
 	}
 	f, err := testimpact.ReadLevelFile(data, file)
 	if err != nil {
@@ -267,7 +278,7 @@ func (run prRun) ofPullRequest(repo, workflow string, number int, headRef, trunk
 	}
 	switch run.Event {
 	case "pull_request":
-		return run.HeadBranch == headRef && slices.Contains(run.PullRequests, runPullRequest{Number: number})
+		return run.HeadBranch == headRef && slices.ContainsFunc(run.PullRequests, func(p runPullRequest) bool { return p.Number == number })
 	case "merge_group":
 		return strings.HasPrefix(run.HeadBranch, queueBranch(trunk, number))
 	}
@@ -311,10 +322,12 @@ func (r *gateReader) prRuns(number int, headRef, trunk string) ([]prRun, error) 
 	}
 	// GitHub lists the newest first. The merge queue runs every pull
 	// request's changes: a page whose oldest run is older than the pull
-	// request's oldest run of its own is the last one asked for.
+	// request's oldest run of its own is the last one asked for. Without a
+	// pull request run of its own (a fork's, which GitHub ties to no pull
+	// request), the first page alone is read: the newest queue runs.
 	if err := list("event=merge_group", func(page []prRun) bool {
 		// created_at is RFC 3339 in UTC: the earlier text is the earlier time.
-		return oldest != "" && page[len(page)-1].CreatedAt < oldest
+		return oldest == "" || page[len(page)-1].CreatedAt < oldest
 	}); err != nil {
 		return nil, err
 	}
@@ -338,21 +351,35 @@ func attemptOf(name string, latest int) int {
 	return latest
 }
 
-// ownEvents reads the pull request's own gate runs, attempt by attempt,
-// oldest first, and what each says of its own level of the module. Where
-// they cannot all be read, it returns why instead: the own level is then
-// the shared level.
+// ownAttempt is one attempt of a run of the pull request, as the replay
+// takes it: ordered by when its first selection artifact was kept, the
+// time its jobs' results were known.
+type ownAttempt struct {
+	run     prRun
+	attempt int
+	at      string
+	kept    []runArtifact
+}
+
+// ownEvents reads the pull request's own gate runs, attempt by attempt, in
+// the order they ran, and what each says of its own level of the module.
+// Where they cannot all be read, it returns why as well, with the events
+// read before: the own level is then the shared level.
 func (r *gateReader) ownEvents(number int, headRef, trunk, module string, counts []string) ([]ownEvent, []testimpact.OwnOutcome, string) {
 	runs, err := r.prRuns(number, headRef, trunk)
 	if err != nil {
 		return nil, nil, "the list of the " + r.gate + "'s runs cannot be read: " + err.Error()
 	}
-	var events []ownEvent
-	var outcomes []testimpact.OwnOutcome
+	var attempts []ownAttempt
 	for _, run := range runs {
 		kept, err := r.artifacts(run.ID)
 		if err != nil {
-			return nil, nil, fmt.Sprintf("the run %d cannot be read: %s (a gate run older than the artifacts are kept for)", run.ID, err)
+			why := fmt.Sprintf("the run %d cannot be read: %s", run.ID, err)
+			if strings.Contains(err.Error(), "has expired") {
+				// artifacts says so of an artifact GitHub no longer keeps.
+				why += " (a gate run older than GitHub keeps its artifacts)"
+			}
+			return nil, nil, why
 		}
 		latest := max(run.Attempt, 1)
 		byAttempt := map[int][]runArtifact{}
@@ -362,43 +389,70 @@ func (r *gateReader) ownEvents(number int, headRef, trunk, module string, counts
 			latest = max(latest, n)
 		}
 		for attempt := 1; attempt <= latest; attempt++ {
+			// An attempt that kept nothing moves nothing: it takes the run's
+			// own time, before its attempts that kept something.
+			at := run.CreatedAt
+			if len(byAttempt[attempt]) > 0 {
+				at = byAttempt[attempt][0].CreatedAt
+			}
+			attempts = append(attempts, ownAttempt{run: run, attempt: attempt, at: at, kept: byAttempt[attempt]})
+		}
+	}
+	// created_at is RFC 3339 in UTC: the earlier text is the earlier time.
+	// A run's attempt run again later comes after the runs between.
+	sort.SliceStable(attempts, func(i, j int) bool { return attempts[i].at < attempts[j].at })
+	var events []ownEvent
+	var outcomes []testimpact.OwnOutcome
+	for _, a := range attempts {
+		// Each artifact on its own: two jobs of one attempt may each keep a
+		// plan of the module, and one's verdict must not hide the other's.
+		planned := false
+		var verdicts []verdictFile
+		for _, artifact := range a.kept {
 			selections := map[string]gateSelection{}
-			for _, a := range byAttempt[attempt] {
-				if err := r.archive(run.ID, a, selections); err != nil {
-					return nil, nil, fmt.Sprintf("the run %d cannot be read: %s", run.ID, err)
+			if err := r.archive(a.run.ID, artifact, selections); err != nil {
+				return events, outcomes, fmt.Sprintf("the run %d cannot be read: %s", a.run.ID, err)
+			}
+			if s, ok := selections[module]; ok {
+				planned = true
+				if s.Verdict != nil {
+					verdicts = append(verdicts, *s.Verdict)
 				}
 			}
-			e := ownEvent{Run: run.ID, Attempt: attempt, Event: run.Event, Module: module}
-			outcome, why := r.ownOutcome(run, attempt, selections, module, counts, &e)
-			if why != "" {
-				return nil, nil, why
-			}
-			events, outcomes = append(events, e), append(outcomes, outcome)
 		}
+		e := ownEvent{Run: a.run.ID, Attempt: a.attempt, Event: a.run.Event, Module: module}
+		outcome, why := r.ownOutcome(a.run, a.attempt, planned, verdicts, counts, &e)
+		if why != "" {
+			return events, outcomes, why
+		}
+		events, outcomes = append(events, e), append(outcomes, outcome)
 	}
 	return events, outcomes, ""
 }
 
 // ownOutcome classes one attempt of a run for the module into e, and
 // returns what it does to the own level. An own red counts whatever the
-// run ended as; green is a success that planned the module. It returns why
-// where the attempt's conclusion cannot be read.
-func (r *gateReader) ownOutcome(run prRun, attempt int, selections map[string]gateSelection, module string, counts []string, e *ownEvent) (testimpact.OwnOutcome, string) {
-	s, planned := selections[module]
+// run ended as, a cancelled run's among them: it was found before. Green
+// is a success that planned the module, whatever flakes its verdict holds.
+// It returns why where the attempt's conclusion cannot be read.
+func (r *gateReader) ownOutcome(run prRun, attempt int, planned bool, verdicts []verdictFile, counts []string, e *ownEvent) (testimpact.OwnOutcome, string) {
 	if !planned {
 		e.Class, e.Why = classNone, "no job of it kept a plan of the module"
 		return testimpact.OwnNothing, ""
 	}
-	v := s.Verdict
-	if v != nil && slices.Contains(counts, testimpact.CountTest) {
+	var tests []verdictTest
+	for _, v := range verdicts {
+		tests = append(tests, v.Tests...)
+	}
+	if slices.Contains(counts, testimpact.CountTest) {
 		var red []string
-		for _, t := range v.Tests {
+		for _, t := range tests {
 			if t.Class == classOwn && t.Picked {
 				red = append(red, t.ID)
 			}
 		}
 		if len(red) > 0 {
-			e.Class, e.Why = classOwn, fmt.Sprintf("its verdict holds %d failed tests of the pull request's own that the plan picked (%s)", len(red), red[0])
+			e.Class, e.Why = classOwn, fmt.Sprintf("its verdict holds %d failed tests of the pull request's own that the plan picked (%s); it ended as %s", len(red), red[0], orUnfinished(run.Conclusion))
 			return testimpact.OwnRed, ""
 		}
 	}
@@ -423,11 +477,11 @@ func (r *gateReader) ownOutcome(run prRun, attempt int, selections map[string]ga
 		return testimpact.OwnGreen, ""
 	case conclusion == "cancelled":
 		e.Class, e.Why = classCancelled, "it was cancelled"
-	case v == nil:
+	case len(verdicts) == 0:
 		e.Class, e.Why = classNone, "it kept no verdict of the module; it ended as "+orUnfinished(conclusion)
 	default:
 		classes := map[string]int{}
-		for _, t := range v.Tests {
+		for _, t := range tests {
 			class := t.Class
 			if class == classOwn {
 				class = classUnpicked

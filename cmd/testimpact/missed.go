@@ -309,8 +309,10 @@ type gateReader struct {
 	base     *url.URL
 	repo     string
 	workflow string
-	// left is how many requests may still be sent.
-	left int
+	// left is how many requests may still be sent, and capped is set once
+	// a request was refused for it.
+	left   int
+	capped bool
 	// gate is how outputs name the CI check (names.gate), artifact what
 	// the names of the artifacts of its jobs' plans start with
 	// (github.selectionArtifact).
@@ -338,6 +340,7 @@ func (r *gateReader) get(target string) ([]byte, error) {
 // trouble, which another try may not meet.
 func (r *gateReader) ask(target string) (body []byte, again bool, err error) {
 	if r.left <= 0 {
+		r.capped = true
 		return nil, false, fail.New(codeFetch, "the limit of requests to GitHub was reached before this landing")
 	}
 	r.left--
