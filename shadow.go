@@ -247,7 +247,9 @@ func Compare(p Plan, failures []Failure) Shadow {
 	s := Shadow{Module: p.Module, MapCommit: p.MapCommit, Mode: p.Mode, Tests: p.Tests, Picked: len(p.Picks), Millis: p.Millis, PickedMillis: p.PickedMillis, Failed: failures}
 	if p.Levels != nil {
 		// A package that failed as a whole is left out by the levels where
-		// every test of it the plan picked is one they leave out.
+		// they leave out a test of it and the plan picks no other: in
+		// shadow the plan picks the tests the levels leave out, in on it
+		// does not.
 		dropped, keep := map[string][]string{}, map[string]bool{}
 		for key, tests := range p.Levels.Dropped {
 			for _, id := range tests {
@@ -266,9 +268,9 @@ func Compare(p Plan, failures []Failure) Shadow {
 					rules[key] = true
 				}
 			} else if !keep[f.Package] {
-				for _, pick := range p.Picks {
-					if pick.Package == f.Package {
-						for _, key := range dropped[pick.Package+" "+pick.Name] {
+				for id, keys := range dropped {
+					if pkg, _, _ := strings.Cut(id, " "); pkg == f.Package {
+						for _, key := range keys {
 							rules[key] = true
 						}
 					}

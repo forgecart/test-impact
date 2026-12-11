@@ -239,7 +239,9 @@ type Plan struct {
 	Costs map[string]Cost `json:"costs,omitempty"`
 	// Levels says, for a plan made from its base in trust mode shadow,
 	// what the impact levels would have saved and left out (ShadowLevels);
-	// nil otherwise, and in mode off.
+	// in mode on, where the plan is the one at the levels, also what the
+	// widest levels would have picked (OnLevels); nil otherwise, and in
+	// mode off.
 	Levels *PlanLevels `json:"levels,omitempty"`
 }
 
@@ -1948,8 +1950,14 @@ func (p Plan) printLevels(line func(format string, args ...any)) {
 		left += len(tests)
 	}
 	mode := l.ModeText()
-	line("testimpact: %s: levels (%s): %s: %d of %d tests would run (%.0f s of %.0f s as recorded), %d left out",
-		p.Module, mode, effective, l.Picked, p.Tests, float64(l.PickedMillis)/1000, float64(p.Millis)/1000, left)
+	if w := l.Widest; w != nil {
+		// Mode on: the plan is the one at the levels.
+		line("testimpact: %s: levels (%s): %s: %d of %d tests run (%.0f s of %.0f s as recorded), %d left out of the %d the widest levels pick (%.0f s)",
+			p.Module, mode, effective, l.Picked, p.Tests, float64(l.PickedMillis)/1000, float64(p.Millis)/1000, left, w.Picks, float64(w.Millis)/1000)
+	} else {
+		line("testimpact: %s: levels (%s): %s: %d of %d tests would run (%.0f s of %.0f s as recorded), %d left out",
+			p.Module, mode, effective, l.Picked, p.Tests, float64(l.PickedMillis)/1000, float64(p.Millis)/1000, left)
+	}
 	if l.Problem != "" {
 		line("testimpact: %s: levels (%s): every rule is at its widest: %s", p.Module, mode, l.Problem)
 	}

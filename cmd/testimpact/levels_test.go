@@ -265,8 +265,8 @@ func TestPlanInShadowTakesOnlyALevelFileOfItsMapCommit(t *testing.T) {
 		t.Fatalf("plan without a map: %v", err)
 	}
 	for _, want := range []string{
-		"testimpact: e2e: levels (on, run as shadow): every rule is at its widest: no map: the map file ",
-		"testimpact: e2e: levels (on, run as shadow): 0 selections at the levels took 0.0 s\n",
+		"testimpact: e2e: levels (on): every rule is at its widest: no map: the map file ",
+		"testimpact: e2e: levels (on): 0 selections at the levels took 0.0 s\n",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("printed\n%s\nwant %q in it", stdout.String(), want)

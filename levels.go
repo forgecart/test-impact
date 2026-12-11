@@ -370,6 +370,10 @@ type PlanLevels struct {
 	// their time as recorded.
 	Picked       int   `json:"picked"`
 	PickedMillis int64 `json:"pickedMillis"`
+	// Widest is, in mode on, the plan at the widest levels, which the plan
+	// written is not: how many tests it picks and their time as recorded.
+	// Nil in shadow, where the plan written is that plan.
+	Widest *WidestPlan `json:"widest,omitempty"`
 	// Dropped are the tests, each "<package> <name>", that the plan at the
 	// widest levels picks and the effective levels do not, by the rule
 	// that owns each: the one rule that, put back to its widest alone,
@@ -387,13 +391,17 @@ type PlanLevels struct {
 	Next map[RuleID]NextLevel `json:"next,omitempty"`
 }
 
-// ModeText words the levels' mode for the plan's lines: mode on runs the
-// plan at the widest levels in this version, as shadow does.
+// ModeText words the levels' mode for the plan's lines.
 func (l *PlanLevels) ModeText() string {
-	if l.Mode == TrustOn {
-		return "on, run as shadow"
-	}
 	return string(l.Mode)
+}
+
+// WidestPlan is the size of the plan at the widest levels.
+type WidestPlan struct {
+	// Picks is how many tests it picks, every test for a plan of every
+	// test; Millis their time as recorded.
+	Picks  int   `json:"picks"`
+	Millis int64 `json:"millis"`
 }
 
 // LevelFrom names the level file a plan's shared levels were read from.
@@ -470,6 +478,38 @@ func ShadowLevels(in Input, widest Plan, shared Levels, problem string, from *Le
 // effective levels are the wider of shared and own, rule by rule (Wider),
 // clamped to the config's floors. A nil own is ShadowLevels.
 func ShadowOwnLevels(in Input, widest Plan, shared Levels, own *OwnLevels, problem string, from *LevelFrom) (levels *PlanLevels, selections int) {
+	levels, _, selections = judgeLevels(in, widest, shared, own, problem, from)
+	return levels, selections
+}
+
+// OnLevels is ShadowOwnLevels for trust mode on: it returns the plan the
+// gate runs, the plan at the effective levels, with what the levels say of
+// it. Its levels block is ShadowOwnLevels' and Widest, the size of the
+// plan at the widest levels, which it no longer is. A plan of every test
+// stays one, and the widest plan is returned as it is, levels added, where
+// the effective levels are every rule's widest: where the level file had a
+// problem among them. The plan at the effective levels picks no test where
+// it has none to pick, ModeEmpty. selections is how many selections it
+// made beside widest.
+func OnLevels(in Input, widest Plan, shared Levels, own *OwnLevels, problem string, from *LevelFrom) (plan Plan, selections int) {
+	levels, at, selections := judgeLevels(in, widest, shared, own, problem, from)
+	n, millis := picked(widest)
+	levels.Widest = &WidestPlan{Picks: n, Millis: millis}
+	plan = widest
+	if widest.Mode != ModeFull {
+		plan = at
+		// What the caller learnt of the map beside the selection is the
+		// widest plan's, and the same for every level.
+		plan.MapRecordedAt, plan.MapCommitsBehind = widest.MapRecordedAt, widest.MapCommitsBehind
+	}
+	plan.Levels = levels
+	return plan, selections
+}
+
+// judgeLevels is ShadowOwnLevels, and returns too the plan at the
+// effective levels: widest for a plan of every test, and where they are
+// every rule's widest.
+func judgeLevels(in Input, widest Plan, shared Levels, own *OwnLevels, problem string, from *LevelFrom) (levels *PlanLevels, plan Plan, selections int) {
 	trust := in.Config.Trust
 	judged := shared
 	if own != nil {
@@ -489,7 +529,7 @@ func ShadowOwnLevels(in Input, widest Plan, shared Levels, own *OwnLevels, probl
 		if levels.Problem == "" {
 			levels.Problem = "the plan runs every test, which no level narrows"
 		}
-		return levels, 0
+		return levels, widest, 0
 	}
 	plans := map[Levels]Plan{{}: widest}
 	at := func(l Levels) Plan {
@@ -502,7 +542,7 @@ func ShadowOwnLevels(in Input, widest Plan, shared Levels, own *OwnLevels, probl
 		plans[l] = Select(with)
 		return plans[l]
 	}
-	plan := at(effective)
+	plan = at(effective)
 	levels.Picked, levels.PickedMillis = picked(plan)
 	picks := pickSet(plan)
 	dropped := missing(pickSet(widest), picks)
@@ -554,7 +594,7 @@ func ShadowOwnLevels(in Input, widest Plan, shared Levels, own *OwnLevels, probl
 		}
 		levels.Next[ladder.Rule] = n
 	}
-	return levels, selections
+	return levels, plan, selections
 }
 
 // byRule returns the level of every rule, by rule.
