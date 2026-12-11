@@ -106,7 +106,7 @@ func TestOnlyTheChangeFromItsBaseIsJudged(t *testing.T) {
 			}
 			in := testimpact.Input{Config: cfg, Map: m, Tests: tests, Since: changes(c.since), Changes: changes(c.change)}
 			in.Source = source{old: tree, updated: updated}
-			plan := testimpact.Select(in)
+			plan := selectPlan(t, in)
 			if plan.Mode != c.wantMode {
 				t.Fatalf("mode = %q (%v), want %q", plan.Mode, plan.Full, c.wantMode)
 			}

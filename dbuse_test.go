@@ -274,7 +274,7 @@ func TestAMigrationOrFixtureReachesTheTestsThatUsedWhatItTouches(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			m, tests := dbFixture()
-			plan := testimpact.Select(testimpact.Input{
+			plan := selectPlan(t, testimpact.Input{
 				Map: m, Tests: tests, Changes: []testimpact.Change{{Path: c.file, Status: 'A'}},
 				Source: listed{source{updated: map[string]string{c.file: c.body}}},
 				Config: withArguments(cfg, map[string]string{"enable_row_policy": policyDigest()}),
@@ -317,7 +317,7 @@ func TestAChangeOfSeveralDatabaseFilesIsReadTogether(t *testing.T) {
 	}
 
 	// A table one migration makes is known to the next, and to a fixture.
-	plan := testimpact.Select(input(nil, map[string]string{
+	plan := selectPlan(t, input(nil, map[string]string{
 		"db/migrations/team/2.sql": "CREATE TABLE task_marks (id int PRIMARY KEY);\n",
 		"db/migrations/team/3.sql": "ALTER TABLE task_marks ADD COLUMN note text;\nCREATE INDEX task_marks_note ON task_marks (note);\n",
 		"db/migrations/team/4.sql": "DROP INDEX task_marks_note;\n",
@@ -338,7 +338,7 @@ func TestAChangeOfSeveralDatabaseFilesIsReadTogether(t *testing.T) {
 
 	// A fixture that changed reaches what it wrote before and what it
 	// writes now.
-	plan = testimpact.Select(input(
+	plan = selectPlan(t, input(
 		map[string]string{"db/fixtures/team/1.sql": "INSERT INTO tasks VALUES (1);\n"},
 		map[string]string{"db/fixtures/team/1.sql": "INSERT INTO lonely VALUES (1);\n"},
 		testimpact.Change{Path: "db/fixtures/team/1.sql", Status: 'M'}))
@@ -350,7 +350,7 @@ func TestAChangeOfSeveralDatabaseFilesIsReadTogether(t *testing.T) {
 
 	// A call of enable_row_policy is not believed in a change that
 	// replaces the function.
-	plan = testimpact.Select(input(nil, map[string]string{
+	plan = selectPlan(t, input(nil, map[string]string{
 		"db/migrations/team/2.sql": "CREATE OR REPLACE FUNCTION enable_row_policy(target regclass) RETURNS void LANGUAGE sql AS 'SELECT 1';\n",
 		"db/migrations/team/3.sql": "CREATE TABLE task_marks (id int PRIMARY KEY);\nSELECT enable_row_policy('task_marks');\n",
 	}, testimpact.Change{Path: "db/migrations/team/2.sql", Status: 'A'}, testimpact.Change{Path: "db/migrations/team/3.sql", Status: 'A'}))
@@ -360,7 +360,7 @@ func TestAChangeOfSeveralDatabaseFilesIsReadTogether(t *testing.T) {
 
 	// Rows written to a table whose trigger the change makes reach what
 	// the trigger's function, made by the change too, names.
-	plan = testimpact.Select(input(nil, map[string]string{
+	plan = selectPlan(t, input(nil, map[string]string{
 		"db/migrations/team/2.sql": "CREATE FUNCTION lonely_guard() RETURNS trigger LANGUAGE plpgsql AS $fn$ BEGIN INSERT INTO audit VALUES (1); RETURN NEW; END $fn$;\n" +
 			"CREATE TRIGGER lonely_guard AFTER INSERT ON lonely FOR EACH ROW EXECUTE FUNCTION lonely_guard();\n",
 		"db/fixtures/team/2.sql": "INSERT INTO lonely VALUES (1);\n",
@@ -370,7 +370,7 @@ func TestAChangeOfSeveralDatabaseFilesIsReadTogether(t *testing.T) {
 	}
 	// Rows written through a function whose body the change does not
 	// write as text: what it reaches is not known.
-	plan = testimpact.Select(input(nil, map[string]string{
+	plan = selectPlan(t, input(nil, map[string]string{
 		"db/migrations/team/2.sql": "CREATE FUNCTION next_mark() RETURNS int LANGUAGE sql BEGIN ATOMIC INSERT INTO audit VALUES (1) RETURNING 1; END;\n",
 		"db/fixtures/team/2.sql":   "INSERT INTO lonely VALUES (next_mark());\n",
 	}, testimpact.Change{Path: "db/migrations/team/2.sql", Status: 'A'}, testimpact.Change{Path: "db/fixtures/team/2.sql", Status: 'A'}))
@@ -384,7 +384,7 @@ func TestAChangeOfSeveralDatabaseFilesIsReadTogether(t *testing.T) {
 	// have opened, making a table no test can have used: who lists the
 	// tree of migrations itself runs, with who always runs, and the plan
 	// says why no other test can be affected.
-	plan = testimpact.Select(input(nil, map[string]string{
+	plan = selectPlan(t, input(nil, map[string]string{
 		"db/migrations/newctx/1.sql": "CREATE TABLE newctx_things (actor_id bigint PRIMARY KEY);\nSELECT enable_row_policy('newctx_things');\n",
 	}, testimpact.Change{Path: "db/migrations/newctx/1.sql", Status: 'A'}))
 	if got, want := picked(plan), []string{"TestCheap", "TestEmbedded", "TestListsMigrations", "TestMigrates", "TestSetup", "TestUnsure", "TestWalker"}; !slices.Equal(got, want) {
@@ -396,7 +396,7 @@ func TestAChangeOfSeveralDatabaseFilesIsReadTogether(t *testing.T) {
 
 	// The roles: every test with a database, and who reads the embedded
 	// roles.
-	plan = testimpact.Select(input(map[string]string{"db/roles.sql": "a"}, map[string]string{"db/roles.sql": "b"}, testimpact.Change{Path: "db/roles.sql", Status: 'M'}))
+	plan = selectPlan(t, input(map[string]string{"db/roles.sql": "a"}, map[string]string{"db/roles.sql": "b"}, testimpact.Change{Path: "db/roles.sql", Status: 'M'}))
 	if got, want := picked(plan), with(everyDatabase, "TestRoles"); !slices.Equal(got, want) {
 		t.Errorf("changed roles picked %q, want %q", got, want)
 	}
@@ -406,7 +406,7 @@ func TestAChangeOfSeveralDatabaseFilesIsReadTogether(t *testing.T) {
 	// pick (who opened its directory, who executed the package that embeds
 	// it).
 	m.Catalog = nil
-	plan = testimpact.Select(input(nil, map[string]string{"db/migrations/team/2.sql": "ALTER TABLE lonely ADD COLUMN a int;\n"}, testimpact.Change{Path: "db/migrations/team/2.sql", Status: 'A'}))
+	plan = selectPlan(t, input(nil, map[string]string{"db/migrations/team/2.sql": "ALTER TABLE lonely ADD COLUMN a int;\n"}, testimpact.Change{Path: "db/migrations/team/2.sql", Status: 'A'}))
 	if got, want := picked(plan), with(everyDatabase, "TestEmbedded", "TestReadsMigrations", "TestRoles"); !slices.Equal(got, want) {
 		t.Errorf("without the catalog a new migration picked %q, want %q", got, want)
 	}
@@ -415,7 +415,7 @@ func TestAChangeOfSeveralDatabaseFilesIsReadTogether(t *testing.T) {
 	for at := range m.Tests {
 		m.Tests[at].DB = nil
 	}
-	plan = testimpact.Select(input(nil, map[string]string{"db/migrations/team/2.sql": "ALTER TABLE lonely ADD COLUMN a int;\n"}, testimpact.Change{Path: "db/migrations/team/2.sql", Status: 'A'}))
+	plan = selectPlan(t, input(nil, map[string]string{"db/migrations/team/2.sql": "ALTER TABLE lonely ADD COLUMN a int;\n"}, testimpact.Change{Path: "db/migrations/team/2.sql", Status: 'A'}))
 	if got, want := picked(plan), []string{"TestEmbedded", "TestReadsMigrations", "TestRoles"}; !slices.Equal(got, want) {
 		t.Errorf("without any test's use a new migration picked %q, want %q", got, want)
 	}
@@ -715,7 +715,7 @@ func TestAMigrationReachesTheTestsWhoseRecordIsOlderThanTheirDatabase(t *testing
 				}
 				return list
 			}
-			plan := testimpact.Select(testimpact.Input{
+			plan := selectPlan(t, testimpact.Input{
 				Map: m, Tests: tests, Since: added(c.since), Changes: added(c.change), Source: listed{source{updated: updated}},
 				Config: withArguments(cfg, map[string]string{"enable_row_policy": policyDigest()}),
 			})
@@ -883,7 +883,7 @@ func TestAMigrationOfWhatTheFixturesWriteReachesEveryTestThatSeeds(t *testing.T)
 			if c.unlisted {
 				src = source{updated: updated}
 			}
-			plan := testimpact.Select(testimpact.Input{
+			plan := selectPlan(t, testimpact.Input{
 				Map: m, Tests: tests, Changes: changes, Source: src,
 				Config: withArguments(cfg, map[string]string{"enable_row_policy": policyDigest()}),
 			})
@@ -913,7 +913,7 @@ func TestAChangedFixtureIsReadAsItWasForWhatSeedWrote(t *testing.T) {
 	t.Parallel()
 	cfg := exampleConfig(t)
 	m, tests := dbFixture()
-	plan := testimpact.Select(testimpact.Input{Config: cfg,
+	plan := selectPlan(t, testimpact.Input{Config: cfg,
 		Map: m, Tests: tests,
 		Changes: []testimpact.Change{{Path: "db/fixtures/team/1.sql", Status: 'M'}, {Path: "db/migrations/team/2.sql", Status: 'A'}},
 		Source: listed{source{
@@ -991,7 +991,7 @@ func TestRowsTheChangeBringsReachWhoWroteTheRowsTheyReferTo(t *testing.T) {
 				changes = append(changes, testimpact.Change{Path: file, Status: 'A'})
 			}
 			slices.SortFunc(changes, func(a, b testimpact.Change) int { return strings.Compare(a.Path, b.Path) })
-			plan := testimpact.Select(testimpact.Input{
+			plan := selectPlan(t, testimpact.Input{
 				Map: m, Tests: tests, Changes: changes, Source: listed{source{updated: c.change}},
 				Config: withArguments(cfg, map[string]string{"enable_row_policy": policyDigest()}),
 			})

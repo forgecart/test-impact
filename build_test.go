@@ -53,7 +53,7 @@ func TestAChangeOfModuleFilesReachesTheBinariesOfTheModulesItMoved(t *testing.T)
 			for _, file := range c.changed {
 				changes = append(changes, testimpact.Change{Path: file, Status: 'M'})
 			}
-			plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests, Source: source{old: tree, updated: tree}, Changes: changes, BuildList: c.build})
+			plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests, Source: source{old: tree, updated: tree}, Changes: changes, BuildList: c.build})
 			var got []string
 			for _, pick := range plan.Picks {
 				got = append(got, pick.Package+" "+pick.Name)
@@ -70,7 +70,7 @@ func TestAChangeOfModuleFilesReachesTheBinariesOfTheModulesItMoved(t *testing.T)
 	// tests run when any version moved.
 	m, tests, tree := reachFixture()
 	m.SetLinked(map[string][]string{"e2e/host": {"example.com/other"}})
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 		Map: m, Tests: tests, Source: source{old: tree, updated: tree},
 		Changes: []testimpact.Change{{Path: "libs/z/go.mod", Status: 'M'}}, BuildList: &testimpact.BuildList{Moved: []testimpact.Moved{driver}},
 	})
@@ -90,7 +90,7 @@ func TestAModuleFileIsNotTestDataOfThePackageBesideIt(t *testing.T) {
 	m, tests, tree := reachFixture()
 	m.SetLinked(map[string][]string{"e2e/host": {}, "e2e/team": {}})
 	for _, file := range []string{"e2e/host/go.mod", "e2e/host/go.sum"} {
-		plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+		plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 			Map: m, Tests: tests, Source: source{old: tree, updated: tree},
 			Changes: []testimpact.Change{{Path: file, Status: 'M'}}, BuildList: &testimpact.BuildList{},
 		})
@@ -114,7 +114,7 @@ func TestAMovedVersionWithAChangeToGeneratedCodesInputsRunsEveryTest(t *testing.
 		for _, build := range []*testimpact.BuildList{moved, {}} {
 			m, tests, tree := reachFixture()
 			m.SetLinked(map[string][]string{"e2e/host": {}, "e2e/team": {}})
-			plan := testimpact.Select(testimpact.Input{Config: cfg,
+			plan := selectPlan(t, testimpact.Input{Config: cfg,
 				Map: m, Tests: tests, Source: source{old: tree, updated: tree},
 				Changes: []testimpact.Change{{Path: "libs/z/go.mod", Status: 'M'}, {Path: file, Status: 'M'}}, BuildList: build,
 			})

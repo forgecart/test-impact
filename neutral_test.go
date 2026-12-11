@@ -33,27 +33,27 @@ func TestAFileNoRuleNamesRunsEveryTestByDefault(t *testing.T) {
 	t.Parallel()
 	m, tests := oneTestMap()
 	changes := []testimpact.Change{{Path: "docs/guide.md", Status: 'M'}}
-	plan := testimpact.Select(testimpact.Input{Config: neutralConfig(), Map: m, Tests: tests, Source: source{}, Changes: changes})
+	plan := selectPlan(t, testimpact.Input{Config: neutralConfig(), Map: m, Tests: tests, Source: source{}, Changes: changes})
 	if want := []string{"docs/guide.md changed: no rule of the config says what it reaches (otherFiles: full)"}; plan.Mode != testimpact.ModeFull || !slices.Equal(plan.Full, want) {
 		t.Errorf("by the neutral config: %s %q, want every test for %q", plan.Mode, plan.Full, want)
 	}
 
 	quiet := neutralConfig()
 	quiet.Quiet = []string{"docs/"}
-	if plan := testimpact.Select(testimpact.Input{Config: quiet, Map: m, Tests: tests, Source: source{}, Changes: changes}); plan.Mode != testimpact.ModeEmpty {
+	if plan := selectPlan(t, testimpact.Input{Config: quiet, Map: m, Tests: tests, Source: source{}, Changes: changes}); plan.Mode != testimpact.ModeEmpty {
 		t.Errorf("with docs/ quiet: %s %q, want no test", plan.Mode, plan.Full)
 	}
 
 	reached := neutralConfig()
 	reached.OtherFiles = testimpact.OtherFilesReached
-	plan = testimpact.Select(testimpact.Input{Config: reached, Map: m, Tests: tests, Source: source{}, Changes: changes})
+	plan = selectPlan(t, testimpact.Input{Config: reached, Map: m, Tests: tests, Source: source{}, Changes: changes})
 	if plan.Mode != testimpact.ModeEmpty || !slices.Equal(plan.Unreached, []string{"docs/guide.md"}) {
 		t.Errorf("with otherFiles reached: %s %q, unreached %q; want no test, the file reaching none", plan.Mode, plan.Full, plan.Unreached)
 	}
 
 	// The same file changed only between the map's commit and the base is
 	// no part of the change: it makes no plan full.
-	since := testimpact.Select(testimpact.Input{Config: neutralConfig(), Map: m, Tests: tests, Source: source{}, Since: changes})
+	since := selectPlan(t, testimpact.Input{Config: neutralConfig(), Map: m, Tests: tests, Source: source{}, Since: changes})
 	if since.Mode == testimpact.ModeFull {
 		t.Errorf("the file changed before the base: every test for %q, want the change judged alone", since.Full)
 	}
@@ -61,20 +61,20 @@ func TestAFileNoRuleNamesRunsEveryTestByDefault(t *testing.T) {
 	// Without an nx section a project file is such a file; with one, the
 	// project rules judge it.
 	project := []testimpact.Change{{Path: "libs/x/project.json", Status: 'M'}}
-	plan = testimpact.Select(testimpact.Input{Config: neutralConfig(), Map: m, Tests: tests, Source: source{}, Changes: project})
+	plan = selectPlan(t, testimpact.Input{Config: neutralConfig(), Map: m, Tests: tests, Source: source{}, Changes: project})
 	if want := []string{"libs/x/project.json changed: no rule of the config says what it reaches (otherFiles: full)"}; plan.Mode != testimpact.ModeFull || !slices.Equal(plan.Full, want) {
 		t.Errorf("a project file without nx: %s %q, want every test for %q", plan.Mode, plan.Full, want)
 	}
 	withNx := neutralConfig()
 	withNx.Nx = &testimpact.Nx{ProjectFile: "project.json"}
-	if plan := testimpact.Select(testimpact.Input{Config: withNx, Map: m, Tests: tests, Source: source{}, Changes: project}); plan.Mode == testimpact.ModeFull {
+	if plan := selectPlan(t, testimpact.Input{Config: withNx, Map: m, Tests: tests, Source: source{}, Changes: project}); plan.Mode == testimpact.ModeFull {
 		t.Errorf("another project's file with nx: every test for %q, want the readers of the file alone", plan.Full)
 	}
 
 	// A file of the module itself is the module's: the recordings say
 	// what it reaches, whatever otherFiles says.
 	own := []testimpact.Change{{Path: "e2e/a/testdata/x.txt", Status: 'M'}}
-	if plan := testimpact.Select(testimpact.Input{Config: neutralConfig(), Map: m, Tests: tests, Source: source{}, Changes: own}); plan.Mode == testimpact.ModeFull {
+	if plan := selectPlan(t, testimpact.Input{Config: neutralConfig(), Map: m, Tests: tests, Source: source{}, Changes: own}); plan.Mode == testimpact.ModeFull {
 		t.Errorf("a file of the module: every test for %q, want what the recordings say", plan.Full)
 	}
 }
@@ -83,7 +83,7 @@ func TestAFileNoRuleNamesRunsEveryTestByDefault(t *testing.T) {
 func TestAPlanWithoutAConfigRunsEveryTest(t *testing.T) {
 	t.Parallel()
 	m, tests := oneTestMap()
-	plan := testimpact.Select(testimpact.Input{Map: m, Tests: tests, Source: source{}})
+	plan := selectPlan(t, testimpact.Input{Map: m, Tests: tests, Source: source{}})
 	if plan.Mode != testimpact.ModeFull || !slices.Equal(plan.Full, []string{"no config was given"}) {
 		t.Errorf("without a config: %s %q, want every test", plan.Mode, plan.Full)
 	}
@@ -102,14 +102,14 @@ func TestAChangeToTheConfigRunsEveryTest(t *testing.T) {
 		cfg := neutralConfig()
 		cfg.OtherFiles = testimpact.OtherFilesReached
 		cfg.File = c.configFile
-		plan := testimpact.Select(testimpact.Input{Config: cfg, Map: m, Tests: tests, Source: source{}, Changes: []testimpact.Change{{Path: c.file, Status: 'M'}}})
+		plan := selectPlan(t, testimpact.Input{Config: cfg, Map: m, Tests: tests, Source: source{}, Changes: []testimpact.Change{{Path: c.file, Status: 'M'}}})
 		if want := []string{c.file + " changed: the selector's config decides every rule"}; plan.Mode != testimpact.ModeFull || !slices.Equal(plan.Full, want) {
 			t.Errorf("%s changed, the config read from %q: %s %q, want every test for %q", c.file, c.configFile, plan.Mode, plan.Full, want)
 		}
 	}
 	cfg := neutralConfig()
 	cfg.OtherFiles = testimpact.OtherFilesReached
-	if plan := testimpact.Select(testimpact.Input{Config: cfg, Map: m, Tests: tests, Source: source{}, Changes: []testimpact.Change{{Path: "ci/selector.yaml", Status: 'M'}}}); plan.Mode == testimpact.ModeFull {
+	if plan := selectPlan(t, testimpact.Input{Config: cfg, Map: m, Tests: tests, Source: source{}, Changes: []testimpact.Change{{Path: "ci/selector.yaml", Status: 'M'}}}); plan.Mode == testimpact.ModeFull {
 		t.Errorf("ci/selector.yaml changed, the config read from the default file: every test for %q, want the file judged as any other", plan.Full)
 	}
 }

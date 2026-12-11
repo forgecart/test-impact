@@ -26,8 +26,8 @@ func initialiserMap(packages map[string]testimpact.Package) *testimpact.Map {
 // pickedOf selects over m for a change to file between the two trees, and
 // returns each pick as "<package> <name>" with its reason; every test, as
 // "every test", when the plan runs them all.
-func pickedOf(cfg *testimpact.Config, m *testimpact.Map, old, updated map[string]string, file string) (picked, reasons []string) {
-	plan := testimpact.Select(testimpact.Input{Config: cfg,
+func pickedOf(t testing.TB, cfg *testimpact.Config, m *testimpact.Map, old, updated map[string]string, file string) (picked, reasons []string) {
+	plan := selectPlan(t, testimpact.Input{Config: cfg,
 		Map:     m,
 		Tests:   map[string][]string{"e2e/x": {"TestOther"}},
 		Source:  source{old: old, updated: updated},
@@ -87,7 +87,7 @@ func TestANameAnImportQualifiesIsNoUseOfTheChangedName(t *testing.T) {
 			old := landerTree(c.behind)
 			updated := landerTree(c.behind)
 			updated["libs/g/holds.go"] = "package g\n\ntype Holds struct {\n\tn int\n}\n\nfunc (h Holds) Stack() int { return h.n }\n"
-			got, reasons := pickedOf(fixtureConfig(t), m, old, updated, "libs/g/holds.go")
+			got, reasons := pickedOf(t, fixtureConfig(t), m, old, updated, "libs/g/holds.go")
 			if !slices.Equal(got, c.want) {
 				t.Errorf("picked %q, want %q (reasons %q)", got, c.want, reasons)
 			}
@@ -186,7 +186,7 @@ func TestANilPointerToAStructTypeRunsNothingAtStart(t *testing.T) {
 			}
 			old["libs/x/guard.go"] = c.guardOld
 			updated["libs/x/guard.go"] = c.guardNew
-			got, reasons := pickedOf(fixtureConfig(t), m, old, updated, "libs/x/guard.go")
+			got, reasons := pickedOf(t, fixtureConfig(t), m, old, updated, "libs/x/guard.go")
 			if !slices.Equal(got, c.want) {
 				t.Errorf("picked %q, want %q (reasons %q)", got, c.want, reasons)
 			}
@@ -287,7 +287,7 @@ func TestTheLiveRuleCountsOnlyACallOrAReceiveAsWork(t *testing.T) {
 				"libs/x": {Imports: []string{"libs/q/v2", "libs/lectures/api/gen/example/remark/v1"}},
 			})
 			old, updated := initialiserTree(c, false), initialiserTree(c, true)
-			got, reasons := pickedOf(fixtureConfig(t), m, old, updated, "libs/x/v.go")
+			got, reasons := pickedOf(t, fixtureConfig(t), m, old, updated, "libs/x/v.go")
 			var want []string
 			if live[c.name] {
 				want = []string{"e2e/x TestOther"}

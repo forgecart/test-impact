@@ -72,7 +72,7 @@ func importing(paths ...string) string {
 // the picks as "<package> <name>" and the plan.
 func startupPicks(t *testing.T, cfg *testimpact.Config, src testimpact.Source, linked []string, changes []testimpact.Change, since ...testimpact.Change) ([]string, testimpact.Plan) {
 	t.Helper()
-	plan := testimpact.Select(testimpact.Input{Config: cfg,
+	plan := selectPlan(t, testimpact.Input{Config: cfg,
 		Map: startupMap(linked), Tests: map[string][]string{"e2e/a": {"TestA", "TestB"}, "e2e/b": {"TestC"}},
 		Source: src, Changes: changes, Since: since,
 	})
@@ -234,7 +234,7 @@ func TestAFirstTimeImportTheMapOrTheTreeCannotAnswerForPicksEveryLinker(t *testi
 	unlisted := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
 		{Test: testimpact.Test{Package: "e2e/a", Name: "TestA", Passed: true}, Funcs: []string{"libs/i/i.go#I"}},
 	}, map[string]testimpact.Package{"e2e/a": {Imports: []string{"libs/i"}}, "libs/i": {}})
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t), Map: unlisted, Tests: map[string][]string{"e2e/a": {"TestA"}}, Source: src, Changes: changes})
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: unlisted, Tests: map[string][]string{"e2e/a": {"TestA"}}, Source: src, Changes: changes})
 	if got := reasonsOf(plan); !slices.Equal(got, []string{today}) {
 		t.Errorf("a map without the binaries' links: reasons %q, want %q", got, []string{today})
 	}
@@ -375,7 +375,7 @@ func TestAFirstTimeImportThatMayMoveAPackageInTheStartOrderPicksEveryLinker(t *t
 			updated := maps.Clone(old)
 			maps.Copy(updated, c.updated)
 			updated[file] = "package i\n\nimport _ \"" + mp + c.imported + "\"\n"
-			plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+			plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 				Map: startupMap(c.linked), Tests: map[string][]string{"e2e/a": {"TestA", "TestB"}, "e2e/b": {"TestC"}},
 				Source: source{old: old, updated: updated}, Changes: []testimpact.Change{{Path: file, Status: 'M'}},
 			})
@@ -714,7 +714,7 @@ const pass = "\trunapi.RegisterHook(x.Name, x.Interval, x.New)\n"
 // from old to updated, and of since if any.
 func registryPicks(t *testing.T, m *testimpact.Map, old, updated map[string]string, changes []testimpact.Change, since ...testimpact.Change) ([]string, testimpact.Plan) {
 	t.Helper()
-	plan := testimpact.Select(testimpact.Input{Config: exampleConfig(t),
+	plan := selectPlan(t, testimpact.Input{Config: exampleConfig(t),
 		Map: m, Tests: map[string][]string{"e2e/a": {"TestA", "TestB", "TestD"}, "e2e/b": {"TestC", "TestE"}},
 		Source: source{old: old, updated: updated}, Changes: changes, Since: since,
 	})
@@ -832,7 +832,7 @@ func TestTheStartProbeIsTheCheapestPassedTestOfItsBinary(t *testing.T) {
 	m.SetLinked(map[string][]string{"e2e/a": linked})
 	old := registryTree(nil)
 	updated := registryTree(map[string]string{"libs/i/w.go": registering("", "", pass)})
-	plan := testimpact.Select(testimpact.Input{Config: cfg,
+	plan := selectPlan(t, testimpact.Input{Config: cfg,
 		Map: m, Tests: map[string][]string{"e2e/a": {"TestA", "TestFailed", "TestSkipped", "TestSlow", "TestTieA", "TestTieB"}},
 		Source: source{old: old, updated: updated}, Changes: []testimpact.Change{{Path: "libs/i/w.go", Status: 'A'}},
 	})
@@ -1122,7 +1122,7 @@ func TestAReaderNoTestExecutedPicksEveryLinker(t *testing.T) {
 	m.SetLinked(map[string][]string{"e2e/a": linked, "e2e/b": linked})
 	old := registryTree(nil)
 	updated := registryTree(map[string]string{"libs/i/w.go": registering("", "", pass)})
-	plan := testimpact.Select(testimpact.Input{Config: cfg,
+	plan := selectPlan(t, testimpact.Input{Config: cfg,
 		Map: m, Tests: map[string][]string{"e2e/a": {"TestA", "TestB"}, "e2e/b": {"TestC"}},
 		Source: source{old: old, updated: updated}, Changes: []testimpact.Change{{Path: "libs/i/w.go", Status: 'A'}},
 	})

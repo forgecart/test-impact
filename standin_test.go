@@ -115,7 +115,7 @@ const renameHolds = "ALTER TABLE holds RENAME COLUMN state TO state_gone;\n"
 
 // selectStandIn makes the plan of a case, with its ways or with every
 // seeded test's record of an older kit (old).
-func selectStandIn(cfg *testimpact.Config, c standInCase, old bool) testimpact.Plan {
+func selectStandIn(t testing.TB, cfg *testimpact.Config, c standInCase, old bool) testimpact.Plan {
 	m, tests := dbFixture()
 	if c.edit != nil {
 		c.edit(m, tests)
@@ -157,7 +157,7 @@ func selectStandIn(cfg *testimpact.Config, c standInCase, old bool) testimpact.P
 	byPath := func(a, b testimpact.Change) int { return strings.Compare(a.Path, b.Path) }
 	slices.SortFunc(changes, byPath)
 	slices.SortFunc(since, byPath)
-	plan := testimpact.Select(testimpact.Input{
+	plan := selectPlan(t, testimpact.Input{
 		Map: m, Tests: tests, Changes: changes, Since: since, Source: listed{source{old: before, updated: updated}},
 		Config: cfg,
 	})
@@ -189,8 +189,8 @@ func runStandInCases(t *testing.T, cases []standInCase) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			plan := selectStandIn(withArguments(exampleConfig(t), map[string]string{"enable_row_policy": policyDigest()}), c, false)
-			today := selectStandIn(withArguments(exampleConfig(t), map[string]string{"enable_row_policy": policyDigest()}), c, true)
+			plan := selectStandIn(t, withArguments(exampleConfig(t), map[string]string{"enable_row_policy": policyDigest()}), c, false)
+			today := selectStandIn(t, withArguments(exampleConfig(t), map[string]string{"enable_row_policy": policyDigest()}), c, true)
 			if plan.Mode != testimpact.ModePicked {
 				t.Fatalf("mode = %q (%v), want %q", plan.Mode, plan.Full, testimpact.ModePicked)
 			}
@@ -835,7 +835,7 @@ func TestAPlanOfEveryTestKeepsSeedsStandIns(t *testing.T) {
 	t.Parallel()
 	cfg := exampleConfig(t)
 	c := standInCase{change: map[string]string{"db/migrations/team/2.sql": renameHolds}}
-	plan := selectStandIn(withArguments(cfg, map[string]string{"enable_row_policy": policyDigest()}), c, false)
+	plan := selectStandIn(t, withArguments(cfg, map[string]string{"enable_row_policy": policyDigest()}), c, false)
 	plan.Stead()
 	if plan.Instead == nil {
 		t.Fatal("Stead kept no plan it took the place of")
@@ -865,7 +865,7 @@ func TestTheSharedDatabasesSeedAnswerDoesNotChangeWithTheRows(t *testing.T) {
 		if flag {
 			seedWays(m, nil)
 		}
-		plan := testimpact.Select(testimpact.Input{
+		plan := selectPlan(t, testimpact.Input{
 			Map: m, Tests: tests, Changes: []testimpact.Change{{Path: "db/migrations/team/2.sql", Status: 'A'}},
 			Source: listed{source{updated: map[string]string{"db/migrations/team/2.sql": renameHolds, "db/fixtures/host/1.sql": standInFixtures["db/fixtures/host/1.sql"]}}},
 			Config: withArguments(fixtureConfig(t), map[string]string{"enable_row_policy": policyDigest()}),

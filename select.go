@@ -306,6 +306,11 @@ type Input struct {
 	// says why). Being the gate's question, it also leaves out the paths of
 	// FullRun only the recording runs (recordingOnly).
 	Blocks bool
+	// Levels narrows the rules that have levels (levels.go): the zero
+	// value is every rule at its widest, the selection as it always was. A
+	// reason that only a narrower level gives ends with
+	// " [level <rule>=<level>]".
+	Levels Levels
 }
 
 // BuildList is the workspace's resolved module versions at the map's
@@ -755,8 +760,10 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		codeReached: map[int]bool{}, dropped: map[int]bool{},
 	}
 	// A record is older than its code by the function, as before: which
-	// tests the landings since the map reach is not narrowed by blocks.
+	// tests the landings since the map reach is not narrowed by blocks, nor
+	// by levels.
 	old.in.Blocks = false
+	old.in.Levels = Levels{}
 	since := append([]Change(nil), s.in.Since...)
 	sort.Slice(since, func(i, j int) bool { return since[i].Path < since[j].Path })
 	// came are the directories of Go packages the map does not know and
@@ -850,6 +857,12 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		return true
 	}
 	for _, c := range changes {
+		if s.in.Config.dbKind(c.Path) != "" && s.in.Levels.at(RuleStale, levelCame) {
+			// At the level stale=came an older record is trusted for a
+			// migration, a fixture or the roles as for any other file that
+			// lies in no package that came after the map's commit.
+			continue
+		}
 		if s.in.Config.dbKind(c.Path) != "" {
 			// A migration or a fixture reaches a test by what its record
 			// says it used of its database (dbuse.go), and lies in no
@@ -992,14 +1005,15 @@ func (s *selection) pickFuncs(funcs []int, reason func(key string) string) bool 
 }
 
 // pickKey is pickFuncs for one function by its key. A function that a test
-// executes only sometimes reaches every test that executed its package.
+// executes only sometimes reaches every test that executed its package;
+// at the level sometimes=function, only the tests that executed it.
 func (s *selection) pickKey(key, reason string) bool {
 	at, ok := s.ix.place[key]
 	if !ok {
 		return false
 	}
 	picked := s.pickFuncs([]int{at}, func(string) string { return reason })
-	if s.ix.sometimes[at] {
+	if s.ix.sometimes[at] && !s.in.Levels.at(RuleSometimes, levelFunction) {
 		file, _ := splitKey(key)
 		dir := path.Dir(file)
 		picked = s.pickFuncs(s.ix.byDir[dir], func(string) string {
@@ -1216,6 +1230,17 @@ func (s *selection) pickLinks(dir, reason string) bool {
 	return picked
 }
 
+// pickStart is the startup rule: pickLinks at its widest level. At the
+// level startup=probe, the cheapest test of each binary that links the
+// package answers for every test of it (pickCheapest): what runs when the
+// binary starts runs in each of its tests alike.
+func (s *selection) pickStart(dir, reason string) bool {
+	if s.in.Levels.at(RuleStartup, levelProbe) {
+		return s.pickCheapest(dir, reason+": the cheapest test of its binary, for what runs when the binary starts runs in every test of it alike"+levelTag(RuleStartup, levelProbe))
+	}
+	return s.pickLinks(dir, reason)
+}
+
 // isTestName reports whether name is that of a function go test runs by
 // name: a test, a fuzz target (its seed corpus) or an example. An example
 // runs only when it says what it prints (TestsOf); one that does not is
@@ -1281,13 +1306,13 @@ func (s *selection) goFile(c Change) bool {
 		// or is a dot import, in a file with an init function: what the
 		// init function runs may differ, and a record carried after a
 		// narrowed landing (registryOnly) need not hold the init function.
-		reached = s.pickLinks(dir, "its binary links the package "+dir+", whose file "+c.Path+" has an init function and an import that went, changed or takes a predeclared name") || reached
+		reached = s.pickStart(dir, "its binary links the package "+dir+", whose file "+c.Path+" has an init function and an import that went, changed or takes a predeclared name") || reached
 	}
 	if change.Live {
-		reached = s.pickLinks(dir, "its binary links the package "+dir+", and the initialiser of "+strings.Join(change.Vars, ", ")+" in "+c.Path+" changed or is new") || reached
+		reached = s.pickStart(dir, "its binary links the package "+dir+", and the initialiser of "+strings.Join(change.Vars, ", ")+" in "+c.Path+" changed or is new") || reached
 	}
 	if change.Directives {
-		reached = s.pickLinks(dir, "its binary links the package "+dir+", and a //go: directive of "+c.Path+" changed") || reached
+		reached = s.pickStart(dir, "its binary links the package "+dir+", and a //go: directive of "+c.Path+" changed") || reached
 	}
 	for _, imported := range change.Imports {
 		reached = s.newImport(c.Path, imported) || reached
@@ -1369,6 +1394,7 @@ func (s *selection) users(dir, pkg string, names, members []string, origin strin
 // any package that imports it through others.
 func (s *selection) usersOf(b batch) ([]batch, bool) {
 	what := strings.Join(append(sortedKeys(b.names), sortedKeys(b.members)...), ", ")
+	onlyDirect := s.in.Levels.at(RuleDeclUses, levelDirect)
 	direct := map[string]bool{b.dir: true}
 	for _, importer := range s.ix.importers[b.dir] {
 		direct[importer] = true
@@ -1425,7 +1451,10 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 			}
 			why := ", which uses " + what + ", changed in " + b.origin
 			if strings.HasSuffix(file, "_test.go") {
-				whole := len(uses.Decls) > 0
+				// At the level declUses=direct, a declaration of a test
+				// file that names one is followed no further: only a
+				// helper that names one reaches the whole package.
+				whole := len(uses.Decls) > 0 && !onlyDirect
 				for _, fn := range uses.Funcs {
 					if !isTestName(fn) {
 						whole = true
@@ -1441,7 +1470,10 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 			for _, fn := range uses.Funcs {
 				reached = s.pickKey(FuncKey(file, fn), "executed "+file+" "+fn+why) || reached
 			}
-			if len(uses.Decls) == 0 {
+			if len(uses.Decls) == 0 || onlyDirect {
+				// At the level declUses=direct, the declarations that name
+				// one are not followed to their users, nor to the functions
+				// of their initialisers, nor to what runs at start.
 				continue
 			}
 			follow.pkg = uses.Package
@@ -1456,7 +1488,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 				reached = s.pickKey(FuncKey(file, VarsFunc), "executed a function of a package-level variable of "+file+why) || reached
 			}
 			if uses.Live {
-				reached = s.pickLinks(user, "its binary links the package "+user+", and the initialiser of a variable of "+file+" uses "+what+", changed in "+b.origin) || reached
+				reached = s.pickStart(user, "its binary links the package "+user+", and the initialiser of a variable of "+file+" uses "+what+", changed in "+b.origin) || reached
 			}
 		}
 		if len(follow.names) > 0 {

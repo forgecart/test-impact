@@ -61,13 +61,32 @@ type Ladder struct {
 // written in (Levels.String).
 func Rules() []Ladder {
 	return []Ladder{
-		{Rule: RuleSometimes, Levels: []string{"package", "function"}},
-		{Rule: RuleStale, Levels: []string{"db+came", "came"}},
-		{Rule: RuleRegistration, Levels: []string{"readers+probe", "readers"}},
-		{Rule: RuleStartup, Levels: []string{"every-linker", "probe"}},
-		{Rule: RuleDeclUses, Levels: []string{"transitive", "direct"}},
+		{Rule: RuleSometimes, Levels: []string{"package", levelFunction}},
+		{Rule: RuleStale, Levels: []string{"db+came", levelCame}},
+		{Rule: RuleRegistration, Levels: []string{"readers+probe", levelReaders}},
+		{Rule: RuleStartup, Levels: []string{"every-linker", levelProbe}},
+		{Rule: RuleDeclUses, Levels: []string{"transitive", levelDirect}},
 	}
 }
+
+// The narrower level of each rule, as the selection asks for it.
+const (
+	// levelFunction: a changed function that a test executes only
+	// sometimes reaches the tests that executed it, of any block (pickKey).
+	levelFunction = "function"
+	// levelCame: an older record is picked again only for a file in or
+	// under a package that came after the map's commit (stale).
+	levelCame = "came"
+	// levelReaders: an init function that only registers reaches the
+	// readers' tests alone (pickRegistry).
+	levelReaders = "readers"
+	// levelProbe: what runs at start reaches the cheapest test of each
+	// binary that links the package (pickStart).
+	levelProbe = "probe"
+	// levelDirect: a changed declaration reaches the code that names it,
+	// and is followed no further (usersOf).
+	levelDirect = "direct"
+)
 
 // LadderOf returns the ladder of every level this version knows of a rule,
 // widest first; false for a rule it does not know.
@@ -129,6 +148,9 @@ func (l Levels) With(rule RuleID, level string) Levels {
 	return l
 }
 
+// at reports whether a rule is at a level.
+func (l Levels) at(rule RuleID, level string) bool { return l.Of(rule) == level }
+
 // String writes the levels as ParseLevels reads them, "<rule>=<level>"
 // for each rule narrower than its widest, joined by commas in the order of
 // Rules: "" when every rule is at its widest.
@@ -179,4 +201,10 @@ func ruleNames() string {
 		names = append(names, string(l.Rule))
 	}
 	return strings.Join(names, ", ")
+}
+
+// levelTag ends the reason of a pick that only a narrower level of a rule
+// gives: " [level <rule>=<level>]".
+func levelTag(rule RuleID, level string) string {
+	return " [level " + string(rule) + "=" + level + "]"
 }

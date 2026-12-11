@@ -57,7 +57,7 @@ func TestWhatOneProcessBuildsForAllReachesAll(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			plan := testimpact.Select(testimpact.Input{Config: cfg,
+			plan := selectPlan(t, testimpact.Input{Config: cfg,
 				Map: m, Tests: tests, Changes: []testimpact.Change{{Path: c.file, Status: 'M'}},
 				Source: source{old: map[string]string{c.file: body(c.fn, "1")}, updated: map[string]string{c.file: body(c.fn, "2")}},
 			})
@@ -103,7 +103,7 @@ func TestAFunctionATestExecutesOnlySometimesIsMarked(t *testing.T) {
 	}
 	pick := func(m *testimpact.Map, file, fn string) []string {
 		body := func(value string) string { return "package p\n\nfunc " + fn + "() int { return " + value + " }\n" }
-		plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+		plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 			Map: m, Tests: head, Changes: []testimpact.Change{{Path: file, Status: 'M'}},
 			Source: source{old: map[string]string{file: body("1")}, updated: map[string]string{file: body("2")}},
 		})

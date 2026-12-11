@@ -207,7 +207,7 @@ func TestATestRunsOnlyForAReasonThatNamesIt(t *testing.T) {
 				updated[file] = body
 			}
 			updated[c.file] = c.body
-			plan := testimpact.Select(testimpact.Input{Config: cfg,
+			plan := selectPlan(t, testimpact.Input{Config: cfg,
 				Map: m, Tests: tests, Source: source{old: tree, updated: updated},
 				Changes: []testimpact.Change{{Path: c.file, Status: c.status}},
 			})
@@ -238,7 +238,7 @@ func TestAToolReachesTheTestsThatExecutedItsPackage(t *testing.T) {
 		{Test: testimpact.Test{Package: "e2e/a", Name: "TestCluster", Passed: true}, Funcs: []string{"libs/pkg/k8s/clustertest/main.go#Main"}},
 		{Test: testimpact.Test{Package: "e2e/a", Name: "TestPlain", Passed: true}, Funcs: []string{"libs/x/x.go#X"}},
 	}, nil)
-	plan := testimpact.Select(testimpact.Input{Config: cfg,
+	plan := selectPlan(t, testimpact.Input{Config: cfg,
 		Map: m, Tests: map[string][]string{"e2e/a": {"TestCluster", "TestPlain"}}, Source: source{},
 		Changes: []testimpact.Change{{Path: "tools/pins/kubeenv/go.mod", Status: 'M'}},
 	})
@@ -256,7 +256,7 @@ func TestATestTheMapCannotAnswerForAlwaysRuns(t *testing.T) {
 		{Test: testimpact.Test{Package: "e2e/a", Name: "TestGone", Passed: false}},
 	}, nil)
 	tests := map[string][]string{"e2e/a": {"TestBusy", "TestGreen", "TestNew", "TestRed"}, "e2e/b": {"TestOfANewPackage"}}
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests, Source: source{}})
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests, Source: source{}})
 	var got []string
 	for _, pick := range plan.Picks {
 		got = append(got, pick.Name+": "+pick.Reason)
@@ -271,7 +271,7 @@ func TestATestTheMapCannotAnswerForAlwaysRuns(t *testing.T) {
 		t.Errorf("picked %q, want %q", got, want)
 	}
 
-	none := testimpact.Select(testimpact.Input{Config: fixtureConfig(t), MapProblem: "none published yet", Module: "e2e", Tests: tests})
+	none := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), MapProblem: "none published yet", Module: "e2e", Tests: tests})
 	if none.Mode != testimpact.ModeFull || !slices.Equal(none.Full, []string{"no map: none published yet"}) {
 		t.Errorf("without a map: %s %q, want full, for the missing map", none.Mode, none.Full)
 	}
@@ -331,7 +331,7 @@ func TestAPlanOfEveryTestKeepsThePlanItReplaced(t *testing.T) {
 		updated[file] = body
 	}
 	updated["libs/host/gate/decider.go"] = strings.Replace(tree["libs/host/gate/decider.go"], "return api.Limit", "return api.Limit + 1", 1)
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 		Map: m, Tests: tests, Source: source{old: tree, updated: updated},
 		Changes: []testimpact.Change{{Path: "go.work", Status: 'M'}, {Path: "libs/host/gate/decider.go", Status: 'M'}},
 	})
@@ -394,7 +394,7 @@ func TestAChangedFuzzTargetIsPicked(t *testing.T) {
 		{Test: testimpact.Test{Package: "libs/p", Name: "TestA", Passed: true}},
 		{Test: testimpact.Test{Package: "libs/p", Name: "FuzzB", Passed: true}},
 	}, nil)
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 		Map: m, Tests: map[string][]string{"libs/p": {"FuzzB", "TestA"}}, Changes: []testimpact.Change{{Path: file, Status: 'M'}},
 		Source: source{old: map[string]string{file: old}, updated: map[string]string{file: strings.Replace(old, "f.Add(1)", "f.Add(2)", 1)}},
 	})
@@ -432,7 +432,7 @@ func TestTheBlankIdentifierIsNoNameToFollow(t *testing.T) {
 		"libs/p/q.go": "package p\n\ntype I interface{ M() }\n\nvar _ I = T{}\n\nfunc Sum(xs []int) (n int) {\n\tfor _, x := range xs {\n\t\tn += x\n\t}\n\treturn n\n}\n",
 	}
 	updated := map[string]string{"libs/p/p.go": strings.Replace(tree["libs/p/p.go"], "A int", "A int64", 1), "libs/p/q.go": tree["libs/p/q.go"]}
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 		Map: m, Tests: map[string][]string{"e2e/a": {"TestBlank", "TestUses"}}, Source: source{old: tree, updated: updated},
 		Changes: []testimpact.Change{{Path: "libs/p/p.go", Status: 'M'}},
 	})
@@ -481,7 +481,7 @@ func TestAPickListsEveryReasonInTheOrderFound(t *testing.T) {
 	}, nil)
 	old := map[string]string{"libs/p/p.go": "package p\n\nfunc F() int { return 1 }\n", "libs/q/q.go": "package q\n\nfunc G() int { return 1 }\n"}
 	updated := map[string]string{"libs/p/p.go": "package p\n\nfunc F() int { return 2 }\n", "libs/q/q.go": "package q\n\nfunc G() int { return 2 }\n"}
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 		Map: m, Tests: map[string][]string{"e2e/a": {"TestBoth", "TestOne"}}, Source: source{old: old, updated: updated},
 		Changes: []testimpact.Change{{Path: "libs/q/q.go", Status: 'M'}, {Path: "libs/p/p.go", Status: 'M'}},
 	})
@@ -514,7 +514,7 @@ func TestAStalePickListsEveryReasonTheLandingsGave(t *testing.T) {
 		"libs/p/p.go": "package p\n\nfunc F() int { return 2 }\n", "libs/p/q.go": "package p\n\nfunc G() int { return 2 }\n",
 		"libs/n/n.go": "package n\n\nfunc N() int { return 1 }\n", "libs/n/r.go": "package n\n\nfunc H() {}\n",
 	}
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 		Map: m, Tests: map[string][]string{"e2e/a": {"TestOld"}, "e2e/b": {"TestApart"}}, Source: source{old: old, updated: updated},
 		Changes: []testimpact.Change{{Path: "libs/n/r.go", Status: 'A'}},
 		Since:   []testimpact.Change{{Path: "libs/p/q.go", Status: 'M'}, {Path: "libs/p/p.go", Status: 'M'}, {Path: "libs/n/n.go", Status: 'A'}},
@@ -632,7 +632,7 @@ func TestAnOlderRecordRunsOnlyForTheDatabaseOrAPackageThatCame(t *testing.T) {
 				in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: status})
 			}
 			in.Source = source{old: old, updated: updated}
-			plan := testimpact.Select(in)
+			plan := selectPlan(t, in)
 			got := attributed(t, plan)
 			if len(got) != len(c.want) {
 				t.Errorf("picked %q, want %q", got, c.want)
@@ -726,7 +726,7 @@ func TestAChangeToARealFunctionPicksTheTestThatExecutedIt(t *testing.T) {
 		{Test: testimpact.Test{Package: "tools/selector", Name: other, Passed: true}, Funcs: []string{file + "#sortedKeys"}},
 	}, nil)
 	edited := bytes.Replace(src, []byte(signature), []byte(signature+"\n\t_ = value"), 1)
-	plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 		Map: m, Tests: map[string][]string{"tools/selector": {executes, other}},
 		Source:  source{old: map[string]string{file: string(src)}, updated: map[string]string{file: string(edited)}},
 		Changes: []testimpact.Change{{Path: file, Status: 'M'}},

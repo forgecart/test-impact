@@ -4,11 +4,71 @@
 package testimpact_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"testing"
 
 	"github.com/forgecart/test-impact"
 	"github.com/forgecart/test-impact/internal/fail"
 )
+
+// selectPlan is testimpact.Select for every selection of the package's
+// tests. Where in leaves every rule at its widest, it also selects
+// with every rule at its widest by name, and fails the test unless both
+// plans are the same JSON bytes: no level changes a plan until it narrows
+// a rule. And it selects with each rule at each narrower level on its own,
+// the others at their widest, and fails the test unless every test that
+// plan picks is one the widest plan picks.
+func selectPlan(t testing.TB, in testimpact.Input) testimpact.Plan {
+	t.Helper()
+	plan := testimpact.Select(in)
+	if in.Levels != (testimpact.Levels{}) {
+		return plan
+	}
+	named := in
+	for _, l := range testimpact.Rules() {
+		named.Levels = named.Levels.With(l.Rule, l.Levels[0])
+	}
+	want, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatalf("marshal the plan: %v", err)
+	}
+	got, err := json.Marshal(testimpact.Select(named))
+	if err != nil {
+		t.Fatalf("marshal the plan at every rule's widest level by name: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("at every rule's widest level by name (%+v) the plan is\n%s\nwant the plan of Levels{}\n%s", named.Levels, got, want)
+	}
+	widest := pickedIDs(plan)
+	for _, l := range testimpact.Rules() {
+		for _, level := range l.Levels[1:] {
+			narrow := in
+			narrow.Levels = testimpact.Levels{}.With(l.Rule, level)
+			for id := range pickedIDs(testimpact.Select(narrow)) {
+				if !widest[id] {
+					t.Errorf("at %s=%s the plan picks %s, which the widest plan does not", l.Rule, level, id)
+				}
+			}
+		}
+	}
+	return plan
+}
+
+// pickedIDs are the tests a plan picks, "<package> <name>": for a plan of
+// every test, those it would have picked otherwise (Plan.Instead).
+func pickedIDs(p testimpact.Plan) map[string]bool {
+	ids := map[string]bool{}
+	for _, pick := range p.Picks {
+		ids[pick.Package+" "+pick.Name] = true
+	}
+	if p.Instead != nil {
+		for _, id := range p.Instead.Picks {
+			ids[id] = true
+		}
+	}
+	return ids
+}
 
 // The zero levels are every rule at the first level of its ladder: the
 // widest, the selection as it always was.

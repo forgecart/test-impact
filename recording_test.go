@@ -153,7 +153,7 @@ func TestAFileOpenedBesideOtherTestsSelectsTheTest(t *testing.T) {
 	m := sideBySide()
 	tests := map[string][]string{"e2e/x": {"TestWide", "TestNear", "TestAlone"}}
 	reasons := func(file string, status byte) map[string]string {
-		plan := testimpact.Select(testimpact.Input{Config: fixtureConfig(t),
+		plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
 			Map: m, Tests: tests, Source: source{old: map[string]string{file: "{}"}, updated: map[string]string{file: "{ }"}},
 			Changes: []testimpact.Change{{Path: file, Status: status}},
 		})
@@ -512,7 +512,7 @@ func TestATestHandedAnotherTestsMigrationStillRunsForEveryMigration(t *testing.T
 	}
 	testimpact.NameUse(cfg, m, tree)
 	const migration = "db/migrations/costs/2.sql"
-	plan := testimpact.Select(testimpact.Input{Config: cfg,
+	plan := selectPlan(t, testimpact.Input{Config: cfg,
 		Map:     m,
 		Tests:   map[string][]string{"libs/unit/internal/x": {"TestReadsIt", "TestHanded", "TestNamesActors"}},
 		Changes: []testimpact.Change{{Path: migration, Status: 'A'}},
@@ -596,7 +596,7 @@ func TestNamesOfTheMapBeforeDoNotStandInForNamesWithheldNow(t *testing.T) {
 	}
 
 	const migration = "db/migrations/costs/2.sql"
-	plan := testimpact.Select(testimpact.Input{Config: cfg,
+	plan := selectPlan(t, testimpact.Input{Config: cfg,
 		Map:     m,
 		Tests:   tests,
 		Changes: []testimpact.Change{{Path: migration, Status: 'A'}},
