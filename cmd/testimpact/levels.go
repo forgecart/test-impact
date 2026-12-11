@@ -14,6 +14,13 @@ package main
 // and plan -levels reads it. Only such a recording moves the level: no run
 // of a pull request does, and a recording of a part of the tests is no
 // evidence, the file before is carried on to the new map's commit.
+//
+// With -attribution (testimpact attribute's classes of the recording's
+// failed tests) only a narrowing miss widens a rule, and only the rules
+// that left the test out; a rule gap moves the rules by ruleGap; every
+// other class moves nothing; and a landing an unknown failure may be of is
+// no exposure. Without it, the interim rule of the first version holds:
+// any failed test a landing's levels left out widens the rule.
 
 import (
 	"context"
@@ -49,6 +56,7 @@ func sharedLevels(ctx context.Context, args []string, w world, stdout, stderr io
 	mapBeforeFile := flags.String("map-before", "", "the map the recording's plan was made from")
 	mapFile := flags.String("map", "", "the map the recording wrote, published with the level file")
 	out := flags.String("out", "", "write the next level file to this file as JSON; the map's workflow uploads it beside the map, in the map's artifact, as <module, with - for each />.levels.json, the name fetch -levels-out takes")
+	attributionPath := flags.String("attribution", "", "what testimpact attribute said of the recording's failed tests: only a narrowing miss widens its rules, a rule gap moves them by trust.shared.ruleGap, and a landing an unknown failure may be of is no exposure; without it, any failed test a landing's levels left out widens that rule")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
@@ -87,6 +95,15 @@ func sharedLevels(ctx context.Context, args []string, w world, stdout, stderr io
 	case done.Commit != fresh.Commit:
 		return fail.Newf(entry.CodeUsage, "levels of %s: the recorded tests are of %s, the map of %s", dir, short(done.Commit), short(fresh.Commit))
 	}
+	var attributed *attributionFile
+	if *attributionPath != "" {
+		if attributed, err = readAttribution(*attributionPath, dir, fresh.Commit); err != nil {
+			return err
+		}
+		if attributed.MapCommit != whole.MapCommit {
+			return fail.Newf(entry.CodeUsage, "levels of %s: the attribution was made against the map of %s, and the recording's plan was made from the map of %s", dir, short(attributed.MapCommit), short(whole.MapCommit))
+		}
+	}
 	before, why, err := readLevelsBefore(*beforeFile, dir, whole.MapCommit)
 	if err != nil {
 		return err
@@ -98,7 +115,7 @@ func sharedLevels(ctx context.Context, args []string, w world, stdout, stderr io
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: levels: %s: no evidence, the levels are carried on to %s\n", dir, noEvidence, short(fresh.Commit))
 		return writeLevels(trust.CarryLevels(before, dir, fresh.Commit), *out, stdout)
 	}
-	ev, noEvidence, notes, err := evidence(ctx, w, *root, dir, whole, &done, *selectionsFile, *mapBeforeFile, fresh, trust.Shared.Narrow.FewRunners)
+	ev, noEvidence, notes, err := evidence(ctx, w, *root, dir, whole, &done, *selectionsFile, *mapBeforeFile, fresh, trust.Shared.Narrow.FewRunners, attributed)
 	if err != nil {
 		return err
 	}
@@ -193,7 +210,8 @@ func partial(whole *recordingPlan, done *recordedTests, fresh *testimpact.Map) s
 // levels block, the levels it was judged at and, for each rule whose next
 // level left out a test, the reach misses among those tests; and, by rule,
 // the failed tests of the recording that a landing's levels left out (until
-// each failure is classified, any such test widens the rule). noEvidence
+// each failure is classified, any such test widens the rule; with the
+// classes attribute gave, attributedEvidence). noEvidence
 // says why there is none to be had: no map before, no selections of this
 // recording, no landing known since the recording before. notes say which
 // landings are no exposure, and why.
@@ -206,7 +224,7 @@ func partial(whole *recordingPlan, done *recordedTests, fresh *testimpact.Map) s
 // them: their records before already hold what the landing changed, and no
 // reach miss could be seen. Such a landing still widens a rule by a failed
 // test its levels left out.
-func evidence(ctx context.Context, w world, root, module string, whole *recordingPlan, done *recordedTests, selectionsFile, mapBeforeFile string, fresh *testimpact.Map, fewRunners int) (ev testimpact.LevelEvidence, noEvidence string, notes []string, err error) {
+func evidence(ctx context.Context, w world, root, module string, whole *recordingPlan, done *recordedTests, selectionsFile, mapBeforeFile string, fresh *testimpact.Map, fewRunners int, attributed *attributionFile) (ev testimpact.LevelEvidence, noEvidence string, notes []string, err error) {
 	before, problem := readMap(mapBeforeFile)
 	if before == nil {
 		return ev, "no map before: " + problem, nil, nil
@@ -237,9 +255,17 @@ func evidence(ctx context.Context, w world, root, module string, whole *recordin
 	for _, id := range done.Failed {
 		failed[id] = true
 	}
+	var unknown map[string]string
+	if attributed != nil {
+		unknown = attributed.unknownLandings()
+	}
 	for _, l := range read.Landings[len(read.Landings)-after:] {
 		selection, planned := l.Selections[module]
+		test, isUnknown := unknown[l.Commit]
 		switch {
+		case isUnknown:
+			notes = append(notes, fmt.Sprintf("%s (%s) is no exposure: attribute could not tell whether it broke %s", l.name(), short(l.Commit), test))
+			continue
 		case l.Problem != "":
 			notes = append(notes, fmt.Sprintf("%s (%s) is no exposure: its selections were not read: %s", l.name(), short(l.Commit), l.Problem))
 			continue
@@ -274,6 +300,11 @@ func evidence(ctx context.Context, w world, root, module string, whole *recordin
 			}
 		}
 		ev.Landings = append(ev.Landings, landing)
+		if attributed != nil {
+			// The attribution's narrowing misses take the place of the
+			// interim rule below (attributedEvidence).
+			continue
+		}
 		for _, by := range slices.Sorted(maps.Keys(levels.Dropped)) {
 			for _, id := range levels.Dropped[by] {
 				if !failed[id] {
@@ -290,10 +321,62 @@ func evidence(ctx context.Context, w world, root, module string, whole *recordin
 			}
 		}
 	}
+	if attributed != nil {
+		ev.Missed, ev.Gaps, notes = attributedEvidence(attributed, done, notes)
+	}
 	for rule := range ev.Missed {
 		slices.Sort(ev.Missed[rule])
 	}
 	return ev, "", notes, nil
+}
+
+// attributedEvidence returns, by rule, the failed tests attribute found to
+// be narrowing misses of it, which widen it by onMiss, and the rule gaps
+// of the rules a plan was judged narrower at, which move them by ruleGap:
+// every other class moves nothing. A note counts the classes, and names
+// the failed tests of the recording the attribution does not hold.
+func attributedEvidence(a *attributionFile, done *recordedTests, notes []string) (missed, gaps map[testimpact.RuleID][]string, _ []string) {
+	add := func(to *map[testimpact.RuleID][]string, rules []testimpact.RuleID, id string) {
+		for _, rule := range rules {
+			if *to == nil {
+				*to = map[testimpact.RuleID][]string{}
+			}
+			if !slices.Contains((*to)[rule], id) {
+				(*to)[rule] = append((*to)[rule], id)
+			}
+		}
+	}
+	count := map[testimpact.FailureClass]int{}
+	held := map[string]bool{}
+	for _, t := range a.Tests {
+		count[t.Class]++
+		held[t.ID] = true
+		switch t.Class {
+		case testimpact.ClassNarrowingMiss:
+			add(&missed, t.Rules, t.ID)
+		case testimpact.ClassRuleGap:
+			add(&gaps, t.Rules, t.ID)
+		}
+	}
+	var counts []string
+	for _, class := range testimpact.FailureClasses() {
+		counts = append(counts, fmt.Sprintf("%d %s", count[class], class))
+	}
+	notes = append(notes, fmt.Sprintf("the attribution of %d failed tests: %s; only a narrowing miss widens its rules", len(a.Tests), strings.Join(counts, ", ")))
+	var unheld []string
+	for _, id := range done.Failed {
+		if !held[id] {
+			unheld = append(unheld, id)
+		}
+	}
+	if len(unheld) > 0 {
+		slices.Sort(unheld)
+		notes = append(notes, fmt.Sprintf("%d failed tests of the recording are not in the attribution, and move nothing: %s", len(unheld), strings.Join(slices.Compact(unheld), ", ")))
+	}
+	for rule := range gaps {
+		slices.Sort(gaps[rule])
+	}
+	return missed, gaps, notes
 }
 
 // droppedBy are the rules that left a test out under a key of a plan's
