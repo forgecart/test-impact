@@ -115,6 +115,7 @@ And it runs every test when it has no map it can trust (none, one of another mod
 | `action -plan <plan> -mode on\|shadow` | prints what to do with a plan |
 | `run -plan <plan>` | runs the picked tests; `-n` prints the `go test` calls only |
 | `compare -plan <plan> -log <file>` | holds a plan against the output of a run of every test, and names each failed test the impact levels would have left out (`LEVELS`); `-summary` appends Markdown, `-out` writes JSON |
+| `verdict -plan <plan> -log <file> -map <map> -out <file>` | sorts each failed test of a gate job: a flake when a run of it again passes (`-rerun`, default `trust.checks.rerun`), inherited when the map the plan read holds it as failed or skipped, otherwise the pull request's own; a package that failed without naming a test, or an empty log, is `nontest`; writes `<module>.verdict.json` beside the plan, and exits 0 whatever it finds |
 | `modules` | prints the modules of `go.work`, each of which has a map of its own |
 | `matrix -dir <plans> -out <file>` | turns the recording plans of the modules (`plan -shards`) into the jobs of a recording workflow |
 | `backstop -plan <plan> -recorded <file>` | holds a recording of every test against what was selected before the merge |

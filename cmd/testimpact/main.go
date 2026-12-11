@@ -18,6 +18,7 @@
 //	testimpact action -plan <plan.json> -mode shadow|on
 //	testimpact run [-count <n>] -plan <plan.json>
 //	testimpact compare -plan <plan.json> -log <file> [-summary <file>] [-out <file>]
+//	testimpact verdict -plan <plan.json> -log <file> -map <map.json.gz> [-rerun <n>] -out <module.verdict.json>
 //
 // record builds each package's test binary with coverage of every package
 // of the workspace and runs each top-level test in a process of its own:
@@ -102,6 +103,12 @@
 // module (say, migrations the tests' kit applies) or in a database with the
 // result of a tree without it.
 // run refuses -count 0, which would leave the flag out.
+//
+// verdict sorts each failure of a gate job's run of its tests (verdict.go):
+// a flake where a run of it again passes, inherited where the map the plan
+// read holds it as failed or skipped, the pull request's own otherwise, and
+// nontest where no test is named. It writes <module>.verdict.json beside
+// the plan in the selection artifact, and never fails for what it finds.
 package main
 
 import (
@@ -152,7 +159,7 @@ const (
 	codeProgram fail.Code = "testimpact.program"
 )
 
-const subcommands = "record, import, merge, backstop, selections, fetch, plan, action, run, compare, prune, modules, matrix or uses"
+const subcommands = "record, import, merge, backstop, selections, fetch, plan, action, run, compare, verdict, prune, modules, matrix or uses"
 
 // tokenVariable is the environment variable that holds GitHub's token.
 const tokenVariable = "GH_TOKEN"
@@ -242,6 +249,8 @@ func command(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 		return runPlan(ctx, args[1:], w, stdout, stderr)
 	case "compare":
 		return compare(args[1:], stdout, stderr)
+	case "verdict":
+		return gateVerdict(ctx, args[1:], w, stdout, stderr)
 	case "uses":
 		return uses(args[1:], stdout, stderr)
 	case "action":
