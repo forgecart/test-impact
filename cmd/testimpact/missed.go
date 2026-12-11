@@ -11,10 +11,11 @@ package main
 //
 // What was selected is read where it was decided: each gate job keeps the
 // plans it ran by as an artifact named <github.selectionArtifact><job>-
-// <attempt>, one <module>.plan.json a module, and the merge queue's run of
-// a pull request has the commit that landed as its head. selections reads
-// them for every commit of the trunk since the recording before; backstop
-// -selections holds the failed tests against them.
+// <attempt>, one <module>.plan.json a module (and, where verdict judged the
+// job's failures, a <module>.verdict.json beside it), and the merge queue's
+// run of a pull request has the commit that landed as its head. selections
+// reads them for every commit of the trunk since the recording before;
+// backstop -selections holds the failed tests against them.
 
 import (
 	"archive/zip"
@@ -96,6 +97,9 @@ type gateSelection struct {
 	// SeedStandIns are the tests the plan ran to answer for Seed in place
 	// of others (testimpact.Plan.SeedStandIns).
 	SeedStandIns []string `json:"seedStandIns,omitempty"`
+	// Verdict is what verdict said of the job's failures, kept beside the
+	// plan; nil where the job kept none (verdict.go).
+	Verdict *verdictFile `json:"verdict,omitempty"`
 }
 
 // selects reports whether the run ran the test.
@@ -428,8 +432,12 @@ func (r *gateReader) plans(run int64, selections map[string]gateSelection) error
 		if err != nil {
 			return fail.Newf(codeFetch, "the artifact %s of the run %d is no zip archive", a.Name, run)
 		}
+		// A verdict is of the plan of its module and map commit beside it in
+		// the same artifact; an artifact without one reads as before.
+		planned, verdicts := map[string]bool{}, map[string]verdictFile{}
 		for _, file := range unzipped.File {
-			if !strings.HasSuffix(file.Name, ".plan.json") {
+			isVerdict := strings.HasSuffix(file.Name, ".verdict.json")
+			if !isVerdict && !strings.HasSuffix(file.Name, ".plan.json") {
 				continue
 			}
 			body, err := file.Open()
@@ -441,11 +449,26 @@ func (r *gateReader) plans(run int64, selections map[string]gateSelection) error
 			if err != nil {
 				return fail.Newf(codeFetch, "read %s of the artifact %s", file.Name, a.Name)
 			}
+			if isVerdict {
+				var v verdictFile
+				if err := json.Unmarshal(data, &v); err != nil || v.Module == "" {
+					return fail.Newf(codeFetch, "%s of the artifact %s is no verdict", file.Name, a.Name)
+				}
+				verdicts[v.Module] = v
+				continue
+			}
 			var p testimpact.Plan
 			if err := json.Unmarshal(data, &p); err != nil || p.Module == "" {
 				return fail.Newf(codeFetch, "%s of the artifact %s is no plan", file.Name, a.Name)
 			}
 			selections[p.Module] = selectionOf(run, p)
+			planned[p.Module] = true
+		}
+		for module, v := range verdicts {
+			if s := selections[module]; planned[module] && v.MapCommit == s.MapCommit {
+				s.Verdict = &v
+				selections[module] = s
+			}
 		}
 	}
 	return nil

@@ -9,14 +9,14 @@ The examples use made-up paths.
 
 ## Where the file is read from
 
-These subcommands read the config: `plan`, `record`, `merge`, `fetch`, `selections`, `backstop`, `compare`, `prune`, `run`, `modules` and `import`.
+These subcommands read the config: `plan`, `record`, `merge`, `fetch`, `selections`, `backstop`, `compare`, `verdict`, `prune`, `run`, `modules` and `import`.
 Each takes the file in this order:
 
 1. The file that `-config <file>` names. A relative path is taken from the current directory.
 2. Otherwise `.testimpact.yaml` under the workspace root (`-root`, default `.`), when it exists.
 3. Otherwise the neutral defaults.
 
-Each of them checks every section. Of the [`trust`](#trust) section, only `plan` acts on the mode, and only for a plan made with `-base`.
+Each of them checks every section. Of the [`trust`](#trust) section, only `plan` acts on the mode, and only for a plan made with `-base`; `verdict` reads `checks`.
 
 The file is always read from the file system, never from git.
 With `-head <commit>`, `plan` still uses the config in the working tree.
@@ -517,6 +517,8 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
   - `onGreen`: a green run brings it one level back toward the shared level (`step`), straight back (`shared`), or leaves it until the pull request lands (`stay`).
   - `counts`: the failures that count as the pull request's own red. Only `test`, a picked test that failed, exists for now.
 - `checks.rerun`: how often a failed test runs again before it counts as red. `checks.base`: `known` takes a test known to fail on the base as not the pull request's own; `off` asks nothing of the base.
+  `verdict` applies them to a gate job's failures, in this order: a test that passes on a run again is a `flake`; with `base: known`, one that the map the plan read holds as failed or skipped is `inherited`; any other is the pull request's `own`. A package that failed without naming a test, and an empty log, are `nontest`, never `own`.
+  `rerun: 0` with `base: off` makes every failure `own`, flakes and inherited ones among them: unsafe.
 
 ```yaml
 trust:
