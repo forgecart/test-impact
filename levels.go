@@ -94,7 +94,8 @@ const (
 	// binary that links the package (pickStart).
 	levelProbe = "probe"
 	// levelDirect: a changed declaration reaches the code that names it,
-	// and is followed no further (usersOf).
+	// and is followed no further (usersOf). What it would reach further is
+	// still walked, withheld, so the level saves no selection time.
 	levelDirect = "direct"
 )
 

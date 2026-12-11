@@ -310,8 +310,8 @@ type Input struct {
 	// value is every rule at its widest, the selection as it always was. A
 	// reason that only a narrower level gives ends with
 	// " [level <rule>=<level>]". A narrower level only leaves tests out:
-	// Seed's stand-in and the records judged old are those of the widest
-	// levels (withhold).
+	// Seed's stand-in is chosen, and the records old are judged, as at the
+	// widest levels (withhold); stale=came may still leave them out.
 	Levels Levels
 }
 
@@ -581,6 +581,15 @@ func (s *selection) seedAnswers(plan *Plan) {
 
 // Select picks the tests the changes reach.
 func Select(in Input) Plan {
+	plan, _ := selectReached(in)
+	return plan
+}
+
+// selectReached is Select, and returns too the tests any rule but the
+// database's reached by code, in the selection or in its stale pass
+// (codeReached, staleReached), by "<package> <name>": the tests no stand-in
+// for Seed may be.
+func selectReached(in Input) (Plan, map[string]bool) {
 	plan := Plan{Module: in.Module, Changed: len(in.Changes)}
 	for _, names := range in.Tests {
 		plan.Tests += len(names)
@@ -588,12 +597,12 @@ func Select(in Input) Plan {
 	if in.Config == nil {
 		plan.Mode = ModeFull
 		plan.Full = []string{"no config was given"}
-		return plan
+		return plan, nil
 	}
 	if in.Map == nil {
 		plan.Mode = ModeFull
 		plan.Full = []string{"no map: " + in.MapProblem}
-		return plan
+		return plan, nil
 	}
 	cfg := in.Config
 	plan.Module, plan.MapCommit = in.Map.Module, in.Map.Commit
@@ -736,7 +745,13 @@ func Select(in Input) Plan {
 		plan.Stead()
 		plan.Mode = ModeFull
 	}
-	return plan
+	reached := map[string]bool{}
+	for _, set := range []map[int]bool{s.codeReached, s.staleReached} {
+		for at := range set {
+			reached[in.Map.Tests[at].ID()] = true
+		}
+	}
+	return plan, reached
 }
 
 // stale picks the tests whose record is older than the code they now run:
@@ -748,10 +763,10 @@ func Select(in Input) Plan {
 // its database (but at the level stale=came), or a file in or under a
 // package that came after the map's commit, which no record knows; a file
 // of the change that picks one is reached. Which records are old is judged
-// at every rule's widest level. For any other file of the change an older record is trusted as
-// it stands: its test runs where the record reaches the file by the rules
-// of a change, as every test does, and that its binary links the file's
-// package picks it no more (in a large workspace an end-to-end binary
+// at every rule's widest level. For any other file of the change an older
+// record is trusted as it stands: its test runs where the record reaches
+// the file by the rules of a change, as every test does, and that its
+// binary links the file's package picks it no more (in a large workspace an end-to-end binary
 // links nearly every package). What such a record misses is named after the
 // landing: a recording of every test after every push to the trunk, held
 // against what the gate selected (testimpact backstop -selections), names a
@@ -1041,9 +1056,9 @@ func (s *selection) pickKey(key, reason string) bool {
 	return picked
 }
 
-// narrowed reports whether a rule is at a narrower level, but while what
-// the widest levels pick is withheld (withhold): every rule is then at its
-// widest.
+// narrowed reports whether a rule is at a narrower level, except while
+// what the widest levels pick is withheld (withhold): every rule is then at
+// its widest.
 func (s *selection) narrowed(rule RuleID, level string) bool {
 	return !s.withholding && s.in.Levels.at(rule, level)
 }
@@ -1053,7 +1068,7 @@ func (s *selection) narrowed(rule RuleID, level string) bool {
 // would have picked still counts as reached by code (codeReached). So Seed's
 // stand-in, and what the stale pass judges old, are those of the widest
 // levels: a narrower level leaves tests out, and never makes another test
-// a stand-in.
+// a stand-in. What widest returns is ignored.
 func (s *selection) withhold(widest func() bool) {
 	was := s.withholding
 	s.withholding = true
@@ -1271,7 +1286,7 @@ func (s *selection) pickLinks(dir, reason string) bool {
 // pickStart is the startup rule: pickLinks at its widest level. At the
 // level startup=probe, the cheapest test of each binary that links the
 // package answers for every test of it (pickCheapest): what runs when the
-// binary starts runs in each of its tests alike.
+// binary starts runs in each of its tests alike; the others are withheld.
 func (s *selection) pickStart(dir, reason string) bool {
 	if s.narrowed(RuleStartup, levelProbe) {
 		s.withhold(func() bool { return s.pickLinks(dir, reason) })
@@ -1397,7 +1412,8 @@ type batch struct {
 // code's own declarations to theirs, until nothing new is named. A function
 // that names one reaches the tests that executed it; a test function is its
 // test; anything else of a test file is its package's tests; a constant, a
-// variable or a type whose declaration names one changed with it.
+// variable or a type whose declaration names one changed with it. At the
+// level declUses=direct, what those declarations reach is withheld.
 func (s *selection) users(dir, pkg string, names, members []string, origin string) bool {
 	first := batch{dir: dir, pkg: pkg, names: map[string]bool{}, members: map[string]bool{}, origin: origin}
 	for _, name := range names {
@@ -1409,8 +1425,9 @@ func (s *selection) users(dir, pkg string, names, members []string, origin strin
 	reached := false
 	for queue := []batch{first}; len(queue) > 0; queue = queue[1:] {
 		b := queue[0]
-		// A withheld batch is followed apart: what it names is still
-		// followed in full where the change itself names it.
+		// A withheld batch is followed apart, so that a name it reaches
+		// first is still followed as a real batch where the change itself
+		// names it.
 		withheld := ""
 		if b.withheld {
 			withheld = "withheld "

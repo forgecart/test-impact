@@ -32,3 +32,8 @@ func FuncTokens(f *FileFuncs, name string) ([]string, bool) {
 
 // Spans is spans: the blocks' token places of a layout, read from its At.
 var Spans = spans
+
+// SelectReached is Select, and returns too the tests a rule but the
+// database's reached by code, in the selection or its stale pass, by
+// "<package> <name>".
+var SelectReached = selectReached

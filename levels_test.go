@@ -6,6 +6,7 @@ package testimpact_test
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,14 +44,22 @@ func selectPlan(t testing.TB, in testimpact.Input) testimpact.Plan {
 		t.Errorf("at every rule's widest level by name (%+v) the plan is\n%s\nwant the plan of Levels{}\n%s", named.Levels, got, want)
 	}
 	widest := pickedIDs(plan)
+	_, wideReached := testimpact.SelectReached(in)
 	for _, l := range testimpact.Rules() {
 		for _, level := range l.Levels[1:] {
 			narrow := in
 			narrow.Levels = testimpact.Levels{}.With(l.Rule, level)
-			for id := range pickedIDs(testimpact.Select(narrow)) {
+			narrowPlan, reached := testimpact.SelectReached(narrow)
+			for id := range pickedIDs(narrowPlan) {
 				if !widest[id] {
 					t.Errorf("at %s=%s the plan picks %s, which the widest plan does not", l.Rule, level, id)
 				}
+			}
+			// What a narrower level leaves out it withholds: the tests
+			// reached by code, which no stand-in for Seed may be, are the
+			// widest level's.
+			if !maps.Equal(reached, wideReached) {
+				t.Errorf("at %s=%s the tests reached by code are %v, want the widest level's %v", l.Rule, level, slices.Sorted(maps.Keys(reached)), slices.Sorted(maps.Keys(wideReached)))
 			}
 		}
 	}
@@ -80,8 +89,14 @@ func TestEverySelectionOfTheTestsGoesThroughSelectPlan(t *testing.T) {
 		if file == "levels_test.go" {
 			// selectPlan's own body is the one place that selects.
 			start := strings.Index(text, "func selectPlan(")
-			end := start + strings.Index(text[start:], "\n}\n")
-			text = text[:start] + text[end:]
+			if start < 0 {
+				t.Fatalf("%s holds no selectPlan", file)
+			}
+			end := strings.Index(text[start:], "\n}\n")
+			if end < 0 {
+				t.Fatalf("%s: selectPlan has no end", file)
+			}
+			text = text[:start] + text[start+end:]
 		}
 		if calls := strings.Count(text, "testimpact."+"Select("); calls != 0 {
 			t.Errorf("%s calls testimpact.Select %d times beside selectPlan", file, calls)
