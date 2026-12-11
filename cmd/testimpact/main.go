@@ -421,7 +421,8 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	// The impact levels judge the gate's question alone, a change from its
 	// base, once every reason to run every test is known. In shadow the
 	// plan stays the one at the widest levels, and only says what the
-	// levels would have saved and left out.
+	// levels would have saved and left out. In on the plan is the one at
+	// the levels, and says what the widest levels would have picked.
 	var levelsTook time.Duration
 	levelSelections := 0
 	if *base != "" && (cfg.Trust.Mode == testimpact.TrustShadow || cfg.Trust.Mode == testimpact.TrustOn) {
@@ -434,13 +435,25 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 				return err
 			}
 			if *ownFile != "" {
-				if own, err = readOwn(*ownFile, in.Module, cfg.Trust, shared); err != nil {
+				var doubt string
+				if own, doubt, err = readOwn(*ownFile, in.Module, cfg.Trust, shared); err != nil {
 					return err
+				}
+				if cfg.Trust.Mode == testimpact.TrustOn && doubt != "" && problem == "" {
+					// The plan that runs is never narrower than the pull
+					// request's own level may be: where that is in doubt,
+					// every rule is at its widest.
+					shared, own.Levels = testimpact.Levels{}, testimpact.Levels{}
+					problem = "in mode on the pull request's own level is in doubt: " + doubt
 				}
 			}
 		}
 		start := w.clock.Now()
-		result.Levels, levelSelections = testimpact.ShadowOwnLevels(in, result, shared, own, problem, from)
+		if cfg.Trust.Mode == testimpact.TrustOn {
+			result, levelSelections = testimpact.OnLevels(in, result, shared, own, problem, from)
+		} else {
+			result.Levels, levelSelections = testimpact.ShadowOwnLevels(in, result, shared, own, problem, from)
+		}
 		levelsTook = w.clock.Now().Sub(start)
 		if g.failed != nil {
 			return g.failed

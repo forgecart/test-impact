@@ -183,7 +183,7 @@ func prLevels(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	}
 	events, outcomes, fallback := reader.ownEvents(*pr, *headRef, cfg.GitHub.Trunk, module, trust.PR.Counts)
 	if fallback == "" && len(events) == 0 {
-		fallback = "no gate run of the pull request can be read: none of the " + cfg.GateName() + "'s runs of its head branch or of the merge queue is its"
+		fallback = noOwnRun + ": none of the " + cfg.GateName() + "'s runs of its head branch or of the merge queue is its"
 	}
 	used := *requests - reader.left
 	if fallback != "" {
@@ -207,6 +207,11 @@ func prLevels(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	line("the own level is %s, the shared level %s, from %d attempts of the %s's runs (%d requests to GitHub)", levelText(last), levelText(start), len(events), cfg.GateName(), used)
 	return write()
 }
+
+// noOwnRun begins the fallback of an own level file of a pull request
+// that has no gate run yet: no run was left unread, so the shared level is
+// its own level.
+const noOwnRun = "no gate run of the pull request can be read"
 
 // removeOwn removes an own level file left from before, so that plan -own
 // never reads a stale one.
@@ -535,10 +540,14 @@ func levelText(l testimpact.Levels) string {
 // shared level says so too. A file that is not JSON, or that names a rule
 // or a level this version does not know, fails with
 // testimpact.CodeLevels. A file of another map commit than the plan's is
-// taken: the plan judges at the wider of it and the shared level.
-func readOwn(file, module string, trust testimpact.Trust, shared testimpact.Levels) (*testimpact.OwnLevels, error) {
-	none := func(problem string) (*testimpact.OwnLevels, error) {
-		return &testimpact.OwnLevels{Levels: shared, From: testimpact.OwnFrom{Problem: problem}}, nil
+// taken: the plan judges at the wider of it and the shared level. doubt
+// says why the file cannot vouch for the pull request's own level: one the
+// plan does not take, or one that fell back to the shared level with runs
+// of the pull request left unread; it is empty for a file that replayed
+// the runs, and for one of a pull request with no gate run yet.
+func readOwn(file, module string, trust testimpact.Trust, shared testimpact.Levels) (own *testimpact.OwnLevels, doubt string, err error) {
+	none := func(problem string) (*testimpact.OwnLevels, string, error) {
+		return &testimpact.OwnLevels{Levels: shared, From: testimpact.OwnFrom{Problem: problem}}, problem, nil
 	}
 	data, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -549,13 +558,13 @@ func readOwn(file, module string, trust testimpact.Trust, shared testimpact.Leve
 	}
 	var f ownFile
 	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, fail.Wrap(err, testimpact.CodeLevels, "read the own level file "+file)
+		return nil, "", fail.Wrap(err, testimpact.CodeLevels, "read the own level file "+file)
 	}
 	sum := sha256.Sum256(data)
 	from := testimpact.OwnFrom{PR: f.PR, MapCommit: f.MapCommit, SHA256: hex.EncodeToString(sum[:])[:12], Problem: f.Fallback}
 	if f.Format != ownFormat {
 		from.Problem = fmt.Sprintf("the own level file is of format %d, and this version reads format %d", f.Format, ownFormat)
-		return &testimpact.OwnLevels{Levels: shared, From: from}, nil
+		return &testimpact.OwnLevels{Levels: shared, From: from}, from.Problem, nil
 	}
 	var levels testimpact.Levels
 	for _, key := range slices.Sorted(maps.Keys(f.Levels)) {
@@ -565,9 +574,9 @@ func readOwn(file, module string, trust testimpact.Trust, shared testimpact.Leve
 			ladder, known := testimpact.LadderOf(rule)
 			switch {
 			case !known:
-				return nil, fail.Newf(testimpact.CodeLevels, "the own level file %s names the rule %q under %q", file, rule, key)
+				return nil, "", fail.Newf(testimpact.CodeLevels, "the own level file %s names the rule %q under %q", file, rule, key)
 			case !slices.Contains(ladder, rules[rule]):
-				return nil, fail.Newf(testimpact.CodeLevels, "the own level file %s gives %s under %q the level %q: its levels are %s", file, rule, key, rules[rule], strings.Join(ladder, ", "))
+				return nil, "", fail.Newf(testimpact.CodeLevels, "the own level file %s gives %s under %q the level %q: its levels are %s", file, rule, key, rules[rule], strings.Join(ladder, ", "))
 			}
 			l = l.With(rule, rules[rule])
 		}
@@ -578,10 +587,12 @@ func readOwn(file, module string, trust testimpact.Trust, shared testimpact.Leve
 	switch _, ok := f.Levels[trust.ScopeKey(module)]; {
 	case f.Module != module:
 		from.Problem = fmt.Sprintf("the own level file is of the module %q, not %s", f.Module, module)
-		levels = shared
+		levels, doubt = shared, from.Problem
 	case !ok:
 		from.Problem = fmt.Sprintf("the own level file holds no levels for the scope key %q", trust.ScopeKey(module))
-		levels = shared
+		levels, doubt = shared, from.Problem
+	case f.Fallback != "" && !strings.HasPrefix(f.Fallback, noOwnRun+":"):
+		doubt = "the own level file fell back to the shared level: " + f.Fallback
 	}
-	return &testimpact.OwnLevels{Levels: levels, From: from}, nil
+	return &testimpact.OwnLevels{Levels: levels, From: from}, doubt, nil
 }
