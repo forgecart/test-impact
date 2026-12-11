@@ -6,6 +6,7 @@ package testimpact
 import (
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -180,6 +181,18 @@ type Shadow struct {
 	Failed   []Failure  `json:"failed,omitempty"`
 	Missed   []Failure  `json:"missed,omitempty"`
 	Answered []Answered `json:"answered,omitempty"`
+	// LevelsMissed are the failed tests the plan picked and the impact
+	// levels would have left out (PlanLevels.Dropped): no MISS of the plan
+	// that ran, and a narrowing miss of the levels.
+	LevelsMissed []LevelsMiss `json:"levelsMissed,omitempty"`
+}
+
+// LevelsMiss is a failed test that the impact levels would have left out.
+type LevelsMiss struct {
+	Failure
+	// Rules are the keys of PlanLevels.Dropped that hold the test: the
+	// rule that owns it, or Combined.
+	Rules []string `json:"rules"`
 }
 
 // Answered is a failed test the plan had not picked whose failure a stand-in
@@ -210,6 +223,19 @@ func SeedAnswer(id, seed string, standIns, dropped []string, failedSeeds map[str
 // Compare holds a plan against the failures of a run of every test.
 func Compare(p Plan, failures []Failure) Shadow {
 	s := Shadow{Module: p.Module, MapCommit: p.MapCommit, Mode: p.Mode, Tests: p.Tests, Picked: len(p.Picks), Millis: p.Millis, PickedMillis: p.PickedMillis, Failed: failures}
+	if p.Levels != nil {
+		for _, f := range failures {
+			var rules []string
+			for _, key := range slices.Sorted(maps.Keys(p.Levels.Dropped)) {
+				if f.Name != "" && slices.Contains(p.Levels.Dropped[key], f.Package+" "+f.Name) {
+					rules = append(rules, key)
+				}
+			}
+			if len(rules) > 0 {
+				s.LevelsMissed = append(s.LevelsMissed, LevelsMiss{Failure: f, Rules: rules})
+			}
+		}
+	}
 	if p.Mode == ModeFull {
 		s.Picked, s.PickedMillis = p.Tests, p.Millis
 		return s
@@ -259,6 +285,9 @@ func (s Shadow) Print(w io.Writer) {
 	for _, a := range s.Answered {
 		line("testimpact: ANSWERED %s: it failed in Seed as the stand-in %s did: %s", a.Failure, a.StandIn, a.Seed)
 	}
+	for _, m := range s.LevelsMissed {
+		line("testimpact: LEVELS %s: it failed, and the levels would have left it out (%s)", m.Failure, strings.Join(m.Rules, ", "))
+	}
 	line("testimpact: %s: shadow: %d tests failed, %d MISS", s.Module, len(s.Failed), len(s.Missed))
 	if len(s.Answered) > 0 {
 		line("testimpact: %s: shadow: %d failed tests the plan had not picked are answered by a stand-in for Seed that failed alike: no MISS", s.Module, len(s.Answered))
@@ -282,6 +311,13 @@ func (s Shadow) Markdown(w io.Writer) {
 		line("Answered: %d (a failed test the plan had not picked only because a stand-in answered for its Seed, and that failed in Seed as the stand-in did).", len(s.Answered))
 		for _, a := range s.Answered {
 			line("- ANSWERED `%s`: it failed in Seed as the stand-in `%s` did: %s", a.Failure, a.StandIn, a.Seed)
+		}
+	}
+	if len(s.LevelsMissed) > 0 {
+		line("")
+		line("Levels: %d (a failed test the plan picked and the impact levels would have left out).", len(s.LevelsMissed))
+		for _, m := range s.LevelsMissed {
+			line("- LEVELS `%s`: it failed, and the levels would have left it out (%s)", m.Failure, strings.Join(m.Rules, ", "))
 		}
 	}
 	line("")

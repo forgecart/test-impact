@@ -111,10 +111,10 @@ And it runs every test when it has no map it can trust (none, one of another mod
 | `record -module <dir> -out <file>` | records the tests of a module, or of one shard (`-shard k/n`), or the tests a plan picks (`-plan`); Linux only |
 | `merge -out <map> <shard>...` | folds shards into a map |
 | `fetch -repo <owner/name> -module <dir> -out <map>` | downloads the newest map that a push run of the recording workflow on the trunk published as an artifact; reads the token from `GH_TOKEN` |
-| `plan -module <dir> -map <map> -out <plan>` | plans the tests a change reaches; `-base`, `-head` and `-trunk` say which change, and which maps to trust |
+| `plan -module <dir> -map <map> -out <plan>` | plans the tests a change reaches; `-base`, `-head` and `-trunk` say which change, and which maps to trust; with `-base` and `trust.mode: shadow`, `-levels <file>` names the shared level file, and the plan records what the impact levels would have saved and left out |
 | `action -plan <plan> -mode on\|shadow` | prints what to do with a plan |
 | `run -plan <plan>` | runs the picked tests; `-n` prints the `go test` calls only |
-| `compare -plan <plan> -log <file>` | holds a plan against the output of a run of every test; `-summary` appends Markdown, `-out` writes JSON |
+| `compare -plan <plan> -log <file>` | holds a plan against the output of a run of every test, and names each failed test the impact levels would have left out (`LEVELS`); `-summary` appends Markdown, `-out` writes JSON |
 | `modules` | prints the modules of `go.work`, each of which has a map of its own |
 | `matrix -dir <plans> -out <file>` | turns the recording plans of the modules (`plan -shards`) into the jobs of a recording workflow |
 | `backstop -plan <plan> -recorded <file>` | holds a recording of every test against what was selected before the merge |

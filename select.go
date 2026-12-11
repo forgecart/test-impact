@@ -237,6 +237,10 @@ type Plan struct {
 	// (Map.Costs): the recording deals its shards and sizes each test by
 	// them, whichever tests the plan picks.
 	Costs map[string]Cost `json:"costs,omitempty"`
+	// Levels says, for a plan made from its base in trust mode shadow,
+	// what the impact levels would have saved and left out (ShadowLevels);
+	// nil otherwise, and in mode off.
+	Levels *PlanLevels `json:"levels,omitempty"`
 }
 
 // DropAttribution leaves out of the plan every reason of a pick but its
@@ -1805,6 +1809,7 @@ func (p Plan) Print(w io.Writer) {
 		for _, why := range p.Full {
 			line("  %s", why)
 		}
+		p.printLevels(line)
 		return
 	case ModeEmpty:
 		line("testimpact: %s: no test runs: the change reaches none of %d", p.Module, p.Tests)
@@ -1832,6 +1837,46 @@ func (p Plan) Print(w io.Writer) {
 		for _, file := range p.Unreached {
 			line("  %s", file)
 		}
+	}
+	p.printLevels(line)
+}
+
+// printLevels writes what the impact levels say of the plan, where they
+// say anything: the effective levels and what they would run and leave
+// out, why every rule is at its widest, and each rule's next level.
+func (p Plan) printLevels(line func(format string, args ...any)) {
+	l := p.Levels
+	if l == nil {
+		return
+	}
+	effective := "widest"
+	var at Levels
+	for rule, level := range l.Effective {
+		at = at.With(rule, level)
+	}
+	if text := at.String(); text != "" {
+		effective = text
+	}
+	left := 0
+	for _, tests := range l.Dropped {
+		left += len(tests)
+	}
+	line("testimpact: %s: levels (%s): %s: %d of %d tests would run (%.0f s of %.0f s as recorded), %d left out",
+		p.Module, l.Mode, effective, l.Picked, p.Tests, float64(l.PickedMillis)/1000, float64(p.Millis)/1000, left)
+	if l.Problem != "" {
+		line("testimpact: %s: levels (%s): every rule is at its widest: %s", p.Module, l.Mode, l.Problem)
+	}
+	for _, ladder := range ladders {
+		next, ok := l.Next[ladder.Rule]
+		if !ok {
+			continue
+		}
+		beyond := ""
+		if next.BeyondFloor {
+			beyond = ", narrower than its floor"
+		}
+		line("testimpact: %s: levels (%s): next %s=%s%s: %d of %d tests would run (%.0f s as recorded), %d more left out",
+			p.Module, l.Mode, ladder.Rule, next.Level, beyond, next.Picks, p.Tests, float64(next.Millis)/1000, len(next.Dropped))
 	}
 }
 

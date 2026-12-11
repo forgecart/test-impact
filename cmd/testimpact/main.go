@@ -14,7 +14,7 @@
 //	testimpact backstop -plan <plan.json> -recorded <file> [-selections <file>] [-summary <file>]
 //	testimpact selections -repo owner/name -dir <plans> -out <file>
 //	testimpact fetch -repo owner/name -module e2e -out <map.json.gz>
-//	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-every | -full-after <d> -min-age <d>] -out <plan.json>
+//	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-base <commit> [-levels <levels.json>]] [-every | -full-after <d> -min-age <d>] -out <plan.json>
 //	testimpact action -plan <plan.json> -mode shadow|on
 //	testimpact run [-count <n>] -plan <plan.json>
 //	testimpact compare -plan <plan.json> -log <file> [-summary <file>] [-out <file>]
@@ -78,6 +78,10 @@
 // plan keeps what they picked, each with its reason: the run after a merge,
 // which backstop holds against what the gate selected before the merge
 // (selections reads that from the gate's merge-queue runs; missed.go).
+// With -base and the config's trust.mode shadow, -levels names the shared
+// level file: the plan stays the one at the widest levels, and records what
+// the impact levels would have saved and left out (testimpact.ShadowLevels),
+// which compare then holds against the run's failures (LEVELS).
 //
 // modules prints the Go modules of the workspace, each of which has a map
 // of its own, and matrix turns their recording plans into the jobs of the
@@ -279,6 +283,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	testsFile := flags.String("tests", "", "the tests of the tree under test, as JSON {\"<package>\": [\"<name>\", ...]}, for tests that are no Go tests (testimpact import); default: the Go tests of the module's test files")
 	out := flags.String("out", "", "write the plan to this file as JSON")
 	attribution := flags.Bool("attribution", false, "with -out: write with each pick every reason it was picked for and every reason the files since the map's commit gave it (All and Stale, places in pickReasons); a plan of many stale tests grows by megabytes")
+	levelsFile := flags.String("levels", "", "the shared level file, which the map's workflow publishes beside the map: read with -base where the config's trust.mode is shadow or on; without it every rule is at its widest")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
@@ -357,6 +362,23 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		// A file git did not hand over read as one that is not there.
 		return g.failed
 	}
+	// The impact levels judge the gate's question alone, a change from its
+	// base. In shadow the plan stays the one at the widest levels, and only
+	// says what the levels would have saved and left out.
+	var levelsTook time.Duration
+	levelSelections := 0
+	if *base != "" && (cfg.Trust.Mode == testimpact.TrustShadow || cfg.Trust.Mode == testimpact.TrustOn) {
+		shared, problem, from, err := readLevels(*levelsFile, in.Module, result.MapCommit, cfg.Trust.Scope)
+		if err != nil {
+			return err
+		}
+		start := w.clock.Now()
+		result.Levels, levelSelections = testimpact.ShadowLevels(in, result, shared, problem, from)
+		levelsTook = w.clock.Now().Sub(start)
+		if g.failed != nil {
+			return g.failed
+		}
+	}
 	if m != nil {
 		// How old the trusted map is, so that a plan of an old map is read
 		// as such: when it was recorded and how far behind the change's
@@ -399,6 +421,9 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		result.ShardLoads = testimpact.ShardLoads(m, toRecord(result, in.Tests), len(result.Shards))
 	}
 	result.Print(stdout)
+	if result.Levels != nil {
+		_, _ = fmt.Fprintf(stdout, "testimpact: %s: levels (%s): %d selections at the levels took %.1f s\n", result.Module, result.Levels.Mode, levelSelections, levelsTook.Seconds())
+	}
 	if fresh != nil {
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: the map was recorded %d minutes ago (%s), under the least age of %d minutes, and the plan is not of every test: this module alone asks for no recording\n", in.Module, fresh.Minutes, fresh.RecordedAt, fresh.LimitMinutes)
 	}
@@ -692,6 +717,30 @@ func readMap(file string) (*testimpact.Map, string) {
 		return nil, err.Error()
 	}
 	return m, ""
+}
+
+// readLevels reads the shared level file for a plan of module from the map
+// of mapCommit: its levels by the scope's key, and where it gives none,
+// every rule at its widest and why (no file, one of another format, module
+// or map commit). A file that is not JSON, or names a rule or a level this
+// version does not know, fails with testimpact.CodeLevels.
+func readLevels(file, module, mapCommit string, scope testimpact.TrustScope) (testimpact.Levels, string, *testimpact.LevelFrom, error) {
+	if file == "" {
+		return testimpact.Levels{}, "no level file was given (-levels)", nil, nil
+	}
+	data, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return testimpact.Levels{}, "the level file " + file + " is not there (none published yet, or none fetched)", nil, nil
+	}
+	if err != nil {
+		return testimpact.Levels{}, "the level file " + file + " cannot be read", nil, nil
+	}
+	f, err := testimpact.ReadLevelFile(data)
+	if err != nil {
+		return testimpact.Levels{}, "", nil, fail.Wrap(err, testimpact.CodeLevels, "read the level file "+file)
+	}
+	shared, problem := f.Shared(module, mapCommit, scope)
+	return shared, problem, &testimpact.LevelFrom{MapCommit: f.MapCommit, SHA256: f.Digest}, nil
 }
 
 // writeFile writes a file whole and renames it into place.
