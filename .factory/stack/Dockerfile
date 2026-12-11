@@ -62,4 +62,12 @@ RUN if getent passwd 1000 >/dev/null; then \
     fi \
   && install -d -o 1000 -g "$(getent passwd 1000 | cut -d : -f 4)" -m 0755 /home/dev
 
+# /var/run as a relative link. Debian's is the absolute /var/run -> /run,
+# and the factory's step runner opened its visit token under /var/run
+# through Go's os.Root, which refuses an absolute link: every sandbox step
+# then waited, silent, until its deadline. A relative link reads the same
+# everywhere.
+RUN if [ "$(readlink /var/run)" = /run ]; then ln -sfn ../run /var/run; fi \
+  && [ -d /var/run/ ]
+
 USER 1000
