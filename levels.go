@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/forgecart/test-impact/internal/fail"
@@ -265,14 +264,15 @@ type RuleState struct {
 	Level string `json:"level"`
 }
 
-// ReadLevelFile reads a level file. A file that is not JSON, or that names
-// a rule or a level this version does not know, fails with CodeLevels; a
-// file of another format is read as far as its format, module and map
+// ReadLevelFile reads a level file; name says the file in what fails. A
+// file that is not JSON, or that names a rule or a level this version does
+// not know, fails with CodeLevels. A file of another format, JSON null and
+// {} (format 0) among them, is read as far as its format, module and map
 // commit, and Shared says why its levels are not taken.
-func ReadLevelFile(data []byte) (*LevelFile, error) {
+func ReadLevelFile(data []byte, name string) (*LevelFile, error) {
 	var f LevelFile
 	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, fail.Wrap(err, CodeLevels, "read the level file")
+		return nil, fail.Wrap(err, CodeLevels, "read the level file "+name)
 	}
 	sum := sha256.Sum256(data)
 	f.Digest = hex.EncodeToString(sum[:])[:12]
@@ -285,9 +285,9 @@ func ReadLevelFile(data []byte) (*LevelFile, error) {
 			ladder := ladderOf(rule)
 			switch {
 			case ladder == nil:
-				return nil, fail.Newf(CodeLevels, "the level file names the rule %q under %q: the rules are %s", rule, key, ruleNames())
+				return nil, fail.Newf(CodeLevels, "the level file %s names the rule %q under %q: the rules are %s", name, rule, key, ruleNames())
 			case !slices.Contains(ladder, rules[rule].Level):
-				return nil, fail.Newf(CodeLevels, "the level file gives %s under %q the level %q: its levels are %s", rule, key, rules[rule].Level, strings.Join(ladder, ", "))
+				return nil, fail.Newf(CodeLevels, "the level file %s gives %s under %q the level %q: its levels are %s", name, rule, key, rules[rule].Level, strings.Join(ladder, ", "))
 			}
 		}
 	}
@@ -364,10 +364,24 @@ type PlanLevels struct {
 	// picks the test again. A test that no rule picks again so, or more
 	// than one does, goes under Combined. Sorted.
 	Dropped map[string][]string `json:"dropped,omitempty"`
+	// CombinedBy are, for each test under Combined, the rules that left it
+	// out together: those that each pick it again put back alone, or,
+	// where none does, every rule narrower than its widest. Sorted in the
+	// order of Rules.
+	CombinedBy map[string][]RuleID `json:"combinedBy,omitempty"`
 	// Next is, for each rule, the plan with that rule one level narrower
 	// than its effective level and every other rule at its effective level;
 	// a rule at the end of its ladder has none.
 	Next map[RuleID]NextLevel `json:"next,omitempty"`
+}
+
+// ModeText words the levels' mode for the plan's lines: mode on runs the
+// plan at the widest levels in this version, as shadow does.
+func (l *PlanLevels) ModeText() string {
+	if l.Mode == TrustOn {
+		return "on, run as shadow"
+	}
+	return string(l.Mode)
 }
 
 // LevelFrom names the level file a plan's shared levels were read from.
@@ -399,25 +413,35 @@ type NextLevel struct {
 // (shared clamped to the config's floors, Trust.Clamp), the plan at them,
 // the tests they leave out by the rule that owns each, and the plan at each
 // rule's next level. problem says why shared is every rule at its widest;
-// from names the level file. Selections returns how many selections it
-// made beside widest.
+// from names the level file. selections is how many selections it made
+// beside widest. A plan of every test stays one at every level: it is
+// judged at none, and the levels say so.
 func ShadowLevels(in Input, widest Plan, shared Levels, problem string, from *LevelFrom) (levels *PlanLevels, selections int) {
 	trust := in.Config.Trust
 	effective := trust.Clamp(shared)
-	at := func(l Levels) Plan {
-		selections++
-		with := in
-		with.Levels = l
-		return Select(with)
-	}
-	plan := widest
-	if effective != (Levels{}) {
-		plan = at(effective)
-	}
 	levels = &PlanLevels{Mode: trust.Mode, Scope: trust.Scope, From: from, Shared: shared.byRule(), Effective: effective.byRule(), Problem: problem}
 	if levels.Mode == "" {
 		levels.Mode = TrustOff
 	}
+	if widest.Mode == ModeFull {
+		levels.Picked, levels.PickedMillis = picked(widest)
+		if levels.Problem == "" {
+			levels.Problem = "the plan runs every test, which no level narrows"
+		}
+		return levels, 0
+	}
+	plans := map[Levels]Plan{{}: widest}
+	at := func(l Levels) Plan {
+		if p, ok := plans[l]; ok {
+			return p
+		}
+		selections++
+		with := in
+		with.Levels = l
+		plans[l] = Select(with)
+		return plans[l]
+	}
+	plan := at(effective)
 	levels.Picked, levels.PickedMillis = picked(plan)
 	picks := pickSet(plan)
 	dropped := missing(pickSet(widest), picks)
@@ -436,11 +460,23 @@ func ShadowLevels(in Input, widest Plan, shared Levels, problem string, from *Le
 		}
 		levels.Dropped = map[string][]string{}
 		for _, id := range dropped {
-			key := Combined
 			if len(owners[id]) == 1 {
-				key = string(owners[id][0])
+				levels.Dropped[string(owners[id][0])] = append(levels.Dropped[string(owners[id][0])], id)
+				continue
 			}
-			levels.Dropped[key] = append(levels.Dropped[key], id)
+			levels.Dropped[Combined] = append(levels.Dropped[Combined], id)
+			by := owners[id]
+			if len(by) == 0 {
+				for _, ladder := range ladders {
+					if effective.Of(ladder.Rule) != ladder.Levels[0] {
+						by = append(by, ladder.Rule)
+					}
+				}
+			}
+			if levels.CombinedBy == nil {
+				levels.CombinedBy = map[string][]RuleID{}
+			}
+			levels.CombinedBy[id] = by
 		}
 	}
 	for _, ladder := range ladders {
@@ -499,6 +535,6 @@ func missing(from, to map[string]bool) []string {
 			out = append(out, id)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }

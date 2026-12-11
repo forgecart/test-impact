@@ -211,6 +211,9 @@ func TestATestOnlyTwoRulesTogetherDropIsCombined(t *testing.T) {
 	if want := map[string][]string{testimpact.Combined: {"e2e/a TestB"}}; !reflect.DeepEqual(pl.Dropped, want) {
 		t.Errorf("dropped %v, want %v", pl.Dropped, want)
 	}
+	if want := map[string][]testimpact.RuleID{"e2e/a TestB": {testimpact.RuleSometimes, testimpact.RuleStartup}}; !reflect.DeepEqual(pl.CombinedBy, want) {
+		t.Errorf("combined by %v, want %v", pl.CombinedBy, want)
+	}
 	// Each rule alone leaves it in.
 	for _, shared := range []string{"sometimes=function", "startup=probe"} {
 		_, alone := shadowOf(t, in, shared, "")
@@ -228,7 +231,7 @@ func TestATestOnlyTwoRulesTogetherDropIsCombined(t *testing.T) {
 func TestALevelFileAppliesOnlyToItsModuleAndMapCommit(t *testing.T) {
 	t.Parallel()
 	const file = `{"format": 1, "module": "e2e", "mapCommit": "c0", "levels": {"e2e": {"sometimes": {"level": "function"}, "stale": {"level": "came"}}, "": {"stale": {"level": "came"}}}}`
-	f, err := testimpact.ReadLevelFile([]byte(file))
+	f, err := testimpact.ReadLevelFile([]byte(file), "levels.json")
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
@@ -251,16 +254,16 @@ func TestALevelFileAppliesOnlyToItsModuleAndMapCommit(t *testing.T) {
 			t.Errorf("%s at %s, scope %s: %+v, %q; want %+v, %q", c.module, c.commit, c.scope, got, problem, c.want, c.problem)
 		}
 	}
-	none, err := testimpact.ReadLevelFile([]byte(`{"format": 1, "module": "e2e", "mapCommit": "c0", "levels": {"web": {}}}`))
+	none, err := testimpact.ReadLevelFile([]byte(`{"format": 1, "module": "e2e", "mapCommit": "c0", "levels": {"web": {}}}`), "levels.json")
 	if _, problem := none.Shared("e2e", "c0", testimpact.ScopeModule); err != nil || !strings.Contains(problem, "no levels for the scope key \"e2e\"") {
 		t.Errorf("a file without the module's key: %q, %v", problem, err)
 	}
-	other, err := testimpact.ReadLevelFile([]byte(`{"format": 2, "module": "e2e", "mapCommit": "c0", "levels": {"e2e": {"sometimes": {"level": "block"}}}}`))
+	other, err := testimpact.ReadLevelFile([]byte(`{"format": 2, "module": "e2e", "mapCommit": "c0", "levels": {"e2e": {"sometimes": {"level": "block"}}}}`), "levels.json")
 	if _, problem := other.Shared("e2e", "c0", testimpact.ScopeModule); err != nil || !strings.Contains(problem, "format 2") {
 		t.Errorf("a file of another format: %q, %v", problem, err)
 	}
 	for _, bad := range []string{"", "not json", `[1]`, `{"format": 1, "levels": {"e2e": {"flaky": {"level": "all"}}}}`, `{"format": 1, "levels": {"e2e": {"sometimes": {"level": "block"}}}}`} {
-		if _, err := testimpact.ReadLevelFile([]byte(bad)); !fail.Has(err, testimpact.CodeLevels) {
+		if _, err := testimpact.ReadLevelFile([]byte(bad), "levels.json"); !fail.Has(err, testimpact.CodeLevels) {
 			t.Errorf("ReadLevelFile(%q): %v, want %s", bad, err, testimpact.CodeLevels)
 		}
 	}
@@ -330,11 +333,12 @@ func TestCompareNamesTheFailuresTheLevelsWouldHaveLeftOut(t *testing.T) {
 			"sometimes": {"e2e/a TestG"}, testimpact.Combined: {"e2e/a TestH"},
 		}},
 	}
+	plan.Levels.CombinedBy = map[string][]testimpact.RuleID{"e2e/a TestH": {testimpact.RuleSometimes, testimpact.RuleStartup}}
 	failures := []testimpact.Failure{{Package: "e2e/a", Name: "TestF"}, {Package: "e2e/a", Name: "TestG"}, {Package: "e2e/a", Name: "TestH"}, {Package: "e2e/b", Name: "TestZ"}}
 	shadow := testimpact.Compare(plan, failures)
 	want := []testimpact.LevelsMiss{
 		{Failure: testimpact.Failure{Package: "e2e/a", Name: "TestG"}, Rules: []string{"sometimes"}},
-		{Failure: testimpact.Failure{Package: "e2e/a", Name: "TestH"}, Rules: []string{testimpact.Combined}},
+		{Failure: testimpact.Failure{Package: "e2e/a", Name: "TestH"}, Rules: []string{testimpact.Combined}, CombinedBy: []testimpact.RuleID{testimpact.RuleSometimes, testimpact.RuleStartup}},
 	}
 	if !reflect.DeepEqual(shadow.LevelsMissed, want) {
 		t.Errorf("levels missed %+v, want %+v", shadow.LevelsMissed, want)
@@ -347,7 +351,7 @@ func TestCompareNamesTheFailuresTheLevelsWouldHaveLeftOut(t *testing.T) {
 	shadow.Markdown(&summary)
 	for _, want := range []string{
 		"testimpact: LEVELS e2e/a TestG: it failed, and the levels would have left it out (sometimes)\n",
-		"testimpact: LEVELS e2e/a TestH: it failed, and the levels would have left it out (combined)\n",
+		"testimpact: LEVELS e2e/a TestH: it failed, and the levels would have left it out (combined: sometimes, startup)\n",
 		"testimpact: e2e: shadow: 4 tests failed, 1 MISS\n",
 	} {
 		if !strings.Contains(printed.String(), want) {
@@ -357,6 +361,14 @@ func TestCompareNamesTheFailuresTheLevelsWouldHaveLeftOut(t *testing.T) {
 	if !strings.Contains(summary.String(), "- LEVELS `e2e/a TestG`: it failed, and the levels would have left it out (sometimes)") {
 		t.Errorf("summary\n%s\nwant the LEVELS line", summary.String())
 	}
+	// A package that failed as a whole is left out by the levels only
+	// where they leave out every test of it the plan picked.
+	plan.Picks = append(plan.Picks, testimpact.Pick{Package: "e2e/c", Name: "TestC"}, testimpact.Pick{Package: "e2e/d", Name: "TestD"}, testimpact.Pick{Package: "e2e/d", Name: "TestKept"})
+	plan.Levels.Dropped["startup"] = []string{"e2e/c TestC", "e2e/d TestD"}
+	whole := testimpact.Compare(plan, []testimpact.Failure{{Package: "e2e/c"}, {Package: "e2e/d"}})
+	if want := []testimpact.LevelsMiss{{Failure: testimpact.Failure{Package: "e2e/c"}, Rules: []string{"startup"}}}; !reflect.DeepEqual(whole.LevelsMissed, want) {
+		t.Errorf("packages that failed whole: levels missed %+v, want %+v", whole.LevelsMissed, want)
+	}
 	// A plan without levels names none, and its comparison is written as
 	// before.
 	plan.Levels = nil
@@ -364,5 +376,53 @@ func TestCompareNamesTheFailuresTheLevelsWouldHaveLeftOut(t *testing.T) {
 	data, err := json.Marshal(none)
 	if err != nil || len(none.LevelsMissed) != 0 || bytes.Contains(data, []byte("levelsMissed")) {
 		t.Errorf("without levels: %+v, %s, %v", none.LevelsMissed, data, err)
+	}
+}
+
+// A test that only two rules widened together reach is left out by both:
+// putting either back alone does not pick it again, so it goes under
+// combined, by every rule narrower than its widest.
+func TestATestNoSingleRulePicksAgainIsCombined(t *testing.T) {
+	t.Parallel()
+	// UseTwice names Twice, whose initialiser names Limit, and a test
+	// executes it only sometimes; TestOther executed Other of its package.
+	m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+		passedTest("e2e/d", "TestTwice", 10, []string{"libs/d/d.go#UseTwice"}),
+		passedTest("e2e/d", "TestOther", 10, []string{"libs/d/o.go#Other"}),
+	}, map[string]testimpact.Package{"libs/d": {}, "e2e/d": {Imports: []string{"libs/d"}}})
+	m.Sometimes = []int{slices.Index(m.Funcs, "libs/d/d.go#UseTwice")}
+	body := func(limit string) string {
+		return "package d\n\nconst Limit = " + limit + "\n\nvar Twice = Limit * 2\n\nfunc UseTwice() int { return Twice }\n"
+	}
+	old := map[string]string{"libs/d/d.go": body("5"), "libs/d/o.go": "package d\n\nfunc Other() {}\n"}
+	updated := maps.Clone(old)
+	updated["libs/d/d.go"] = body("6")
+	in := withTrust(testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: map[string][]string{"e2e/d": {"TestOther", "TestTwice"}},
+		Source: source{old: old, updated: updated}, Changes: []testimpact.Change{{Path: "libs/d/d.go", Status: 'M'}}},
+		map[testimpact.RuleID][]string{testimpact.RuleSometimes: {"package", "function"}, testimpact.RuleDeclUses: {"transitive", "direct"}})
+	plan, pl := shadowOf(t, in, "sometimes=function,declUses=direct", "")
+	if len(plan.Picks) != 2 {
+		t.Fatalf("the plan picks %q, want both tests", slices.Sorted(maps.Keys(pickedIDs(plan))))
+	}
+	want := map[string][]string{"declUses": {"e2e/d TestTwice"}, testimpact.Combined: {"e2e/d TestOther"}}
+	if !reflect.DeepEqual(pl.Dropped, want) {
+		t.Errorf("dropped %v, want %v", pl.Dropped, want)
+	}
+	if want := map[string][]testimpact.RuleID{"e2e/d TestOther": {testimpact.RuleSometimes, testimpact.RuleDeclUses}}; !reflect.DeepEqual(pl.CombinedBy, want) {
+		t.Errorf("combined by %v, want %v", pl.CombinedBy, want)
+	}
+}
+
+// A plan of every test is one at every level: the levels make no
+// selection, and say so.
+func TestAPlanOfEveryTestIsJudgedAtNoLevel(t *testing.T) {
+	t.Parallel()
+	in := withTrust(sometimesFixture(t), map[testimpact.RuleID][]string{testimpact.RuleSometimes: {"package", "function"}})
+	plan := selectPlan(t, in)
+	plan.Stead()
+	levels, _ := testimpact.ParseLevels("sometimes=function")
+	pl, selections := testimpact.ShadowLevels(in, plan, levels, "", nil)
+	if selections != 0 || pl.Picked != plan.Tests || len(pl.Dropped)+len(pl.Next) != 0 || pl.Problem != "the plan runs every test, which no level narrows" {
+		t.Errorf("levels %+v after %d selections, want every test picked, none dropped, no next level and the problem", pl, selections)
 	}
 }

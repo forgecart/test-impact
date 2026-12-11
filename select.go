@@ -1954,10 +1954,11 @@ func (p Plan) printLevels(line func(format string, args ...any)) {
 	for _, tests := range l.Dropped {
 		left += len(tests)
 	}
+	mode := l.ModeText()
 	line("testimpact: %s: levels (%s): %s: %d of %d tests would run (%.0f s of %.0f s as recorded), %d left out",
-		p.Module, l.Mode, effective, l.Picked, p.Tests, float64(l.PickedMillis)/1000, float64(p.Millis)/1000, left)
+		p.Module, mode, effective, l.Picked, p.Tests, float64(l.PickedMillis)/1000, float64(p.Millis)/1000, left)
 	if l.Problem != "" {
-		line("testimpact: %s: levels (%s): every rule is at its widest: %s", p.Module, l.Mode, l.Problem)
+		line("testimpact: %s: levels (%s): every rule is at its widest: %s", p.Module, mode, l.Problem)
 	}
 	for _, ladder := range ladders {
 		next, ok := l.Next[ladder.Rule]
@@ -1969,7 +1970,7 @@ func (p Plan) printLevels(line func(format string, args ...any)) {
 			beyond = ", narrower than its floor"
 		}
 		line("testimpact: %s: levels (%s): next %s=%s%s: %d of %d tests would run (%.0f s as recorded), %d more left out",
-			p.Module, l.Mode, ladder.Rule, next.Level, beyond, next.Picks, p.Tests, float64(next.Millis)/1000, len(next.Dropped))
+			p.Module, mode, ladder.Rule, next.Level, beyond, next.Picks, p.Tests, float64(next.Millis)/1000, len(next.Dropped))
 	}
 }
 

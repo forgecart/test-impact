@@ -8,7 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -103,15 +105,17 @@ func TestPlanInModeOffIsByteForByteWhatItWas(t *testing.T) {
 		if !withBase {
 			configs["shadow without -base"] = shadowConfig(t, "{mode: shadow, ladders: {sometimes: [package, function]}}")
 		}
-		for name, config := range configs {
-			c.config = config
-			printed, written := planBytes(t, c, append(args, "-levels", levels)...)
-			if !bytes.Equal(printed, todayPrinted) {
-				t.Errorf("-base %v, %s: printed\n%s\nwant byte for byte\n%s", withBase, name, printed, todayPrinted)
-			}
-			if !bytes.Equal(written, todayWritten) {
-				t.Errorf("-base %v, %s: wrote\n%s\nwant byte for byte\n%s", withBase, name, written, todayWritten)
-			}
+		for _, name := range slices.Sorted(maps.Keys(configs)) {
+			t.Run(fmt.Sprintf("-base %v, %s", withBase, name), func(t *testing.T) {
+				c.config = configs[name]
+				printed, written := planBytes(t, c, append(args, "-levels", levels)...)
+				if !bytes.Equal(printed, todayPrinted) {
+					t.Errorf("printed\n%s\nwant byte for byte\n%s", printed, todayPrinted)
+				}
+				if !bytes.Equal(written, todayWritten) {
+					t.Errorf("wrote\n%s\nwant byte for byte\n%s", written, todayWritten)
+				}
+			})
 		}
 	}
 }
@@ -153,7 +157,7 @@ func TestPlanInShadowRecordsWhatTheLevelsWouldLeaveOut(t *testing.T) {
 		"testimpact: e2e: 2 of 2 tests run (900 s of 900 s as recorded, each test in a process of its own)\n",
 		"testimpact: e2e: levels (shadow): sometimes=function: 1 of 2 tests would run (400 s of 900 s as recorded), 1 left out\n",
 		"testimpact: e2e: levels (shadow): next stale=came, narrower than its floor: 1 of 2 tests would run (400 s as recorded), 0 more left out\n",
-		"testimpact: e2e: levels (shadow): 6 selections at the levels took 0.0 s\n",
+		"testimpact: e2e: levels (shadow): 5 selections at the levels took 0.0 s\n",
 	} {
 		if !bytes.Contains(printed, []byte(want)) {
 			t.Errorf("printed\n%s\nwant %q in it", printed, want)
@@ -229,11 +233,29 @@ func TestPlanInShadowTakesOnlyALevelFileOfItsMapCommit(t *testing.T) {
 		})
 	}
 	for _, bad := range []string{"not json", `{"format": 1, "module": "e2e", "mapCommit": "` + firstCommit + `", "levels": {"e2e": {"sometimes": {"level": "block"}}}}`} {
-		cl, file := sometimesClone(t)
-		cl.config = shadowConfig(t, "{mode: shadow}")
-		err := cl.do(io.Discard, "plan", "-root", cl.root, "-module", "e2e", "-map", file, "-trunk", "trunk", "-base", secondCommit, "-levels", levelFile(t, bad))
-		if !fail.Has(err, testimpact.CodeLevels) {
-			t.Errorf("the level file %q: %v, want %s", bad, err, testimpact.CodeLevels)
+		t.Run(bad, func(t *testing.T) {
+			t.Parallel()
+			cl, file := sometimesClone(t)
+			cl.config = shadowConfig(t, "{mode: shadow}")
+			err := cl.do(io.Discard, "plan", "-root", cl.root, "-module", "e2e", "-map", file, "-trunk", "trunk", "-base", secondCommit, "-levels", levelFile(t, bad))
+			if !fail.Has(err, testimpact.CodeLevels) || strings.Count(err.Error(), string(testimpact.CodeLevels)) != 1 {
+				t.Errorf("the level file %q: %v, want %s once", bad, err, testimpact.CodeLevels)
+			}
+		})
+	}
+	// Without a map the levels read no file, and say why.
+	cl, _ := sometimesClone(t)
+	cl.config = shadowConfig(t, "{mode: on}")
+	var stdout bytes.Buffer
+	if err := cl.do(&stdout, "plan", "-root", cl.root, "-module", "e2e", "-map", filepath.Join(t.TempDir(), "none.json.gz"), "-base", secondCommit, "-levels", levelFile(t, atFunction)); err != nil {
+		t.Fatalf("plan without a map: %v", err)
+	}
+	for _, want := range []string{
+		"testimpact: e2e: levels (on, run as shadow): every rule is at its widest: no map: the map file ",
+		"testimpact: e2e: levels (on, run as shadow): 0 selections at the levels took 0.0 s\n",
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("printed\n%s\nwant %q in it", stdout.String(), want)
 		}
 	}
 }

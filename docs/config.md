@@ -501,7 +501,9 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
   In `shadow`, `plan -base … -levels <file>` reads the shared level file, which the map's workflow publishes beside the map.
   It takes the file's levels for the module (`scope: module`) or for the whole repository (`scope: repo`), and no rule narrower than its floor.
   Without a file, or with one of another map commit or module, every rule is at its widest and the plan says why; a file that is not JSON, or that names a rule or a level this version does not know, fails the plan.
-  The plan stays the one at the widest levels. Its `levels` block records the levels, how many tests they would run, the tests they would leave out by the rule that owns each (`combined` where no single rule does), and each rule's next level, also past its floor.
+  The plan stays the one at the widest levels. Its `levels` block records the levels, how many tests they would run, the tests they would leave out by the rule that owns each, and each rule's next level, also past its floor.
+  A test is owned by the one rule that, put back to its widest alone, picks it again; where none does, or more than one, it goes under `combined`, and `combinedBy` names the rules.
+  A plan of every test stays one: the levels make no selection for it.
   `compare` then prints a `LEVELS` line for each failed test the levels would have left out; its exit status does not change.
 - `scope`: a level is kept for the whole repository (`repo`) or for each module (`module`).
 - `ladders`: the levels a rule may take, widest first. The last one is the rule's floor: no level narrows it further. A ladder of one level locks the rule at its widest, and so does leaving the rule out.

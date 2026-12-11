@@ -362,23 +362,6 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		// A file git did not hand over read as one that is not there.
 		return g.failed
 	}
-	// The impact levels judge the gate's question alone, a change from its
-	// base. In shadow the plan stays the one at the widest levels, and only
-	// says what the levels would have saved and left out.
-	var levelsTook time.Duration
-	levelSelections := 0
-	if *base != "" && (cfg.Trust.Mode == testimpact.TrustShadow || cfg.Trust.Mode == testimpact.TrustOn) {
-		shared, problem, from, err := readLevels(*levelsFile, in.Module, result.MapCommit, cfg.Trust.Scope)
-		if err != nil {
-			return err
-		}
-		start := w.clock.Now()
-		result.Levels, levelSelections = testimpact.ShadowLevels(in, result, shared, problem, from)
-		levelsTook = w.clock.Now().Sub(start)
-		if g.failed != nil {
-			return g.failed
-		}
-	}
 	if m != nil {
 		// How old the trusted map is, so that a plan of an old map is read
 		// as such: when it was recorded and how far behind the change's
@@ -403,6 +386,28 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 			result.Full = []string{why}
 		}
 	}
+	// The impact levels judge the gate's question alone, a change from its
+	// base, once every reason to run every test is known. In shadow the
+	// plan stays the one at the widest levels, and only says what the
+	// levels would have saved and left out.
+	var levelsTook time.Duration
+	levelSelections := 0
+	if *base != "" && (cfg.Trust.Mode == testimpact.TrustShadow || cfg.Trust.Mode == testimpact.TrustOn) {
+		var shared testimpact.Levels
+		var from *testimpact.LevelFrom
+		problem := "no map: " + in.MapProblem
+		if m != nil {
+			if shared, problem, from, err = readLevels(*levelsFile, in.Module, result.MapCommit, cfg.Trust.Scope); err != nil {
+				return err
+			}
+		}
+		start := w.clock.Now()
+		result.Levels, levelSelections = testimpact.ShadowLevels(in, result, shared, problem, from)
+		levelsTook = w.clock.Now().Sub(start)
+		if g.failed != nil {
+			return g.failed
+		}
+	}
 	// After every reason to record every test: a plan of every test is
 	// never young, whatever the map's age.
 	var fresh *youngMap
@@ -421,8 +426,8 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		result.ShardLoads = testimpact.ShardLoads(m, toRecord(result, in.Tests), len(result.Shards))
 	}
 	result.Print(stdout)
-	if result.Levels != nil {
-		_, _ = fmt.Fprintf(stdout, "testimpact: %s: levels (%s): %d selections at the levels took %.1f s\n", result.Module, result.Levels.Mode, levelSelections, levelsTook.Seconds())
+	if result.Levels != nil && (result.Tests > 0 || len(result.Picks) > 0) {
+		_, _ = fmt.Fprintf(stdout, "testimpact: %s: levels (%s): %d selections at the levels took %.1f s\n", result.Module, result.Levels.ModeText(), levelSelections, levelsTook.Seconds())
 	}
 	if fresh != nil {
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: the map was recorded %d minutes ago (%s), under the least age of %d minutes, and the plan is not of every test: this module alone asks for no recording\n", in.Module, fresh.Minutes, fresh.RecordedAt, fresh.LimitMinutes)
@@ -733,11 +738,11 @@ func readLevels(file, module, mapCommit string, scope testimpact.TrustScope) (te
 		return testimpact.Levels{}, "the level file " + file + " is not there (none published yet, or none fetched)", nil, nil
 	}
 	if err != nil {
-		return testimpact.Levels{}, "the level file " + file + " cannot be read", nil, nil
+		return testimpact.Levels{}, "the level file " + file + " cannot be read: " + err.Error(), nil, nil
 	}
-	f, err := testimpact.ReadLevelFile(data)
+	f, err := testimpact.ReadLevelFile(data, file)
 	if err != nil {
-		return testimpact.Levels{}, "", nil, fail.Wrap(err, testimpact.CodeLevels, "read the level file "+file)
+		return testimpact.Levels{}, "", nil, err
 	}
 	shared, problem := f.Shared(module, mapCommit, scope)
 	return shared, problem, &testimpact.LevelFrom{MapCommit: f.MapCommit, SHA256: f.Digest}, nil
