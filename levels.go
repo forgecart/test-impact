@@ -1,0 +1,182 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package testimpact
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/forgecart/test-impact/internal/fail"
+)
+
+// Impact levels. Some rules of the selection are broad on purpose: a
+// function that a test executes only sometimes reaches every test of its
+// package, a change to what runs at start reaches every test whose binary
+// links the package, an older record is picked again for every migration.
+// Each such rule has a ladder of levels, widest first: the widest is the
+// rule as it always was, and each level after it picks fewer tests. A
+// repository narrows a rule one level at a time, while the recordings of
+// every test after each landing keep showing that the narrower level left
+// out no test it should have run (the trust section of the config).
+
+// CodeLevels is a level or a rule that is not known, and a level file that
+// cannot be read.
+const CodeLevels fail.Code = "testimpact.levels"
+
+// RuleID names a rule of the selection that has a ladder of levels.
+type RuleID string
+
+// The rules that have a ladder of levels.
+const (
+	// RuleSometimes is a changed function that a test executes in one run
+	// and not in another: at its widest it reaches every test that executed
+	// a function of its package.
+	RuleSometimes RuleID = "sometimes"
+	// RuleStale is a record older than the code it runs: at its widest it
+	// is picked again for a changed migration, fixture or roles file, and
+	// for a file in a package that came after the map's commit.
+	RuleStale RuleID = "stale"
+	// RuleRegistration is an init function that only registers into a
+	// listed registry: at its widest it reaches the readers' tests and the
+	// cheapest test of each binary that links the package.
+	RuleRegistration RuleID = "registration"
+	// RuleStartup is a change to what runs when a process starts: at its
+	// widest it reaches every test whose binary links the package.
+	RuleStartup RuleID = "startup"
+	// RuleDeclUses is a changed declaration followed to the code that
+	// names it: at its widest it follows the declarations that name it in
+	// turn, to the end.
+	RuleDeclUses RuleID = "declUses"
+)
+
+// Ladder is a rule's levels, widest first.
+type Ladder struct {
+	Rule   RuleID
+	Levels []string
+}
+
+// Rules returns every rule that has levels, each with the ladder of every
+// level this version knows, widest first, in the order a level set is
+// written in (Levels.String).
+func Rules() []Ladder {
+	return []Ladder{
+		{Rule: RuleSometimes, Levels: []string{"package", "function"}},
+		{Rule: RuleStale, Levels: []string{"db+came", "came"}},
+		{Rule: RuleRegistration, Levels: []string{"readers+probe", "readers"}},
+		{Rule: RuleStartup, Levels: []string{"every-linker", "probe"}},
+		{Rule: RuleDeclUses, Levels: []string{"transitive", "direct"}},
+	}
+}
+
+// LadderOf returns the ladder of every level this version knows of a rule,
+// widest first; false for a rule it does not know.
+func LadderOf(rule RuleID) ([]string, bool) {
+	for _, l := range Rules() {
+		if l.Rule == rule {
+			return l.Levels, true
+		}
+	}
+	return nil, false
+}
+
+// Levels is the level of each rule. A rule whose field is empty is at its
+// widest, so the zero value is every rule at its widest: the selection as
+// it always was. A field that names no level of its rule's ladder is read
+// as the widest too; ParseLevels refuses one.
+type Levels struct {
+	Sometimes, Stale, Registration, Startup, DeclUses string
+}
+
+// field returns the place of a rule's level in l; nil for a rule this
+// version does not know.
+func (l *Levels) field(rule RuleID) *string {
+	switch rule {
+	case RuleSometimes:
+		return &l.Sometimes
+	case RuleStale:
+		return &l.Stale
+	case RuleRegistration:
+		return &l.Registration
+	case RuleStartup:
+		return &l.Startup
+	case RuleDeclUses:
+		return &l.DeclUses
+	}
+	return nil
+}
+
+// Of returns the level of a rule: the widest of its ladder where l says
+// none, or one its ladder does not hold; "" for a rule this version does
+// not know.
+func (l Levels) Of(rule RuleID) string {
+	ladder, ok := LadderOf(rule)
+	if !ok {
+		return ""
+	}
+	if level := *l.field(rule); slices.Contains(ladder, level) {
+		return level
+	}
+	return ladder[0]
+}
+
+// With returns l with the rule at level, as it is given: a rule this
+// version does not know leaves l as it is.
+func (l Levels) With(rule RuleID, level string) Levels {
+	if f := l.field(rule); f != nil {
+		*f = level
+	}
+	return l
+}
+
+// String writes the levels as ParseLevels reads them, "<rule>=<level>"
+// for each rule narrower than its widest, joined by commas in the order of
+// Rules: "" when every rule is at its widest.
+func (l Levels) String() string {
+	var parts []string
+	for _, ladder := range Rules() {
+		if level := l.Of(ladder.Rule); level != ladder.Levels[0] {
+			parts = append(parts, string(ladder.Rule)+"="+level)
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+// ParseLevels reads levels written "<rule>=<level>,...": each rule at most
+// once, each a rule of Rules and each level one of its ladder. A rule it
+// does not name is at its widest, so "" is Levels{}. A level is kept as it
+// is written, the widest one among them.
+func ParseLevels(text string) (Levels, error) {
+	var l Levels
+	if text == "" {
+		return l, nil
+	}
+	seen := map[RuleID]bool{}
+	for _, part := range strings.Split(text, ",") {
+		name, level, ok := strings.Cut(part, "=")
+		rule := RuleID(name)
+		ladder, known := LadderOf(rule)
+		switch {
+		case !ok:
+			return Levels{}, fail.Newf(CodeLevels, "the levels %q hold %q: each is <rule>=<level>", text, part)
+		case !known:
+			return Levels{}, fail.Newf(CodeLevels, "the levels %q name the rule %q: the rules are %s", text, name, ruleNames())
+		case seen[rule]:
+			return Levels{}, fail.Newf(CodeLevels, "the levels %q name the rule %s twice", text, name)
+		case !slices.Contains(ladder, level):
+			return Levels{}, fail.Newf(CodeLevels, "the levels %q give %s the level %q: its levels are %s", text, name, level, strings.Join(ladder, ", "))
+		}
+		seen[rule] = true
+		l = l.With(rule, level)
+	}
+	return l, nil
+}
+
+// ruleNames lists the rules, for a message.
+func ruleNames() string {
+	var names []string
+	for _, l := range Rules() {
+		names = append(names, string(l.Rule))
+	}
+	return strings.Join(names, ", ")
+}

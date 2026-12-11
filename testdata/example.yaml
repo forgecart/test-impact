@@ -138,3 +138,9 @@ github:
   selectionArtifact: test-impact-selection-
 names: {gate: gate}
 record: {maxAutoLanes: 16}
+# The impact levels, off: every plan is as without them.
+trust:
+  mode: off
+  ladders:
+    sometimes: [package, function]
+    stale: [db+came, came]

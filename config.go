@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 )
 
 // DefaultConfigFile is the config's file at the repository's root, read
@@ -88,6 +89,9 @@ type Config struct {
 	Names Names
 	// Record bounds a recording.
 	Record Record
+	// Trust says how far the rules that have levels may narrow (levels.go),
+	// and what moves their levels.
+	Trust Trust
 	// File is the config's own path under the root, "" when it lies
 	// outside the root or there is none: a change to it runs every test.
 	File string
@@ -296,6 +300,173 @@ type Record struct {
 	// MaxAutoLanes is the most tests a recording runs at one time where
 	// -jobs does not say.
 	MaxAutoLanes int
+}
+
+// Trust is the config's trust section: the mode of the impact levels, the
+// ladder of each rule, and what moves its level. Its zero value is mode off
+// with every rule locked at its widest; package config fills the rest.
+type Trust struct {
+	// Mode is off, shadow or on; "" is off.
+	Mode TrustMode
+	// Scope says what a level is kept for: the whole repository, or each
+	// module.
+	Scope TrustScope
+	// Ladders are the levels each rule may take, widest first, by rule: the
+	// first is the widest of the rule's ladder (Rules), and the last is the
+	// floor, below which no level narrows it. One level locks the rule at
+	// its widest; a rule Ladders leaves out is locked so.
+	Ladders map[RuleID][]string
+	// Shared is what moves the level that every pull request shares: only
+	// recordings of every test after a landing (full runs).
+	Shared SharedTrust
+	// PR is what moves a pull request's own level: only its own gate runs.
+	PR PRTrust
+	// Checks are what a failed test of a gate run is checked by before it
+	// counts as the pull request's own.
+	Checks TrustChecks
+}
+
+// SharedTrust is what moves the shared level of a rule.
+type SharedTrust struct {
+	// Narrow says when a rule narrows one step.
+	Narrow Narrow
+	// OnMiss is how a narrowing miss widens the rule: MoveReset to the
+	// widest, MoveStep by Steps levels.
+	OnMiss Move
+	// Steps is how many levels MoveStep widens by.
+	Steps int
+	// RuleGap is what a miss that even the widest level would have made
+	// does: MoveNone, MoveStep or MoveReset.
+	RuleGap Move
+	// Cooldown is how long no narrowing follows a widening.
+	Cooldown time.Duration
+}
+
+// Narrow says when a rule narrows: when its last Window exposures hold at
+// most MaxReachMisses reach misses and no narrowing miss, by Step levels,
+// at most once each Every. A function that FewRunners or more tests of the
+// new map execute makes no reach miss.
+type Narrow struct {
+	Window, MaxReachMisses, FewRunners, Step int
+	Every                                    time.Duration
+}
+
+// PRTrust is what moves a pull request's own level of a rule.
+type PRTrust struct {
+	// OnRed is how the pull request's own red widens it: MoveReset or
+	// MoveStep by Steps levels.
+	OnRed Move
+	Steps int
+	// OnGreen is what a green run does: MoveStep one level back toward the
+	// shared level, MoveShared straight back, MoveStay nothing until it
+	// lands.
+	OnGreen Move
+	// Counts are the failures that count as the pull request's own red
+	// (CountTest).
+	Counts []string
+}
+
+// TrustChecks are the checks of a failed test of a gate run.
+type TrustChecks struct {
+	// Rerun is how often a failed pick runs again before it counts as red.
+	Rerun int
+	// Base says whether a test known to fail on the base is no red of the
+	// pull request (BaseKnown) or the base is not asked (BaseOff).
+	Base BaseCheck
+}
+
+// TrustMode is how the impact levels act on a plan.
+type TrustMode string
+
+// The values of TrustMode.
+const (
+	// TrustOff leaves every plan as it is without levels.
+	TrustOff TrustMode = "off"
+	// TrustShadow works the levels and the plans at them out, and runs the
+	// plan without levels.
+	TrustShadow TrustMode = "shadow"
+	// TrustOn runs the plan at the levels.
+	TrustOn TrustMode = "on"
+)
+
+// TrustScope is what a level is kept for.
+type TrustScope string
+
+// The values of TrustScope.
+const (
+	// ScopeRepo keeps one level of each rule for the whole repository.
+	ScopeRepo TrustScope = "repo"
+	// ScopeModule keeps one for each module.
+	ScopeModule TrustScope = "module"
+)
+
+// Move is how a level moves.
+type Move string
+
+// The values of Move. Each key takes some of them.
+const (
+	// MoveReset goes to the widest level.
+	MoveReset Move = "reset"
+	// MoveStep goes some levels.
+	MoveStep Move = "step"
+	// MoveNone moves nothing.
+	MoveNone Move = "none"
+	// MoveShared goes back to the shared level.
+	MoveShared Move = "shared"
+	// MoveStay stays where it is.
+	MoveStay Move = "stay"
+)
+
+// BaseCheck says what a failure is checked against on the base.
+type BaseCheck string
+
+// The values of BaseCheck.
+const (
+	// BaseKnown takes a test known to fail on the base as inherited.
+	BaseKnown BaseCheck = "known"
+	// BaseOff asks nothing of the base.
+	BaseOff BaseCheck = "off"
+)
+
+// CountTest is the failure of a picked test, the one failure that counts as
+// a pull request's own red for now.
+const CountTest = "test"
+
+// The neutral values of the trust section: what holds where a config has
+// one and leaves a key out (package config applies them).
+const (
+	NeutralWindow         = 30
+	NeutralMaxReachMisses = 0
+	NeutralFewRunners     = 50
+	NeutralStep           = 1
+	NeutralEvery          = 24 * time.Hour
+	NeutralSteps          = 1
+	NeutralCooldown       = 7 * 24 * time.Hour
+	NeutralRerun          = 1
+)
+
+// Ladder returns the levels a rule may take, widest first: those of
+// Ladders, or the rule locked at its widest where Ladders leaves it out;
+// nil for a rule this version does not know.
+func (t Trust) Ladder(rule RuleID) []string {
+	if ladder, ok := t.Ladders[rule]; ok && len(ladder) > 0 {
+		return ladder
+	}
+	known, ok := LadderOf(rule)
+	if !ok {
+		return nil
+	}
+	return known[:1:1]
+}
+
+// Floor returns the narrowest level a rule may take: the last of its
+// ladder.
+func (t Trust) Floor(rule RuleID) string {
+	ladder := t.Ladder(rule)
+	if len(ladder) == 0 {
+		return ""
+	}
+	return ladder[len(ladder)-1]
 }
 
 // BuiltinFullRun are the rules every config has, before its own: a

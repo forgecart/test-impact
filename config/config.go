@@ -47,6 +47,31 @@ func Neutral() testimpact.Config {
 		},
 		Names:  testimpact.Names{Gate: testimpact.NeutralGate},
 		Record: testimpact.Record{MaxAutoLanes: testimpact.NeutralMaxAutoLanes},
+		Trust:  neutralTrust(),
+	}
+}
+
+// neutralTrust is the trust section of a config that says nothing of it,
+// or leaves its keys out: mode off, levels per module, every rule locked at
+// its widest, and the neutral values of what moves a level.
+func neutralTrust() testimpact.Trust {
+	ladders := map[testimpact.RuleID][]string{}
+	for _, l := range testimpact.Rules() {
+		ladders[l.Rule] = l.Levels[:1:1]
+	}
+	return testimpact.Trust{
+		Mode:    testimpact.TrustOff,
+		Scope:   testimpact.ScopeModule,
+		Ladders: ladders,
+		Shared: testimpact.SharedTrust{
+			Narrow: testimpact.Narrow{
+				Window: testimpact.NeutralWindow, MaxReachMisses: testimpact.NeutralMaxReachMisses, FewRunners: testimpact.NeutralFewRunners,
+				Step: testimpact.NeutralStep, Every: testimpact.NeutralEvery,
+			},
+			OnMiss: testimpact.MoveReset, Steps: testimpact.NeutralSteps, RuleGap: testimpact.MoveNone, Cooldown: testimpact.NeutralCooldown,
+		},
+		PR:     testimpact.PRTrust{OnRed: testimpact.MoveReset, Steps: testimpact.NeutralSteps, OnGreen: testimpact.MoveStay, Counts: []string{testimpact.CountTest}},
+		Checks: testimpact.TrustChecks{Rerun: testimpact.NeutralRerun, Base: testimpact.BaseKnown},
 	}
 }
 

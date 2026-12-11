@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/forgecart/test-impact"
 	"github.com/forgecart/test-impact/config"
@@ -293,6 +294,187 @@ func TestResolveHoldsThePrefixToTheWorkspace(t *testing.T) {
 	} {
 		cfg := testimpact.Config{ModulePrefix: c.prefix}
 		err := config.Resolve(&cfg, tree(c.files))
+		if !fail.Has(err, entry.CodeUsage) || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v, want %s saying %q", c.name, err, entry.CodeUsage, c.says)
+		}
+	}
+}
+
+// A file without a trust section has the neutral one: mode off, levels
+// per module, every rule locked at its widest.
+func TestAFileWithoutTrustHasTheNeutralTrust(t *testing.T) {
+	t.Parallel()
+	got, err := config.Parse([]byte("version: 1\nnames: {gate: CI}\n"), "x.yaml")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if !reflect.DeepEqual(got.Trust, config.Neutral().Trust) {
+		t.Errorf("trust = %+v, want the neutral %+v", got.Trust, config.Neutral().Trust)
+	}
+	if got.Trust.Mode != testimpact.TrustOff {
+		t.Errorf("mode = %q, want off", got.Trust.Mode)
+	}
+	for _, l := range testimpact.Rules() {
+		if ladder := got.Trust.Ladder(l.Rule); !slices.Equal(ladder, l.Levels[:1]) || got.Trust.Floor(l.Rule) != l.Levels[0] {
+			t.Errorf("%s: ladder %q, floor %q; want it locked at %s", l.Rule, ladder, got.Trust.Floor(l.Rule), l.Levels[0])
+		}
+	}
+	// So does a trust section that says nothing but its mode off.
+	off, err := config.Parse([]byte("version: 1\ntrust: {mode: off}\n"), "x.yaml")
+	if err != nil || !reflect.DeepEqual(off.Trust, config.Neutral().Trust) {
+		t.Errorf("mode off alone: %+v, %v; want the neutral trust", off.Trust, err)
+	}
+}
+
+// The trust section of the impact levels' settings sketch reads as it
+// says, and the defaults fill what a section leaves out.
+func TestATrustSectionHoldsWhatItSays(t *testing.T) {
+	t.Parallel()
+	const github = "github: {trunk: main, mapWorkflow: .github/workflows/map.yml, gateWorkflow: .github/workflows/gate.yml}\n"
+	for _, c := range []struct {
+		name, file string
+		want       testimpact.Trust
+	}{
+		{
+			name: "the settings sketch",
+			file: `version: 1
+` + github + `trust:
+  mode: shadow
+  scope: module
+  ladders:
+    sometimes: [package, function]
+    stale: [db+came, came]
+    registration: [readers+probe, readers]
+    startup: [every-linker]
+    declUses: [transitive]
+  shared:
+    narrow: {window: 30, maxReachMisses: 0, fewRunners: 50, step: 1, every: 24h}
+    onMiss: reset
+    steps: 1
+    ruleGap: none
+    cooldown: 7d
+  pr:
+    onRed: reset
+    steps: 1
+    onGreen: stay
+    counts: [test]
+  checks:
+    rerun: 1
+    base: known
+`,
+			want: testimpact.Trust{
+				Mode: testimpact.TrustShadow, Scope: testimpact.ScopeModule,
+				Ladders: map[testimpact.RuleID][]string{
+					testimpact.RuleSometimes:    {"package", "function"},
+					testimpact.RuleStale:        {"db+came", "came"},
+					testimpact.RuleRegistration: {"readers+probe", "readers"},
+					testimpact.RuleStartup:      {"every-linker"},
+					testimpact.RuleDeclUses:     {"transitive"},
+				},
+				Shared: testimpact.SharedTrust{
+					Narrow: testimpact.Narrow{Window: 30, MaxReachMisses: 0, FewRunners: 50, Step: 1, Every: 24 * time.Hour},
+					OnMiss: testimpact.MoveReset, Steps: 1, RuleGap: testimpact.MoveNone, Cooldown: 7 * 24 * time.Hour,
+				},
+				PR:     testimpact.PRTrust{OnRed: testimpact.MoveReset, Steps: 1, OnGreen: testimpact.MoveStay, Counts: []string{"test"}},
+				Checks: testimpact.TrustChecks{Rerun: 1, Base: testimpact.BaseKnown},
+			},
+		},
+		{
+			name: "every key away from its default",
+			file: `version: 1
+` + github + `trust:
+  mode: on
+  scope: repo
+  ladders: {startup: [every-linker, probe], declUses: [transitive, direct]}
+  shared:
+    narrow: {window: 5, maxReachMisses: 2, fewRunners: 10, step: 2, every: 90m}
+    onMiss: step
+    steps: 3
+    ruleGap: reset
+    cooldown: 36h
+  pr: {onRed: step, steps: 2, onGreen: shared, counts: [test]}
+  checks: {rerun: 0, base: "off"}
+`,
+			want: testimpact.Trust{
+				Mode: testimpact.TrustOn, Scope: testimpact.ScopeRepo,
+				Ladders: map[testimpact.RuleID][]string{
+					testimpact.RuleSometimes:    {"package"},
+					testimpact.RuleStale:        {"db+came"},
+					testimpact.RuleRegistration: {"readers+probe"},
+					testimpact.RuleStartup:      {"every-linker", "probe"},
+					testimpact.RuleDeclUses:     {"transitive", "direct"},
+				},
+				Shared: testimpact.SharedTrust{
+					Narrow: testimpact.Narrow{Window: 5, MaxReachMisses: 2, FewRunners: 10, Step: 2, Every: 90 * time.Minute},
+					OnMiss: testimpact.MoveStep, Steps: 3, RuleGap: testimpact.MoveReset, Cooldown: 36 * time.Hour,
+				},
+				PR:     testimpact.PRTrust{OnRed: testimpact.MoveStep, Steps: 2, OnGreen: testimpact.MoveShared, Counts: []string{"test"}},
+				Checks: testimpact.TrustChecks{Rerun: 0, Base: testimpact.BaseOff},
+			},
+		},
+		{
+			name: "a section of one ladder",
+			file: "version: 1\ntrust: {ladders: {sometimes: [package, function]}}\n",
+			want: func() testimpact.Trust {
+				want := config.Neutral().Trust
+				want.Ladders[testimpact.RuleSometimes] = []string{"package", "function"}
+				return want
+			}(),
+		},
+	} {
+		got, err := config.Parse([]byte(c.file), "x.yaml")
+		if err != nil {
+			t.Errorf("%s: parse: %v", c.name, err)
+			continue
+		}
+		if !reflect.DeepEqual(got.Trust, c.want) {
+			t.Errorf("%s: trust =\n%+v\nwant\n%+v", c.name, got.Trust, c.want)
+		}
+	}
+}
+
+// A trust section is refused, as a usage error that names the key, for
+// any value it does not take.
+func TestATrustSectionIsRefusedNamingTheKey(t *testing.T) {
+	t.Parallel()
+	const github = "github: {trunk: main, mapWorkflow: .github/workflows/map.yml, gateWorkflow: .github/workflows/gate.yml}\n"
+	trust := func(section string) string { return "version: 1\n" + github + "trust: " + section + "\n" }
+	for _, c := range []struct{ name, file, says string }{
+		{"another mode", trust("{mode: always}"), "trust.mode is \"always\""},
+		{"another scope", trust("{scope: package}"), "trust.scope is \"package\""},
+		{"another onMiss", trust("{shared: {onMiss: none}}"), "trust.shared.onMiss is \"none\""},
+		{"another ruleGap", trust("{shared: {ruleGap: stay}}"), "trust.shared.ruleGap is \"stay\""},
+		{"another onRed", trust("{pr: {onRed: shared}}"), "trust.pr.onRed is \"shared\""},
+		{"another onGreen", trust("{pr: {onGreen: reset}}"), "trust.pr.onGreen is \"reset\""},
+		{"another base", trust("{checks: {base: run}}"), "trust.checks.base is \"run\""},
+		{"another count", trust("{pr: {counts: [test, lint]}}"), "trust.pr.counts[1] is \"lint\""},
+		{"no count", trust("{pr: {counts: []}}"), "trust.pr.counts is empty"},
+		{"an unknown rule", trust("{ladders: {flaky: [all]}}"), "trust.ladders.flaky names no rule"},
+		{"an unknown level", trust("{ladders: {sometimes: [package, block]}}"), "trust.ladders.sometimes[1] is \"block\""},
+		{"an empty ladder", trust("{ladders: {stale: []}}"), "trust.ladders.stale is empty"},
+		{"a ladder that starts narrower", trust("{ladders: {sometimes: [function]}}"), "trust.ladders.sometimes starts at function"},
+		{"a ladder that reorders", trust("{ladders: {startup: [probe, every-linker]}}"), "trust.ladders.startup starts at probe"},
+		{"a ladder that repeats a level", trust("{ladders: {stale: [db+came, db+came]}}"), "trust.ladders.stale is db+came, db+came"},
+		{"a ladder that skips back", trust("{ladders: {declUses: [transitive, direct, transitive]}}"), "trust.ladders.declUses is transitive, direct, transitive"},
+		{"no window", trust("{shared: {narrow: {window: 0}}}"), "trust.shared.narrow.window is 0"},
+		{"no few runners", trust("{shared: {narrow: {fewRunners: 0}}}"), "trust.shared.narrow.fewRunners is 0"},
+		{"no narrowing step", trust("{shared: {narrow: {step: 0}}}"), "trust.shared.narrow.step is 0"},
+		{"no shared steps", trust("{shared: {steps: 0}}"), "trust.shared.steps is 0"},
+		{"no pr steps", trust("{pr: {steps: 0}}"), "trust.pr.steps is 0"},
+		{"fewer than no reach misses", trust("{shared: {narrow: {maxReachMisses: -1}}}"), "trust.shared.narrow.maxReachMisses is -1"},
+		{"fewer than no re-runs", trust("{checks: {rerun: -1}}"), "trust.checks.rerun is -1"},
+		{"a duration in weeks", trust("{shared: {cooldown: 1w}}"), "trust.shared.cooldown is \"1w\""},
+		{"a duration of nothing", trust("{shared: {narrow: {every: 0h}}}"), "trust.shared.narrow.every is \"0h\""},
+		{"a duration without its unit", trust("{shared: {cooldown: \"24\"}}"), "trust.shared.cooldown is \"24\""},
+		{"a duration of a fraction", trust("{shared: {narrow: {every: 1.5h}}}"), "trust.shared.narrow.every is \"1.5h\""},
+		{"a duration with a sign", trust("{shared: {cooldown: \"+1d\"}}"), "trust.shared.cooldown is \"+1d\""},
+		{"a duration too long", trust("{shared: {cooldown: 999999999999d}}"), "trust.shared.cooldown is \"999999999999d\""},
+		{"a number for a duration", trust("{shared: {cooldown: 24}}"), "trust.shared.cooldown, line 3"},
+		{"shadow without github", "version: 1\ntrust: {mode: shadow}\n", "trust.mode is shadow, which needs github.trunk, github.mapWorkflow and github.gateWorkflow"},
+		{"on without the gate's workflow", "version: 1\ngithub: {trunk: main, mapWorkflow: .github/workflows/map.yml}\ntrust: {mode: on}\n", "trust.mode is on, which needs"},
+		{"shadow without the trunk", "version: 1\ngithub: {mapWorkflow: .github/workflows/map.yml, gateWorkflow: .github/workflows/gate.yml}\ntrust: {mode: shadow}\n", "trust.mode is shadow, which needs"},
+	} {
+		_, err := config.Parse([]byte(c.file), "x.yaml")
 		if !fail.Has(err, entry.CodeUsage) || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v, want %s saying %q", c.name, err, entry.CodeUsage, c.says)
 		}

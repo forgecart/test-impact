@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"go/token"
 	"maps"
+	"math"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/forgecart/test-impact"
 	"github.com/forgecart/test-impact/internal/entry"
@@ -270,6 +273,9 @@ func (v *validator) config(f *fileKeys) testimpact.Config {
 		}
 		cfg.Record.MaxAutoLanes = *f.Record.MaxAutoLanes
 	}
+	if f.Trust != nil {
+		v.trust(f.Trust, &cfg)
+	}
 	return cfg
 }
 
@@ -483,4 +489,165 @@ func (v *validator) gitHub(f *fileKeys, cfg *testimpact.Config) {
 	if g.SelectionArtifact != "" {
 		cfg.GitHub.SelectionArtifact = v.nonEmpty("github.selectionArtifact", g.SelectionArtifact)
 	}
+}
+
+// trust checks the trust section, over the neutral values of cfg.Trust
+// for what it leaves out. It runs after the github section: a mode that
+// acts needs the trunk and both workflows.
+func (v *validator) trust(t *trustKeys, cfg *testimpact.Config) {
+	trust := &cfg.Trust
+	switch testimpact.TrustMode(t.Mode) {
+	case "":
+	case testimpact.TrustOff, testimpact.TrustShadow, testimpact.TrustOn:
+		trust.Mode = testimpact.TrustMode(t.Mode)
+	default:
+		v.refuse("trust.mode", "is %q: it is off, shadow or on", string(t.Mode))
+	}
+	if trust.Mode != testimpact.TrustOff {
+		g := cfg.GitHub
+		if g.Trunk == "" || g.MapWorkflow == "" || g.GateWorkflow == "" {
+			v.refuse("trust.mode", "is %s, which needs github.trunk, github.mapWorkflow and github.gateWorkflow: the levels are moved by the trunk's recordings and the gate's runs", trust.Mode)
+		}
+	}
+	switch testimpact.TrustScope(t.Scope) {
+	case "":
+	case testimpact.ScopeRepo, testimpact.ScopeModule:
+		trust.Scope = testimpact.TrustScope(t.Scope)
+	default:
+		v.refuse("trust.scope", "is %q: it is repo or module", string(t.Scope))
+	}
+	// In the order of the rules' names, so that the first refusal is the
+	// same each time.
+	for _, name := range slices.Sorted(maps.Keys(t.Ladders)) {
+		key := "trust.ladders." + string(name)
+		rule := testimpact.RuleID(name)
+		if known, ok := testimpact.LadderOf(rule); !ok {
+			v.refuse(key, "names no rule with levels: the rules are %s", ruleList())
+		} else {
+			trust.Ladders[rule] = v.ladder(key, t.Ladders[name], known)
+		}
+	}
+	s := t.Shared
+	n := s.Narrow
+	trust.Shared.Narrow.Window = v.count("trust.shared.narrow.window", n.Window, 1, trust.Shared.Narrow.Window)
+	trust.Shared.Narrow.MaxReachMisses = v.count("trust.shared.narrow.maxReachMisses", n.MaxReachMisses, 0, trust.Shared.Narrow.MaxReachMisses)
+	trust.Shared.Narrow.FewRunners = v.count("trust.shared.narrow.fewRunners", n.FewRunners, 1, trust.Shared.Narrow.FewRunners)
+	trust.Shared.Narrow.Step = v.count("trust.shared.narrow.step", n.Step, 1, trust.Shared.Narrow.Step)
+	if n.Every != "" {
+		trust.Shared.Narrow.Every = v.duration("trust.shared.narrow.every", n.Every)
+	}
+	trust.Shared.OnMiss = v.move("trust.shared.onMiss", s.OnMiss, trust.Shared.OnMiss, testimpact.MoveReset, testimpact.MoveStep)
+	trust.Shared.Steps = v.count("trust.shared.steps", s.Steps, 1, trust.Shared.Steps)
+	trust.Shared.RuleGap = v.move("trust.shared.ruleGap", s.RuleGap, trust.Shared.RuleGap, testimpact.MoveNone, testimpact.MoveStep, testimpact.MoveReset)
+	if s.Cooldown != "" {
+		trust.Shared.Cooldown = v.duration("trust.shared.cooldown", s.Cooldown)
+	}
+	p := t.PR
+	trust.PR.OnRed = v.move("trust.pr.onRed", p.OnRed, trust.PR.OnRed, testimpact.MoveReset, testimpact.MoveStep)
+	trust.PR.Steps = v.count("trust.pr.steps", p.Steps, 1, trust.PR.Steps)
+	trust.PR.OnGreen = v.move("trust.pr.onGreen", p.OnGreen, trust.PR.OnGreen, testimpact.MoveStep, testimpact.MoveShared, testimpact.MoveStay)
+	if p.Counts != nil {
+		if len(*p.Counts) == 0 {
+			v.refuse("trust.pr.counts", "is empty: name the failures that count as the pull request's own red (%s)", testimpact.CountTest)
+		}
+		for i, c := range *p.Counts {
+			if string(c) != testimpact.CountTest {
+				v.refuse(fmt.Sprintf("trust.pr.counts[%d]", i), "is %q: the one failure that counts for now is %s", string(c), testimpact.CountTest)
+			}
+		}
+		trust.PR.Counts = texts(*p.Counts)
+	}
+	trust.Checks.Rerun = v.count("trust.checks.rerun", t.Checks.Rerun, 0, trust.Checks.Rerun)
+	switch testimpact.BaseCheck(t.Checks.Base) {
+	case "":
+	case testimpact.BaseKnown, testimpact.BaseOff:
+		trust.Checks.Base = testimpact.BaseCheck(t.Checks.Base)
+	default:
+		v.refuse("trust.checks.base", "is %q: it is known or off", string(t.Checks.Base))
+	}
+}
+
+// ladder checks a rule's ladder: the widest levels of the rule's known
+// ladder, in their order and none left out, from the widest to the floor.
+func (v *validator) ladder(key string, list []text, known []string) []string {
+	if len(list) == 0 {
+		v.refuse(key, "is empty: a ladder starts at the rule's widest level, %s", known[0])
+		return known[:1:1]
+	}
+	levels := texts(list)
+	for i, level := range levels {
+		if !slices.Contains(known, level) {
+			v.refuse(fmt.Sprintf("%s[%d]", key, i), "is %q, no level of the rule: its levels are %s, widest first", level, strings.Join(known, ", "))
+			return levels
+		}
+	}
+	switch {
+	case levels[0] != known[0]:
+		v.refuse(key, "starts at %s: a ladder starts at the rule's widest level, %s", levels[0], known[0])
+	case len(levels) > len(known) || !slices.Equal(levels, known[:len(levels)]):
+		v.refuse(key, "is %s: a ladder takes the rule's levels in their order, widest first, and skips none (%s)", strings.Join(levels, ", "), strings.Join(known, ", "))
+	}
+	return levels
+}
+
+// count checks a whole number of at least least; given is nil where the
+// file leaves it out, and the value is then neutral.
+func (v *validator) count(key string, given *int, least, neutral int) int {
+	if given == nil {
+		return neutral
+	}
+	if *given < least {
+		v.refuse(key, "is %d: it is at least %d", *given, least)
+	}
+	return *given
+}
+
+// move checks a move that is one of the values allowed; "" keeps neutral.
+func (v *validator) move(key string, t text, neutral testimpact.Move, allowed ...testimpact.Move) testimpact.Move {
+	if t == "" {
+		return neutral
+	}
+	if !slices.Contains(allowed, testimpact.Move(t)) {
+		names := make([]string, len(allowed))
+		for i, m := range allowed {
+			names[i] = string(m)
+		}
+		v.refuse(key, "is %q: it is %s", string(t), strings.Join(names, ", "))
+	}
+	return testimpact.Move(t)
+}
+
+// durationUnits are the units a duration of the trust section takes.
+var durationUnits = map[byte]time.Duration{'m': time.Minute, 'h': time.Hour, 'd': 24 * time.Hour}
+
+// duration checks a duration of the trust section: a whole number of at
+// least 1 and its unit, m, h or d, such as 30m, 24h or 7d.
+func (v *validator) duration(key string, t text) time.Duration {
+	s := string(t)
+	refused := func() time.Duration {
+		v.refuse(key, "is %q: a duration is a whole number of at least 1 and m, h or d, such as 24h or 7d", s)
+		return 0
+	}
+	if len(s) < 2 {
+		return refused()
+	}
+	unit, ok := durationUnits[s[len(s)-1]]
+	digits := s[:len(s)-1]
+	if !ok || strings.TrimLeft(digits, "0123456789") != "" {
+		return refused()
+	}
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || n < 1 || n > math.MaxInt64/int64(unit) {
+		return refused()
+	}
+	return time.Duration(n) * unit
+}
+
+// ruleList lists the rules that have levels, for a refusal.
+func ruleList() string {
+	var names []string
+	for _, l := range testimpact.Rules() {
+		names = append(names, string(l.Rule))
+	}
+	return strings.Join(names, ", ")
 }

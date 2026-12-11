@@ -29,6 +29,7 @@ type fileKeys struct {
 	GitHub     gitHubKeys     `yaml:"github"`
 	Names      namesKeys      `yaml:"names"`
 	Record     recordKeys     `yaml:"record"`
+	Trust      *trustKeys     `yaml:"trust"`
 }
 
 type moduleKeys struct {
@@ -175,6 +176,43 @@ type namesKeys struct {
 
 type recordKeys struct {
 	MaxAutoLanes *int `yaml:"maxAutoLanes"`
+}
+
+type trustKeys struct {
+	Mode    text            `yaml:"mode"`
+	Scope   text            `yaml:"scope"`
+	Ladders map[text][]text `yaml:"ladders"`
+	Shared  trustSharedKeys `yaml:"shared"`
+	PR      trustPRKeys     `yaml:"pr"`
+	Checks  trustChecksKeys `yaml:"checks"`
+}
+
+type trustSharedKeys struct {
+	Narrow   narrowKeys `yaml:"narrow"`
+	OnMiss   text       `yaml:"onMiss"`
+	Steps    *int       `yaml:"steps"`
+	RuleGap  text       `yaml:"ruleGap"`
+	Cooldown text       `yaml:"cooldown"`
+}
+
+type narrowKeys struct {
+	Window         *int `yaml:"window"`
+	MaxReachMisses *int `yaml:"maxReachMisses"`
+	FewRunners     *int `yaml:"fewRunners"`
+	Step           *int `yaml:"step"`
+	Every          text `yaml:"every"`
+}
+
+type trustPRKeys struct {
+	OnRed   text    `yaml:"onRed"`
+	Steps   *int    `yaml:"steps"`
+	OnGreen text    `yaml:"onGreen"`
+	Counts  *[]text `yaml:"counts"`
+}
+
+type trustChecksKeys struct {
+	Rerun *int `yaml:"rerun"`
+	Base  text `yaml:"base"`
 }
 
 // text is a YAML text, and nothing else: a number or a boolean where a text
