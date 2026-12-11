@@ -1,0 +1,170 @@
+{
+  "name": "feature",
+  "version": 1,
+  "max_attempts": 2,
+  "entry": "implement",
+  "description": "One issue of this Go repository to one open pull request. The implementer makes the change and parks it; the scope check admits every path the branch changed; the gate the profile names (gofmt, go vet, go test) judges the tree; the commit step commits the park; the pr-author returns the PR body the executor rendered; the gateway pushes and opens the PR, and the run ends done. The profile lands nothing (landing: none), so no step lands: a person merges the PR.",
+  "limits": {
+    "maxAttempts": 3,
+    "maxRunMinutes": 240
+  },
+  "steps": {
+    "implement": {
+      "kind": "agent",
+      "phase": "implement",
+      "description": "The change the task orders, parked (refs/wip) with HEAD unmoved. Re-entered with the failing step's tail when the scope check or the gate goes red.",
+      "role": "factory-implementer",
+      "resultSchemaRef": "schemas/implementer.result.json",
+      "inputs": {
+        "previousAttempt": "scope: {{run.steps.scope.verdict?}} {{run.steps.scope.tail?}} | gate: {{run.steps.gate.verdict?}} {{run.steps.gate.tail?}}",
+        "acceptance": "{{task.acceptance}}",
+        "scope": "{{task.scope}}",
+        "skills": "{{task.skills}}",
+        "allowedChecks": "[{\"template\": \"gofmt -l <path...>\", \"greenPattern\": \"^$\"}, {\"template\": \"go vet <package...>\", \"greenPattern\": \"^$\"}, {\"template\": \"go test -count=1 <package>\", \"greenPattern\": \"^ok\\\\s\"}, {\"template\": \"go test -count=1 -run <pattern> <package>\", \"greenPattern\": \"^ok\\\\s\"}]"
+      },
+      "brief": "FACTORY STEP {{step.key}} · run {{run.id}} · role factory-implementer\ntask {{task.id}} ({{task.gh?}}): {{task.title}}\nbranch {{task.branch?}} · L = {{step.logs}}\nYour role file is the law and this brief is the order. Do only the DELIVERABLE; return only the StructuredOutput your schema defines.\nprevious attempt: {{inputs.previousAttempt}}\n\nDELIVERABLE: the change of this Go repository the acceptance below orders, parked per your role file. There are no red specs before you: when the change needs a test, write it in the package it tests (a _test.go file) and park it with the change.\nACCEPTANCE (the next command steps): the executor's scope check admits every path the branch changed under the task's scope or the role-mandated set (a refusal names every offending path); then the gate runs over the tree as it will be committed: test -z \"$(gofmt -l .)\" && go vet ./... && go test -count=1 ./... (exit 1 returns its tail to you); then the commit of your park. The factory opens the PR and never lands it: a person merges it.\nacceptance: {{inputs.acceptance}}\nscope: {{inputs.scope}} · skills: {{inputs.skills}}\nallowed checks: {{inputs.allowedChecks}}\ngo: run each allowed check as its template reads, one package (or a few) at a time, from the repository root; gofmt -l prints nothing when every file it reads is formatted, go vet prints nothing when it finds nothing, and go test prints an ok line per package that passes. The whole gate is the next step's, never yours.",
+      "timeoutSec": 7200,
+      "on_pass": "scope",
+      "on_fail": "blocker",
+      "on_error": "blocker"
+    },
+    "scope": {
+      "kind": "control",
+      "phase": "verify",
+      "description": "Every path the branch changed is admitted under the task's inputs.scope or a role-mandated path; a task without inputs.scope is not checked. A violation returns to the implementer with the offending paths.",
+      "verb": "scope-check",
+      "inputs": {
+        "writes": "[]"
+      },
+      "timeoutSec": 120,
+      "on_pass": "gate",
+      "on_fail": "implement",
+      "on_error": "blocker"
+    },
+    "gate": {
+      "kind": "command",
+      "phase": "verify",
+      "description": "The gate of the profile, the line CI runs: gofmt, go vet and go test over the tree as it will be committed. Exit 1 returns the tail to the implementer; any other code is a blocker.",
+      "argv": [
+        "sh",
+        "-c",
+        "test -z \"$(gofmt -l .)\" && go vet ./... && go test -count=1 ./..."
+      ],
+      "cwd": ".",
+      "env": {},
+      "fence": {
+        "memoryMax": "infinity",
+        "swapMax": "0",
+        "cpuWeight": 100,
+        "timeoutSec": 1800
+      },
+      "verdict": {
+        "exitCodes": {
+          "pass": [
+            0
+          ],
+          "fail": [
+            1
+          ]
+        },
+        "artifacts": []
+      },
+      "capture": [],
+      "on_pass": "commit",
+      "on_fail": "implement",
+      "on_error": "blocker"
+    },
+    "commit": {
+      "kind": "command",
+      "phase": "push",
+      "description": "The commit of the implementer's park: the park's paths staged, refused unless the tree is the park's, committed with the park's message and a Factory-Run trailer. A head that already carries the park passes committing nothing.",
+      "argv": [
+        "sh",
+        "-c",
+        "set -eu; park=$1; if test -z \"$park\" || test \"$park\" = null; then dirty=$(git status --porcelain); if test -n \"$dirty\"; then echo \"refused: no park in this run and the tree is not the content of HEAD $(git rev-parse HEAD):\"; printf '%s\\n' \"$dirty\"; exit 1; fi; echo \"nothing to commit: no park in this run, HEAD $(git rev-parse HEAD) is the branch\"; exit 0; fi; if git diff --quiet HEAD \"$park\"; then head=$(git rev-parse HEAD); dirty=$(git status --porcelain); if test -n \"$dirty\"; then echo \"refused: HEAD $head already carries the park $park and the tree is not the content of HEAD:\"; printf '%s\\n' \"$dirty\"; exit 1; fi; printf 'already committed: %.12s %s\\n' \"$head\" \"$(git log -1 --format=%s \"$head\")\"; exit 0; fi; if test \"$(git rev-parse HEAD)\" != \"$(git rev-parse \"$park^\")\"; then if git merge-base --is-ancestor \"$park^\" HEAD && test -z \"$(git status --porcelain --untracked-files=no)\"; then echo \"already committed: HEAD $(git rev-parse --short HEAD) descends from the park's parent $(git rev-parse --short \"$park^\") with a clean tree\"; exit 0; fi; echo \"refused: HEAD $(git rev-parse HEAD) is neither the park's parent $(git rev-parse \"$park^\") nor a clean descendant of it\"; exit 1; fi; delta() { git diff --name-only --no-renames -z HEAD \"$park\"; }; delta | xargs -0 -r git --literal-pathspecs ls-files -z -c -- | xargs -0 -r git --literal-pathspecs add -u --; delta | xargs -0 -r git --literal-pathspecs ls-files -z -o --exclude-standard -- | xargs -0 -r git --literal-pathspecs add --; ignored=$(delta | xargs -0 -r git -c core.quotePath=false --literal-pathspecs ls-files -o -i --exclude-standard --); off=$({ git -c core.quotePath=false diff --cached --name-only --no-renames \"$park\"; git -c core.quotePath=false diff --name-only --no-renames; } | { if test -n \"$ignored\"; then grep -vxF -e \"$ignored\" || :; else cat; fi; }); if test -n \"$off\"; then echo \"refused: the tree differs from the park $park:\"; printf '%s\\n' \"$off\"; exit 1; fi; git commit -C \"$park\" --trailer \"Factory-Run: $2\"; if test -n \"$ignored\"; then printf 'commit: %s untracked file(s) under ignored path(s) left unstaged: %s\\n' \"$(printf '%s\\n' \"$ignored\" | wc -l | tr -d ' ')\" \"$(printf '%s' \"$ignored\" | tr '\\n' ' ')\"; fi",
+        "fc-commit",
+        "{{run.steps.implement.result.commit.sha?}}",
+        "{{run.id}}"
+      ],
+      "cwd": ".",
+      "env": {},
+      "fence": {
+        "memoryMax": "2G",
+        "swapMax": "0",
+        "cpuWeight": 100,
+        "timeoutSec": 300
+      },
+      "verdict": {
+        "exitCodes": [
+          0
+        ],
+        "artifacts": []
+      },
+      "capture": [],
+      "on_pass": "pr-author",
+      "on_fail": "blocker",
+      "on_error": "blocker"
+    },
+    "pr-author": {
+      "kind": "agent",
+      "phase": "push",
+      "description": "Prepares the branch for the gateway and holds no credential: the executor renders the PR body into L/pr-body.md before the call, and the call returns its path with the title and the closing refs. An absorbed result ends the run on a blocker.",
+      "role": "factory-pr-author",
+      "resultSchemaRef": "schemas/pr-author.result.json",
+      "inputs": {
+        "previousAttempt": "none",
+        "issue": "{{task.gh?}}",
+        "partOf": "{{task.epic?}}",
+        "ledger": "{{run.ledger}}",
+        "evidence": "{{run.url}}",
+        "mainTip": "{{step.mainTip}}",
+        "watchState": "{{task.inputs.landing?}}"
+      },
+      "brief": "FACTORY STEP {{step.key}} · run {{run.id}} · role factory-pr-author\ntask {{task.id}} ({{task.gh?}}): {{task.title}}\nbranch {{task.branch?}} · L = {{step.logs}}\nYour role file is the law and this brief is the order. Do only the DELIVERABLE; return only the StructuredOutput your schema defines.\nprevious attempt: {{inputs.previousAttempt}}\n\nDELIVERABLE: end state A (publish-ready: the PR body the executor rendered at L/pr-body.md before this call — your bodyPath — with the title and the closing refs the executor rendered beside it returned as they stand, and your summary — the body's one polish — or null) or end state C (a source conflict with the main tip: published as it stands, end state A's result, the rendered body naming the conflict, nothing merged or staged). This repository has no absorb: an absorbed result ends the run on a blocker. You write no file: one call. The gateway pushes and opens the PR after you, and the run ends there: the factory never lands a PR of this repository, a person merges it.\nmain tip: {{inputs.mainTip}} · watch state: {{inputs.watchState}} · issue: {{inputs.issue}} · part of: {{inputs.partOf}}\nledger rows:\n{{inputs.ledger}}\nevidence:\n{{inputs.evidence}}",
+      "timeoutSec": 3600,
+      "prefix": "slice",
+      "render": "pr-body",
+      "allowedTools": [
+        "Bash",
+        "Read"
+      ],
+      "branches": [
+        {
+          "when": {
+            "pointer": "/absorbed",
+            "equals": true
+          },
+          "to": "blocker"
+        }
+      ],
+      "on_pass": "push",
+      "on_fail": "blocker",
+      "on_error": "blocker"
+    },
+    "push": {
+      "kind": "gateway",
+      "phase": "push",
+      "description": "Push admission, then a plain push of HEAD to the task branch.",
+      "verb": "push",
+      "timeoutSec": 3600,
+      "on_pass": "pr-open",
+      "on_fail": "blocker",
+      "on_error": "blocker"
+    },
+    "pr-open": {
+      "kind": "gateway",
+      "phase": "pr",
+      "description": "Creates the task's one PR, or edits its title and body. Its pass ends the run done: the profile lands nothing, so the PR waits for a person to merge it.",
+      "verb": "pr-open",
+      "inputs": {
+        "title": "{{run.steps.pr-author.result.title}}",
+        "bodyPath": "{{run.steps.pr-author.result.bodyPath}}",
+        "closes": "{{run.steps.pr-author.result.closes}}"
+      },
+      "timeoutSec": 600,
+      "on_pass": "done",
+      "on_fail": "blocker",
+      "on_error": "blocker"
+    }
+  }
+}
