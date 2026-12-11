@@ -49,8 +49,10 @@ type attributeWorld struct {
 	// and at every one where it has none.
 	landings []string
 	redFrom  map[string]string
-	// packages are the package directories each worktree has.
+	// packages are the package directories each worktree has, but at the
+	// landings before the one addedBy names for a package.
 	packages []string
+	addedBy  map[string]string
 	// worktrees are the worktrees made, by directory, each of its commit,
 	// and removed the commits of those removed.
 	worktrees map[string]string
@@ -77,6 +79,9 @@ func (w *attributeWorld) output(ctx context.Context, dir string, _ bool, name st
 			return nil, refused
 		}
 		for _, pkg := range w.packages {
+			if from, ok := w.addedBy[pkg]; ok && slices.Index(w.landings, commit) < slices.Index(w.landings, from) {
+				continue
+			}
 			if err := os.MkdirAll(filepath.Join(path, filepath.FromSlash(pkg)), 0o755); err != nil {
 				w.t.Fatalf("make the worktree: %v", err)
 			}
@@ -124,8 +129,8 @@ func (w *attributeWorld) record(ctx context.Context, dir string, args []string) 
 		return nil, fail.New(codeFailed, "1 of 1 tests failed")
 	}
 	w.recorder[id] = left[1:]
-	passed := left[0] == rerunPasses
-	m := testimpact.Build(w.head, "e2e", nil, []testimpact.Recorded{{Test: testimpact.Test{Package: pick.Package, Name: pick.Name, Passed: passed}}}, nil)
+	passed := left[0] == rerunPasses || left[0] == rerunSkips
+	m := testimpact.Build(w.head, "e2e", nil, []testimpact.Recorded{{Test: testimpact.Test{Package: pick.Package, Name: pick.Name, Passed: passed, Skipped: left[0] == rerunSkips}}}, nil)
 	var gz bytes.Buffer
 	if err := m.Write(&gz); err != nil {
 		w.t.Fatalf("write the map: %v", err)
@@ -173,8 +178,11 @@ func (w *attributeWorld) goTest(ctx context.Context, dir string, args []string) 
 		outcome = rerunPasses
 	}
 	ran := "=== RUN   " + test + "\n"
-	if outcome == rerunPasses {
+	switch outcome {
+	case rerunPasses:
 		return []byte(ran + "--- PASS: " + test + " (0.00s)\nPASS\nok  \t" + fixturePrefix + pkg + "\t0.010s\n"), nil
+	case rerunSkips:
+		return []byte(ran + "--- SKIP: " + test + " (0.00s)\nPASS\nok  \t" + fixturePrefix + pkg + "\t0.010s\n"), nil
 	}
 	return []byte(ran + "--- FAIL: " + test + " (0.00s)\nFAIL\nFAIL\t" + fixturePrefix + pkg + "\t0.010s\n"), fail.New(codeProgram, "go: exit status 1")
 }
@@ -491,6 +499,44 @@ func TestATestThatFailedInItsOwnGateAndPassesAgainIsAFlake(t *testing.T) {
 	}
 }
 
+// A run again under the recorder that skips the test is no pass, and a
+// landing whose tree has not the test's package yet is not red: the test
+// is run there not at all.
+func TestASkipIsNoPassAndALandingBeforeTheTestsPackageIsNotRed(t *testing.T) {
+	t.Parallel()
+	const added = "e2e/b TestNew"
+	r := newAttributionRun(t, 14, added)
+	if err := os.MkdirAll(filepath.Join(r.w.root, "e2e", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.w.packages = []string{"e2e/a", "e2e/b"}
+	r.w.addedBy = map[string]string{"e2e/b": landingCommit(5)}
+	r.w.recorder[added] = []string{rerunSkips}
+	r.w.redFrom[added] = landingCommit(5)
+	got := r.one()
+	if got.Class != testimpact.ClassRuleGap || got.Landing != landingCommit(5) || got.Reruns[0] != (rerunDone{Commit: r.w.head, By: byRecorder, Ended: endNotRun}) {
+		t.Errorf("attributed %+v, want a rule gap of landing 5, its skip under the recorder not run", got)
+	}
+	notRun := 0
+	for _, done := range got.Reruns[2:] {
+		if slices.Index(r.w.landings, done.Commit) < 5 {
+			notRun++
+			if done.Ended != endNotRun {
+				t.Errorf("the run at %s ended %q, want not run: the package is not there", short(done.Commit), done.Ended)
+			}
+		}
+	}
+	for _, probe := range r.w.probes() {
+		commit := strings.Fields(probe)[2]
+		if slices.IndexFunc(r.w.landings, func(c string) bool { return short(c) == commit }) < 5 {
+			t.Errorf("go test ran at %s, before the package came", commit)
+		}
+	}
+	if notRun == 0 {
+		t.Errorf("the runs again %+v, want one at a landing before the package came", got.Reruns)
+	}
+}
+
 // Bisecting among 14 landings finds the one that broke the test, wherever
 // it lies, in at most 4 runs at the landings' commits, each in a worktree
 // of its own that is removed after.
@@ -602,6 +648,50 @@ func TestAttributeJudgesItsInputs(t *testing.T) {
 			},
 			class: testimpact.ClassUnknown,
 			why:   "the module had no map before this recording",
+		},
+		{
+			name: "a test that skips itself at the recording's commit",
+			change: func(r *attributionRun) {
+				r.w.recorder[broken] = []string{rerunSkips}
+				r.w.atHead[broken] = rerunSkips
+				r.w.redFrom[broken] = landingCommit(1)
+			},
+			class: testimpact.ClassUnknown,
+			why:   "go test -run at the recording's commit " + short(landingCommit(1)) + " ended as \"not run\", not failed",
+		},
+		{
+			name: "-reruns 0 and a test that passes at the recording's commit",
+			change: func(r *attributionRun) {
+				r.w.atHead[broken] = rerunPasses
+				r.w.redFrom[broken] = landingCommit(1)
+			},
+			args:  []string{"-reruns", "0"},
+			class: testimpact.ClassUnknown,
+			why:   "ended as \"passed\", not failed",
+		},
+		{
+			name: "a gate whose verdict calls the test a flake passed it",
+			change: func(r *attributionRun) {
+				r.w.recorder[broken] = []string{rerunFails}
+				r.w.redFrom[broken] = landingCommit(1)
+				s := r.selection(1)
+				s.Picks = []string{broken}
+				s.Verdict = &verdictFile{Format: verdictFormat, Module: "e2e", MapCommit: mapBeforeCommit, Tests: []verdictTest{{ID: broken, Class: classFlake, Picked: true, Reruns: 1}}}
+				r.set(1, s)
+			},
+			class: testimpact.ClassUnknown,
+			why:   "its gate ran it and it passed there",
+		},
+		{
+			name: "past the budget, a test red in the map before is still inherited",
+			change: func(r *attributionRun) {
+				r.w.takes = time.Hour
+				r.w.recorder[broken] = []string{rerunFails}
+				r.before = testimpact.Build(mapBeforeCommit, "e2e", nil, []testimpact.Recorded{{Test: testimpact.Test{Package: "e2e/a", Name: "TestBroken"}}}, nil)
+			},
+			args:  []string{"-budget", "1h", "-reruns", "2"},
+			class: testimpact.ClassInherited,
+			why:   "the map before holds it as failed",
 		},
 		{
 			name:   "-reruns 0 runs nothing again",
@@ -955,13 +1045,20 @@ func TestLevelsCountsNoUnknownLandingAsAnExposure(t *testing.T) {
 	}
 	// An unknown failure without a landing makes each of its suspects none.
 	r = newFullRun(t, shadowNarrows)
-	file := r.write("attribution.json", attributionFile{Format: attributionFormat, Module: "e2e", Commit: landingTwo, Tests: []attributed{
+	file := r.write("attribution.json", attributionFile{Format: attributionFormat, Module: "e2e", Commit: landingTwo, MapCommit: firstCommit, Tests: []attributed{
 		{ID: "e2e/a TestG", Class: testimpact.ClassUnknown, Suspects: []string{landingOne, landingTwo}},
 	}})
 	r.done.Failed = []string{"e2e/a TestG"}
 	r.args = []string{"-attribution", file}
-	if _, data, err := r.levels(filepath.Join(t.TempDir(), "e2e.levels.json")); err != nil || readLevelFile(t, data).Levels["e2e"][testimpact.RuleSometimes].Exposures != nil {
-		t.Errorf("levels with both landings suspects: %v, want no exposure", err)
+	_, data, err = r.levels(filepath.Join(t.TempDir(), "e2e.levels.json"))
+	if got := readLevelFile(t, data).Levels["e2e"][testimpact.RuleSometimes]; err != nil || !reflect.DeepEqual(got, testimpact.RuleState{Level: "package"}) {
+		t.Errorf("levels with both landings suspects: %+v, %v; want sometimes at package, with no exposure and no narrowing", got, err)
+	}
+	// An attribution made against another map before is the caller's fault.
+	r = newFullRun(t, shadowNarrows)
+	r.args = []string{"-attribution", r.write("other-map.json", attributionFile{Format: attributionFormat, Module: "e2e", Commit: landingTwo, MapCommit: sideCommit})}
+	if _, data, err := r.levels(filepath.Join(t.TempDir(), "e2e.levels.json")); !fail.Has(err, entry.CodeUsage) || data != nil {
+		t.Errorf("levels with an attribution against another map: %v, wrote %q; want %s and no file", err, data, entry.CodeUsage)
 	}
 }
 

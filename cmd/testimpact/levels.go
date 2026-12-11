@@ -100,6 +100,9 @@ func sharedLevels(ctx context.Context, args []string, w world, stdout, stderr io
 		if attributed, err = readAttribution(*attributionPath, dir, fresh.Commit); err != nil {
 			return err
 		}
+		if attributed.MapCommit != whole.MapCommit {
+			return fail.Newf(entry.CodeUsage, "levels of %s: the attribution was made against the map of %s, and the recording's plan was made from the map of %s", dir, short(attributed.MapCommit), short(whole.MapCommit))
+		}
 	}
 	before, why, err := readLevelsBefore(*beforeFile, dir, whole.MapCommit)
 	if err != nil {
@@ -298,6 +301,8 @@ func evidence(ctx context.Context, w world, root, module string, whole *recordin
 		}
 		ev.Landings = append(ev.Landings, landing)
 		if attributed != nil {
+			// The attribution's narrowing misses take the place of the
+			// interim rule below (attributedEvidence).
 			continue
 		}
 		for _, by := range slices.Sorted(maps.Keys(levels.Dropped)) {

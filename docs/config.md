@@ -525,7 +525,9 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
     then the landing that broke it is searched for among the landings since the module's recording of every test before: one is that landing; among two or three the test runs at each landing's commit, in a worktree, from the oldest; among more it is bisected, at most 4 runs for 14 landings.
     By that landing's gate run: `landed-red` when the run ran the test and it failed there; `narrowing-miss` when its plan's levels left it out (`levels.dropped`); `rule-gap` when even the widest levels left it out.
     `unknown` when no landing can be found, the runs pass `-budget`, what its gate ran cannot be read, or the gate ran the test and it passed there.
-    A landing without a merge-queue run (an admin merge) is judged by its pull request's newest `pull_request` run, which `selections -pull-request-runs` reads.
+    The search takes the test to be red under `go test -run` at the recording's commit (with `-reruns 0` it runs there once for that); where it is not, the class is `unknown`. The runs at the landings need a clone at the recording's commit that holds the landings' history (`git worktree add`).
+    In `shadow` the gate runs the widest plan, so it ran every test its levels would leave out: a failure that broke there is `landed-red` or `unknown`, and a `narrowing-miss` comes only from a gate that ran the plan at its levels.
+    A landing without a merge-queue run (an admin merge) is judged by its pull request's newest `pull_request` run, which `selections -pull-request-runs` reads; the pull request is the number a squashed commit's subject ends with, `(#N)`.
     `backstop -attribution <file>` prints each failed test's class beside its verdict; its verdicts and exit status do not change.
     A recording that is not of every test is no evidence: the level file is carried on to the new map's commit unchanged. In mode `off` `levels` writes nothing; in `shadow` it moves the level as in `on`.
 - `pr`: what moves a pull request's own level. Only its own gate runs move it.

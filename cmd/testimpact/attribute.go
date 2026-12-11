@@ -179,7 +179,7 @@ func attribute(ctx context.Context, args []string, w world, stdout, stderr io.Wr
 	selectionsFile := flags.String("selections", "", "what the gate's runs selected for the landings since the recording before (testimpact selections, with -pull-request-runs for admin merges)")
 	mapBeforeFile := flags.String("map-before", "", "the map the recording's plan was made from: a test it holds as failed or skipped is inherited")
 	out := flags.String("out", "", "write the attribution to this file as JSON")
-	reruns := flags.Int("reruns", 0, "how often a failed test runs again under the recorder (record -plan of it alone) at the recording's commit before it counts as failed: a run that passes makes it a flake (default: the config's trust.checks.rerun); 0 runs none, and checks neither the recorder nor go test")
+	reruns := flags.Int("reruns", 0, "how often a failed test runs again under the recorder (record -plan of it alone) at the recording's commit before it counts as failed: a run that passes makes it a flake (default: the config's trust.checks.rerun); 0 runs none under the recorder and makes no test recorder-only; go test -run still runs once at the recording's commit before the landing that broke a test is searched for")
 	budget := flags.Duration("budget", 30*time.Minute, "the time the runs again may take; a test whose class needs a run past it is unknown")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
@@ -355,8 +355,10 @@ type attributor struct {
 
 // close removes the worktrees and the scratch directory.
 func (a *attributor) close() {
+	// Even after the command was stopped: the clone keeps no worktree.
+	g := &git{ctx: context.WithoutCancel(a.ctx), root: a.root, programs: a.w.programs}
 	for _, commit := range slices.Sorted(maps.Keys(a.worktrees)) {
-		_, _ = a.git.output("worktree", "remove", "--force", a.worktrees[commit])
+		_, _ = g.output("worktree", "remove", "--force", a.worktrees[commit])
 	}
 	_ = os.RemoveAll(a.scratch)
 }
@@ -380,15 +382,30 @@ func (a *attributor) attribute(id string) (attributed, error) {
 		t.Class, t.Why, t.Suspects = testimpact.ClassUnknown, why, suspects
 		return t, nil
 	}
-	pastBudget := func(what string) (attributed, error) {
-		return unknown(fmt.Sprintf("past the budget of %s, before %s", a.budget, what), everyCandidate)
+	// past names the run at the recording's commit the budget left no time
+	// for: the map before may still say the test is inherited, which needs
+	// no run. atHead is how go test -run ended there.
+	past, atHead := "", ""
+	headRun := func() error {
+		if a.spent() {
+			past = "it ran under go test -run"
+			return nil
+		}
+		ended, err := a.goTest(a.root, a.commit, f)
+		if err != nil {
+			return err
+		}
+		t.Reruns = append(t.Reruns, rerunDone{Commit: a.commit, By: byGoTest, Ended: ended})
+		atHead = ended
+		return nil
 	}
 	// A run again under the recorder at the recording's commit: a pass is a
 	// flake. Then go test -run there: a pass is a failure of the recorder
 	// alone.
-	for i := range a.runs {
+	for i := 0; i < a.runs && past == ""; i++ {
 		if a.spent() {
-			return pastBudget("it ran again under the recorder")
+			past = "it ran again under the recorder"
+			break
 		}
 		ended, err := a.underRecorder(f)
 		if err != nil {
@@ -400,16 +417,11 @@ func (a *attributor) attribute(id string) (attributed, error) {
 			return t, nil
 		}
 	}
-	if a.runs > 0 {
-		if a.spent() {
-			return pastBudget("it ran under go test -run")
-		}
-		ended, err := a.goTest(a.root, a.commit, f)
-		if err != nil {
+	if a.runs > 0 && past == "" {
+		if err := headRun(); err != nil {
 			return t, err
 		}
-		t.Reruns = append(t.Reruns, rerunDone{Commit: a.commit, By: byGoTest, Ended: ended})
-		if ended == endPassed {
+		if atHead == endPassed {
 			t.Class, t.Why = testimpact.ClassRecorderOnly, fmt.Sprintf("it did not pass under the recorder on %d runs again at %s, and passed under go test -run", a.runs, short(a.commit))
 			return t, nil
 		}
@@ -419,9 +431,22 @@ func (a *attributor) attribute(id string) (attributed, error) {
 		t.Class, t.Why = testimpact.ClassInherited, "the map before holds it as "+endOf(held)+": it was red before the landings"
 		return t, nil
 	}
-	// The landing that broke it.
+	// The landing that broke it. The search takes the test to be red under
+	// go test at the recording's commit, the newest landing's: with
+	// -reruns 0 it runs there once now.
 	if a.problem != "" {
 		return unknown("no landing that broke it can be searched for: "+a.problem, nil)
+	}
+	if a.runs == 0 && past == "" {
+		if err := headRun(); err != nil {
+			return t, err
+		}
+	}
+	switch {
+	case past != "":
+		return unknown(fmt.Sprintf("past the budget of %s, before %s", a.budget, past), everyCandidate)
+	case atHead != endFailed:
+		return unknown(fmt.Sprintf("go test -run at the recording's commit %s ended as %q, not failed: no landing that broke it can be searched for", short(a.commit), atHead), everyCandidate)
 	}
 	candidates := a.candidates
 	searched := 0
@@ -497,8 +522,9 @@ func guiltyPlan(l landing, module, id string) (plan testimpact.GuiltyPlan, run, 
 	}
 	plan.Ran = s.selects(id)
 	if s.Verdict != nil {
-		// verdict names every test that failed in the job's log.
-		plan.FailedThere = slices.ContainsFunc(s.Verdict.Tests, func(v verdictTest) bool { return v.ID == id })
+		// verdict names every test that failed in the job's log; one that
+		// passed on a run again there (a flake) passed in that run.
+		plan.FailedThere = slices.ContainsFunc(s.Verdict.Tests, func(v verdictTest) bool { return v.ID == id && v.Class != classFlake })
 	} else {
 		// Without a verdict, a run that did not succeed is taken to have
 		// failed the tests it ran.
