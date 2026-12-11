@@ -464,7 +464,7 @@ The recorder may run fewer, by the processors and memory of the container it run
 Impact levels: how far the selector's broad rules may narrow, and what moves their levels.
 The section is absent by default, and then every key below has its default: mode `off`, and every rule locked at its widest level.
 `plan` acts on the mode, for a plan made with `-base` alone, and `levels` after a recording of every test; every subcommand that reads the config checks the section.
-In this version `on` runs as `shadow`: the plan is the one at the widest levels.
+[levels.md](levels.md) tells the tiers, the modes, the evidence and the CI wiring as one story.
 
 Some rules of the selector are broad on purpose. Each has a ladder of levels, widest first: the widest is the rule as it always was, and the level after it picks fewer tests.
 
@@ -498,13 +498,15 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | `trust.checks.base` | `known` or `off` | `known` | any other value |
 
 - `mode`: `off` leaves every plan as it is without the section. `shadow` works out the plans at the levels and still runs the plan without them. `on` runs the plan at the levels.
-  In `shadow`, `plan -base … -levels <file>` reads the shared level file, which the map's workflow publishes beside the map.
+  In `shadow` and `on`, `plan -base … -levels <file>` reads the shared level file, which the map's workflow publishes beside the map.
   It takes the file's levels for the module (`scope: module`) or for the whole repository (`scope: repo`), and no rule narrower than its floor.
   Without a file, or with one of another map commit or module, every rule is at its widest and the plan says why; a file that is not JSON, or that names a rule or a level this version does not know, fails the plan.
-  The plan stays the one at the widest levels. Its `levels` block records the levels, how many tests they would run, the tests they would leave out by the rule that owns each, and each rule's next level, also past its floor.
+  In `shadow` the plan stays the one at the widest levels. Its `levels` block records the levels, how many tests they would run, the tests they would leave out by the rule that owns each, and each rule's next level, also past its floor.
   A test is owned by the one rule that, put back to its widest alone, picks it again; where none does, or more than one, it goes under `combined`, and `combinedBy` names the rules.
   A plan of every test stays one: the levels make no selection for it.
   `compare` then prints a `LEVELS` line for each failed test the levels would have left out; its exit status does not change.
+  In `on`, the plan's `mode`, `picks`, `pickedMillis` and `runs` are those of the plan at the effective levels; its `levels` block is the one of `shadow`, `dropped` included, plus `widest`: the pick count and time of the plan at the widest levels.
+  A plan of every test stays one, and a plan at the levels that picks no test is `empty`. Where a level file is in doubt (any problem that leaves every rule at its widest in `shadow`, an own file the plan cannot take, or one that fell back to the shared level with runs of the pull request left unread), every rule is at its widest and `levels.problem` says why.
 - `scope`: a level is kept for the whole repository (`repo`) or for each module (`module`).
   In this version each module's level file holds its own levels under the key of `repo` too, moved only by that module's recordings: a miss in one module does not widen another's.
 - `ladders`: the levels a rule may take, widest first. The last one is the rule's floor: no level narrows it further. A ladder of one level locks the rule at its widest, and so does leaving the rule out.
@@ -526,7 +528,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
     By that landing's gate run: `landed-red` when the run ran the test and it failed there; `narrowing-miss` when its plan's levels left it out (`levels.dropped`); `rule-gap` when even the widest levels left it out.
     `unknown` when no landing can be found, the runs pass `-budget`, what its gate ran cannot be read, or the gate ran the test and it passed there.
     The search takes the test to be red under `go test -run` at the recording's commit (with `-reruns 0` it runs there once for that); where it is not, the class is `unknown`. The runs at the landings need a clone at the recording's commit that holds the landings' history (`git worktree add`).
-    In `shadow` the gate runs the widest plan, so it ran every test its levels would leave out: a failure that broke there is `landed-red` or `unknown`, and a `narrowing-miss` comes only from a gate that ran the plan at its levels.
+    In `shadow` the gate runs the widest plan, so it ran every test its levels would leave out: a failure that broke there is `landed-red` or `unknown`, and a `narrowing-miss` comes only from a gate in `on`, which runs the plan at its levels.
     A landing without a merge-queue run (an admin merge) is judged by its pull request's newest `pull_request` run, which `selections -pull-request-runs` reads; the pull request is the number a squashed commit's subject ends with, `(#N)`.
     `backstop -attribution <file>` prints each failed test's class beside its verdict; its verdicts and exit status do not change.
     A recording that is not of every test is no evidence: the level file is carried on to the new map's commit unchanged. In mode `off` `levels` writes nothing; in `shadow` it moves the level as in `on`.
