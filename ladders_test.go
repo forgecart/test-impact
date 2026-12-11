@@ -609,11 +609,10 @@ func TestANarrowerLevelMovesNoStandIn(t *testing.T) {
 			wide := selectPlan(t, in)
 			in.Levels = testimpact.Levels{Sometimes: "function"}
 			narrow := selectPlan(t, in)
-			got, want := slices.Sorted(maps.Keys(pickedIDs(narrow))), slices.Sorted(maps.Keys(pickedIDs(wide)))
 			if c.dropped != nil {
 				checkKnob(t, testimpact.RuleSometimes, "function", knob{name: c.name, in: standInInput(t, c.standInCase), dropped: c.dropped, controls: []string{"e2e/db TestCheap", "e2e/db TestHolds"}})
-			} else if !slices.Equal(got, want) {
-				t.Errorf("picks %q, want the widest plan's %q", got, want)
+			} else if picks, widest := slices.Sorted(maps.Keys(pickedIDs(narrow))), slices.Sorted(maps.Keys(pickedIDs(wide))); !slices.Equal(picks, widest) {
+				t.Errorf("picks %q, want the widest plan's %q", picks, widest)
 			}
 			if !slices.Equal(narrow.SeedStandIns, wide.SeedStandIns) || !slices.Contains(wide.SeedStandIns, seedStandIn) {
 				t.Errorf("stand-ins %q, want the widest plan's %q, %s among them", narrow.SeedStandIns, wide.SeedStandIns, seedStandIn)
@@ -630,11 +629,42 @@ func TestANarrowerLevelMovesNoStandIn(t *testing.T) {
 				}
 			}
 			if (old > 0) != c.stale {
-				t.Errorf("%d picks of old records, want some: %v", old, c.stale)
+				t.Errorf("%d picks of old records, want any: %v", old, c.stale)
 			}
 			if got := tagged(narrow); len(got) != 0 {
 				t.Errorf("tagged reasons %q: sometimes=function gives none of its own", got)
 			}
 		})
+	}
+}
+
+// At declUses=direct, a name that one file's withheld declarations reach
+// first is still followed for real where another file of the change
+// changes it: the withheld walk claims no name of the real one.
+func TestDeclUsesAtDirectFollowsANameTheWithheldWalkReachedFirst(t *testing.T) {
+	t.Parallel()
+	// a.go's X is named by V's initialiser in b.go; UseV names V. The
+	// change touches X, and V's own declaration after it.
+	m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+		passedTest("e2e/s", "TestV", 10, []string{"libs/s/c.go#UseV"}),
+		passedTest("e2e/s", "TestOther", 10, nil),
+	}, map[string]testimpact.Package{"libs/s": {}, "e2e/s": {Imports: []string{"libs/s"}}})
+	old := map[string]string{
+		"libs/s/a.go": "package s\n\nconst X = 1\n",
+		"libs/s/b.go": "package s\n\nvar V = X + 0\n",
+		"libs/s/c.go": "package s\n\nfunc UseV() int { return V }\n",
+	}
+	updated := maps.Clone(old)
+	updated["libs/s/a.go"] = "package s\n\nconst X = 2\n"
+	updated["libs/s/b.go"] = "package s\n\nvar V = X + 1\n"
+	in := testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: map[string][]string{"e2e/s": {"TestOther", "TestV"}},
+		Source: source{old: old, updated: updated}, Changes: []testimpact.Change{{Path: "libs/s/a.go", Status: 'M'}, {Path: "libs/s/b.go", Status: 'M'}},
+		Levels: testimpact.Levels{DeclUses: "direct"}}
+	plan := selectPlan(t, in)
+	if got, want := reasonsByTest(plan)["e2e/s TestV"], []string{"executed libs/s/c.go UseV, which uses V, changed in libs/s/b.go"}; !slices.Equal(got, want) {
+		t.Errorf("TestV: %q, want %q", got, want)
+	}
+	if slices.Contains(plan.Unreached, "libs/s/b.go") {
+		t.Errorf("unreached %q, want libs/s/b.go reached", plan.Unreached)
 	}
 }
