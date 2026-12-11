@@ -48,7 +48,7 @@ func sharedLevels(ctx context.Context, args []string, w world, stdout, stderr io
 	recordedFile := flags.String("recorded", "", "what the recording's shards hold (testimpact merge -recorded)")
 	mapBeforeFile := flags.String("map-before", "", "the map the recording's plan was made from")
 	mapFile := flags.String("map", "", "the map the recording wrote, published with the level file")
-	out := flags.String("out", "", "write the next level file to this file as JSON")
+	out := flags.String("out", "", "write the next level file to this file as JSON; the map's workflow uploads it beside the map, in the map's artifact, as <module, with - for each />.levels.json, the name fetch -levels-out takes")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
@@ -98,9 +98,12 @@ func sharedLevels(ctx context.Context, args []string, w world, stdout, stderr io
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: levels: %s: no evidence, the levels are carried on to %s\n", dir, noEvidence, short(fresh.Commit))
 		return writeLevels(trust.CarryLevels(before, dir, fresh.Commit), *out, stdout)
 	}
-	ev, noEvidence, err := evidence(ctx, w, *root, dir, whole, &done, *selectionsFile, *mapBeforeFile, fresh, trust.Shared.Narrow.FewRunners)
+	ev, noEvidence, notes, err := evidence(ctx, w, *root, dir, whole, &done, *selectionsFile, *mapBeforeFile, fresh, trust.Shared.Narrow.FewRunners)
 	if err != nil {
 		return err
+	}
+	for _, note := range notes {
+		_, _ = fmt.Fprintf(stdout, "testimpact: %s: levels: %s\n", dir, note)
 	}
 	at, timeErr := time.Parse(time.RFC3339, fresh.RecordedAt)
 	if noEvidence == "" && timeErr != nil {
@@ -108,6 +111,9 @@ func sharedLevels(ctx context.Context, args []string, w world, stdout, stderr io
 	}
 	if noEvidence != "" {
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: levels: %s: no evidence, the levels are carried on to %s\n", dir, noEvidence, short(fresh.Commit))
+		if len(done.Failed) > 0 {
+			_, _ = fmt.Fprintf(stdout, "testimpact: %s: levels: %d failed tests of the recording are not held against the levels: %s\n", dir, len(done.Failed), strings.Join(done.Failed, ", "))
+		}
 		return writeLevels(trust.CarryLevels(before, dir, fresh.Commit), *out, stdout)
 	}
 	next, moves := trust.NextLevels(before, dir, fresh.Commit, ev, at)
@@ -189,31 +195,43 @@ func partial(whole *recordingPlan, done *recordedTests, fresh *testimpact.Map) s
 // the failed tests of the recording that a landing's levels left out (until
 // each failure is classified, any such test widens the rule). noEvidence
 // says why there is none to be had: no map before, no selections of this
-// recording, no landing known since the recording before.
-func evidence(ctx context.Context, w world, root, module string, whole *recordingPlan, done *recordedTests, selectionsFile, mapBeforeFile string, fresh *testimpact.Map, fewRunners int) (ev testimpact.LevelEvidence, noEvidence string, err error) {
+// recording, no landing known since the recording before. notes say which
+// landings are no exposure, and why.
+//
+// A landing is an exposure only where its plan was made from the map before
+// the recording: a test's record before is its record in the map its plan
+// was judged by. A plan of an older map was followed by a recording of a
+// part (the map before carried on from it), which recorded again every test
+// the plan's widest levels picked, each next level's left-out tests among
+// them: their records before already hold what the landing changed, and no
+// reach miss could be seen. Such a landing still widens a rule by a failed
+// test its levels left out.
+func evidence(ctx context.Context, w world, root, module string, whole *recordingPlan, done *recordedTests, selectionsFile, mapBeforeFile string, fresh *testimpact.Map, fewRunners int) (ev testimpact.LevelEvidence, noEvidence string, notes []string, err error) {
 	before, problem := readMap(mapBeforeFile)
 	if before == nil {
-		return ev, "no map before: " + problem, nil
+		return ev, "no map before: " + problem, nil, nil
 	}
 	if before.Commit != whole.MapCommit || before.Module != module {
-		return ev, "", fail.Newf(entry.CodeUsage, "levels of %s: the map before is of %s at %s, and the recording's plan was made from the map of %s", module, before.Module, short(before.Commit), short(whole.MapCommit))
+		return ev, "", nil, fail.Newf(entry.CodeUsage, "levels of %s: the map before is of %s at %s, and the recording's plan was made from the map of %s", module, before.Module, short(before.Commit), short(whole.MapCommit))
 	}
 	data, err := os.ReadFile(selectionsFile)
 	if err != nil {
-		return ev, "no file " + filepath.Base(selectionsFile), nil
+		return ev, "no file " + filepath.Base(selectionsFile), nil, nil
 	}
 	var read selectionsRead
 	if err := json.Unmarshal(data, &read); err != nil {
-		return ev, filepath.Base(selectionsFile) + " is no list of selections", nil
+		return ev, filepath.Base(selectionsFile) + " is no list of selections", nil, nil
 	}
 	if read.Head != done.Commit {
-		return ev, "the selections are of " + short(read.Head) + ", the recording of " + short(done.Commit), nil
+		return ev, "the selections are of " + short(read.Head) + ", the recording of " + short(done.Commit), nil, nil
 	}
 	after, known := read.After[module]
 	if !known || after > len(read.Landings) {
-		return ev, "the selections know no landing since the module's recording of every test before", nil
+		return ev, "the selections know no landing since the module's recording of every test before", nil, nil
 	}
-	g := &git{ctx: ctx, root: root, programs: w.programs}
+	if contains(read.Cut, module) {
+		notes = append(notes, "more landings since the recording of every test before than the selections read: those not read are no exposure")
+	}
 	judge := testimpact.NewReachJudge(before, fresh)
 	failed := map[string]bool{}
 	for _, id := range done.Failed {
@@ -221,25 +239,39 @@ func evidence(ctx context.Context, w world, root, module string, whole *recordin
 	}
 	for _, l := range read.Landings[len(read.Landings)-after:] {
 		selection, planned := l.Selections[module]
-		if l.Problem != "" || !planned || selection.Levels == nil {
+		switch {
+		case l.Problem != "":
+			notes = append(notes, fmt.Sprintf("%s (%s) is no exposure: its selections were not read: %s", l.name(), short(l.Commit), l.Problem))
+			continue
+		case !planned || selection.Levels == nil:
+			notes = append(notes, fmt.Sprintf("%s (%s) is no exposure: no plan of its gate run said what the levels would do", l.name(), short(l.Commit)))
 			continue
 		}
 		levels := selection.Levels
 		landing := testimpact.LevelLanding{Commit: l.Commit, Effective: levels.Effective, Exposed: map[testimpact.RuleID][]string{}}
+		exposed := false
+		for _, next := range levels.Next {
+			exposed = exposed || len(next.Dropped) > 0
+		}
 		var changed []string
-		diffed := false
+		var unread error
+		switch {
+		case !exposed:
+		case selection.MapCommit != before.Commit:
+			exposed = false
+			notes = append(notes, fmt.Sprintf("%s (%s) is no exposure: its plan was made from the map of %s, not from the map before the recording, %s", l.name(), short(l.Commit), short(selection.MapCommit), short(before.Commit)))
+		default:
+			// git's own failure for one commit (a clone without its
+			// parent) makes that landing no exposure, not the run.
+			if changed, unread = changedFuncs(&git{ctx: ctx, root: root, programs: w.programs}, l.Commit); unread != nil {
+				exposed = false
+				notes = append(notes, fmt.Sprintf("%s (%s) is no exposure: what it changed was not read: %v", l.name(), short(l.Commit), unread))
+			}
+		}
 		for _, rule := range slices.Sorted(maps.Keys(levels.Next)) {
-			next := levels.Next[rule]
-			if len(next.Dropped) == 0 {
-				continue
+			if next := levels.Next[rule]; exposed && len(next.Dropped) > 0 {
+				landing.Exposed[rule] = judge.Misses(changed, next.Dropped, fewRunners)
 			}
-			if !diffed {
-				if changed, err = changedFuncs(g, l.Commit); err != nil {
-					return ev, "", err
-				}
-				diffed = true
-			}
-			landing.Exposed[rule] = judge.Misses(changed, next.Dropped, fewRunners)
 		}
 		ev.Landings = append(ev.Landings, landing)
 		for _, by := range slices.Sorted(maps.Keys(levels.Dropped)) {
@@ -261,7 +293,7 @@ func evidence(ctx context.Context, w world, root, module string, whole *recordin
 	for rule := range ev.Missed {
 		slices.Sort(ev.Missed[rule])
 	}
-	return ev, "", nil
+	return ev, "", notes, nil
 }
 
 // droppedBy are the rules that left a test out under a key of a plan's
@@ -310,10 +342,12 @@ func changedFuncs(g *git, commit string) ([]string, error) {
 	return slices.Compact(keys), nil
 }
 
+// missedCount is how many failed tests of the recording widen a rule: those
+// a landing's levels left out by a rule this version knows.
 func missedCount(ev testimpact.LevelEvidence) int {
 	tests := map[string]bool{}
-	for _, ids := range ev.Missed {
-		for _, id := range ids {
+	for _, ladder := range testimpact.Rules() {
+		for _, id := range ev.Missed[ladder.Rule] {
 			tests[id] = true
 		}
 	}

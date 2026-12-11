@@ -1580,7 +1580,7 @@ func fetchLevels(unzipped *zip.Reader, read func(*zip.File) ([]byte, error), mod
 		}
 		data, err := read(file)
 		if err != nil {
-			return err
+			return none(err.Error())
 		}
 		f, err := testimpact.ReadLevelFile(data, want)
 		switch {

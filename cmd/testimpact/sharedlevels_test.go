@@ -138,6 +138,11 @@ type fullRun struct {
 	// the level file published with the map before, or nil for none.
 	landings     []landing
 	levelsBefore *testimpact.LevelFile
+	// head and after, where set, are the selections' head and the landings
+	// after e2e's recording before: by default the recording's commit and
+	// every landing.
+	head  string
+	after map[string]int
 }
 
 func newFullRun(t *testing.T, trust string) *fullRun {
@@ -213,7 +218,14 @@ func (r *fullRun) levels(out string) (string, []byte, error) {
 	if r.levelsBefore != nil {
 		before = r.write("levels-before.json", r.levelsBefore)
 	}
-	selections := r.write("selections.json", selectionsRead{Head: landingTwo, Landings: r.landings, After: map[string]int{"e2e": len(r.landings)}})
+	head, after := r.head, r.after
+	if head == "" {
+		head = landingTwo
+	}
+	if after == nil {
+		after = map[string]int{"e2e": len(r.landings)}
+	}
+	selections := r.write("selections.json", selectionsRead{Head: head, Landings: r.landings, After: after})
 	var stdout bytes.Buffer
 	err := r.clone.do(&stdout, "levels", "-config", r.clone.config, "-root", r.clone.root, "-module", "e2e",
 		"-before", before, "-selections", selections, "-plan", r.write("plan.json", r.plan), "-recorded", r.write("recorded.json", r.done),
@@ -509,6 +521,7 @@ func TestFetchHandsTheLevelFileOverWithTheMap(t *testing.T) {
 		{"no level file", "", "", "testimpact: fetched no level file of e2e: the artifact holds no e2e.levels.json; none is written to"},
 		{"a level file of another commit", strings.Replace(ofTheMap, commitOfTheMap, firstCommit, 1), "", "testimpact: fetched no level file of e2e: the artifact's e2e.levels.json is of e2e at " + firstCommit + ", its map of e2e at " + commitOfTheMap + ": refused"},
 		{"a level file of another module", strings.Replace(ofTheMap, `"module": "e2e"`, `"module": "libs/other"`, 1), "", "is of libs/other at " + commitOfTheMap + ", its map of e2e at " + commitOfTheMap + ": refused"},
+		{"a level file of another format", `{"format": 2, "module": "e2e", "mapCommit": "` + commitOfTheMap + `"}`, "", "testimpact: fetched no level file of e2e: the artifact's e2e.levels.json is of format 2, and this version reads format 1"},
 		{"a level file this version cannot read", `{"format": 1, "module": "e2e", "mapCommit": "` + commitOfTheMap + `", "levels": {"e2e": {"nope": {"level": "x"}}}}`, "", "testimpact: fetched no level file of e2e: testimpact.levels: the level file e2e.levels.json names the rule \"nope\""},
 	}
 	for _, c := range cases {
@@ -565,5 +578,280 @@ func TestLevelsReadsNoClock(t *testing.T) {
 	}
 	if !bytes.Equal(written[0], written[1]) || !bytes.Contains(written[0], []byte(`"lastNarrow": "`+fullRunRecordedAt+`"`)) {
 		t.Errorf("on two days of the clock levels wrote\n%s\nand\n%s\nwant the same bytes, stamped with the map's RecordedAt", written[0], written[1])
+	}
+}
+
+// shadowTwoRules is a trust section in shadow whose sometimes and stale may
+// narrow, after two exposures.
+const shadowTwoRules = "{mode: shadow, ladders: {sometimes: [package, function], stale: [db+came, came]}, shared: {narrow: {window: 2}}}"
+
+// narrowBoth is a level file of the map before with sometimes and stale at
+// their narrower levels.
+func narrowBoth() *testimpact.LevelFile {
+	return &testimpact.LevelFile{Format: testimpact.LevelFormat, Module: "e2e", MapCommit: firstCommit, Levels: map[string]map[testimpact.RuleID]testimpact.RuleState{
+		"e2e": {testimpact.RuleSometimes: {Level: "function"}, testimpact.RuleStale: {Level: "came"}},
+	}}
+}
+
+// planFrom makes the gate's plan of the landing at place i one of the map
+// of commit.
+func (r *fullRun) planFrom(i int, commit string) {
+	selection := r.landings[i].Selections["e2e"]
+	selection.MapCommit = commit
+	r.landings[i].Selections["e2e"] = selection
+}
+
+// judgedNarrow makes the gate's plans of the landings judged at
+// sometimes=function and stale=came, with no next level left.
+func judgedNarrow(r *fullRun) {
+	r.levelsBefore = narrowBoth()
+	for _, l := range r.landings {
+		l.Selections["e2e"].Levels.Effective[testimpact.RuleSometimes] = "function"
+		l.Selections["e2e"].Levels.Effective[testimpact.RuleStale] = "came"
+		l.Selections["e2e"].Levels.Next = nil
+	}
+}
+
+// What makes a landing an exposure or none, what makes a full run no
+// evidence, and which inputs levels refuses.
+func TestLevelsJudgesEachLandingAndInput(t *testing.T) {
+	t.Parallel()
+	level := func(f *testimpact.LevelFile, rule testimpact.RuleID) testimpact.RuleState {
+		return f.Levels["e2e"][rule]
+	}
+	exposedBy := func(f *testimpact.LevelFile) []string {
+		var commits []string
+		for _, e := range level(f, testimpact.RuleSometimes).Exposures {
+			commits = append(commits, e.Landing)
+		}
+		return commits
+	}
+	cases := []struct {
+		name   string
+		change func(r *fullRun)
+		// exposed are the landings sometimes counts, where the run moves
+		// nothing else; levels, where set, the level of each rule after.
+		exposed []string
+		levels  map[testimpact.RuleID]string
+		said    string
+		err     fail.Code
+	}{
+		{
+			name: "a landing whose next level left out no test is no exposure",
+			change: func(r *fullRun) {
+				r.landings[0].Selections["e2e"].Levels.Next[testimpact.RuleSometimes] = testimpact.NextLevel{Level: "function", Picks: 2}
+			},
+			exposed: []string{landingTwo},
+		},
+		{
+			name:    "a landing whose plan was made from another map than the map before is no exposure",
+			change:  func(r *fullRun) { r.planFrom(0, sideCommit) },
+			exposed: []string{landingTwo},
+			said:    "testimpact: e2e: levels: commit " + short(landingOne) + " (" + short(landingOne) + ") is no exposure: its plan was made from the map of " + short(sideCommit) + ", not from the map before the recording, " + short(firstCommit) + "\n",
+		},
+		{
+			name: "a landing planned from another map still widens by a failed test its levels left out",
+			change: func(r *fullRun) {
+				judgedNarrow(r)
+				r.planFrom(0, sideCommit)
+				r.landings[0].Selections["e2e"].Levels.Dropped = map[string][]string{"sometimes": {"e2e/a TestG"}}
+				r.done.Failed = []string{"e2e/a TestG"}
+			},
+			levels: map[testimpact.RuleID]string{testimpact.RuleSometimes: "package", testimpact.RuleStale: "came"},
+		},
+		{
+			name: "a landing whose selections were not read is no exposure",
+			change: func(r *fullRun) {
+				r.landings[0].Problem, r.landings[0].Selections = "no merge-queue run of the gate has the commit as its head", nil
+			},
+			exposed: []string{landingTwo},
+			said:    "is no exposure: its selections were not read: no merge-queue run of the gate has the commit as its head\n",
+		},
+		{
+			name:    "a landing before the module's recording of every test before is not read",
+			change:  func(r *fullRun) { r.after = map[string]int{"e2e": 1} },
+			exposed: []string{landingTwo},
+		},
+		{
+			name:    "a landing git cannot tell the changes of is no exposure",
+			change:  func(r *fullRun) { r.clone.brokenFile = "libs/p/p.go" },
+			exposed: nil,
+			said:    "is no exposure: what it changed was not read: ",
+		},
+		{
+			name:    "selections of another commit than the recording are no evidence",
+			change:  func(r *fullRun) { r.head = sideCommit },
+			exposed: nil,
+			said:    "the selections are of " + short(sideCommit) + ", the recording of " + short(landingTwo) + ": no evidence",
+		},
+		{
+			name: "a map that does not say when it was recorded is no evidence",
+			change: func(r *fullRun) {
+				r.fresh = testimpact.Build(landingTwo, "e2e", nil, []testimpact.Recorded{
+					{Test: testimpact.Test{Package: "e2e/a", Name: "TestF", Passed: true}, Funcs: []string{"libs/p/p.go#F"}},
+					{Test: testimpact.Test{Package: "e2e/a", Name: "TestG", Passed: true}, Funcs: []string{"libs/p/p.go#G"}},
+				}, nil)
+			},
+			exposed: nil,
+			said:    "the map does not say when it was recorded (\"\"): no evidence",
+		},
+		{
+			name: "combined widens the rules combinedBy names",
+			change: func(r *fullRun) {
+				judgedNarrow(r)
+				levels := r.landings[1].Selections["e2e"].Levels
+				levels.Dropped = map[string][]string{testimpact.Combined: {"e2e/a TestG"}}
+				levels.CombinedBy = map[string][]testimpact.RuleID{"e2e/a TestG": {testimpact.RuleStale}}
+				r.done.Failed = []string{"e2e/a TestG"}
+			},
+			levels: map[testimpact.RuleID]string{testimpact.RuleSometimes: "function", testimpact.RuleStale: "db+came"},
+		},
+		{
+			name: "combined without combinedBy widens every rule its plan was judged narrower at",
+			change: func(r *fullRun) {
+				judgedNarrow(r)
+				r.landings[1].Selections["e2e"].Levels.Dropped = map[string][]string{testimpact.Combined: {"e2e/a TestG"}}
+				r.done.Failed = []string{"e2e/a TestG"}
+			},
+			levels: map[testimpact.RuleID]string{testimpact.RuleSometimes: "package", testimpact.RuleStale: "db+came"},
+		},
+		{
+			name: "a level file before of another module starts at the widest",
+			change: func(r *fullRun) {
+				r.levelsBefore = narrowBoth()
+				r.levelsBefore.Module = "libs/other"
+				r.landings = r.landings[:1]
+			},
+			exposed: []string{landingOne},
+			said:    "every rule starts at its widest: the level file before is of the module \"libs/other\", not e2e",
+		},
+		{
+			name: "a level file before of another format starts at the widest",
+			change: func(r *fullRun) {
+				r.levelsBefore = narrowBoth()
+				r.levelsBefore.Format = 2
+				r.landings = r.landings[:1]
+			},
+			exposed: []string{landingOne},
+			said:    "every rule starts at its widest: the level file before is of format 2, and this version reads format 1",
+		},
+		{
+			name:   "a map before of another commit than the plan's is the caller's fault",
+			change: func(r *fullRun) { r.before.Commit = sideCommit },
+			err:    entry.CodeUsage,
+		},
+		{
+			name: "a map of another module is the caller's fault",
+			change: func(r *fullRun) {
+				r.fresh = testimpact.Build(landingTwo, "libs/other", nil, nil, nil)
+				r.fresh.RecordedAt = fullRunRecordedAt
+			},
+			err: entry.CodeUsage,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newFullRun(t, shadowTwoRules)
+			c.change(r)
+			printed, data, err := r.levels(filepath.Join(t.TempDir(), "e2e.levels.json"))
+			if c.err != "" {
+				if !fail.Has(err, c.err) || data != nil {
+					t.Errorf("levels: %v, wrote %q; want %s and no file", err, data, c.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("levels: %v\n%s", err, printed)
+			}
+			f := readLevelFile(t, data)
+			if c.levels != nil {
+				for rule, want := range c.levels {
+					if got := level(f, rule).Level; got != want {
+						t.Errorf("%s = %q, want %q", rule, got, want)
+					}
+				}
+			} else if got := exposedBy(f); !slices.Equal(got, c.exposed) || level(f, testimpact.RuleSometimes).Level != "package" {
+				t.Errorf("sometimes = %+v, want it at package with the exposures of %q", level(f, testimpact.RuleSometimes), c.exposed)
+			}
+			if !strings.Contains(printed, c.said) {
+				t.Errorf("levels printed\n%s\nwant it to say %q", printed, c.said)
+			}
+		})
+	}
+}
+
+// The level file of a module in the map's artifact is named by its slug,
+// as the map is.
+func TestTheLevelFileIsNamedByTheModulesSlug(t *testing.T) {
+	t.Parallel()
+	for module, want := range map[string]string{"e2e": "e2e.levels.json", "libs/x": "libs-x.levels.json", "./libs/x/": "libs-x.levels.json"} {
+		if got := levelFileName(module); got != want {
+			t.Errorf("the level file of %q = %q, want %q", module, got, want)
+		}
+	}
+}
+
+// Only the merge queue's runs are read: a pull request's run of the same
+// commit, with a plan whose levels say anything at all, is passed over,
+// and its artifacts are never asked for.
+func TestAPullRequestsRunIsNoSelection(t *testing.T) {
+	t.Parallel()
+	var runs map[string]any
+	if err := json.Unmarshal(recordedFile(t, "runs.json"), &runs); err != nil {
+		t.Fatal(err)
+	}
+	list := runs["workflow_runs"].([]any)
+	pr := map[string]any{}
+	for k, v := range list[0].(map[string]any) {
+		pr[k] = v
+	}
+	pr["id"], pr["event"] = 9000000002, "pull_request"
+	runs["workflow_runs"] = append(list, pr)
+	answer, err := json.Marshal(runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := recordedFile(t, "e2e-levels.plan.json")
+	var asked []string
+	server := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Path)
+		switch r.URL.Path {
+		case "/repos/owner/repo/actions/runs":
+			if r.URL.Query().Get("head_sha") == landedFirst {
+				_, _ = w.Write(answer)
+				return
+			}
+			_, _ = io.WriteString(w, `{"total_count": 0, "workflow_runs": []}`)
+		case "/repos/owner/repo/actions/runs/" + runOfFirst + "/artifacts":
+			_, _ = w.Write(recordedFile(t, "artifacts.json"))
+		case "/repos/owner/repo/actions/artifacts/" + artifactOfFirst + "/zip":
+			var archive bytes.Buffer
+			zipped := zip.NewWriter(&archive)
+			file, _ := zipped.Create("e2e.plan.json")
+			_, _ = file.Write(plan)
+			_ = zipped.Close()
+			_, _ = w.Write(archive.Bytes())
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	r := newClone(t)
+	r.log = trunkLog
+	dir := t.TempDir()
+	planOfEveryTest(t, dir, recordingPlan{Plan: testimpact.Plan{Module: "e2e", Tests: 240}, afterMerge: afterMerge{Since: landedBefore}})
+	out := filepath.Join(dir, "selections.json")
+	if err := r.withGitHub(io.Discard, "selections", "-root", r.root, "-repo", "owner/repo", "-api", server.URL, "-dir", dir, "-out", out); err != nil {
+		t.Fatalf("selections: %v", err)
+	}
+	var got selectionsRead
+	if err := json.Unmarshal(mustRead(t, out), &got); err != nil || len(got.Landings) != 2 {
+		t.Fatalf("read the selections: %v, %+v", err, got.Landings)
+	}
+	if first := got.Landings[0]; !slices.Equal(first.Runs, []int64{9000000001}) || first.Selections["e2e"].Run != 9000000001 {
+		t.Errorf("the landing of #22 = %+v, want the merge queue's run 9000000001 alone", first)
+	}
+	if slices.Contains(asked, "/repos/owner/repo/actions/runs/9000000002/artifacts") {
+		t.Errorf("GitHub was asked %q, want nothing of the pull request's run", asked)
 	}
 }

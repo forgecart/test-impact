@@ -131,8 +131,16 @@ func (t Trust) NextLevels(f *LevelFile, module, mapCommit string, ev LevelEviden
 //     it last widened at least cooldown ago.
 //
 // Any step of the level starts its window empty. Only the rules of the one
-// scope key the state is of move.
+// scope key the state is of move. A rule at its floor still counts its
+// exposures: they are of its next level, and a floor lowered later may
+// narrow by them.
 func (t Trust) MoveShared(before map[RuleID]RuleState, ev LevelEvidence, at time.Time) (map[RuleID]RuleState, []LevelMove) {
+	return t.moveShared(ladders, before, ev, at)
+}
+
+// moveShared is MoveShared on the ladders given, widest level first: those
+// of Rules, or, in a test, ladders longer than any rule has yet.
+func (t Trust) moveShared(ladders []Ladder, before map[RuleID]RuleState, ev LevelEvidence, at time.Time) (map[RuleID]RuleState, []LevelMove) {
 	after := map[RuleID]RuleState{}
 	var moves []LevelMove
 	now := at.UTC().Format(time.RFC3339)

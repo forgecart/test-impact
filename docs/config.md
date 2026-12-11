@@ -506,6 +506,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
   A plan of every test stays one: the levels make no selection for it.
   `compare` then prints a `LEVELS` line for each failed test the levels would have left out; its exit status does not change.
 - `scope`: a level is kept for the whole repository (`repo`) or for each module (`module`).
+  In this version each module's level file holds its own levels under the key of `repo` too, moved only by that module's recordings: a miss in one module does not widen another's.
 - `ladders`: the levels a rule may take, widest first. The last one is the rule's floor: no level narrows it further. A ladder of one level locks the rule at its widest, and so does leaving the rule out.
 - `shared`: what moves the level that every pull request shares. Only a recording of every test after a landing moves it.
   - `narrow`: a rule narrows by `step` levels when its last `window` exposures (landings whose plan its next level would have narrowed) hold at most `maxReachMisses` reach misses and no narrowing miss, at most once each `every`. A function that `fewRunners` or more tests execute makes no reach miss.

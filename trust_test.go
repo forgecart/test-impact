@@ -290,12 +290,57 @@ func TestALevelMovesAlongItsLadderByItsSteps(t *testing.T) {
 		{"a narrowing by 3 stops at the floor", testimpact.MoveStep, 0, 3, 1, 0, 1},
 	}
 	for _, c := range cases {
-		if got := testimpact.Widened(c.place, c.move, c.steps); got != c.wantWidened {
-			t.Errorf("%s: widened to %d, want %d", c.name, got, c.wantWidened)
-		}
-		if got := testimpact.Narrowed(c.place, c.steps, c.floor); got != c.wantNarrows {
-			t.Errorf("%s: narrowed to %d, want %d", c.name, got, c.wantNarrows)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := testimpact.Widened(c.place, c.move, c.steps); got != c.wantWidened {
+				t.Errorf("widened to %d, want %d", got, c.wantWidened)
+			}
+			if got := testimpact.Narrowed(c.place, c.steps, c.floor); got != c.wantNarrows {
+				t.Errorf("narrowed to %d, want %d", got, c.wantNarrows)
+			}
+		})
+	}
+}
+
+// On a ladder of three levels, MoveShared widens by onMiss as the config
+// says (reset to the widest, step by steps levels) and narrows by
+// narrow.step levels, never past the floor.
+func TestMoveSharedStepsAlongALadderOfThreeLevels(t *testing.T) {
+	t.Parallel()
+	sometimes := testimpact.RuleSometimes
+	three := []string{"package", "middle", "function"}
+	cases := []struct {
+		name   string
+		trust  func(*testimpact.Trust)
+		level  string
+		missed bool
+		want   string
+	}{
+		{"onMiss reset from the third level", func(t *testimpact.Trust) { t.Shared.OnMiss = testimpact.MoveReset }, "function", true, "package"},
+		{"onMiss step, steps 1, from the third level", func(t *testimpact.Trust) { t.Shared.OnMiss, t.Shared.Steps = testimpact.MoveStep, 1 }, "function", true, "middle"},
+		{"onMiss step, steps 2, from the third level", func(t *testimpact.Trust) { t.Shared.OnMiss, t.Shared.Steps = testimpact.MoveStep, 2 }, "function", true, "package"},
+		{"narrow.step 1", func(t *testimpact.Trust) { t.Shared.Narrow.Step = 1 }, "package", false, "middle"},
+		{"narrow.step 2", func(t *testimpact.Trust) { t.Shared.Narrow.Step = 2 }, "package", false, "function"},
+		{"narrow.step 2 stops at a floor of middle", func(t *testimpact.Trust) {
+			t.Shared.Narrow.Step = 2
+			t.Ladders[testimpact.RuleSometimes] = []string{"package", "middle"}
+		}, "package", false, "middle"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			trust := sharedTrust()
+			trust.Ladders = map[testimpact.RuleID][]string{sometimes: three}
+			c.trust(&trust)
+			ev := testimpact.LevelEvidence{Landings: exposedLandings(3, sometimes, c.level, nil)}
+			if c.missed {
+				ev = testimpact.LevelEvidence{Missed: map[testimpact.RuleID][]string{sometimes: {"e2e/a TestG"}}}
+			}
+			got, _ := testimpact.MoveSharedOn(trust, []testimpact.Ladder{{Rule: sometimes, Levels: three}}, map[testimpact.RuleID]testimpact.RuleState{sometimes: {Level: c.level}}, ev, fullRunAt)
+			if got[sometimes].Level != c.want {
+				t.Errorf("sometimes = %+v, want %s", got[sometimes], c.want)
+			}
+		})
 	}
 }
 
@@ -305,29 +350,31 @@ func TestALevelMovesAlongItsLadderByItsSteps(t *testing.T) {
 func TestAFullRunMovesOnlyItsScopeKey(t *testing.T) {
 	t.Parallel()
 	other := map[testimpact.RuleID]testimpact.RuleState{testimpact.RuleSometimes: {Level: "function", Exposures: exposures(0, 1)}}
-	for _, scope := range []testimpact.TrustScope{testimpact.ScopeModule, testimpact.ScopeRepo} {
-		trust := sharedTrust()
-		trust.Scope = scope
-		before := &testimpact.LevelFile{Format: testimpact.LevelFormat, Module: "e2e", MapCommit: "a", Levels: map[string]map[testimpact.RuleID]testimpact.RuleState{
-			"libs/other": other, "e2e": {}, "": {},
-		}}
-		ev := testimpact.LevelEvidence{Landings: exposedLandings(3, testimpact.RuleSometimes, "package", nil)}
-		next, _ := trust.NextLevels(before, "e2e", "b", ev, fullRunAt)
-		key := trust.ScopeKey("e2e")
-		if next.MapCommit != "b" || next.Module != "e2e" || next.Format != testimpact.LevelFormat {
-			t.Errorf("%s: the file is of %s at %s, format %d; want e2e at b, format %d", scope, next.Module, next.MapCommit, next.Format, testimpact.LevelFormat)
-		}
-		if got := next.Levels[key][testimpact.RuleSometimes].Level; got != "function" {
-			t.Errorf("%s: sometimes under %q = %q, want it narrowed to function", scope, key, got)
-		}
-		for _, untouched := range []string{"libs/other", "e2e", ""} {
-			if untouched == key {
-				continue
+	for scope, key := range map[testimpact.TrustScope]string{testimpact.ScopeModule: "e2e", testimpact.ScopeRepo: ""} {
+		t.Run(string(scope), func(t *testing.T) {
+			t.Parallel()
+			trust := sharedTrust()
+			trust.Scope = scope
+			before := &testimpact.LevelFile{Format: testimpact.LevelFormat, Module: "e2e", MapCommit: "a", Levels: map[string]map[testimpact.RuleID]testimpact.RuleState{
+				"libs/other": other, "e2e": {}, "": {},
+			}}
+			ev := testimpact.LevelEvidence{Landings: exposedLandings(3, testimpact.RuleSometimes, "package", nil)}
+			next, _ := trust.NextLevels(before, "e2e", "b", ev, fullRunAt)
+			if next.MapCommit != "b" || next.Module != "e2e" || next.Format != testimpact.LevelFormat {
+				t.Errorf("the file is of %s at %s, format %d; want e2e at b, format %d", next.Module, next.MapCommit, next.Format, testimpact.LevelFormat)
 			}
-			if want := before.Levels[untouched]; !reflect.DeepEqual(next.Levels[untouched], want) {
-				t.Errorf("%s: under %q = %+v, want it as it was, %+v", scope, untouched, next.Levels[untouched], want)
+			if got := next.Levels[key][testimpact.RuleSometimes].Level; got != "function" {
+				t.Errorf("sometimes under %q = %q, want it narrowed to function", key, got)
 			}
-		}
+			for _, untouched := range []string{"libs/other", "e2e", ""} {
+				if untouched == key {
+					continue
+				}
+				if want := before.Levels[untouched]; !reflect.DeepEqual(next.Levels[untouched], want) {
+					t.Errorf("under %q = %+v, want it as it was, %+v", untouched, next.Levels[untouched], want)
+				}
+			}
+		})
 	}
 }
 
@@ -365,10 +412,13 @@ func TestAReachMissIsADroppedTestThatCameToRunAFunctionFewRun(t *testing.T) {
 		{"the landing did not change it", 3, false, []string{"libs/p/p.go#F"}, nil},
 	}
 	for _, c := range cases {
-		before, after := maps(c.runners, c.before)
-		judge := testimpact.NewReachJudge(before, after)
-		if got := judge.Misses(c.changed, []string{dropped, "e2e/a TestNotInTheMap"}, 50); !slices.Equal(got, c.want) {
-			t.Errorf("%s: the reach misses = %q, want %q", c.name, got, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			before, after := maps(c.runners, c.before)
+			judge := testimpact.NewReachJudge(before, after)
+			if got := judge.Misses(c.changed, []string{dropped, "e2e/a TestNotInTheMap"}, 50); !slices.Equal(got, c.want) {
+				t.Errorf("the reach misses = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
