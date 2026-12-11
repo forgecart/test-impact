@@ -4,6 +4,11 @@
 package testimpact
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -20,7 +25,8 @@ import (
 // every test after each landing keep showing that the narrower level left
 // out no test it should have run (the trust section of the config).
 
-// CodeLevels is a level or a rule that is not known.
+// CodeLevels is a level or a rule that is not known, and a level file that
+// cannot be read.
 const CodeLevels fail.Code = "testimpact.levels"
 
 // RuleID names a rule of the selection that has a ladder of levels.
@@ -231,4 +237,304 @@ func ruleNames() string {
 // gives: " [level <rule>=<level>]".
 func levelTag(rule RuleID, level string) string {
 	return " [level " + string(rule) + "=" + level + "]"
+}
+
+// LevelFormat is the version of the level file's layout. A file of another
+// format is not read: every rule is then at its widest.
+const LevelFormat = 1
+
+// LevelFile is the shared level of each rule, which only recordings of
+// every test after a landing move, as the map's workflow publishes it
+// beside the map: of one module and one map commit, the level of each rule
+// by scope key (the module's directory for ScopeModule, "" for ScopeRepo).
+type LevelFile struct {
+	Format    int    `json:"format"`
+	Module    string `json:"module"`
+	MapCommit string `json:"mapCommit"`
+	// Levels are the state of each rule by scope key and rule.
+	Levels map[string]map[RuleID]RuleState `json:"levels"`
+	// Digest is the first 12 hex digits of the SHA-256 of the file as it
+	// was read, so that a plan made from it can be made again.
+	Digest string `json:"-"`
+}
+
+// RuleState is what a level file holds of one rule under one scope key.
+type RuleState struct {
+	// Level is the rule's shared level.
+	Level string `json:"level"`
+}
+
+// ReadLevelFile reads a level file; name says the file in what fails. A
+// file that is not JSON, or that names a rule or a level this version does
+// not know, fails with CodeLevels. A file of another format, JSON null and
+// {} (format 0) among them, is read as far as its format, module and map
+// commit, and Shared says why its levels are not taken.
+func ReadLevelFile(data []byte, name string) (*LevelFile, error) {
+	var f LevelFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		return nil, fail.Wrap(err, CodeLevels, "read the level file "+name)
+	}
+	sum := sha256.Sum256(data)
+	f.Digest = hex.EncodeToString(sum[:])[:12]
+	if f.Format != LevelFormat {
+		return &f, nil
+	}
+	for _, key := range slices.Sorted(maps.Keys(f.Levels)) {
+		rules := f.Levels[key]
+		for _, rule := range slices.Sorted(maps.Keys(rules)) {
+			ladder := ladderOf(rule)
+			switch {
+			case ladder == nil:
+				return nil, fail.Newf(CodeLevels, "the level file %s names the rule %q under %q: the rules are %s", name, rule, key, ruleNames())
+			case !slices.Contains(ladder, rules[rule].Level):
+				return nil, fail.Newf(CodeLevels, "the level file %s gives %s under %q the level %q: its levels are %s", name, rule, key, rules[rule].Level, strings.Join(ladder, ", "))
+			}
+		}
+	}
+	return &f, nil
+}
+
+// Shared returns the levels the file holds for a plan of module from the
+// map of mapCommit, by the scope's key; and, where it holds none that
+// apply, every rule at its widest and why: a file of another format, of
+// another module or map commit, or without the scope's key.
+func (f *LevelFile) Shared(module, mapCommit string, scope TrustScope) (Levels, string) {
+	key := module
+	if scope == ScopeRepo {
+		key = ""
+	}
+	switch {
+	case f.Format != LevelFormat:
+		return Levels{}, fmt.Sprintf("the level file is of format %d, and this version reads format %d", f.Format, LevelFormat)
+	case f.Module != module:
+		return Levels{}, fmt.Sprintf("the level file is of the module %q, not %s", f.Module, module)
+	case f.MapCommit != mapCommit:
+		return Levels{}, fmt.Sprintf("the level file is of the map commit %q, and the plan's map is of %q", f.MapCommit, mapCommit)
+	}
+	rules, ok := f.Levels[key]
+	if !ok {
+		return Levels{}, fmt.Sprintf("the level file holds no levels for the scope key %q", key)
+	}
+	var l Levels
+	for rule, state := range rules {
+		l = l.With(rule, state.Level)
+	}
+	return l, ""
+}
+
+// Clamp returns l with no rule narrower than its floor (Trust.Floor).
+func (t Trust) Clamp(l Levels) Levels {
+	for _, ladder := range ladders {
+		if at, floor := slices.Index(ladder.Levels, l.Of(ladder.Rule)), slices.Index(ladder.Levels, t.Floor(ladder.Rule)); at > floor {
+			l = l.With(ladder.Rule, ladder.Levels[max(floor, 0)])
+		}
+	}
+	return l
+}
+
+// Combined is the key of Dropped under which a test goes that no single
+// rule owns.
+const Combined = "combined"
+
+// PlanLevels is what the impact levels say of a plan made from its base
+// (Plan.Levels): the levels it was judged at, and what they would have
+// saved and left out.
+type PlanLevels struct {
+	// Mode and Scope are the config's (Trust).
+	Mode  TrustMode  `json:"mode"`
+	Scope TrustScope `json:"scope"`
+	// From is the level file the shared levels were read from; nil
+	// without one.
+	From *LevelFrom `json:"from,omitempty"`
+	// Shared are the levels of the file, and Effective those the plan is
+	// judged at: Shared with no rule narrower than its floor. Each names
+	// every rule.
+	Shared    map[RuleID]string `json:"shared"`
+	Effective map[RuleID]string `json:"effective"`
+	// Problem says why every rule is at its widest: no file, or one of
+	// another map commit or module.
+	Problem string `json:"problem,omitempty"`
+	// Picked is how many tests the effective levels pick, PickedMillis
+	// their time as recorded.
+	Picked       int   `json:"picked"`
+	PickedMillis int64 `json:"pickedMillis"`
+	// Dropped are the tests, each "<package> <name>", that the plan at the
+	// widest levels picks and the effective levels do not, by the rule
+	// that owns each: the one rule that, put back to its widest alone,
+	// picks the test again. A test that no rule picks again so, or more
+	// than one does, goes under Combined. Sorted.
+	Dropped map[string][]string `json:"dropped,omitempty"`
+	// CombinedBy are, for each test under Combined, the rules that left it
+	// out together: those that each pick it again put back alone, or,
+	// where none does, every rule narrower than its widest. Sorted in the
+	// order of Rules.
+	CombinedBy map[string][]RuleID `json:"combinedBy,omitempty"`
+	// Next is, for each rule, the plan with that rule one level narrower
+	// than its effective level and every other rule at its effective level;
+	// a rule at the end of its ladder has none.
+	Next map[RuleID]NextLevel `json:"next,omitempty"`
+}
+
+// ModeText words the levels' mode for the plan's lines: mode on runs the
+// plan at the widest levels in this version, as shadow does.
+func (l *PlanLevels) ModeText() string {
+	if l.Mode == TrustOn {
+		return "on, run as shadow"
+	}
+	return string(l.Mode)
+}
+
+// LevelFrom names the level file a plan's shared levels were read from.
+type LevelFrom struct {
+	// MapCommit is the file's map commit.
+	MapCommit string `json:"mapCommit"`
+	// SHA256 is the first 12 hex digits of the SHA-256 of the file.
+	SHA256 string `json:"sha256"`
+}
+
+// NextLevel is the plan at a rule's next narrower level.
+type NextLevel struct {
+	// Level is the rule's next level.
+	Level string `json:"level"`
+	// Picks is how many tests that plan picks, Millis their time as
+	// recorded.
+	Picks  int   `json:"picks"`
+	Millis int64 `json:"millis"`
+	// Dropped are the tests, each "<package> <name>", that the effective
+	// levels pick and this level does not. Sorted.
+	Dropped []string `json:"dropped,omitempty"`
+	// BeyondFloor is set for a level narrower than the rule's floor: it is
+	// shadowed only, and no level file may take it.
+	BeyondFloor bool `json:"beyondFloor,omitempty"`
+}
+
+// ShadowLevels works out what the impact levels say of the plan widest,
+// selected from in with every rule at its widest: the effective levels
+// (shared clamped to the config's floors, Trust.Clamp), the plan at them,
+// the tests they leave out by the rule that owns each, and the plan at each
+// rule's next level. problem says why shared is every rule at its widest;
+// from names the level file. selections is how many selections it made
+// beside widest. A plan of every test stays one at every level: it is
+// judged at none, and the levels say so.
+func ShadowLevels(in Input, widest Plan, shared Levels, problem string, from *LevelFrom) (levels *PlanLevels, selections int) {
+	trust := in.Config.Trust
+	effective := trust.Clamp(shared)
+	levels = &PlanLevels{Mode: trust.Mode, Scope: trust.Scope, From: from, Shared: shared.byRule(), Effective: effective.byRule(), Problem: problem}
+	if levels.Mode == "" {
+		levels.Mode = TrustOff
+	}
+	if widest.Mode == ModeFull {
+		levels.Picked, levels.PickedMillis = picked(widest)
+		if levels.Problem == "" {
+			levels.Problem = "the plan runs every test, which no level narrows"
+		}
+		return levels, 0
+	}
+	plans := map[Levels]Plan{{}: widest}
+	at := func(l Levels) Plan {
+		if p, ok := plans[l]; ok {
+			return p
+		}
+		selections++
+		with := in
+		with.Levels = l
+		plans[l] = Select(with)
+		return plans[l]
+	}
+	plan := at(effective)
+	levels.Picked, levels.PickedMillis = picked(plan)
+	picks := pickSet(plan)
+	dropped := missing(pickSet(widest), picks)
+	if len(dropped) > 0 {
+		owners := map[string][]RuleID{}
+		for _, ladder := range ladders {
+			if effective.Of(ladder.Rule) == ladder.Levels[0] {
+				continue
+			}
+			back := pickSet(at(effective.With(ladder.Rule, ladder.Levels[0])))
+			for _, id := range dropped {
+				if back[id] {
+					owners[id] = append(owners[id], ladder.Rule)
+				}
+			}
+		}
+		levels.Dropped = map[string][]string{}
+		for _, id := range dropped {
+			if len(owners[id]) == 1 {
+				levels.Dropped[string(owners[id][0])] = append(levels.Dropped[string(owners[id][0])], id)
+				continue
+			}
+			levels.Dropped[Combined] = append(levels.Dropped[Combined], id)
+			by := owners[id]
+			if len(by) == 0 {
+				for _, ladder := range ladders {
+					if effective.Of(ladder.Rule) != ladder.Levels[0] {
+						by = append(by, ladder.Rule)
+					}
+				}
+			}
+			if levels.CombinedBy == nil {
+				levels.CombinedBy = map[string][]RuleID{}
+			}
+			levels.CombinedBy[id] = by
+		}
+	}
+	for _, ladder := range ladders {
+		place := slices.Index(ladder.Levels, effective.Of(ladder.Rule))
+		if place+1 >= len(ladder.Levels) {
+			continue
+		}
+		level := ladder.Levels[place+1]
+		next := at(effective.With(ladder.Rule, level))
+		n := NextLevel{Level: level, Dropped: missing(picks, pickSet(next)), BeyondFloor: place+1 > slices.Index(ladder.Levels, trust.Floor(ladder.Rule))}
+		n.Picks, n.Millis = picked(next)
+		if levels.Next == nil {
+			levels.Next = map[RuleID]NextLevel{}
+		}
+		levels.Next[ladder.Rule] = n
+	}
+	return levels, selections
+}
+
+// byRule returns the level of every rule, by rule.
+func (l Levels) byRule() map[RuleID]string {
+	out := map[RuleID]string{}
+	for _, ladder := range ladders {
+		out[ladder.Rule] = l.Of(ladder.Rule)
+	}
+	return out
+}
+
+// picked returns how many tests a plan runs and their time as recorded:
+// every test for a plan of every test.
+func picked(p Plan) (int, int64) {
+	if p.Mode == ModeFull {
+		return p.Tests, p.Millis
+	}
+	return len(p.Picks), p.PickedMillis
+}
+
+// pickSet returns the tests a plan picks, each "<package> <name>"; none
+// for a plan of every test, which no level narrows.
+func pickSet(p Plan) map[string]bool {
+	set := map[string]bool{}
+	if p.Mode == ModeFull {
+		return set
+	}
+	for _, pick := range p.Picks {
+		set[pick.Package+" "+pick.Name] = true
+	}
+	return set
+}
+
+// missing returns the tests of from that to does not hold, sorted.
+func missing(from, to map[string]bool) []string {
+	var out []string
+	for id := range from {
+		if !to[id] {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
 }

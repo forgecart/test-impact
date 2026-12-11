@@ -1,0 +1,34 @@
+{
+ "module": "e2e",
+ "mapCommit": "1111111111111111111111111111111111111111",
+ "mapCommitsBehind": 0,
+ "mode": "picked",
+ "picks": [
+  {
+   "Package": "e2e/a",
+   "Name": "TestF",
+   "Reason": "executed libs/p/p.go F, which changed",
+   "More": 1,
+   "Millis": 400000
+  },
+  {
+   "Package": "e2e/a",
+   "Name": "TestG",
+   "Reason": "executed the package libs/p, and libs/p/p.go F changed, which a test executes in one run and not in another",
+   "More": 0,
+   "Millis": 500000
+  }
+ ],
+ "changed": 1,
+ "tests": 2,
+ "millis": 900000,
+ "pickedMillis": 900000,
+ "runs": [
+  {
+   "Packages": [
+    "./a"
+   ],
+   "Pattern": "^(TestF|TestG)$"
+  }
+ ]
+}

@@ -16,7 +16,7 @@ Each takes the file in this order:
 2. Otherwise `.testimpact.yaml` under the workspace root (`-root`, default `.`), when it exists.
 3. Otherwise the neutral defaults.
 
-Each of them checks every section, the `trust` section among them, though no subcommand acts on [`trust`](#trust) yet.
+Each of them checks every section. Of the [`trust`](#trust) section, only `plan` acts on the mode, and only for a plan made with `-base`.
 
 The file is always read from the file system, never from git.
 With `-head <commit>`, `plan` still uses the config in the working tree.
@@ -463,7 +463,8 @@ The recorder may run fewer, by the processors and memory of the container it run
 
 Impact levels: how far the selector's broad rules may narrow, and what moves their levels.
 The section is absent by default, and then every key below has its default: mode `off`, and every rule locked at its widest level.
-No subcommand acts on the section yet; every one that reads the config checks it.
+`plan` acts on the mode, for a plan made with `-base` alone; every subcommand that reads the config checks the section.
+In this version `on` runs as `shadow`: the plan is the one at the widest levels.
 
 Some rules of the selector are broad on purpose. Each has a ladder of levels, widest first: the widest is the rule as it always was, and the level after it picks fewer tests.
 
@@ -497,6 +498,13 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | `trust.checks.base` | `known` or `off` | `known` | any other value |
 
 - `mode`: `off` leaves every plan as it is without the section. `shadow` works out the plans at the levels and still runs the plan without them. `on` runs the plan at the levels.
+  In `shadow`, `plan -base … -levels <file>` reads the shared level file, which the map's workflow publishes beside the map.
+  It takes the file's levels for the module (`scope: module`) or for the whole repository (`scope: repo`), and no rule narrower than its floor.
+  Without a file, or with one of another map commit or module, every rule is at its widest and the plan says why; a file that is not JSON, or that names a rule or a level this version does not know, fails the plan.
+  The plan stays the one at the widest levels. Its `levels` block records the levels, how many tests they would run, the tests they would leave out by the rule that owns each, and each rule's next level, also past its floor.
+  A test is owned by the one rule that, put back to its widest alone, picks it again; where none does, or more than one, it goes under `combined`, and `combinedBy` names the rules.
+  A plan of every test stays one: the levels make no selection for it.
+  `compare` then prints a `LEVELS` line for each failed test the levels would have left out; its exit status does not change.
 - `scope`: a level is kept for the whole repository (`repo`) or for each module (`module`).
 - `ladders`: the levels a rule may take, widest first. The last one is the rule's floor: no level narrows it further. A ladder of one level locks the rule at its widest, and so does leaving the rule out.
 - `shared`: what moves the level that every pull request shares. Only a recording of every test after a landing moves it.
