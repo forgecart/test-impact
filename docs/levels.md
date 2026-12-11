@@ -44,8 +44,8 @@ Rules that hold in `on`:
 - **When in doubt, the plan is wide.** Every rule is then at its widest, and `levels.problem` says why:
   no `-levels` file, or one that is not there, of another map commit, module or format, or without the scope's key;
   an own file (`-own`) that is not there, of another format or module, or without the scope's key;
-  an own file that fell back to the shared level with runs of the pull request left unread (an expired artifact, the request limit).
-  An own file of a pull request with no gate run yet is no doubt: its own level is the shared level.
+  an own file that fell back to the shared level, for any reason: an expired artifact, the request limit, or no run of the pull request read (a fork's runs look like that, since GitHub ties them to no pull request).
+- **A gate in `on` passes `-own`.** Without it the plan is judged at the shared level alone, and the pull request's own red widens nothing.
 - **At the widest levels, the plan is the shadow plan.** Only `levels.mode` and `levels.widest` differ.
 - **An effective plan with no picks is `empty`**, so `action -mode on` prints `none` and `prune` may leave the job out.
 
@@ -182,12 +182,18 @@ jobs:
           # The map and the level file before, from the newest run that published them.
           testimpact fetch -repo "$GITHUB_REPOSITORY" -module "$MODULE" \
             -out before.json.gz -levels-out levels-before.json || true
+          if [ ! -f before.json.gz ]; then
+            # The first recording: nothing to hold it against, and no level to move.
+            testimpact record -module "$MODULE" -out shard.json.gz || status=1
+            testimpact merge -out "$slug.json.gz" shard.json.gz
+            exit "$status"
+          fi
           testimpact plan -module "$MODULE" -map before.json.gz -every -out "plans/$slug/plan.json"
           # record writes the shard even when a test fails; the map then holds it as failed.
           testimpact record -module "$MODULE" -plan "plans/$slug/plan.json" -out shard.json.gz || status=1
           testimpact merge -previous before.json.gz -plan "plans/$slug/plan.json" \
             -recorded recorded.json -out "$slug.json.gz" shard.json.gz
-          testimpact selections -repo "$GITHUB_REPOSITORY" -dir plans -out selections.json
+          testimpact selections -repo "$GITHUB_REPOSITORY" -dir plans -pull-request-runs -out selections.json
           testimpact backstop -plan "plans/$slug/plan.json" -recorded recorded.json \
             -selections selections.json -summary "$GITHUB_STEP_SUMMARY" || status=1
           testimpact attribute -module "$MODULE" -plan "plans/$slug/plan.json" -recorded recorded.json \
@@ -206,6 +212,7 @@ jobs:
             ${{ steps.record.outputs.slug }}.levels.json
 ```
 
+Each step that may fail on its own input (`record`, `backstop`) keeps the status, so that `attribute` and `levels` still run and the level file is still published; the job fails at the end.
 Running `attribute` before `backstop` lets `backstop -attribution attribution.json` print each failed test's class beside its verdict.
 In `trust.mode: off`, `levels` writes no file, and the artifact holds the map alone.
 
@@ -236,7 +243,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MODULE: ${{ matrix.module }}
-          MODE: on          # action -mode: "shadow" runs every test whatever the plan picks
+          MODE: "on"        # action -mode: "shadow" runs every test whatever the plan picks
           PR: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.head_ref }}
         run: |

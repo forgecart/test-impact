@@ -227,8 +227,9 @@ func TestAFullPlanStaysFullInModeOn(t *testing.T) {
 // When the level file is in doubt, every rule is at its widest in on, the
 // plan picks what the widest levels pick, and its levels say why: no file,
 // one of another map commit or module, and an own level file the plan
-// cannot take or that fell back with runs left unread. An own file of a
-// pull request with no run yet is no doubt: its level is the shared one.
+// cannot take or that fell back to the shared level for any reason; a
+// pull request no run of which was read may be a fork's, whose runs GitHub
+// ties to no pull request.
 func TestModeOnRunsTheWidestPlanWhenALevelFileIsInDoubt(t *testing.T) {
 	t.Parallel()
 	own := func(t *testing.T, module, fallback string, levels map[string]string) string {
@@ -269,9 +270,9 @@ func TestModeOnRunsTheWidestPlanWhenALevelFileIsInDoubt(t *testing.T) {
 		{"an own file that fell back at the request limit", func(t *testing.T) []string {
 			return []string{"-levels", levelFile(t, atFunction), "-own", own(t, "e2e", "the limit of 60 requests to GitHub was reached before every gate run of the pull request was read", atShared)}
 		}, "in mode on the pull request's own level is in doubt: the own level file fell back to the shared level: the limit of 60 requests", false},
-		{"an own file of a pull request with no run yet", func(t *testing.T) []string {
-			return []string{"-levels", levelFile(t, atFunction), "-own", own(t, "e2e", noOwnRun+": none of the gate's runs of its head branch or of the merge queue is its", atShared)}
-		}, "", true},
+		{"an own file that read no run of the pull request", func(t *testing.T) []string {
+			return []string{"-levels", levelFile(t, atFunction), "-own", own(t, "e2e", "no gate run of the pull request can be read: none of the gate's runs of its head branch or of the merge queue is its", atShared)}
+		}, "in mode on the pull request's own level is in doubt: the own level file fell back to the shared level: no gate run of the pull request can be read", false},
 		{"an own file that replayed the runs", func(t *testing.T) []string {
 			return []string{"-levels", levelFile(t, atFunction), "-own", own(t, "e2e", "", atShared)}
 		}, "", true},
@@ -439,7 +440,8 @@ func TestCompareNamesAFailureAPlanInOnLeftOut(t *testing.T) {
 // GitHub: the gate's plan in on leaves TestG out at sometimes=function and
 // stale=came; the recording of every test after the landing fails TestG;
 // attribute calls it a narrowing miss of sometimes; and levels widens
-// sometimes alone, while stale stays narrow.
+// sometimes alone, while stale stays narrow. A flake of TestG widens
+// nothing.
 func TestALevelThatLeftOutATestThatFailedLaterWidensOnlyItsRule(t *testing.T) {
 	t.Parallel()
 	const trust = "{mode: on, ladders: {sometimes: [package, function], stale: [db+came, came]}}"
@@ -463,51 +465,60 @@ func TestALevelThatLeftOutATestThatFailedLaterWidensOnlyItsRule(t *testing.T) {
 	selection := selectionOf(1, kept)
 	landed := landing{Commit: landingTwo, PullRequest: 102, Runs: []int64{1}, Conclusion: "success", Selections: map[string]gateSelection{"e2e": selection}}
 
-	// 2. The recording of every test at landingTwo fails TestG, under the
-	// recorder and under go test alike; the map before holds it as passed.
-	r := newAttributionRun(t, 1, "e2e/a TestG")
-	r.config = shadowConfig(t, trust)
-	r.before = testimpact.Build(firstCommit, "e2e", nil, []testimpact.Recorded{
-		{Test: testimpact.Test{Package: "e2e/a", Name: "TestF", Passed: true}},
-		{Test: testimpact.Test{Package: "e2e/a", Name: "TestG", Passed: true}},
-	}, nil)
-	r.w.landings, r.w.head = []string{landingTwo}, landingTwo
-	r.w.recorder["e2e/a TestG"] = []string{rerunFails}
-	r.w.redFrom["e2e/a TestG"] = landingTwo
-	r.read = selectionsRead{Head: landingTwo, Landings: []landing{landed}, After: map[string]int{"e2e": 1}}
-	r.plan = recordingPlan{
-		Plan:       testimpact.Plan{Module: "e2e", MapCommit: firstCommit, Mode: testimpact.ModeFull, Full: []string{everyTest}, Tests: 2},
-		afterMerge: afterMerge{Since: firstCommit},
+	// round is the map workflow after the landing: the recording of every
+	// test at landingTwo fails TestG, and its run again under the recorder
+	// does what rerun says; go test fails it at the head, and the map before
+	// holds it as passed. It returns what attribute said of TestG, and the
+	// level file levels wrote, with the attribution or without (bare).
+	round := func(t *testing.T, rerun string, bare bool) (attributed, *testimpact.LevelFile, string) {
+		t.Helper()
+		r := newAttributionRun(t, 1, "e2e/a TestG")
+		r.config = shadowConfig(t, trust)
+		r.before = testimpact.Build(firstCommit, "e2e", nil, []testimpact.Recorded{
+			{Test: testimpact.Test{Package: "e2e/a", Name: "TestF", Passed: true}},
+			{Test: testimpact.Test{Package: "e2e/a", Name: "TestG", Passed: true}},
+		}, nil)
+		r.w.landings, r.w.head = []string{landingTwo}, landingTwo
+		r.w.recorder["e2e/a TestG"] = []string{rerun}
+		r.w.redFrom["e2e/a TestG"] = landingTwo
+		r.read = selectionsRead{Head: landingTwo, Landings: []landing{landed}, After: map[string]int{"e2e": 1}}
+		r.plan = recordingPlan{
+			Plan:       testimpact.Plan{Module: "e2e", MapCommit: firstCommit, Mode: testimpact.ModeFull, Full: []string{everyTest}, Tests: 2},
+			afterMerge: afterMerge{Since: firstCommit},
+		}
+		r.done = recordedTests{Commit: landingTwo, Recorded: []string{"e2e/a TestF", "e2e/a TestG"}, Failed: []string{"e2e/a TestG"}}
+		files := r.files()
+		w := world{getenv: func(string) string { return "" }, programs: r.w, clock: clock.NewFake(theDay)}
+		var stdout bytes.Buffer
+		if err := command(context.Background(), append([]string{"attribute"}, files...), w, &stdout, io.Discard); err != nil {
+			t.Fatalf("attribute: %v\n%s", err, stdout.String())
+		}
+		attribution := files[1]
+		var a attributionFile
+		if err := json.Unmarshal(mustRead(t, attribution), &a); err != nil || len(a.Tests) != 1 {
+			t.Fatalf("the attribution %+v, %v; want one test", a, err)
+		}
+		f := newFullRun(t, trust)
+		f.levelsBefore = narrowBoth()
+		f.landings = []landing{landed}
+		f.done.Failed = []string{"e2e/a TestG"}
+		if !bare {
+			f.args = []string{"-attribution", attribution}
+		}
+		printed, data, err := f.levels(filepath.Join(t.TempDir(), "e2e.levels.json"))
+		if err != nil {
+			t.Fatalf("levels: %v\n%s", err, printed)
+		}
+		return a.Tests[0], readLevelFile(t, data), printed
 	}
-	r.done = recordedTests{Commit: landingTwo, Recorded: []string{"e2e/a TestF", "e2e/a TestG"}, Failed: []string{"e2e/a TestG"}}
 
-	// 3. attribute: a narrowing miss of sometimes, by #102.
-	files := r.files()
-	w := world{getenv: func(string) string { return "" }, programs: r.w, clock: clock.NewFake(theDay)}
-	stdout.Reset()
-	if err := command(context.Background(), append([]string{"attribute"}, files...), w, &stdout, io.Discard); err != nil {
-		t.Fatalf("attribute: %v\n%s", err, stdout.String())
-	}
-	attribution := files[1]
-	var a attributionFile
-	if err := json.Unmarshal(mustRead(t, attribution), &a); err != nil || len(a.Tests) != 1 {
-		t.Fatalf("the attribution %+v, %v; want one test", a, err)
-	}
-	if got := a.Tests[0]; got.ID != "e2e/a TestG" || got.Class != testimpact.ClassNarrowingMiss || !slices.Equal(got.Rules, []testimpact.RuleID{testimpact.RuleSometimes}) || got.Landing != landingTwo || got.PullRequest != 102 {
-		t.Fatalf("attributed %+v, want a narrowing miss of sometimes by #102 at %s\n%s", got, short(landingTwo), stdout.String())
+	// 2. attribute: TestG fails again, a narrowing miss of sometimes by #102.
+	got, after, printed := round(t, rerunFails, false)
+	if got.ID != "e2e/a TestG" || got.Class != testimpact.ClassNarrowingMiss || !slices.Equal(got.Rules, []testimpact.RuleID{testimpact.RuleSometimes}) || got.Landing != landingTwo || got.PullRequest != 102 {
+		t.Fatalf("attributed %+v, want a narrowing miss of sometimes by #102 at %s", got, short(landingTwo))
 	}
 
-	// 4. levels: sometimes widens to package; stale stays at came.
-	f := newFullRun(t, trust)
-	f.levelsBefore = narrowBoth()
-	f.landings = []landing{landed}
-	f.done.Failed = []string{"e2e/a TestG"}
-	f.args = []string{"-attribution", attribution}
-	printed, data, err := f.levels(filepath.Join(t.TempDir(), "e2e.levels.json"))
-	if err != nil {
-		t.Fatalf("levels: %v\n%s", err, printed)
-	}
-	after := readLevelFile(t, data)
+	// 3. levels: sometimes widens to package; stale stays at came.
 	if got := after.Levels["e2e"][testimpact.RuleSometimes]; got.Level != "package" || got.LastWiden != fullRunRecordedAt {
 		t.Errorf("sometimes = %+v, want widened to package at %s\n%s", got, fullRunRecordedAt, printed)
 	}
@@ -518,7 +529,21 @@ func TestALevelThatLeftOutATestThatFailedLaterWidensOnlyItsRule(t *testing.T) {
 		t.Errorf("the level file is of %q, want the new map's %s", after.MapCommit, landingTwo)
 	}
 
+	// 4. It is the class that widens: where TestG passes its run again, it
+	// is a flake and sometimes stays at function, though without the
+	// attribution the same failure of a test the levels left out widens it.
+	if got, flaky, printed := round(t, rerunPasses, false); got.Class != testimpact.ClassFlake || flaky.Levels["e2e"][testimpact.RuleSometimes].Level != "function" {
+		t.Errorf("a flake: attributed %s, sometimes %+v; want a flake, and sometimes left at function\n%s", got.Class, flaky.Levels["e2e"][testimpact.RuleSometimes], printed)
+	}
+	if _, bare, printed := round(t, rerunPasses, true); bare.Levels["e2e"][testimpact.RuleSometimes].Level != "package" {
+		t.Errorf("without -attribution: sometimes %+v, want widened by the levels' own rule\n%s", bare.Levels["e2e"][testimpact.RuleSometimes], printed)
+	}
+
 	// 5. The next gate plan in on, from the new level file, picks TestG again.
+	data, err := json.Marshal(after)
+	if err != nil {
+		t.Fatalf("write the level file: %v", err)
+	}
 	next := strings.Replace(string(data), landingTwo, firstCommit, 1)
 	again, _, _ := planIn(t, gate, trust, fromBase(file, "-levels", levelFile(t, next))...)
 	if !slices.Equal(names(again.Picks), []string{"TestF", "TestG"}) || again.Levels.Effective[testimpact.RuleStale] != "came" {

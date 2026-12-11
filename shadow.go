@@ -269,7 +269,7 @@ func Compare(p Plan, failures []Failure) Shadow {
 				}
 			} else if !keep[f.Package] {
 				for id, keys := range dropped {
-					if at := strings.LastIndexByte(id, ' '); at >= 0 && id[:at] == f.Package {
+					if pkg, _, _ := strings.Cut(id, " "); pkg == f.Package {
 						for _, key := range keys {
 							rules[key] = true
 						}

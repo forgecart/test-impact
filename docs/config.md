@@ -506,7 +506,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
   A plan of every test stays one: the levels make no selection for it.
   `compare` then prints a `LEVELS` line for each failed test the levels would have left out; its exit status does not change.
   In `on`, the plan's `mode`, `picks`, `pickedMillis` and `runs` are those of the plan at the effective levels; its `levels` block is the one of `shadow`, `dropped` included, plus `widest`: the pick count and time of the plan at the widest levels.
-  A plan of every test stays one, and a plan at the levels that picks no test is `empty`. Where a level file is in doubt (any problem that leaves every rule at its widest in `shadow`, an own file the plan cannot take, or one that fell back to the shared level with runs of the pull request left unread), every rule is at its widest and `levels.problem` says why.
+  A plan of every test stays one, and a plan at the levels that picks no test is `empty`. Where a level file is in doubt (any problem that leaves every rule at its widest in `shadow`, an own file the plan cannot take, or one that fell back to the shared level for any reason), every rule is at its widest and `levels.problem` says why.
 - `scope`: a level is kept for the whole repository (`repo`) or for each module (`module`).
   In this version each module's level file holds its own levels under the key of `repo` too, moved only by that module's recordings: a miss in one module does not widen another's.
 - `ladders`: the levels a rule may take, widest first. The last one is the rule's floor: no level narrows it further. A ladder of one level locks the rule at its widest, and so does leaving the rule out.
