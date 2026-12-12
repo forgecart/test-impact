@@ -127,7 +127,8 @@
       "render": "pr-body",
       "allowedTools": [
         "Bash",
-        "Read"
+        "Read",
+        "StructuredOutput"
       ],
       "branches": [
         {
