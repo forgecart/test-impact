@@ -129,7 +129,7 @@ And it runs every test when it has no map it can trust (none, one of another mod
 | `prune -matrix <file> -plans <dir> -out <file>` | leaves out of an Nx job matrix the jobs whose plan runs no test |
 | `import -module <dir> -serves <dir> -profiles <file> -out <map>` | makes a map from coverage profiles taken outside `go test`, such as browser tests against a Go server |
 | `uses -a <map> -b <map>` | compares what the tests of two recordings used of their databases |
-| `version` | prints the commit the binary was built from |
+| `version` | prints the commit the binary was built from and the Go release that built it, such as `testimpact 1a2b3c4d5e6f go1.27.5`; each is `unknown` when the build recorded none |
 
 Exit codes: 0 on success, 1 on a failure (failed tests included), 64 on a wrong command line or a refused config.
 

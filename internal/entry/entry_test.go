@@ -108,8 +108,38 @@ func TestRunAnswersVersionWithoutCallingBody(t *testing.T) {
 	if called {
 		t.Errorf("body was called for \"version\"")
 	}
-	if want := "demo " + entry.Revision() + "\n"; stdout.String() != want {
+	if want := "demo " + entry.Revision() + " " + entry.GoVersion() + "\n"; stdout.String() != want {
 		t.Errorf("stdout = %q, want %q", stdout.String(), want)
+	}
+}
+
+func TestRunVersionPrintsNameRevisionAndGoRelease(t *testing.T) {
+	t.Parallel()
+
+	body := func(context.Context, []string, io.Writer, io.Writer) error { return nil }
+	var stdout, stderr bytes.Buffer
+
+	code := entry.Run(t.Context(), "demo", body, []string{"version"}, &stdout, &stderr)
+
+	if code != entry.ExitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, entry.ExitOK, stderr.String())
+	}
+	line, found := strings.CutSuffix(stdout.String(), "\n")
+	if !found || strings.Contains(line, "\n") {
+		t.Fatalf("stdout = %q, want one line ending in a newline", stdout.String())
+	}
+	fields := strings.Fields(line)
+	if len(fields) != 3 {
+		t.Fatalf("version line %q has %d fields, want 3", line, len(fields))
+	}
+	if fields[0] != "demo" {
+		t.Errorf("name field = %q, want %q", fields[0], "demo")
+	}
+	if !strings.HasPrefix(fields[2], "go") {
+		t.Errorf("Go release field = %q, want it to start with \"go\"", fields[2])
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", stderr.String())
 	}
 }
 

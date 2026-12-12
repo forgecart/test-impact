@@ -54,7 +54,7 @@ func Main(name string, body Body) int {
 // already own a context.
 func Run(ctx context.Context, name string, body Body, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 1 && args[0] == "version" {
-		_, _ = fmt.Fprintf(stdout, "%s %s\n", name, Revision())
+		_, _ = fmt.Fprintf(stdout, "%s %s %s\n", name, Revision(), GoVersion())
 		return ExitOK
 	}
 	err := body(ctx, args, stdout, stderr)
@@ -97,4 +97,14 @@ func Revision() string {
 		return revision + "+dirty"
 	}
 	return revision
+}
+
+// GoVersion returns the Go release the binary was built with, such as
+// "go1.27.5", or "unknown" when the build recorded none.
+func GoVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok || info.GoVersion == "" {
+		return "unknown"
+	}
+	return info.GoVersion
 }
