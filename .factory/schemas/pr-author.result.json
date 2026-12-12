@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "factory-pr-author step result",
+  "description": "One factory-pr-author step prepares ONE task branch for the executor's gateway steps and holds no GitHub credential. It ends in exactly one of three states: publish-ready (absorbed = false, conflict null), where the branch already contains the fetched origin/main tip or merges with it cleanly and the PR body is written under the step's log directory, with the title and closing ref the gateway's pr-open step consumes; absorb prepared (absorbed = true), where origin/main is merged INTO the branch with scripts/absorb-main.sh, every conflict is resolved and staged, and the merge is left uncommitted for the executor; or conflicting (output = fail, conflict set, no blocker), where the pre-PR probe found the branch no longer merging with the tip and nothing was merged, written or staged — the typed finding the workflow branches on /conflict/state = conflicting to its resolve step (factory-feature@13, ship@6), so a conflict at this step costs one resolver visit and never a blocker. It never pushes, never creates or edits a PR and never commits.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["output", "title", "closes", "bodyPath", "absorbed", "blockers"],
+  "properties": {
+    "output": {
+      "description": "pass = end state A or B was reached; fail = neither: the conflict finding (conflict set, blockers empty — a route, not a blocker), or a blocker (blockers say why).",
+      "type": "string",
+      "enum": ["pass", "fail"]
+    },
+    "title": {
+      "description": "The PR title the gateway's pr-open step sets: a conventional header of at most 70 characters naming the branch's change, as its non-merge commit subjects since inputs.mainTip state it. null when absorbed, conflicting or failed.",
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 70,
+          "pattern": "^(feat|fix|refactor|perf|test|docs|chore)(\\([a-z0-9-]+\\))?: [^\\t\\n\\v\\f\\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff][^\\r\\n]*$"
+        },
+        { "type": "null" }
+      ]
+    },
+    "closes": {
+      "description": "Exactly the brief's Task closes list, whatever its length (docs/GITHUB.md §3): the task's own issue when it lies in the task's repository, plus every issue its inputs.closes declares — no count cap, and the executor refuses a list that drops or adds one. Each item names an issue of this repository, forgecart/test-impact: the executor keeps only the task's own repository's issues in the closes it fixes, so the library schema's list of repositories (forgecart/shop-beta, forgecart/factory, forgecart/launch, forgecart/cloud) would refuse every task of this repository. The PR body writes one 'Closes <ref>' line per listed issue. Empty when absorbed, conflicting or failed.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 40,
+        "pattern": "^forgecart/test-impact#[1-9][0-9]{0,6}$"
+      }
+    },
+    "bodyPath": {
+      "description": "The worktree-relative path of the PR body this step wrote: <L>/pr-body.md, inside the step's gitignored log directory, so the body never moves the tree-id. null when absorbed, conflicting or failed.",
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 240,
+          "pattern": "^\\.logs/factory/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}/pr-body\\.md$"
+        },
+        { "type": "null" }
+      ]
+    },
+    "summary": {
+      "description": "The call's one polish of the body the executor rendered before it (render: pr-body; docs/AGENT-STEPS.md §6 \"The render\"): two to five sentences on what the change does and why, read from the rendered body — its acceptance, its changed files, its commits — which the executor writes into the body as its '## Summary' before the checks read it, every closing reference set in code; no ledger row and no line opening 'factory: '. null (or absent) publishes the body as rendered; null when absorbed or failed, and on a step that declares no render, whose body is the call's own.",
+      "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 1500 }, { "type": "null" }]
+    },
+    "absorbed": {
+      "description": "true = origin/main was merged INTO the branch with scripts/absorb-main.sh, every conflict is resolved and staged, MERGE_HEAD is present and the concluding commit is left to the executor.",
+      "type": "boolean"
+    },
+    "conflict": {
+      "description": "End state C, the pre-PR conflict finding: the fetched origin/main tip the branch no longer merges with cleanly (exactly inputs.mainTip) and every path the probe reported in conflict — git merge-tree's conflicted paths for the factory role, the absorb script's source conflicts for the shop-beta role. Nothing was merged, written or staged; the executor re-simulates the merge and refuses a path it leaves unconflicted. The workflow branches /conflict/state = conflicting to its resolve step, which merges the tip INTO the branch by hand, so the finding is a route, never a blocker. null (or absent) in end states A and B and on a blocker.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state", "mainTip", "paths"],
+          "properties": {
+            "state": { "type": "string", "const": "conflicting" },
+            "mainTip": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+            "paths": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 200,
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+            }
+          }
+        },
+        { "type": "null" }
+      ]
+    },
+    "blockers": {
+      "description": "What stops the deliverable and needs the planner; non-empty forces output = fail. Empty on the conflict finding: the resolve step takes it.",
+      "type": "array",
+      "maxItems": 8,
+      "items": { "$ref": "#/$defs/blocker" }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "type": "object",
+        "required": ["output"],
+        "properties": { "output": { "const": "pass" } }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "blockers": { "type": "array", "maxItems": 0 },
+          "conflict": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": ["output", "absorbed"],
+        "properties": { "output": { "const": "pass" }, "absorbed": { "const": false } }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string" },
+          "bodyPath": { "type": "string" }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": ["absorbed"],
+        "properties": { "absorbed": { "const": true } }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "output": { "const": "pass" },
+          "title": { "type": "null" },
+          "bodyPath": { "type": "null" },
+          "closes": { "type": "array", "maxItems": 0 },
+          "conflict": { "type": "null" },
+          "summary": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": ["output"],
+        "properties": { "output": { "const": "fail" } }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "null" },
+          "bodyPath": { "type": "null" },
+          "closes": { "type": "array", "maxItems": 0 },
+          "summary": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": ["conflict"],
+        "properties": { "conflict": { "type": "object" } }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "output": { "const": "fail" },
+          "absorbed": { "const": false },
+          "blockers": { "type": "array", "maxItems": 0 }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "blocker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "summary", "evidence"],
+      "properties": {
+        "kind": {
+          "description": "spec-defect: a given spec/case is unsatisfiable or breaks a rule · scope: the work needs files outside the brief's scope · decision: a product/design choice only the planner makes · environment: the env cannot provide a precondition · dependency: another task must land first · guard: the work needs a command the guard or the role forbids.",
+          "type": "string",
+          "enum": ["spec-defect", "scope", "decision", "environment", "dependency", "guard"]
+        },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 300 },
+        "evidence": {
+          "description": "A verbatim line with its path:line, or the command and its output line.",
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 400
+        }
+      }
+    }
+  }
+}
