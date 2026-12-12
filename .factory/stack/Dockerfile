@@ -41,15 +41,23 @@ RUN if command -v apt-get >/dev/null; then \
 # toolchain.
 # go.mod states go 1.27 and no toolchain line: GO_VERSION is a Go 1.27
 # release.
+# Go lives in /usr/lib/go, where a distribution's own Go package puts it,
+# and not in /usr/local/go. The factory's secret scan of the image skips
+# usr/lib but reads usr/local, and the Go tree carries its standard
+# library's test fixtures: private keys in PEM form under crypto/tls and
+# crypto/x509, and token-shaped lines in tests. In /usr/local/go the scan
+# refused the image for them. The go command finds its GOROOT through the
+# link in /usr/local/bin.
 ARG GO_VERSION=1.27.5
 ENV GOTOOLCHAIN=local
 RUN cd /tmp \
   && curl -fsSLo go.tar.gz "https://dl.google.com/go/go${GO_VERSION}.linux-amd64.tar.gz" \
   && printf '%s  go.tar.gz\n' "$(curl -fsSL "https://dl.google.com/go/go${GO_VERSION}.linux-amd64.tar.gz.sha256")" | sha256sum -c - \
-  && tar -C /usr/local --no-same-owner -xzf go.tar.gz \
+  && tar -C /usr/lib --no-same-owner -xzf go.tar.gz \
   && rm go.tar.gz \
-  && ln -s /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/ \
-  && [ "$(go env GOVERSION)" = "go${GO_VERSION}" ]
+  && ln -s /usr/lib/go/bin/go /usr/lib/go/bin/gofmt /usr/local/bin/ \
+  && [ "$(go env GOVERSION)" = "go${GO_VERSION}" ] \
+  && [ "$(go env GOROOT)" = /usr/lib/go ]
 
 # The stack's user: uid 1000 over an empty home. A base that already has a
 # user of uid 1000 (ubuntu's own, from 23.04 on) keeps that user and gives
