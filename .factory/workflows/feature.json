@@ -34,7 +34,8 @@
       "description": "Every path the branch changed is admitted under the task's inputs.scope or a role-mandated path; a task without inputs.scope is not checked. A violation returns to the implementer with the offending paths.",
       "verb": "scope-check",
       "inputs": {
-        "writes": "[]"
+        "writes": "[]",
+        "defaultBranch": "main"
       },
       "timeoutSec": 120,
       "on_pass": "gate",
