@@ -88,7 +88,12 @@
         "{{run.id}}"
       ],
       "cwd": ".",
-      "env": {},
+      "env": {
+        "GIT_AUTHOR_NAME": "factory executor",
+        "GIT_AUTHOR_EMAIL": "executor@factory.invalid",
+        "GIT_COMMITTER_NAME": "factory executor",
+        "GIT_COMMITTER_EMAIL": "executor@factory.invalid"
+      },
       "fence": {
         "memoryMax": "2G",
         "swapMax": "0",
