@@ -199,3 +199,103 @@ func TestANewImportPicksOnlyTheBinariesThatDoNotLinkItYet(t *testing.T) {
 		t.Errorf("picked %q, want %q: the binary of e2e/host links the driver already", got, want)
 	}
 }
+
+// handlerFixture: a type every test builds at start, as a handler is.
+//
+//	e2e/a TestServe  executed NewHandler and Handler.Serve
+//	e2e/a TestClose  executed NewHandler, Handler.Close and Handler.trim
+//	e2e/b TestStart  executed NewHandler alone
+func handlerFixture() (*testimpact.Map, map[string][]string, map[string]string) {
+	rec := func(pkg, name string, funcs ...string) testimpact.Recorded {
+		return testimpact.Recorded{Test: testimpact.Test{Package: pkg, Name: name, Passed: true}, Funcs: funcs}
+	}
+	m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+		rec("e2e/a", "TestServe", "libs/h/h.go#NewHandler", "libs/h/h.go#Handler.Serve"),
+		rec("e2e/a", "TestClose", "libs/h/h.go#NewHandler", "libs/h/h.go#Handler.Close", "libs/h/h.go#Handler.trim"),
+		rec("e2e/b", "TestStart", "libs/h/h.go#NewHandler"),
+	}, map[string]testimpact.Package{
+		"e2e/a":  {Imports: []string{"libs/h"}},
+		"e2e/b":  {Imports: []string{"libs/h"}},
+		"libs/h": {},
+	})
+	tests := map[string][]string{"e2e/a": {"TestClose", "TestServe"}, "e2e/b": {"TestStart"}}
+	tree := map[string]string{
+		"libs/h/h.go": "package h\n\ntype Handler struct{ n int }\n\nfunc NewHandler() *Handler { return &Handler{} }\n\n" +
+			"func (x *Handler) Serve() int { return x.n }\n\nfunc (x *Handler) Close() int { return x.trim() }\n\n" +
+			"func (x *Handler) trim(by ...int) int { return x.n - len(by) }\n",
+		"e2e/a/a_test.go": "package a\n\nimport \"example.com/repo/libs/h\"\n\nvar handler = h.NewHandler()\n\n" +
+			"func TestServe(t *testing.T) { handler.Serve() }\n\nfunc TestClose(t *testing.T) { handler.Close() }\n",
+		"e2e/b/b_test.go": "package b\n\nimport \"example.com/repo/libs/h\"\n\nfunc TestStart(t *testing.T) { h.NewHandler() }\n",
+	}
+	return m, tests, tree
+}
+
+// An unexported method can be named in its own package alone: by a
+// selector of it, or by an interface type of the package that has a method
+// of its name. Where there is none, the users of its type are not reached.
+func TestAnUnexportedMethodReachesItsPackageNotEveryUserOfItsType(t *testing.T) {
+	t.Parallel()
+	const (
+		serve        = "func (x *Handler) Serve() int { return x.n }"
+		servesByHalf = "func (x *Handler) Serve() int { return x.half() }\n\nfunc (x *Handler) half() int { return x.n / 2 }"
+	)
+	serveTest, closeTest, startTest := "e2e/a TestServe", "e2e/a TestClose", "e2e/b TestStart"
+	users := []string{closeTest, serveTest, startTest}
+	cases := []struct {
+		name string
+		// extra are files of the package both trees hold.
+		extra    map[string]string
+		old, new string
+		want     []string
+	}{
+		{"a new unexported method called only from a changed method", nil, serve, servesByHalf, []string{serveTest}},
+		{"a new unexported method an interface of its package declares", map[string]string{"libs/h/port.go": "package h\n\ntype halver interface{ half() int }\n"}, serve, servesByHalf, users},
+		{"a new unexported method an embedded interface of its package declares",
+			map[string]string{"libs/h/port.go": "package h\n\ntype halver interface{ sizer }\n\ntype sizer interface {\n\thalf() int\n}\n"}, serve, servesByHalf, users},
+		{"a new unexported method a type assertion of its package names",
+			map[string]string{"libs/h/probe.go": "package h\n\nfunc Probe(v any) bool { _, ok := v.(interface{ half() int }); return ok }\n"}, serve, servesByHalf, users},
+		{"a new unexported method an interface of a test file of its package declares",
+			map[string]string{"libs/h/h_test.go": "package h\n\ntype halver interface{ half() int }\n"}, serve, servesByHalf, users},
+		{"a new unexported method an interface of another name leaves alone",
+			map[string]string{"libs/h/port.go": "package h\n\ntype server interface{ Serve() int }\n"}, serve, servesByHalf, []string{serveTest}},
+		{"a new unexported method in a package a file of which does not parse", map[string]string{"libs/h/broken.go": "package h\n\nfunc (\n"}, serve, servesByHalf, users},
+		{"an unexported method removed with its caller changed",
+			nil, "func (x *Handler) Close() int { return x.trim() }\n\nfunc (x *Handler) trim(by ...int) int { return x.n - len(by) }",
+			"func (x *Handler) Close() int { return x.n }", []string{closeTest}},
+		{"an unexported method whose signature changed under a selector that did not",
+			nil, "trim(by ...int) int", "trim(by ...int64) int", []string{closeTest}},
+		{"an unexported method whose signature changed, an interface of its package declaring it",
+			map[string]string{"libs/h/port.go": "package h\n\ntype trimmer interface{ trim(...int) int }\n"}, "trim(by ...int) int", "trim(by ...int64) int", users},
+		{"a new exported method", nil, serve, serve + "\n\nfunc (x *Handler) Half() int { return x.n / 2 }", users},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			m, tests, tree := handlerFixture()
+			for file, body := range c.extra {
+				tree[file] = body
+			}
+			updated := map[string]string{}
+			for file, body := range tree {
+				updated[file] = body
+			}
+			if !strings.Contains(tree["libs/h/h.go"], c.old) {
+				t.Fatalf("the fixture's libs/h/h.go does not hold %q", c.old)
+			}
+			updated["libs/h/h.go"] = strings.Replace(tree["libs/h/h.go"], c.old, c.new, 1)
+			plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
+				Map: m, Tests: tests, Source: source{old: tree, updated: updated}, Changes: []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}},
+			})
+			var got []string
+			for _, pick := range plan.Picks {
+				got = append(got, pick.Package+" "+pick.Name)
+			}
+			if plan.Mode == testimpact.ModeFull {
+				got = []string{"every test"}
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("picked %q, want %q", got, c.want)
+			}
+		})
+	}
+}

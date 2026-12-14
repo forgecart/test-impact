@@ -40,7 +40,9 @@ type GoChange struct {
 	HasInit bool
 	// Names are the package-level names whose declaration changed or went:
 	// a type whose fields, methods or their order changed or that got a new
-	// method, a variable whose declaration changed, a constant whose value
+	// method (an unexported method that came, went or changed its signature
+	// only where an interface type of its package may have a method of its
+	// name), a variable whose declaration changed, a constant whose value
 	// changed. A constant of a block is what the block makes it: the
 	// expression it repeats and, where that counts with iota, its place.
 	Names []string
@@ -268,6 +270,9 @@ type typeResolver struct {
 	// importedStructs reports whether the workspace package at an import
 	// path declares a name as a struct type.
 	importedStructs func(importPath, name string) bool
+	// interfaces reports whether an interface type of the package has a
+	// method of a name (interfaceMethods).
+	interfaces func(name string) bool
 }
 
 // structTypes is the resolver's struct types of the package; nil for a nil
@@ -277,6 +282,47 @@ func (r *typeResolver) structTypes() func(string) bool {
 		return nil
 	}
 	return r.structs
+}
+
+// interfaceMethod reports whether an interface type of the package may have
+// a method of that name. A nil resolver, or one that cannot tell, says it
+// may.
+func (r *typeResolver) interfaceMethod(name string) bool {
+	return r == nil || r.interfaces == nil || r.interfaces(name)
+}
+
+// interfaceMethods returns the names of the methods the interface types of
+// one package's Go files have: every interface type literal of the files,
+// declared as a type or written in place (a parameter, a type assertion, a
+// constraint), and false when a file does not parse, which may hold any.
+// An embedded interface adds no name of its own: one of the package that
+// has the name is itself one of these literals, and one of another package
+// has no unexported method of this package, which can be named nowhere
+// else (a package that this one imports cannot import it back).
+func interfaceMethods(files [][]byte) (map[string]bool, bool) {
+	names := map[string]bool{}
+	for _, src := range files {
+		if src == nil {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, false
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			iface, ok := n.(*ast.InterfaceType)
+			if !ok || iface.Methods == nil {
+				return true
+			}
+			for _, field := range iface.Methods.List {
+				for _, name := range field.Names {
+					names[name.Name] = true
+				}
+			}
+			return true
+		})
+	}
+	return names, true
 }
 
 // initScope is what inertStrict reads beside an initialiser: the imports of
@@ -569,15 +615,24 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 
 	names := map[string]bool{}
 	fields := map[string]bool{}
+	// method notes a method that came, went or changed its signature: code
+	// may select it on a value (a member), and it changes what its type can
+	// do, the interfaces it satisfies. An unexported method can be named in
+	// its own package alone: where no interface type of that package, in
+	// either tree, has a method of its name, only a selector of it can tell.
+	method := func(receiver, fn string) {
+		member := fn[strings.LastIndexByte(fn, '.')+1:]
+		fields[member] = true
+		if ast.IsExported(member) || oldTypes.interfaceMethod(member) || newTypes.interfaceMethod(member) {
+			names[receiver] = true
+		}
+	}
 	for name, body := range before.funcs {
 		if after.funcs[name] != body {
 			change.Funcs = append(change.Funcs, name)
-			if receiver, method := before.receivers[name]; method {
-				// A method that went or changed its signature changes what
-				// its type can do: the interfaces it satisfies.
+			if receiver, isMethod := before.receivers[name]; isMethod {
 				if _, kept := after.funcs[name]; !kept || after.signatures[name] != before.signatures[name] {
-					names[receiver] = true
-					fields[name[strings.LastIndexByte(name, '.')+1:]] = true
+					method(receiver, name)
 				}
 			}
 		}
@@ -593,7 +648,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 		if types.Universe.Lookup(name) != nil {
 			names[name] = true
 		}
-		if receiver, method := after.receivers[name]; method {
+		if receiver, isMethod := after.receivers[name]; isMethod {
 			// A new method changes its type: a String, a MarshalJSON, one
 			// that shadows a promoted method, one that makes the type
 			// satisfy an interface. Not so the method of a type this
@@ -602,8 +657,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 			_, declared := after.decls[receiver]
 			_, was := before.decls[receiver]
 			if !declared || was {
-				names[receiver] = true
-				fields[name[strings.LastIndexByte(name, '.')+1:]] = true
+				method(receiver, name)
 			}
 		}
 	}
