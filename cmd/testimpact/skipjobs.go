@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"path"
 	"path/filepath"
 	"slices"
@@ -27,7 +28,8 @@ import (
 // module's packages import, directly or through others, and no other.
 //
 // So a module's job is left out of the matrix when the change, from the
-// base commit to the head, reaches none of its code:
+// base commit to the head (from their merge base when the head does not
+// hold the base: the branch's own change), reaches none of its code:
 //
 //  1. no file of the module changed;
 //  2. no file changed in or under a package the module's packages import,
@@ -142,12 +144,17 @@ type listedPackage struct {
 	XTestImports []string
 }
 
-// newReach reads the change between base and head and the packages of the
-// workspace as the working tree has them.
-func newReach(cfg *testimpact.Config, g *git, root, base, head, maps string) *reach {
+// newReach reads the change of the branch, from base (changeBase) to head,
+// and the packages of the workspace as the working tree has them.
+func newReach(cfg *testimpact.Config, g *git, root, base, head, maps string, stderr io.Writer) *reach {
 	r := &reach{cfg: cfg, git: g, src: &trees{git: g, root: root, base: base, head: head, cfg: cfg}, maps: maps, imports: map[string][]string{}, tests: map[string][]string{}}
-	var err error
-	if r.changes, err = g.changes(base, head); err != nil {
+	from, err := changeBase(g, base, head, stderr)
+	if err != nil {
+		r.problem = "head does not hold base and the two share no commit: what the branch changed cannot be told"
+		return r
+	}
+	r.src.base = from
+	if r.changes, err = g.changes(from, head); err != nil {
 		r.problem = "git did not say what changed"
 		return r
 	}
@@ -197,6 +204,25 @@ func newReach(cfg *testimpact.Config, g *git, root, base, head, maps string) *re
 	}
 	r.addGenerated(readGenerated(r.src))
 	return r
+}
+
+// changeBase returns the commit the change of head is judged from: base
+// when head holds it, and otherwise their merge base, the commit the branch
+// forked from. What base gained after the fork is no change of the branch:
+// the head under test does not hold it, so no job of the matrix runs it. A
+// two-point diff would list each such file, reversed, and keep the jobs it
+// reaches for nothing. The merge base is said on stderr; a pair with none
+// is an error.
+func changeBase(g *git, base, head string, stderr io.Writer) (string, error) {
+	if g.isAncestor(base, head) {
+		return base, nil
+	}
+	fork, err := g.mergeBase(base, head)
+	if err != nil {
+		return "", err
+	}
+	_, _ = fmt.Fprintf(stderr, "testimpact: head %s does not hold base %s: comparing with their merge base %s, the change of the branch alone\n", head, base, fork)
+	return fork, nil
 }
 
 // addGenerated gives the generated packages the listed ones import, which
