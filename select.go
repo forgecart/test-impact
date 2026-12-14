@@ -412,10 +412,12 @@ type selection struct {
 	// structs are the struct types each package declares, by "old <dir>"
 	// or "new <dir>" (structIn); declared the names it declares (declaredIn)
 	// and clauses the name of its package clause (clauseOf), by the same
-	// keys.
-	structs  map[string]map[string]bool
-	declared map[string]map[string]bool
-	clauses  map[string]string
+	// keys; interfaces the methods its interface types have, nil for a
+	// package that may have any (interfacesIn).
+	structs    map[string]map[string]bool
+	declared   map[string]map[string]bool
+	clauses    map[string]string
+	interfaces map[string]map[string]bool
 	// start is what the startup rules read of the trees (startup.go),
 	// shared with the selection of stale.
 	start *startState
@@ -1648,7 +1650,63 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 			inner, ok := strings.CutPrefix(importPath, prefix)
 			return ok && s.structIn(inner, old)(name)
 		},
+		interfaces: s.interfacesIn(dir, old),
 	}
+}
+
+// interfacesIn answers whether an interface type of the package in dir has
+// a method of a name (interfaceMethods), in the map's commit when old is
+// true, else in the tree under test. Its Go files are read, test files among
+// them, and in the map's commit also those the change deleted from dir. A
+// package with a file that does not parse may have any.
+func (s *selection) interfacesIn(dir string, old bool) func(string) bool {
+	key, read := "new "+dir, s.in.Source.New
+	if old {
+		key, read = "old "+dir, s.in.Source.Old
+	}
+	return func(name string) bool {
+		names, ok := s.interfaces[key]
+		if !ok {
+			names = s.readInterfaces(dir, old, read)
+			if s.interfaces == nil {
+				s.interfaces = map[string]map[string]bool{}
+			}
+			s.interfaces[key] = names
+		}
+		return names == nil || names[name]
+	}
+}
+
+// readInterfaces reads the methods of the interface types of the package in
+// dir from one tree (interfacesIn); nil when the package does not read: a
+// file does not parse, the tree under test does not list a changed Go file
+// it holds, or a file it lists does not read.
+func (s *selection) readInterfaces(dir string, old bool, read func(string) []byte) map[string]bool {
+	listed := append(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)...)
+	for _, c := range s.in.Changes {
+		if path.Dir(c.Path) != dir || !strings.HasSuffix(c.Path, ".go") || slices.Contains(listed, c.Path) {
+			continue
+		}
+		if !old && c.Status != 'D' {
+			return nil
+		}
+		if old && c.Status != 'A' {
+			listed = append(listed, c.Path)
+		}
+	}
+	files := make([][]byte, 0, len(listed))
+	for _, file := range listed {
+		src := read(file)
+		if src == nil && !old {
+			return nil
+		}
+		files = append(files, src)
+	}
+	names, readable := interfaceMethods(files)
+	if !readable {
+		return nil
+	}
+	return names
 }
 
 // declaredIn answers whether the package in dir declares a name at package
