@@ -251,6 +251,20 @@ type Kit struct {
 	SeedFailure *SeedFailure
 	// SeedSource names where Seed writes the same rows into every test.
 	SeedSource string
+	// Hold is how the kit holds one fixture for every test process of a
+	// package; nil for a kit whose every test process makes its own.
+	Hold *KitHold
+}
+
+// KitHold is a kit that holds one fixture for the test processes of a
+// package (docs/kit.md): the recorder starts the package's test binary once
+// more, asked to run no test and with Var set to Value, before the
+// package's tests; that process, the holder, makes the fixture, writes one
+// line that starts with LinePrefix and waits until its standard input ends.
+// The rest of the line is the handover, which every test process of the
+// package is given as Var.
+type KitHold struct {
+	Var, Value, LinePrefix string
 }
 
 // KitCopy is the kit's own setup files, copied before the recording's

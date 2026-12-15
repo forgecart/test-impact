@@ -63,17 +63,13 @@ func launch(ctx context.Context, args []string, stderr io.Writer) error {
 		signal.Stop(asked)
 		return fail.New(codeProgram, "told to end before "+binary+" was started")
 	}
-	// The binary reads nothing, as a program the recorder starts itself.
-	nothing, err := os.Open(os.DevNull)
-	if err != nil {
-		signal.Stop(asked)
-		return fail.Wrap(err, codeProgram, "open "+os.DevNull)
-	}
+	// The binary reads what the launcher reads: nothing for a test, whose
+	// launcher the recorder starts on the null device (system.runTest), and
+	// for a package's holder the pipe whose end ends the hold (hold.go).
 	process, err := os.StartProcess(binary, args[1:], &os.ProcAttr{
-		Files: []*os.File{nothing, os.Stdout, os.Stderr},
+		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
 		Sys:   &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL},
 	})
-	_ = nothing.Close()
 	if err != nil {
 		signal.Stop(asked)
 		return fail.Wrap(err, codeProgram, "start "+binary)

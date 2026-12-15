@@ -2535,6 +2535,10 @@ func (r *recorder) recordPart(ctx context.Context, part testimpact.Part, declare
 		}
 	}
 	p := &pool{r: r, ctx: ctx, watch: watch, dir: dir, pkgDir: pkgDir, binary: binary, scratch: scratch}
+	if kit := r.config.Kit; kit != nil && kit.Hold != nil && len(names) > 0 {
+		// The kit holds one fixture for the package's tests (hold.go).
+		return p.runHeld(names)
+	}
 	return p.run(names)
 }
 

@@ -99,6 +99,9 @@ type clone struct {
 	// file; cancel stops the command.
 	kitRead map[string]string
 	cancel  context.CancelFunc
+	// holders are the holders of the kit's hold, by package (hold_test.go);
+	// nil for a test that gives none.
+	holders *fakeHolders
 }
 
 // processRun is one process of a test, as the recorder started it.
@@ -363,6 +366,9 @@ func (c *clone) runTest(ctx context.Context, call testCall) testEnd {
 		c.mu.Unlock()
 	}()
 	c.happened("started " + test)
+	if c.holders != nil {
+		c.holders.testStarted(test)
+	}
 	if !ok {
 		c.happened("opened " + test)
 		return testEnd{printed: []byte("testing: warning: no tests to run\n")}

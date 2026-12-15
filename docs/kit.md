@@ -18,6 +18,7 @@ To use it, set `kit.protocol: use-v1` in the config, and the `database` keys tha
 | `kit.useVar` (`TESTIMPACT_DB_USE`) | for each test process: a file of its own, removed before each test | appends one line for each database the test held, when the test gives it back |
 | `kit.catalogVar` (`TESTIMPACT_DB_CATALOG`) | for every test process of a recording: one path | writes the catalog of the first database it hands over, if the file is not there yet |
 | `kit.dirVar` (no default) | only when `kit.copy` made a copy: its directory | reads its own setup files from there, and nothing else |
+| `kit.hold.var` (no default) | only with `kit.hold`: `kit.hold.value` for the package's holder, the holder's handover for each test process of the package | holds one fixture for the package's tests, or takes the one it is handed ([below](#one-fixture-for-a-packages-tests)) |
 
 Tests run side by side, so write each line with one `write` call to a file opened for appending, and write the catalog whole: to a temporary name first, then rename it.
 
@@ -116,6 +117,60 @@ So, with `kit.copy` and `kit.dirVar`, the recorder copies those files to a scrat
 
 With `kit.seedFailure`, the kit fails a test whose fixtures could not be applied with one message: `<prefix><fixture path>: <error>`, where the fixture path ends in `.sql`.
 `backstop` and `compare` then keep the last `keep` elements of the path, and can tell a failure that a stand-in test already showed (`ANSWERED`) from a miss.
+
+## One fixture for a package's tests
+
+`record` runs each test in a process of its own.
+Where the kit's fixture costs much to make, such as a database of a database cluster, making one for each test process costs a recording more than its tests do.
+With `kit.hold`, the kit makes one fixture for every test process of a package, as the tests of one `go test` run share one, and the recorder hands it to each.
+
+```yaml
+kit:
+  protocol: use-v1
+  hold: {var: EXAMPLE_TEST_HELD, value: hold, linePrefix: "testdb held "}
+```
+
+For each package it records, before the package's first test:
+
+1. The recorder starts the package's test binary once more, in the package's directory, asked to run no test (`-test.run ^$`), with `kit.hold.var` set to `kit.hold.value` beside `kit.catalogVar` and `kit.dirVar` (not `kit.useVar`: it is no test).
+   That process is the package's holder. Its standard input is a pipe the recorder holds.
+2. The holder makes the fixture, writes one line to its standard output that starts with `kit.hold.linePrefix`, and then waits until its standard input ends.
+   The rest of that line is the handover: whatever the kit needs to find the fixture, such as a database's name.
+3. Every test process of the package runs with `kit.hold.var` set to the handover.
+   The kit then takes the fixture the handover names in place of making one, and does not remove it.
+4. Once the package's tests have ended, the recorder closes the holder's standard input.
+   The holder removes the fixture and ends with success.
+
+A binary that ends with success without writing the line holds nothing: the package does not use the kit's fixture, and its tests run as they would without `kit.hold`.
+
+The recorder waits 5 minutes for the line, and 1 minute for the holder's end once its input is closed.
+Past either it stops the holder as it stops a test past its limit: SIGQUIT, at which a Go binary prints every goroutine, and a kill 30 seconds later, with whatever the holder left running.
+
+| the holder | the package's tests |
+|---|---|
+| writes the line, and ends with success once its input is closed | recorded as ever |
+| ends with success without the line | run without a holder |
+| ends with a failure without the line, writes no line within 5 minutes, or writes the line with nothing after the prefix | not run; each recorded as failed |
+| ends before its input is closed | no test of the package starts after its end; each test of the package recorded as failed |
+| fails, or does not end within 1 minute, once its input is closed | each recorded as failed |
+
+A test recorded as failed is always selected.
+The recording goes on with the next package, and `record` ends with `testimpact.failed`, naming the failed tests.
+Its error output names the package, says what became of its holder, and shows the last lines the holder printed.
+
+What the recorder does not do, and why:
+
+- It records no coverage of the holder: what the holder runs to make the fixture runs once for all the package's tests, so no test executed it.
+  The fixture is state that one process builds and the tests stand on: declare the code that builds it under [`shared`](config.md#shared), with an `entry` that each test process runs (the function by which the kit takes the fixture, say), so that a change to that code reaches every test on the fixture.
+- It hands no test what the holder opens: the holder opens what it opens of the repository before the package's first test starts and after its last test ended, while no test of the package runs.
+  A holder that opens files of the repository while the tests run would have them handed to the tests that run then.
+- It prints the handover nowhere: the handover may hold a password. The line that carries it is left out of the holder's output the recorder shows.
+- It gives the holder no lane of its own: the holder runs beside the package's tests, and what it holds of the container's memory is in the use by which the recorder decides how many tests run at one time.
+  Packages are recorded one after another, so one holder runs at a time.
+
+No holder outlives the recorder.
+A recording that is stopped (SIGINT or SIGTERM) closes the holder's input and waits for its end as above.
+A recorder that is killed takes the holder with it: the holder is started through the launcher that starts each test, which the kernel tells to end when the recorder ends; the launcher passes SIGTERM on to the holder and ends what is left of the holder's session.
 
 ## What the kit promises
 

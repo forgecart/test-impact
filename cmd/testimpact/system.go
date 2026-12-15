@@ -38,6 +38,11 @@ type programs interface {
 type testProcesses interface {
 	// runTest runs one test's process to its end.
 	runTest(ctx context.Context, call testCall) testEnd
+	// startHolder starts the process of a package's holder (hold.go): its
+	// binary, run for no test, that holds the kit's fixture for the
+	// package's tests until its standard input ends. Each whole line it
+	// writes to its standard output is handed to line as it comes.
+	startHolder(call testCall, line func(string)) (holderProcess, error)
 }
 
 // testCall is one test's process.
