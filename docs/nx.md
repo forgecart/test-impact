@@ -99,7 +99,7 @@ nx-go and testimpact both work per Go module, so a project and a module are the 
 The two line up when every `go.mod` the plugin sees is a module of `go.work`, and every module of `go.work` is a project.
 That is why the example excludes `tools/pins/**`: those modules are not in `go.work`.
 
-testimpact also needs every module path to be one prefix plus the module's directory.
+testimpact also needs every module path to be one prefix plus the module's directory, or the path that `module.paths` of `.testimpact.yaml` gives the module ([config](config.md#modulepaths)).
 Here the prefix is `example.com/shop/`, and `libs/payments` is `example.com/shop/libs/payments`.
 testimpact derives the prefix from `go.work`, or reads `module.prefix` from `.testimpact.yaml`.
 It refuses a workspace where no prefix fits every module.

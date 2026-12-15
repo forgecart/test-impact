@@ -158,7 +158,7 @@ func (s *selection) newImport(file, imported string) bool {
 			continue
 		}
 		_, listed := s.ix.linked[binary]
-		inner, inWorkspace := strings.CutPrefix(imported, s.in.Config.ModulePrefix)
+		inner, inWorkspace := s.in.Config.PackageDir(imported)
 		if !known || !listed || !inWorkspace {
 			picked = s.pick(at, reason) || picked
 			continue
@@ -217,10 +217,10 @@ func (s *selection) newlyLinked(at int, imported string) closureJudgement {
 		return judged
 	}
 	var judged closureJudgement
-	prefix := s.in.Config.ModulePrefix
-	seen := map[string]bool{prefix + imported: true}
-	for queue := []string{prefix + imported}; len(queue) > 0 && judged.why == ""; queue = queue[1:] {
-		inner, ok := strings.CutPrefix(queue[0], prefix)
+	cfg := s.in.Config
+	seen := map[string]bool{cfg.ImportPath(imported): true}
+	for queue := []string{cfg.ImportPath(imported)}; len(queue) > 0 && judged.why == ""; queue = queue[1:] {
+		inner, ok := cfg.PackageDir(queue[0])
 		if !ok {
 			judged.why = queue[0] + " is no package of the workspace, and the binary does not link it yet"
 			break
@@ -408,15 +408,15 @@ func (s *selection) keeper(importer, imported string) string {
 		// Every package importer waits for waits for less than importer.
 		return ""
 	}
-	prefix := s.in.Config.ModulePrefix
-	key := initKey(prefix, imported)
-	if initKey(prefix, importer) > key && from.inittask {
+	cfg := s.in.Config
+	key := initKey(cfg, imported)
+	if initKey(cfg, importer) > key && from.inittask {
 		return importer
 	}
 	for _, j := range from.dirs {
 		// Each candidate's walk is read once: orderKept keeps the answer,
 		// not the walks.
-		if initKey(prefix, j) <= key {
+		if initKey(cfg, j) <= key {
 			continue
 		}
 		if walk := s.walkDeps(j, importer, imported, ""); walk.inittask && waits(walk) {
@@ -454,10 +454,10 @@ func (s *selection) judgeEdges(importer, imported string) string {
 	}
 	waits := s.depsFrom(importer, importer, "", "").deps
 	for _, e := range delta.gained {
-		if e.path == s.in.Config.ModulePrefix+imported || waits[e.path] {
+		if e.path == s.in.Config.ImportPath(imported) || waits[e.path] {
 			continue
 		}
-		if inner, ok := strings.CutPrefix(e.path, s.in.Config.ModulePrefix); ok {
+		if inner, ok := s.in.Config.PackageDir(e.path); ok {
 			if _, kept := s.orderKept(importer, inner); kept {
 				continue
 			}
@@ -585,7 +585,7 @@ func (s *selection) walkDeps(start, importer, skip, not string) depWalk {
 		for _, file := range s.countedIn(queue[0], importer) {
 			walk.inittask = walk.inittask || (file.init && file.path != not)
 			for _, imp := range file.imports {
-				inner, inWorkspace := strings.CutPrefix(imp, s.in.Config.ModulePrefix)
+				inner, inWorkspace := s.in.Config.PackageDir(imp)
 				if inWorkspace && inner == skip {
 					continue
 				}
@@ -712,7 +712,7 @@ func keptInit(fn *ast.FuncDecl) bool {
 // inittask, by which it orders the packages that are ready to start
 // (cmd/link/internal/ld/inittask.go): pathToPrefix of the import path, and
 // "..inittask".
-func initKey(prefix, dir string) string { return pathToPrefix(prefix+dir) + "..inittask" }
+func initKey(cfg *Config, dir string) string { return pathToPrefix(cfg.ImportPath(dir)) + "..inittask" }
 
 // pathToPrefix is objabi.PathToPrefix of the Go toolchain
 // (cmd/internal/objabi/path.go): the import path as a symbol's prefix, with
@@ -869,7 +869,7 @@ func registryCall(stmt ast.Stmt, dir string, scope initScope, cfg *Config) (int,
 			}
 		case *ast.SelectorExpr:
 			q, ok := fun.X.(*ast.Ident)
-			if ok && slices.Contains(r.Writers, fun.Sel.Name) && importNamed(scope.imports, q.Name) == cfg.ModulePrefix+r.Package {
+			if ok && slices.Contains(r.Writers, fun.Sel.Name) && importNamed(scope.imports, q.Name) == cfg.ImportPath(r.Package) {
 				return at, true
 			}
 		}

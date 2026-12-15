@@ -618,7 +618,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 	cfg := in.Config
 	plan.Module, plan.MapCommit = in.Map.Module, in.Map.Commit
 	s := &selection{
-		in: in, ix: newIndex(in.Map, cfg.ModulePrefix), head: map[string]bool{}, picks: map[int]*Pick{}, place: map[string]int{}, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{}, start: newStartState(),
+		in: in, ix: newIndex(in.Map, cfg), head: map[string]bool{}, picks: map[int]*Pick{}, place: map[string]int{}, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{}, start: newStartState(),
 		codeReached: map[int]bool{}, dropped: map[int]bool{},
 	}
 	for dir, names := range in.Tests {
@@ -1522,7 +1522,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 			if src == nil || !mentions(src, exported, members) {
 				continue
 			}
-			uses, ok := findUses(src, s.in.Config.ModulePrefix+b.dir, b.pkg, user == b.dir, exported, members, s.structIn(b.dir, false))
+			uses, ok := findUses(src, s.in.Config.ImportPath(b.dir), b.pkg, user == b.dir, exported, members, s.structIn(b.dir, false))
 			if !ok {
 				// A file that does not parse may name anything.
 				reached = s.pickFuncs(s.ix.byFile[file], func(key string) string {
@@ -1634,20 +1634,20 @@ func (s *selection) structIn(dir string, old bool) func(string) bool {
 // read at its first question. The files are those the tree under test
 // lists, as for structIn.
 func (s *selection) resolver(dir string, old bool) *typeResolver {
-	prefix := s.in.Config.ModulePrefix
+	cfg := s.in.Config
 	return &typeResolver{
-		prefix:   prefix,
+		dirOf:    cfg.PackageDir,
 		declares: s.declaredIn(dir, old),
 		structs:  s.structIn(dir, old),
 		clause: func(importPath string) string {
-			inner, ok := strings.CutPrefix(importPath, prefix)
+			inner, ok := cfg.PackageDir(importPath)
 			if !ok {
 				return ""
 			}
 			return s.clauseOf(inner, old)
 		},
 		importedStructs: func(importPath, name string) bool {
-			inner, ok := strings.CutPrefix(importPath, prefix)
+			inner, ok := cfg.PackageDir(importPath)
 			return ok && s.structIn(inner, old)(name)
 		},
 		interfaces: s.interfacesIn(dir, old),
@@ -1838,7 +1838,7 @@ func (s *selection) protoFile(c Change, plan *Plan) bool {
 	if src == nil {
 		src = s.in.Source.Old(c.Path)
 	}
-	gen, pkg, ok := goPackage(src, s.in.Config.ModulePrefix)
+	gen, pkg, ok := goPackage(src, s.in.Config)
 	if !ok {
 		plan.Full = append(plan.Full, c.Path+" changed: a proto file whose go_package names no directory of the workspace")
 		return true
@@ -1894,7 +1894,7 @@ func (s *selection) descriptorReaders(file, gen, pkg string) bool {
 			if src == nil || !mentions(src, names, nil) {
 				continue
 			}
-			uses, ok := FindUses(src, s.in.Config.ModulePrefix+gen, pkg, false, names, nil)
+			uses, ok := FindUses(src, s.in.Config.ImportPath(gen), pkg, false, names, nil)
 			if !ok {
 				// A file that does not parse may read anything.
 				reached = s.pickPackage(dir, "the test file "+testFile+" of its package does not parse and may read the descriptor of "+file+", which changed") || reached

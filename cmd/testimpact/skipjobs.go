@@ -175,14 +175,14 @@ func newReach(cfg *testimpact.Config, g *git, root, base, head, maps string) *re
 			r.problem = "the packages of the workspace could not be listed"
 			return r
 		}
-		dir, ok := strings.CutPrefix(p.ImportPath, cfg.ModulePrefix)
+		dir, ok := cfg.PackageDir(p.ImportPath)
 		if !ok {
 			continue
 		}
 		inner := func(paths []string) []string {
 			dirs := []string{}
 			for _, imported := range paths {
-				if d, ok := strings.CutPrefix(imported, cfg.ModulePrefix); ok && d != dir && !contains(dirs, d) {
+				if d, ok := cfg.PackageDir(imported); ok && d != dir && !contains(dirs, d) {
 					dirs = append(dirs, d)
 				}
 			}

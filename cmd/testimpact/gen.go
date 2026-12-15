@@ -81,7 +81,7 @@ func readProto(src *trees, root string, gen generated) {
 		if match == nil {
 			continue
 		}
-		dir, ok := strings.CutPrefix(match[1], cfg.ModulePrefix)
+		dir, ok := cfg.PackageDir(match[1])
 		if !ok {
 			continue
 		}
@@ -147,7 +147,7 @@ func readSqlc(src *trees, configs string, gen generated) {
 			inner := []string{}
 			for _, override := range entry.Gen.Go.Overrides {
 				if imported, ok := goTypeImport(override.GoType); ok {
-					if d, inWorkspace := strings.CutPrefix(imported, src.cfg.ModulePrefix); inWorkspace && d != dir && !contains(inner, d) {
+					if d, inWorkspace := src.cfg.PackageDir(imported); inWorkspace && d != dir && !contains(inner, d) {
 						inner = append(inner, d)
 					}
 				}

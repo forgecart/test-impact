@@ -81,7 +81,7 @@ func goPlace(text string) bool {
 // Failures reads what go test printed, without -v or with it, for the
 // tests that failed: "--- FAIL: <test>" lines, each counted for the package
 // whose "FAIL <import path>" line follows them, an import path of the
-// workspace (Config.ModulePrefix). A failure in Seed (SeedFailure) is read
+// workspace (Config.PackageDir). A failure in Seed (SeedFailure) is read
 // from the lines a test printed: without -v those after its "--- FAIL"
 // line, with -v those after its "=== RUN", "=== CONT" or "=== NAME" line,
 // up to the next such line or the next "--- " line.
@@ -131,7 +131,7 @@ func (c *Config) Failures(log []byte) []Failure {
 		if len(fields) < 2 || (fields[0] != "FAIL" && fields[0] != "ok") {
 			continue
 		}
-		dir, inside := strings.CutPrefix(fields[1], c.ModulePrefix)
+		dir, inside := c.PackageDir(fields[1])
 		if !inside {
 			continue
 		}

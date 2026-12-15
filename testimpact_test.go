@@ -253,11 +253,11 @@ func TestQueriesAreComparedByNameWithoutComments(t *testing.T) {
 
 func TestGoPackageDirReadsWhereAProtoFilesCodeLands(t *testing.T) {
 	t.Parallel()
-	dir, ok := testimpact.GoPackageDir([]byte("syntax = \"proto3\";\noption go_package = \"example.com/repo/libs/host/api/gen/example/hold/v1;hostv1\";\n"), testimpact.FixturePrefix)
+	dir, ok := testimpact.GoPackageDir([]byte("syntax = \"proto3\";\noption go_package = \"example.com/repo/libs/host/api/gen/example/hold/v1;hostv1\";\n"), fixtureConfig(t))
 	if !ok || dir != "libs/host/api/gen/example/hold/v1" {
 		t.Errorf("GoPackageDir = %q, %v, want libs/host/api/gen/example/hold/v1, true", dir, ok)
 	}
-	if _, ok := testimpact.GoPackageDir([]byte("option go_package = \"example.com/x;x\";\n"), testimpact.FixturePrefix); ok {
+	if _, ok := testimpact.GoPackageDir([]byte("option go_package = \"example.com/x;x\";\n"), fixtureConfig(t)); ok {
 		t.Errorf("a go_package outside the workspace was accepted")
 	}
 }
@@ -272,7 +272,7 @@ func TestAProfilesBlocksFindTheirFunctions(t *testing.T) {
 		"example.com/repo/libs/x/p.go:11.20,13.2 1 3\n" +
 		"example.com/other/o.go:1.1,2.2 1 1\n"
 	var got []string
-	err := testimpact.ReadProfile(strings.NewReader(profile), testimpact.FixturePrefix, func(b testimpact.Block) {
+	err := testimpact.ReadProfile(strings.NewReader(profile), fixtureConfig(t), func(b testimpact.Block) {
 		if b.Executed {
 			got = append(got, testimpact.FuncKey(b.File, funcs.At(b.Line, b.Column)))
 		}
@@ -283,7 +283,7 @@ func TestAProfilesBlocksFindTheirFunctions(t *testing.T) {
 	if want := []string{"libs/x/p.go#(vars)", "libs/x/p.go#R.B"}; !slices.Equal(got, want) {
 		t.Errorf("executed functions = %q, want %q", got, want)
 	}
-	if err := testimpact.ReadProfile(strings.NewReader("mode: set\nnot a block\n"), testimpact.FixturePrefix, func(testimpact.Block) {}); !fail.Has(err, testimpact.CodeProfile) {
+	if err := testimpact.ReadProfile(strings.NewReader("mode: set\nnot a block\n"), fixtureConfig(t), func(testimpact.Block) {}); !fail.Has(err, testimpact.CodeProfile) {
 		t.Errorf("a line that is no block: %v, want %s", err, testimpact.CodeProfile)
 	}
 }

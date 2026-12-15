@@ -33,7 +33,8 @@ type fileKeys struct {
 }
 
 type moduleKeys struct {
-	Prefix text `yaml:"prefix"`
+	Prefix text          `yaml:"prefix"`
+	Paths  map[text]text `yaml:"paths"`
 }
 
 type fullRunKeys struct {

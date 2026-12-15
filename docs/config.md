@@ -38,7 +38,7 @@ The file is refused, with exit code 64 and a message that names the key, when:
 
 A typo such as `fullrun:` is refused (`field fullrun not found`), never ignored.
 
-Some checks need the tree, so they run when `plan`, `record`, `import` or `prune` looks at the workspace: see [`module.prefix`](#moduleprefix).
+Some checks need the tree, so they run when `plan`, `record`, `import` or `prune` looks at the workspace: see [`module.prefix`](#moduleprefix) and [`module.paths`](#modulepaths).
 
 ## Shared value rules
 
@@ -87,9 +87,9 @@ New optional keys may be added under version 1. A key whose meaning changes need
 |---|---|---|
 | text | derived from `go.work` | not ending in `/`; starting with `/`; holding a space, a tab or a backslash |
 
-testimpact needs every module of `go.work` to have the import path `<prefix><directory>`, such as `example.com/shop/` and `libs/payments` for `example.com/shop/libs/payments`.
-Without the key, the prefix is derived from the first module of `go.work` and must fit every other one.
-With the key, every module is checked against it.
+testimpact needs every module of `go.work` to have the import path `<prefix><directory>`, such as `example.com/shop/` and `libs/payments` for `example.com/shop/libs/payments`, but for the modules that [`module.paths`](#modulepaths) names.
+Without the key, the prefix is derived from the first module of `go.work` that `module.paths` does not name, and must fit every other such module.
+With the key, every module that `module.paths` does not name is checked against it.
 
 These are refused, by `plan`, `record` and `import`, and by `prune` for the module it judges:
 
@@ -97,10 +97,36 @@ These are refused, by `plan`, `record` and `import`, and by `prune` for the modu
 - `use .`: a module must be a directory under the root, and the root module is not supported;
 - a module outside the root (an absolute path, or one under `..`);
 - a module whose `go.mod` names no module, or a `go.work` that uses no module;
-- a module whose path is not the prefix plus its directory.
+- a module whose path is not the prefix plus its directory, and that `module.paths` does not name.
 
-The check matters: coverage of code outside the prefix is not recorded, so a wrong prefix would hide a whole module from every map.
+The check matters: coverage of code outside the prefix and the modules of `module.paths` is not recorded, so a wrong prefix would hide a whole module from every map.
 `compare` derives the prefix when the config gives none.
+
+### `module.paths`
+
+The modules whose import path is not the prefix plus their directory, such as an SDK module with a path of its own: each module's import path, by its directory.
+
+| type | default | refused |
+|---|---|---|
+| map of directory to import path | `{}` | a key that is not a directory; a value that is not an import path |
+
+```yaml
+module:
+  paths:
+    sdk/go: example.com/sdk
+```
+
+A module named here keeps its own import path: a package `example.com/sdk/client` is the directory `sdk/go/client`, and the other way round.
+The recording takes coverage of its packages beside those of the prefix, so its functions are in every map, and the plans read its import paths as those of its directories.
+The other modules still follow `module.prefix`, which is derived from them where the config gives none.
+Where modules nest, a package is the innermost module's, as Go has it.
+
+Each value must be the path the module's `go.mod` names: `go.mod` decides a module's path, and the config only says that the module is the exception.
+Beside the refusals of [`module.prefix`](#moduleprefix), these are refused by the same subcommands:
+
+- a directory that is no module of `go.work`;
+- a path that is not the one the module's `go.mod` names;
+- every module of `go.work` named, and no `module.prefix` to hold the rest of the import paths to.
 
 ### `fullRun`
 
