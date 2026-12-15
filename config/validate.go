@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/module"
+
 	"github.com/forgecart/test-impact"
 	"github.com/forgecart/test-impact/internal/entry"
 	"github.com/forgecart/test-impact/internal/fail"
@@ -219,6 +221,19 @@ func (v *validator) config(f *fileKeys) testimpact.Config {
 			v.refuse("module.prefix", "is %q: an import path that ends in /, which each module's directory follows", p)
 		}
 		cfg.ModulePrefix = p
+	}
+	if len(f.Module.Paths) > 0 {
+		cfg.ModulePaths = map[string]string{}
+		// In the order of the directories, so that the first refusal is the
+		// same each time. Resolve holds each to the module's go.mod.
+		for _, dir := range slices.Sorted(maps.Keys(f.Module.Paths)) {
+			key := "module.paths." + string(dir)
+			p := string(f.Module.Paths[dir])
+			if err := module.CheckImportPath(p); err != nil {
+				v.refuse(key, "is not the module's import path: %v", err)
+			}
+			cfg.ModulePaths[v.dir(key, dir)] = p
+		}
 	}
 	for i, r := range f.FullRun {
 		key := fmt.Sprintf("fullRun[%d]", i)

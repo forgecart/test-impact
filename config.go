@@ -54,7 +54,15 @@ const (
 type Config struct {
 	// ModulePrefix is what every module path of the workspace starts with;
 	// the rest of a package's import path is its directory under the root.
+	// A module of ModulePaths is the exception.
 	ModulePrefix string
+	// ModulePaths are the import paths of modules, by their directory under
+	// the root: those whose path is not ModulePrefix and their directory
+	// (module.paths of the config); nil for none. Where it holds any,
+	// config.Resolve adds every other module of the workspace, so that a
+	// package of modules that nest is the innermost module's. PackageDir
+	// and ImportPath turn an import path into a directory and back.
+	ModulePaths map[string]string
 	// FullRun are the repository's own paths whose change runs every test,
 	// read in order after the built-in ones (BuiltinFullRun): the first
 	// that matches gives the reason.

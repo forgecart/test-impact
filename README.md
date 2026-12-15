@@ -255,7 +255,7 @@ Notes:
 
 - `record` runs on Linux only: it uses inotify, cgroup v2, pidfd and `/proc`. The other commands also build for macOS, Windows and FreeBSD.
   It watches every directory that holds a tracked file; a large repository may need a higher `fs.inotify.max_user_watches`.
-- The workspace is a `go.work` workspace whose modules are directories under the root, each with the import path of one prefix plus its directory.
+- The workspace is a `go.work` workspace whose modules are directories under the root, each with the import path of one prefix plus its directory, or the path the config's `module.paths` gives it.
   A module at the root (`use .`) is not supported, and neither is a repository without `go.work`.
 - It records Go tests, each top-level test in a process of its own, so a recording takes longer than `go test`.
   Tests of other kinds come in through `import`, as coverage profiles of the Go program they ran against.

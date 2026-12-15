@@ -98,7 +98,7 @@ func recordRoute(t *testing.T, src string, runs map[string]string) ([]testimpact
 	var tests []testimpact.Recorded
 	for _, name := range names {
 		var blocks []testimpact.Block
-		if err := testimpact.ReadProfile(strings.NewReader(routeProfile(runs[name])), testimpact.FixturePrefix, func(b testimpact.Block) { blocks = append(blocks, b) }); err != nil {
+		if err := testimpact.ReadProfile(strings.NewReader(routeProfile(runs[name])), fixtureConfig(t), func(b testimpact.Block) { blocks = append(blocks, b) }); err != nil {
 			t.Fatalf("ReadProfile: %v", err)
 		}
 		rec := testimpact.Recorded{Test: testimpact.Test{Package: "libs/p", Name: name, Passed: true, Millis: 10}}
@@ -211,7 +211,7 @@ func TestAStatementWhereNoBlockStandsIsAnsweredByTheStatementAroundIt(t *testing
 		testimpact.FixturePrefix + routePath + ":6.2,6.10 1 1\n"
 	profiles := testimpact.NewProfiles(func(string) []byte { return []byte(before) })
 	var blocks []testimpact.Block
-	if err := testimpact.ReadProfile(strings.NewReader(profile), testimpact.FixturePrefix, func(b testimpact.Block) { blocks = append(blocks, b) }); err != nil {
+	if err := testimpact.ReadProfile(strings.NewReader(profile), fixtureConfig(t), func(b testimpact.Block) { blocks = append(blocks, b) }); err != nil {
 		t.Fatalf("ReadProfile: %v", err)
 	}
 	rec := testimpact.Recorded{Test: testimpact.Test{Package: "libs/p", Name: "TestIdle", Passed: true}}

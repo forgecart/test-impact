@@ -5,7 +5,8 @@
 // .testimpact.yaml at its root (testimpact.DefaultConfigFile), into a
 // testimpact.Config: strictly, refusing what it does not know, and with the
 // neutral defaults for what the file does not say. Resolve then holds the
-// config's module prefix to the tree under test, or derives it from there.
+// config's module prefix and module paths to the tree under test, or
+// derives the prefix from there.
 package config
 
 import (
@@ -13,9 +14,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
@@ -79,8 +82,8 @@ func neutralTrust() testimpact.Trust {
 // and none twice, each value of its key's type (a number or a boolean
 // where a text is wanted is refused, not turned into one), every value
 // valid, and the defaults of Neutral for what it leaves out. A config that
-// is refused names the key; the module prefix is not held to any tree here
-// (Resolve).
+// is refused names the key; the module prefix and paths are not held to
+// any tree here (Resolve).
 func Load(file string) (testimpact.Config, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -176,14 +179,18 @@ func keyAt(doc *yaml.Node, line, column int) string {
 	return onLine
 }
 
-// Resolve holds cfg's module prefix to the workspace of the tree that read
-// returns the files of (nil for a file it does not have): every module that
-// go.work uses must be a directory under the root whose go.mod names the
-// module prefix and the directory. Without a prefix, the one every module
-// fits is taken. A tree without go.work, a module at the root, and a
-// prefix no module or not every module fits are refused: a wrong prefix
-// leaves a module's every function out of the recordings, so that no change
-// to it would reach a test.
+// Resolve holds cfg's module prefix and module paths to the workspace of
+// the tree that read returns the files of (nil for a file it does not
+// have): every module that go.work uses must be a directory under the root
+// whose go.mod names the module prefix and the directory, or the path that
+// cfg's ModulePaths gives the directory. Without a prefix, the one every
+// other module fits is taken. A tree without go.work, a module at the root,
+// a prefix no module or not every other module fits, and a module path that
+// is not the module's go.mod's or of no module of go.work are refused: a
+// wrong prefix or path leaves a module's every function out of the
+// recordings, so that no change to it would reach a test. Where
+// ModulePaths names a module, every other module is added to it, so that a
+// package of modules that nest is the innermost module's.
 func Resolve(cfg *testimpact.Config, read func(file string) []byte) error {
 	data := read("go.work")
 	if data == nil {
@@ -212,24 +219,57 @@ func Resolve(cfg *testimpact.Config, read func(file string) []byte) error {
 	if len(modules) == 0 {
 		return fail.New(entry.CodeUsage, "go.work uses no module")
 	}
+	// The modules ModulePaths names are held to their go.mod, the others to
+	// the prefix.
+	var named, others []module
+	for _, m := range modules {
+		if _, ok := cfg.ModulePaths[m.dir]; ok {
+			named = append(named, m)
+		} else {
+			others = append(others, m)
+		}
+	}
+	for _, dir := range slices.Sorted(maps.Keys(cfg.ModulePaths)) {
+		at := slices.IndexFunc(named, func(m module) bool { return m.dir == dir })
+		if at < 0 {
+			uses := make([]string, len(modules))
+			for i, m := range modules {
+				uses[i] = m.dir
+			}
+			return fail.Newf(entry.CodeUsage, "the config's module.paths names %s, which is no module of go.work: it uses %s", dir, strings.Join(uses, ", "))
+		}
+		if given := cfg.ModulePaths[dir]; given != named[at].path {
+			return fail.Newf(entry.CodeUsage, "the config's module.paths gives the module at %s the path %s, and its go.mod names %s: a module's path is the one its go.mod names", dir, given, named[at].path)
+		}
+	}
 	if cfg.ModulePrefix == "" {
-		first := modules[0]
+		if len(others) == 0 {
+			return fail.New(entry.CodeUsage, "the config's module.paths names every module of go.work, so no module prefix can be derived; set module.prefix in the config")
+		}
+		first := others[0]
 		prefix, ok := strings.CutSuffix(first.path, first.dir)
 		if !ok || !strings.HasSuffix(prefix, "/") {
-			return fail.Newf(entry.CodeUsage, "no module prefix fits the module %s at %s: its path is not a prefix and its directory; set module.prefix in the config", first.path, first.dir)
+			return fail.Newf(entry.CodeUsage, "no module prefix fits the module %s at %s: its path is not a prefix and its directory; set module.prefix in the config, or give the module its path under module.paths", first.path, first.dir)
 		}
-		for _, m := range modules[1:] {
+		for _, m := range others[1:] {
 			if m.path != prefix+m.dir {
-				return fail.Newf(entry.CodeUsage, "no module prefix fits every module: %s at %s takes %q, %s at %s does not; set module.prefix in the config", first.path, first.dir, prefix, m.path, m.dir)
+				return fail.Newf(entry.CodeUsage, "no module prefix fits every module: %s at %s takes %q, %s at %s does not; set module.prefix in the config, or give %s its path under module.paths", first.path, first.dir, prefix, m.path, m.dir, m.dir)
 			}
 		}
 		cfg.ModulePrefix = prefix
-		return nil
-	}
-	for _, m := range modules {
-		if m.path != cfg.ModulePrefix+m.dir {
-			return fail.Newf(entry.CodeUsage, "the config's module.prefix is %q, and the module at %s is %s, not %s: every module of go.work is the prefix and its directory", cfg.ModulePrefix, m.dir, m.path, cfg.ModulePrefix+m.dir)
+	} else {
+		for _, m := range others {
+			if m.path != cfg.ModulePrefix+m.dir {
+				return fail.Newf(entry.CodeUsage, "the config's module.prefix is %q, and the module at %s is %s, not %s: every module of go.work is the prefix and its directory, or has its path under module.paths", cfg.ModulePrefix, m.dir, m.path, cfg.ModulePrefix+m.dir)
+			}
 		}
+	}
+	if len(named) > 0 {
+		paths := make(map[string]string, len(modules))
+		for _, m := range modules {
+			paths[m.dir] = m.path
+		}
+		cfg.ModulePaths = paths
 	}
 	return nil
 }

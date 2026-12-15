@@ -255,9 +255,10 @@ func inert(spec *ast.ValueSpec, conversions nilConversions) bool {
 // struct types of each workspace package it imports, all read from the
 // same tree as the file.
 type typeResolver struct {
-	// prefix is the workspace's module prefix (Config.ModulePrefix): an
-	// import path that starts with it is a workspace package's.
-	prefix string
+	// dirOf returns the directory of a workspace package's import path,
+	// and false for the path of a package outside the workspace
+	// (Config.PackageDir).
+	dirOf func(importPath string) (string, bool)
 	// declares reports whether the package declares a name at package
 	// level in some file of some build, its test files among them.
 	declares func(name string) bool
@@ -528,7 +529,7 @@ func (sc initScope) importOf(name string) string {
 			}
 			continue
 		}
-		if strings.HasPrefix(importPath, sc.types.prefix) && sc.types.clause(importPath) == name {
+		if _, inWorkspace := sc.types.dirOf(importPath); inWorkspace && sc.types.clause(importPath) == name {
 			return importPath
 		}
 	}
@@ -934,18 +935,18 @@ func Queries(src []byte) map[string]string {
 
 // GoPackageDir returns the directory a proto file's Go code is generated
 // into, from its option go_package, and false when the file names none
-// under the workspace, whose import paths start with prefix.
-func GoPackageDir(src []byte, prefix string) (string, bool) {
-	dir, _, ok := goPackage(src, prefix)
+// under the workspace, whose import paths are cfg's (Config.PackageDir).
+func GoPackageDir(src []byte, cfg *Config) (string, bool) {
+	dir, _, ok := goPackage(src, cfg)
 	return dir, ok
 }
 
 // goPackage reads a proto file's option go_package: the directory its Go
 // code is generated into and the name in that code's package clause (what
 // follows the semicolon, or the import path's last element), and false when
-// the file names no directory under the workspace, whose import paths start
-// with prefix.
-func goPackage(src []byte, prefix string) (dir, name string, ok bool) {
+// the file names no directory under the workspace, whose import paths are
+// cfg's.
+func goPackage(src []byte, cfg *Config) (dir, name string, ok bool) {
 	for line := range strings.Lines(string(src)) {
 		line = strings.TrimSpace(line)
 		rest, ok := strings.CutPrefix(line, "option go_package")
@@ -961,7 +962,7 @@ func goPackage(src []byte, prefix string) (dir, name string, ok bool) {
 		if !named {
 			name = path.Base(importPath)
 		}
-		dir, ok := strings.CutPrefix(importPath, prefix)
+		dir, ok := cfg.PackageDir(importPath)
 		return path.Clean(dir), name, ok && dir != ""
 	}
 	return "", "", false

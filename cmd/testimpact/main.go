@@ -2421,7 +2421,13 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 	}
 	dirOf := func(importPath string) (string, bool) {
 		importPath, _, _ = strings.Cut(importPath, " [")
-		return strings.CutPrefix(importPath, r.config.ModulePrefix)
+		// A test binary's main package, "<import path>.test", is named by
+		// its package's directory and ".test".
+		if tested, binary := strings.CutSuffix(importPath, ".test"); binary {
+			dir, ok := r.config.PackageDir(tested)
+			return dir + ".test", ok
+		}
+		return r.config.PackageDir(importPath)
 	}
 	packages := map[string]testimpact.Package{}
 	declared := map[string][]string{}
@@ -2511,7 +2517,7 @@ func (r *recorder) recordPart(ctx context.Context, part testimpact.Part, declare
 	pkgDir := filepath.Join(r.root, filepath.FromSlash(dir))
 	binary := filepath.Join(scratch, "package.test")
 	_ = os.Remove(binary)
-	build := []string{"test", "-c", "-cover", "-covermode=set", "-coverpkg=" + r.config.ModulePrefix + "...", "-o", binary}
+	build := []string{"test", "-c", "-cover", "-covermode=set", "-coverpkg=" + r.config.CoverPackages(), "-o", binary}
 	if tags := r.config.Build.Tags; len(tags) > 0 {
 		build = append(build, "-tags="+strings.Join(tags, ","))
 	}
@@ -2554,7 +2560,7 @@ func (r *recorder) readProfile(file string, all bool, rec *testimpact.Recorded) 
 	}
 	defer func() { _ = f.Close() }()
 	var listed []testimpact.Block
-	err = testimpact.ReadProfile(f, r.config.ModulePrefix, func(b testimpact.Block) { listed = append(listed, b) })
+	err = testimpact.ReadProfile(f, r.config, func(b testimpact.Block) { listed = append(listed, b) })
 	r.profiles.Add(listed, all, rec)
 	return len(listed), true, err
 }

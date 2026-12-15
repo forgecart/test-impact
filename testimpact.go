@@ -1297,15 +1297,15 @@ type index struct {
 	// linkers are the tests whose binary links each package: those of the
 	// packages that import it, directly or through others, and its own.
 	linkers map[string][]int
-	// prefix is the module prefix of the workspace's import paths
-	// (Config.ModulePrefix).
-	prefix string
+	// config says the directory of each of the workspace's import paths
+	// (Config.PackageDir).
+	config *Config
 }
 
-// newIndex indexes the map; prefix is the workspace's module prefix.
-func newIndex(m *Map, prefix string) *index {
+// newIndex indexes the map; cfg says the workspace's import paths.
+func newIndex(m *Map, cfg *Config) *index {
 	ix := &index{
-		prefix: prefix,
+		config: cfg,
 		m:      m, byFunc: map[int][]int{}, byFile: map[string][]int{}, byDir: map[string][]int{},
 		place: map[string]int{}, readers: map[string][]int{}, importers: map[string][]string{}, embedders: map[string][]string{}, linkers: map[string][]int{},
 		patterns: map[string][]string{}, linked: map[string]map[string]bool{},
@@ -1379,7 +1379,7 @@ func newIndex(m *Map, prefix string) *index {
 			reached = []string{dir}
 			for _, importPath := range paths {
 				ix.linked[dir][importPath] = true
-				if inner, ok := strings.CutPrefix(importPath, prefix); ok && inner != dir {
+				if inner, ok := cfg.PackageDir(importPath); ok && inner != dir {
 					reached = append(reached, inner)
 				}
 			}
@@ -1413,7 +1413,7 @@ func (ix *index) links(at int, importPath string) (links, known bool) {
 	if paths, ok := ix.linked[dir]; ok {
 		return paths[importPath], true
 	}
-	inner, ok := strings.CutPrefix(importPath, ix.prefix)
+	inner, ok := ix.config.PackageDir(importPath)
 	if !ok {
 		return false, false
 	}

@@ -102,9 +102,9 @@ func (f *textFile) calledBy(name string) []*textUnit {
 }
 
 // readText reads a Go file of the package in dir: its imports of the
-// workspace's packages (those whose path starts with prefix), its units and
-// what each names.
-func readText(dir string, src []byte, prefix string) *textFile {
+// workspace's packages (those cfg has a directory of), its units and what
+// each names.
+func readText(dir string, src []byte, cfg *Config) *textFile {
 	f := &textFile{dir: dir, imports: map[string]string{}, funcs: map[string]*textUnit{}, decls: map[string]*textUnit{}}
 	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
 	if err != nil || file == nil {
@@ -113,14 +113,18 @@ func readText(dir string, src []byte, prefix string) *textFile {
 	}
 	for _, imp := range file.Imports {
 		target, err := strconv.Unquote(imp.Path.Value)
-		if err != nil || !strings.HasPrefix(target, prefix) {
+		if err != nil {
+			continue
+		}
+		inner, inWorkspace := cfg.PackageDir(target)
+		if !inWorkspace {
 			continue
 		}
 		name := path.Base(target)
 		if imp.Name != nil {
 			name = imp.Name.Name
 		}
-		f.imports[name] = strings.TrimPrefix(target, prefix)
+		f.imports[name] = inner
 	}
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
@@ -186,8 +190,9 @@ type TextSource interface {
 
 // textIndex is the text of the workspace's packages, read as asked for.
 type textIndex struct {
-	// prefix is the workspace's module prefix (Config.ModulePrefix).
-	prefix string
+	// config says the directory of each of the workspace's import paths
+	// (Config.PackageDir).
+	config *Config
 	src    TextSource
 	graph  *dbGraph
 	// files are the files read, by path; dirs the files of each directory.
@@ -231,7 +236,7 @@ func (ix *textIndex) dir(dir string) []*textFile {
 		if src == nil {
 			continue
 		}
-		f := readText(dir, src, ix.prefix)
+		f := readText(dir, src, ix.config)
 		ix.files[file] = f
 		if strings.HasSuffix(file, "_test.go") {
 			ix.tests[dir] = append(ix.tests[dir], f)
@@ -429,7 +434,7 @@ func nameUse(cfg *Config, m *Map, src TextSource) *textIndex {
 		return nil
 	}
 	ix := &textIndex{
-		prefix: cfg.ModulePrefix,
+		config: cfg,
 		src:    src, graph: newDBGraph(&Map{Catalog: m.Catalog}, false, cfg.schema()), files: map[string]*textFile{}, dirs: map[string][]*textFile{},
 		tests: map[string][]*textFile{}, names: map[*textUnit]*textNames{}, testNames: map[*textUnit]*textNames{},
 		literals: map[*textUnit]*textNames{}, edges: [2]map[*textUnit][]*textUnit{{}, {}},
