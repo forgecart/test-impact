@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"path"
 	"sort"
 	"strings"
@@ -135,8 +136,9 @@ import (
 // The shared database. A test of a module's own job may take no database
 // of its own: it works in its own part of the one database its binary
 // shares, where the server's counts are no test's own. Its record still
-// holds what the statements of its code name (usetext.go). In a map whose
-// tests stand on the shared database (a map that holds none of the
+// holds what the statements of its code name (usetext.go), and what the
+// statements name that the kit saw it send (UseLine.Statements). In a map
+// whose tests stand on the shared database (a map that holds none of the
 // filesMap functions) such a test is judged by those names, table by table
 // (DBUse.shared):
 //
@@ -169,11 +171,13 @@ import (
 // database only by a truncate in its text, and a cascade from a row it
 // removes into rows Seed gave it is not followed. Nor do they see what
 // usetext.go lists: a statement that is no string constant of the code the
-// test ran. The run of every test after the landing answers for both. What
-// closes them, and makes the selection slimmer: the kit writing the
-// catalog for the shared database too (then no test is without names),
-// and recording for each test the statements its pools send, with the
-// tables each reads and writes.
+// test ran, where the kit does not hand over the statements the test sent.
+// The run of every test after the landing answers for both. What closes
+// them, and makes the selection slimmer: the kit writing the catalog for
+// the shared database too (then no test is without names), and recording
+// for each test the statements its pools send (UseLine.Statements: what
+// they name counts), with the tables each writes (which no rule reads from
+// them yet).
 
 // The kinds of the database's objects, as the keys "<kind> <schema>.<name>"
 // name them.
@@ -437,6 +441,11 @@ type UseLine struct {
 	Unsure         string               `json:"unsure"`
 	Tables         map[string]UseCounts `json:"tables"`
 	Sequences      map[string]UseCounts `json:"sequences"`
+	// Statements are the texts of every statement the test sent on the
+	// database, each with its constants masked; a line of an older kit, or
+	// of a kit that does not see them, lacks them. They are as the kit
+	// wrote them: FoldUse masks them again and holds them to the limits.
+	Statements []string `json:"statements,omitempty"`
 }
 
 // UseCounts are the counts of one table or sequence (the kit protocol's
@@ -473,19 +482,27 @@ type DBUse struct {
 	Changed   []string `json:"changed,omitempty"`
 	Sequences []string `json:"sequences,omitempty"`
 	// Named are the objects, by key, that the text of a statement names in
-	// a function the test executed or in its own test code; Truncates the
-	// tables among them that a TRUNCATE names (NameUse).
+	// a function the test executed or in its own test code, or in a
+	// statement the kit saw it send (statements); Truncates the tables
+	// among them that a TRUNCATE names (NameUse).
 	Named     []string `json:"named,omitempty"`
 	Truncates []string `json:"truncates,omitempty"`
-	// Catalog names what of the system catalogs a statement of its code
-	// reads, or which function of the database that reads them or builds
-	// its statements it calls; empty when none does. Such a test may reach
-	// every object there is, a new one included, so it runs for every
+	// Catalog names what of the system catalogs a statement of its code,
+	// or one it sent, reads, or which function of the database that reads
+	// them or builds its statements it calls, or what code a statement it
+	// sent runs that the mask hid; empty when none does. Such a test may
+	// reach every object there is, a new one included, so it runs for every
 	// changed migration (NameUse).
 	Catalog string `json:"catalog,omitempty"`
+	// statements are the statements the kit saw the test send, as the
+	// reader keeps them (maskStatement), each once, sorted. FoldUse sets
+	// them, NameUse adds what they name to Named; no map holds them.
+	statements []string
 }
 
-// ReadUseLines reads the file the kit wrote for a test.
+// ReadUseLines reads the file the kit wrote for a test. A field it does
+// not know is skipped, as the kit protocol says; the statements are as the
+// kit wrote them, and FoldUse masks them.
 func ReadUseLines(data []byte) ([]UseLine, error) {
 	var lines []UseLine
 	for _, text := range strings.Split(string(data), "\n") {
@@ -516,6 +533,15 @@ func FoldUse(lines []UseLine) *DBUse {
 		if !line.Shared && line.Unsure != "" && use.Unsure == "" {
 			use.Unsure = line.Unsure
 		}
+	}
+	// The statements stand for what the test sent only whole. Where one
+	// does not read or they are over a limit, the use is not known, which
+	// says more than the shared database does too: names that lack theirs
+	// would judge the test by less than it used.
+	statements, problem := foldStatements(lines)
+	use.statements = statements
+	if use.Unsure == "" {
+		use.Unsure = problem
 	}
 	for _, line := range lines {
 		if line.Shared && use.Unsure == "" {
@@ -550,6 +576,91 @@ func FoldUse(lines []UseLine) *DBUse {
 	}
 	use.Scanned, use.Inserted, use.Changed, use.Sequences = sortedKeys(scanned), sortedKeys(inserted), sortedKeys(changed), sortedKeys(sequences)
 	return use
+}
+
+// The most of the statements a kit may write (the kit protocol's limits):
+// the bytes of one text, and the texts of one line with their bytes, as
+// the kit wrote them; the texts of one test over all its lines, each once
+// as the reader keeps it, with their bytes. A test whose statements are
+// over one is one whose use is not known: no text is cut and no list is
+// shortened, for a test judged by names that lack some would run for less
+// than it used.
+const (
+	maxStatementBytes     = 32 << 10
+	maxLineStatements     = 1000
+	maxLineStatementBytes = 1 << 20
+	maxTestStatements     = 2000
+	maxTestStatementBytes = 2 << 20
+)
+
+// foldStatements returns the statements of a test's lines as the reader
+// keeps them (maskStatement), each once, sorted, nil where there are none;
+// or, with none, why they cannot stand for what the test sent: a text that
+// does not read to its end, or more than the limits take.
+func foldStatements(lines []UseLine) ([]string, string) {
+	for _, line := range lines {
+		size := 0
+		for _, text := range line.Statements {
+			if len(text) > maxStatementBytes {
+				return nil, fmt.Sprintf("a statement the kit wrote for the database %s holds %d bytes, more than the %d one may", line.Database, len(text), maxStatementBytes)
+			}
+			size += len(text)
+		}
+		if len(line.Statements) > maxLineStatements {
+			return nil, fmt.Sprintf("the kit wrote %d statements for the database %s, more than the %d a line may hold", len(line.Statements), line.Database, maxLineStatements)
+		}
+		if size > maxLineStatementBytes {
+			return nil, fmt.Sprintf("the statements the kit wrote for the database %s hold %d bytes, more than the %d a line may", line.Database, size, maxLineStatementBytes)
+		}
+	}
+	kept, size := map[string]bool{}, 0
+	for _, line := range lines {
+		for _, text := range line.Statements {
+			masked, ok := maskStatement(text)
+			if !ok {
+				return nil, "a statement the kit wrote for the database " + line.Database + " does not read to its end"
+			}
+			if masked != "" && !kept[masked] {
+				kept[masked] = true
+				size += len(masked)
+			}
+		}
+	}
+	switch {
+	case len(kept) > maxTestStatements:
+		return nil, fmt.Sprintf("the test sent %d different statements, more than the %d a test may hold", len(kept), maxTestStatements)
+	case size > maxTestStatementBytes:
+		return nil, fmt.Sprintf("the test's different statements hold %d bytes, more than the %d a test may", size, maxTestStatementBytes)
+	case len(kept) == 0:
+		return nil, ""
+	}
+	return sortedKeys(kept), ""
+}
+
+// maskStatement returns a statement's text as the reader keeps it: its
+// tokens one space apart, comments left out, a quoted name quoted again,
+// and every constant, a string or a number, replaced by $0, whether or not
+// the kit masked it. So no value the kit left in a text goes further than
+// this, and texts that differ only in their spacing, their comments or the
+// case of their unquoted words are one. It reports false for a text the scanner
+// cannot read to its end; a text of no token is "".
+func maskStatement(text string) (string, bool) {
+	tokens, ok := scanSQL(text)
+	if !ok {
+		return "", false
+	}
+	parts := make([]string, len(tokens))
+	for i, tok := range tokens {
+		switch tok.kind {
+		case tokString, tokNumber:
+			parts[i] = "$0"
+		case tokQuoted:
+			parts[i] = `"` + strings.ReplaceAll(tok.text, `"`, `""`) + `"`
+		default:
+			parts[i] = tok.text
+		}
+	}
+	return strings.Join(parts, " "), true
 }
 
 // dbGraph is the map's catalog and its tests' use, prepared for selection,
