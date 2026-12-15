@@ -55,12 +55,12 @@ import (
 // generatedBy returns the package of typed queries generated from a query
 // file, by the config's generated.sqlc.queriesPackage: the file's path up
 // to its From, then To; "" for any other file, and for a config without
-// sqlc. The generated package is not in the tree when the matrix is made:
-// a change to its queries is a change to it, for every module that builds
-// with it.
+// sqlc or without queriesPackage. The generated package is not in the tree
+// when the matrix is made: a change to its queries is a change to it, for
+// every module that builds with it.
 func (r *reach) generatedBy(file string) string {
 	sqlc := r.cfg.Generated.Sqlc
-	if sqlc == nil {
+	if sqlc == nil || sqlc.QueriesPackage.From == "" {
 		return ""
 	}
 	if at := strings.Index(file, sqlc.QueriesPackage.From); at >= 0 {

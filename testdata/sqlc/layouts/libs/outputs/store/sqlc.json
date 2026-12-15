@@ -1,0 +1,17 @@
+{
+  "version": "2",
+  "sql": [
+    {
+      "engine": "postgresql",
+      "schema": "../../../db/schema/primary",
+      "queries": "shared.sql",
+      "gen": {"go": {"package": "primarydb", "out": "gen/primarydb"}}
+    },
+    {
+      "engine": "postgresql",
+      "schema": "../../../db/schema/replica",
+      "queries": "shared.sql",
+      "codegen": [{"plugin": "golang", "out": "gen/replicadb"}]
+    }
+  ]
+}

@@ -1819,6 +1819,8 @@ type trees struct {
 	root       string
 	base, head string
 	listed     map[string][]string
+	// every is every file of the tree under test, once listed (List).
+	every []string
 	// cfg says which test files declare tests (Config.Built) and where
 	// the fixtures lie (Database.FixturesDir).
 	cfg *testimpact.Config

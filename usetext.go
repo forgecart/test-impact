@@ -39,7 +39,10 @@ import (
 // What it cannot see: a statement whose text is not a Go string constant
 // reachable this way (read from a file the test did not open, sent by
 // another process, built from a struct tag). The counts still hold what
-// such a statement scanned or wrote.
+// such a statement scanned or wrote. And where the kit hands over the
+// statements the test sent (UseLine.Statements), what those name is added
+// (statement): a test's names are those of its code and of its statements
+// together, so a statement it sent can add a name and never take one away.
 
 // sqlWords are the words one of which a string constant must hold to be
 // read as SQL.
@@ -206,6 +209,9 @@ type textIndex struct {
 	// units each names, without and with its package's test files.
 	literals map[*textUnit]*textNames
 	edges    [2]map[*textUnit][]*textUnit
+	// sent are what each statement a test sent names (statement), read once
+	// for every test that sent it.
+	sent map[string]*textNames
 	// walks counts the walks of made, at most one for each unit with and
 	// one without its package's test files; this package's tests hold it
 	// to that.
@@ -416,8 +422,72 @@ func (ix *textIndex) literal(text string, out *textNames) {
 	}
 }
 
+// statement returns the objects that a statement the test sent names
+// (DBUse.statements), read once for every test that sent it. Unlike a
+// string constant of the code it is a statement for certain, and it is
+// read token by token as a function's body is (dbGraph.namedBy): a
+// relation, a type or an index's table by its name, with its schema or
+// without and a quoted name as written, and a function before an opening
+// parenthesis. A TRUNCATE truncates the tables it names. The text reads
+// the catalogs where it names one of catalogWords, calls a function that
+// reads them or builds its statements, or runs code that a string held,
+// which the mask hid (hidesCode).
+func (ix *textIndex) statement(text string) *textNames {
+	if found, ok := ix.sent[text]; ok {
+		return found
+	}
+	found := &textNames{named: map[string]bool{}, truncated: map[string]bool{}}
+	walks := func(why string) {
+		if found.catalog == "" {
+			found.catalog = why
+		}
+	}
+	// The text is the reader's own (maskStatement): it reads to its end.
+	tokens, _ := scanSQL(text)
+	for _, st := range splitStatements(tokens) {
+		if what := hidesCode(st); what != "" {
+			walks("a statement it sent runs code that its text masks (" + what + ")")
+		}
+		truncate := st[0].is("truncate")
+		for i, tok := range st {
+			if tok.name() && catalogWords[tok.text] {
+				walks("a statement it sent reads the catalog (" + tok.text + ")")
+			}
+			for _, k := range ix.graph.namedBy(st, i) {
+				found.named[k] = true
+				if why := ix.graph.walks[k]; why != "" {
+					walks("a statement it sent calls the " + k + ", which " + why)
+				}
+				if truncate && strings.HasPrefix(k, KindTable+" ") {
+					found.truncated[k] = true
+				}
+			}
+		}
+	}
+	ix.sent[text] = found
+	return found
+}
+
+// hidesCode returns what of a statement runs code that a string constant
+// holds, which the mask hides from the reader: a DO block, or a function
+// or procedure it makes; "" for none.
+func hidesCode(st []sqlToken) string {
+	c := &cursor{t: st}
+	switch {
+	case c.word("do"):
+		return "DO"
+	case c.word("create"):
+		c.words("or", "replace")
+		if c.word("function") || c.word("procedure") {
+			return "CREATE " + strings.ToUpper(st[c.i-1].text)
+		}
+	}
+	return ""
+}
+
 // NameUse fills, for every test of the map that holds a database, the
 // objects the statements of its code name (DBUse.Named, DBUse.Truncates),
+// and those of the statements the kit saw it send (UseLine.Statements),
 // reading the code by cfg's module prefix, setup code and default schema.
 // The map must hold its catalog.
 func NameUse(cfg *Config, m *Map, src TextSource) { nameUse(cfg, m, src) }
@@ -432,7 +502,7 @@ func nameUse(cfg *Config, m *Map, src TextSource) *textIndex {
 		prefix: cfg.ModulePrefix,
 		src:    src, graph: newDBGraph(&Map{Catalog: m.Catalog}, false, cfg.schema()), files: map[string]*textFile{}, dirs: map[string][]*textFile{},
 		tests: map[string][]*textFile{}, names: map[*textUnit]*textNames{}, testNames: map[*textUnit]*textNames{},
-		literals: map[*textUnit]*textNames{}, edges: [2]map[*textUnit][]*textUnit{{}, {}},
+		literals: map[*textUnit]*textNames{}, edges: [2]map[*textUnit][]*textUnit{{}, {}}, sent: map[string]*textNames{},
 	}
 	// The names of each function of the map, found once.
 	perFunc := make([]*textNames, len(m.Funcs))
@@ -549,6 +619,11 @@ func nameUse(cfg *Config, m *Map, src TextSource) *textIndex {
 					take(ix.of(unit, true))
 				}
 			}
+		}
+		// The statements the kit saw it send: their names are its own, as
+		// those of its code are.
+		for _, text := range t.DB.statements {
+			take(ix.statement(text))
 		}
 		if len(named) > 0 || !strings.HasPrefix(t.DB.Unsure, sharedUse) {
 			for _, found := range handed {

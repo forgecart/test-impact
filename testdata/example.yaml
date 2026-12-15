@@ -67,6 +67,7 @@ generated:
   fromContaining: [/internal/store/queries/]
   proto: {root: proto, importsEvery: [apps/fleetctl/internal/contract/gen]}
   sqlc:
+    configFiles: ["**/sqlc.yaml", "**/sqlc.yml", "**/sqlc.json"]
     queries: queries
     gen: gen
     configs: db/sqlc

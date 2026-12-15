@@ -1,0 +1,4 @@
+# A config that does not parse.
+version: "2"
+sql:
+  - queries: [

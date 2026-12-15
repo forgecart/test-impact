@@ -86,6 +86,7 @@ type protoKeys struct {
 }
 
 type sqlcKeys struct {
+	ConfigFiles    []text      `yaml:"configFiles"`
 	Queries        text        `yaml:"queries"`
 	Gen            text        `yaml:"gen"`
 	Configs        text        `yaml:"configs"`
