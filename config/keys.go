@@ -135,6 +135,13 @@ type kitKeys struct {
 	Copy        *kitCopyKeys     `yaml:"copy"`
 	SeedFailure *seedFailureKeys `yaml:"seedFailure"`
 	SeedSource  text             `yaml:"seedSource"`
+	Hold        *kitHoldKeys     `yaml:"hold"`
+}
+
+type kitHoldKeys struct {
+	Var        text `yaml:"var"`
+	Value      text `yaml:"value"`
+	LinePrefix text `yaml:"linePrefix"`
 }
 
 type kitCopyKeys struct {

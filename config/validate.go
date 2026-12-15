@@ -440,10 +440,34 @@ func (v *validator) kit(k *kitKeys) *testimpact.Kit {
 		}
 		kit.SeedFailure = &testimpact.SeedFailure{Prefix: v.nonEmpty("kit.seedFailure.prefix", s.Prefix), Keep: s.Keep}
 	}
+	if h := k.Hold; h != nil {
+		kit.Hold = v.kitHold(h, kit)
+	}
 	if kit.SeedSource == "" {
 		kit.SeedSource = testimpact.NeutralSeedSource
 	}
 	return kit
+}
+
+// kitHold checks the kit's hold, beside the kit's own variables: the
+// holder's variable is none of them, its value can stand in an
+// environment, and the start of its line holds no line end.
+func (v *validator) kitHold(h *kitHoldKeys, kit *testimpact.Kit) *testimpact.KitHold {
+	hold := &testimpact.KitHold{
+		Var: v.envName("kit.hold.var", h.Var), Value: v.nonEmpty("kit.hold.value", h.Value), LinePrefix: v.nonEmpty("kit.hold.linePrefix", h.LinePrefix),
+	}
+	for _, other := range []struct{ key, name string }{{"kit.useVar", kit.UseVar}, {"kit.catalogVar", kit.CatalogVar}, {"kit.dirVar", kit.DirVar}} {
+		if hold.Var == other.name {
+			v.refuse("kit.hold.var", "is %q, the variable of %s too: the handover needs a variable of its own", hold.Var, other.key)
+		}
+	}
+	if strings.ContainsRune(hold.Value, 0) {
+		v.refuse("kit.hold.value", "holds a NUL byte, which no environment variable's value can")
+	}
+	if strings.ContainsAny(hold.LinePrefix, "\r\n") {
+		v.refuse("kit.hold.linePrefix", "is %q: the start of one line holds no line end", hold.LinePrefix)
+	}
+	return hold
 }
 
 // nx checks the nx section.

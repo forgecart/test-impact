@@ -373,6 +373,7 @@ The section is absent by default: the recorder then sets no variable and copies 
 | `kit.copy` | section | absent | given without `kit.dirVar` |
 | `kit.seedFailure` | section | absent | see below |
 | `kit.seedSource` | text | `the test kit` | |
+| `kit.hold` | section | absent | see below |
 
 - `useVar`: the recorder sets it, for each test process, to a file where the kit appends one JSON line per database the test used.
 - `catalogVar`: the recorder sets it, once per recording, to a file where the kit writes the catalog of the first database it hands over.
@@ -387,6 +388,11 @@ The section is absent by default: the recorder then sets no variable and copies 
 
   With it, `backstop` and `compare` can tell a failure that a stand-in test already showed (`ANSWERED`) from a miss. Without it, no failure is answered that way, which is stricter.
 - `seedSource`: names, in the reason of a stand-in test, the code that writes the same rows into every test.
+- `hold`: the kit holds one fixture for every test process of a package, made once by a process of the package's test binary, the holder, that the recorder starts before the package's tests and ends after them ([the test-kit protocol](kit.md#one-fixture-for-a-packages-tests)).
+  When the section is present, all three keys are required.
+  - `var`: environment variable name: the variable the holder is started with set to `value`, and each test process of the package with the holder's handover. Refused when it is `useVar`, `catalogVar` or `dirVar`.
+  - `value`: text, not blank and without a NUL byte: what asks the package's test binary to hold.
+  - `linePrefix`: text, not blank and without a line end: the start of the line the holder writes to its standard output; the rest of the line is the handover.
 
 Keep `otherFiles: full` until `testimpact uses -a <map> -b <map>` shows that two recordings of the same tests agree on what they used of their databases.
 
@@ -403,6 +409,7 @@ kit:
     requires: migrations
   seedFailure: {prefix: "testdb: apply fixture ", keep: 2}
   seedSource: "internal/testdb seed.go"
+  hold: {var: SHOP_TEST_DB_HELD, value: hold, linePrefix: "testdb held "}
 ```
 
 ### `nx`

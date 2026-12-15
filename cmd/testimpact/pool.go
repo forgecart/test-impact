@@ -84,6 +84,12 @@ type pool struct {
 	// running tests (share).
 	shared time.Time
 	tests  []testimpact.Recorded
+	// env is what every test process of the package is told beside the
+	// recorder's env, and held is closed once the package's holder has
+	// ended, after which no test starts: the kit's hold (hold.go). Both are
+	// nil without a holder.
+	env  []string
+	held <-chan struct{}
 }
 
 // waiting is a test that waits to start.
@@ -183,7 +189,7 @@ func (p *pool) run(names []string) ([]testimpact.Recorded, error) {
 		if len(queue) == 0 && len(p.running) == 0 {
 			break
 		}
-		if p.ctx.Err() != nil {
+		if p.stopped() {
 			// Stopped: what runs is left to end, nothing starts.
 			if len(p.running) == 0 {
 				break
@@ -201,7 +207,7 @@ func (p *pool) run(names []string) ([]testimpact.Recorded, error) {
 	// Recorded again, alone: one at a time, with no test beside it. A test
 	// recorded again is not recorded a third time, so the list is whole.
 	for _, t := range p.again {
-		if p.ctx.Err() != nil {
+		if p.stopped() {
 			break
 		}
 		p.start(t)
@@ -213,6 +219,17 @@ func (p *pool) run(names []string) ([]testimpact.Recorded, error) {
 		return nil, fail.Wrap(err, codeProgram, "the recording was stopped")
 	}
 	return p.tests, nil
+}
+
+// stopped says that no test is to start: the recording was stopped, or the
+// package's holder has ended (hold.go).
+func (p *pool) stopped() bool {
+	select {
+	case <-p.held:
+		return true
+	default:
+		return p.ctx.Err() != nil
+	}
 }
 
 // over takes what a test that ended did; a test that is to be recorded
@@ -353,7 +370,7 @@ func (p *pool) start(t *waiting) {
 			"-test.run", "^" + t.name + "$", "-test.v", "-test.count=1", "-test.timeout=" + a.limit.String(),
 			"-test.coverprofile=" + filepath.Join(dir, profileFileName),
 		},
-		env:     append(r.useEnv(dir), r.env...),
+		env:     append(append(r.useEnv(dir), r.env...), p.env...),
 		started: func(pid int) { a.pid.Store(int64(pid)) },
 		scratch: dir,
 	}
