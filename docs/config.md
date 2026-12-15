@@ -243,7 +243,7 @@ registries:
 
 `otherFiles` decides what a changed file reaches when no rule says.
 Such a file is not a `.go` file, not a `go.mod` or `go.sum`, lies outside the planned module, and none of these lists it:
-a `tooling` or `fullRun` rule, `quiet`, the sqlc keys, a `.proto` file, the Nx project file (with `nx` set), a database file in a map that holds a catalog, or a `//go:embed` pattern of a package in the map.
+a `tooling` or `fullRun` rule, `quiet`, the sqlc keys (a query file or a config of sqlc, not a schema file), a `.proto` file, the Nx project file (with `nx` set), a database file in a map that holds a catalog, or a `//go:embed` pattern of a package in the map.
 
 - `full`: the plan is full, with the reason `<file> changed: no rule of the config says what it reaches (otherFiles: full)`.
   It is full even when a test opened the file: a script a test opens may still decide how every test runs.
@@ -299,19 +299,62 @@ Generated code and what it is generated from.
 - `proto.root`: the directory of the `.proto` files whose imports `prune` reads, to learn what the generated packages import.
   `proto.importsEvery`: generated packages that import every package of proto code.
 
-`generated.sqlc` describes typed queries made by sqlc. When the section is present, every key in it is required:
+`generated.sqlc` describes typed queries made by sqlc. It names sqlc's own config files, or gives a fixed layout, or both:
 
 | key | type | refused |
 |---|---|---|
-| `queries` | path element | see path elements |
-| `gen` | path element | see path elements |
-| `configs` | directory | see directories |
-| `configOut` | text holding `{name}` | a text without `{name}` |
-| `queriesPackage.from`, `queriesPackage.to` | texts | blank |
+| `configFiles` | list of patterns | see patterns; a file or `**/<name>` whose name does not end in `.yaml`, `.yml` or `.json` |
+| `queries` and `gen` | path elements, both or neither | see path elements |
+| `configs` and `configOut` | a directory and a text holding `{name}`, both or neither | see directories; a `configOut` without `{name}` |
+| `queriesPackage.from` and `queriesPackage.to` | texts, both or neither | blank |
 
-- A changed `<dir>/<queries>/<name>.sql` picks the tests that executed the changed queries in `<dir>/<gen>/<name>.sql.go`.
+A section that sets none of them is refused, and so is one that sets one key of a pair without the other.
+
+**sqlc's config files.** `configFiles` names them: each `.yaml`, `.yml` or `.json` file a pattern matches in the tree under test, and, for one that changed, its version in the map's commit too.
+A file under a `testdata` directory is left out: it is a fixture.
+`plan` reads every entry of each config, `sql` of version 2 or `packages` of version 1, as sqlc reads it, each path taken from the config's directory:
+its `queries` and its `schema` (a `.sql` file, a directory whose `.sql` files sqlc reads but not those of the directories below, or a pattern of either; neither a hidden file nor a `.down.sql` one), and the directories of its Go packages (`gen.go.out` and every `codegen[].out`; `path` in version 1).
+
+- A changed query file of an entry picks the tests that executed its changed queries, the methods `Queries.<name>`, in each package generated from it, wherever in the package sqlc writes them.
+  Where one side holds no query (the file came, went or was emptied), it picks the tests that executed any function generated from it.
+- A changed schema file of an entry picks the tests that executed any function of each package generated against it.
+  What it does to the tests' databases is not the sqlc rule's to say: the [database](#database) rules and `otherFiles` judge it as before.
+- A changed config picks the tests that executed any function of each package it generates, as either tree has it.
+- Like a file of `generated.from`, a query file, a schema file or a config makes the plan full when a module version moves in the same change.
+
+Where it cannot tell, every test runs.
+A config the patterns match that does not parse, is of a version sqlc does not read, or holds a value of the wrong kind where a path or an entry is read makes the plan full when it changes, and when any `.sql` file changes: nothing then says which packages that file generates.
+So does a tree whose files cannot be listed to find the configs. The reason names the config, or says the tree could not be listed.
+
+```yaml
+generated:
+  dirs: [gen]
+  sqlc:
+    configFiles: ["**/sqlc.yaml", "**/sqlc.yml", "**/sqlc.json"]
+```
+
+With this config of sqlc, a change to a query of `services/orders/store/queries/refunds.sql` picks the tests that executed that query in `services/orders/store/gen/ordersdb`,
+and a change to a file of `db/migrations/orders/` picks every test that executed `services/orders/store/gen/ordersdb`:
+
+```yaml
+# services/orders/store/sqlc.yaml
+version: "2"
+sql:
+  - engine: postgresql
+    schema: ../../../db/migrations/orders
+    queries: queries
+    gen:
+      go:
+        package: ordersdb
+        out: gen/ordersdb
+```
+
+**The fixed layout.** The other keys say which package a file generates by its path alone:
+
+- A changed `<dir>/<queries>/<name>.sql` picks the tests that executed its changed queries in the package `<dir>/<gen>`.
 - A changed `<configs>/<name>.yaml` picks the tests that executed the package `configOut`, with `{name}` replaced by the file's name without `.yaml`.
-- `prune` finds the generated package of a query file by taking its path up to `queriesPackage.from` and appending `queriesPackage.to`.
+- `prune` finds the generated package of a query file by taking its path up to `queriesPackage.from` and appending `queriesPackage.to`, and what a generated package imports from the files of `configs`.
+  It reads these keys only, not `configFiles`.
 
 ```yaml
 generated:

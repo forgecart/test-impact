@@ -1,0 +1,10 @@
+# Queries in a folder below the config.
+version: "2"
+sql:
+  - engine: postgresql
+    schema: ../../../db/schema/orders
+    queries: queries
+    gen:
+      go:
+        package: folderdb
+        out: gen/folderdb

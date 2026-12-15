@@ -161,15 +161,21 @@ type Proto struct {
 
 // Sqlc is the layout of the typed queries.
 type Sqlc struct {
+	// ConfigFiles are the patterns of sqlc's own config files, which the
+	// selection reads for the query files, the schema files and the Go
+	// packages of each of their entries (sqlc.go); without any, it reads
+	// none.
+	ConfigFiles []string
 	// Queries is the name of the directories of query files, Gen that of
-	// the directories beside them their code is generated into.
+	// the directories beside them their code is generated into; "" for
+	// none.
 	Queries, Gen string
 	// Configs is the directory of the generator's files, and ConfigOut
 	// the package each writes, "{name}" standing for the file's name
-	// without ".yaml".
+	// without ".yaml"; "" for none.
 	Configs, ConfigOut string
 	// QueriesPackage turns a query file's path into its generated
-	// package's: the path up to From, then To.
+	// package's: the path up to From, then To; the zero value for none.
 	QueriesPackage Replace
 }
 
@@ -581,14 +587,15 @@ func (c *Config) generatedDir(dir string) bool {
 // queryFile reports whether file is a file of typed queries:
 // "<dir>/<Sqlc.Queries>/<name>.sql".
 func (c *Config) queryFile(file string) bool {
-	return c.Generated.Sqlc != nil && strings.HasSuffix(file, ".sql") && path.Base(path.Dir(file)) == c.Generated.Sqlc.Queries
+	sqlc := c.Generated.Sqlc
+	return sqlc != nil && sqlc.Queries != "" && strings.HasSuffix(file, ".sql") && path.Base(path.Dir(file)) == sqlc.Queries
 }
 
 // sqlcConfig reports whether file is one of the query generator's files,
 // and returns the package it writes.
 func (c *Config) sqlcConfig(file string) (string, bool) {
 	sqlc := c.Generated.Sqlc
-	if sqlc == nil || path.Dir(file) != sqlc.Configs || !strings.HasSuffix(file, ".yaml") {
+	if sqlc == nil || sqlc.Configs == "" || path.Dir(file) != sqlc.Configs || !strings.HasSuffix(file, ".yaml") {
 		return "", false
 	}
 	return strings.ReplaceAll(sqlc.ConfigOut, "{name}", strings.TrimSuffix(path.Base(file), ".yaml")), true
