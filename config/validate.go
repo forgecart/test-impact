@@ -338,19 +338,46 @@ func (v *validator) generated(f *fileKeys, cfg *testimpact.Config) {
 	}
 	cfg.Generated.Proto.ImportsEvery = v.dirs("generated.proto.importsEvery", g.Proto.ImportsEvery)
 	if g.Sqlc != nil {
-		s := g.Sqlc
-		if !strings.Contains(string(s.ConfigOut), "{name}") {
-			v.refuse("generated.sqlc.configOut", "is %q: it names the package a generator's file writes, {name} standing for the file's name", string(s.ConfigOut))
-		}
-		cfg.Generated.Sqlc = &testimpact.Sqlc{
-			Queries: v.element("generated.sqlc.queries", s.Queries), Gen: v.element("generated.sqlc.gen", s.Gen),
-			Configs: v.dir("generated.sqlc.configs", s.Configs), ConfigOut: string(s.ConfigOut),
-			QueriesPackage: testimpact.Replace{
-				From: v.nonEmpty("generated.sqlc.queriesPackage.from", s.QueriesPackage.From),
-				To:   v.nonEmpty("generated.sqlc.queriesPackage.to", s.QueriesPackage.To),
-			},
+		cfg.Generated.Sqlc = v.sqlc(g.Sqlc)
+	}
+}
+
+// sqlc checks the generated.sqlc section: sqlc's config files, and the
+// keys of a fixed layout, each pair given whole or left out.
+func (v *validator) sqlc(s *sqlcKeys) *testimpact.Sqlc {
+	const key = "generated.sqlc"
+	out := &testimpact.Sqlc{ConfigFiles: v.patterns(key+".configFiles", s.ConfigFiles, anyPattern)}
+	for i, p := range out.ConfigFiles {
+		if !strings.HasSuffix(p, "/") && !testimpact.SqlcConfigName(p) {
+			v.refuse(fmt.Sprintf("%s.configFiles[%d]", key, i), "is %q: a config of sqlc is a .yaml, .yml or .json file", p)
 		}
 	}
+	// pair checks two keys that are given together or not at all.
+	pair := func(first, second string, a, b text) bool {
+		if (a == "") != (b == "") {
+			v.refuse(key, "sets one of %s and %s: set both, or neither", first, second)
+		}
+		return a != "" && b != ""
+	}
+	if pair("queries", "gen", s.Queries, s.Gen) {
+		out.Queries, out.Gen = v.element(key+".queries", s.Queries), v.element(key+".gen", s.Gen)
+	}
+	if pair("configs", "configOut", s.Configs, s.ConfigOut) {
+		if !strings.Contains(string(s.ConfigOut), "{name}") {
+			v.refuse(key+".configOut", "is %q: it names the package a generator's file writes, {name} standing for the file's name", string(s.ConfigOut))
+		}
+		out.Configs, out.ConfigOut = v.dir(key+".configs", s.Configs), string(s.ConfigOut)
+	}
+	if pair("queriesPackage.from", "queriesPackage.to", s.QueriesPackage.From, s.QueriesPackage.To) {
+		out.QueriesPackage = testimpact.Replace{
+			From: v.nonEmpty(key+".queriesPackage.from", s.QueriesPackage.From),
+			To:   v.nonEmpty(key+".queriesPackage.to", s.QueriesPackage.To),
+		}
+	}
+	if len(out.ConfigFiles) == 0 && out.Queries == "" && out.Configs == "" && out.QueriesPackage.From == "" {
+		v.refuse(key, "sets nothing: name sqlc's config files (configFiles), or the layout of the typed queries")
+	}
+	return out
 }
 
 // database checks the database section.

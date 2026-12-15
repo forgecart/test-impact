@@ -58,7 +58,7 @@ func readGenerated(src *trees) generated {
 	if root := cfg.Generated.Proto.Root; root != "" {
 		readProto(src, root, gen)
 	}
-	if sqlc := cfg.Generated.Sqlc; sqlc != nil {
+	if sqlc := cfg.Generated.Sqlc; sqlc != nil && sqlc.Configs != "" {
 		readSqlc(src, sqlc.Configs, gen)
 	}
 	return gen
@@ -189,6 +189,29 @@ func (g generated) importsOf(dir string) ([]string, bool) {
 		return append([]string{parent}, imports...), true
 	}
 	return nil, false
+}
+
+// List lists every file of the tree under test (testimpact.ListSource),
+// once: the commit's with -head, otherwise the working tree's files that
+// git tracks or does not ignore.
+func (t *trees) List() ([]string, bool) {
+	if t.every != nil {
+		return t.every, true
+	}
+	listings := [][]string{{"ls-files", "-z"}, {"ls-files", "--others", "--exclude-standard", "-z"}}
+	if t.head != "" {
+		listings = [][]string{{"ls-tree", "-r", "--name-only", "-z", t.head}}
+	}
+	files := []string{}
+	for _, args := range listings {
+		out, err := t.git.output(args...)
+		if err != nil {
+			return nil, false
+		}
+		files = append(files, splitZero(out)...)
+	}
+	t.every = files
+	return files, true
 }
 
 // allFiles lists every file in or under dir of the tree under test.

@@ -1,0 +1,8 @@
+# Version 1, its queries by a pattern.
+version: "1"
+packages:
+  - name: legacydb
+    path: db
+    queries: "queries/*.sql"
+    schema: ../../../db/schema/legacy
+    engine: postgresql

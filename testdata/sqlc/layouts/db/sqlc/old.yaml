@@ -1,0 +1,9 @@
+# The fixed layout's generator file of libs/old.
+version: "2"
+sql:
+  - engine: postgresql
+    queries: ../../libs/old/store/queries
+    gen:
+      go:
+        package: gen
+        out: ../../libs/old/store/gen
