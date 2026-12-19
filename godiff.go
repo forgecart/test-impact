@@ -56,6 +56,14 @@ type GoChange struct {
 	// that calls or receives (inert): it runs in every process that links
 	// the package, whatever the process executes after.
 	Live bool
+	// Impure says why one of Vars that is Live has, in one version, an
+	// initialiser that is not pure (pureInit); "" when every such one is
+	// pure in both. Probe is true when a pure one may still fail when the
+	// process starts. A Live change whose initialisers are pure reaches,
+	// at start, one test of each binary that links the package (Probe) or
+	// none.
+	Impure string
+	Probe  bool
 	// LiveStrict is true when one of Vars has, in either version, an
 	// initialiser that may run code or fail by the stricter judgement of
 	// inertStrict. Only a rule that narrows reads it (registryOnly): the
@@ -96,11 +104,15 @@ type goFile struct {
 	// decls are the texts of the package-level constants, variables and
 	// types by name; vars marks the variables, live those whose
 	// initialiser calls or receives (inert), strict those whose initialiser
-	// may run code or fail (inertStrict).
+	// may run code or fail (inertStrict). impure says, of a live one, why
+	// its initialiser is not pure, "" when it is, and probe marks a pure one
+	// that may still fail (pureInit).
 	decls  map[string]string
 	vars   map[string]bool
 	live   map[string]bool
 	strict map[string]bool
+	impure map[string]string
+	probe  map[string]bool
 	// imports are the import specs, "name path"; directives the //go:
 	// comment lines.
 	imports    []string
@@ -144,6 +156,7 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 	out := &goFile{
 		pkg: file.Name.Name, funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{},
 		decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{},
+		impure: map[string]string{}, probe: map[string]bool{},
 	}
 	for _, group := range file.Comments {
 		for _, comment := range group.List {
@@ -198,6 +211,9 @@ func readGenDecl(out *goFile, d *ast.GenDecl, text func(ast.Node) string, scope 
 					out.vars[key] = true
 					out.live[key] = !inert(s, scope.conversions)
 					out.strict[key] = !inertStrict(s, scope)
+					if out.live[key] {
+						out.impure[key], out.probe[key] = pureInit(s, scope)
+					}
 				}
 				continue
 			}
@@ -274,6 +290,13 @@ type typeResolver struct {
 	// interfaces reports whether an interface type of the package has a
 	// method of a name (interfaceMethods).
 	interfaces func(name string) bool
+	// constants, convertible and typeNames report whether the package
+	// declares a name as a constant, as a type a conversion to cannot
+	// fail, or as a type of any kind; the
+	// imported ones ask the same of the workspace package at an import path
+	// (pureNames). A pure initialiser asks them (pureInit).
+	constants, convertible, typeNames                         func(name string) bool
+	importedConstants, importedConvertible, importedTypeNames func(importPath, name string) bool
 }
 
 // structTypes is the resolver's struct types of the package; nil for a nil
@@ -586,7 +609,7 @@ func DiffGo(old, updated []byte) GoChange {
 // diffGo is DiffGo that also knows the file's package in each tree
 // (typeResolver), which inertStrict asks of the initialisers.
 func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
-	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}}
+	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}, impure: map[string]string{}, probe: map[string]bool{}}
 	before, after := empty, empty
 	if old != nil {
 		file, ok := readGo(old, oldTypes)
@@ -694,6 +717,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 		change.File, change.Directives = true, true
 	}
 
+	pure := pureJudge{change: &change}
 	for name, body := range before.decls {
 		now, kept := after.decls[name]
 		if kept && now == body {
@@ -706,6 +730,8 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 			change.Vars = append(change.Vars, varName(name))
 			change.Live = change.Live || before.live[name] || after.live[name]
 			change.LiveStrict = change.LiveStrict || before.strict[name] || after.strict[name]
+			pure.judge(name, "the initialiser", after)
+			pure.judge(name, "the old initialiser", before)
 		}
 		// The members of a struct or an interface that changed, went or
 		// came: all of them when their order changed.
@@ -740,6 +766,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 			change.Vars = append(change.Vars, varName(name))
 			change.Live = change.Live || after.live[name]
 			change.LiveStrict = change.LiveStrict || after.strict[name]
+			pure.judge(name, "the initialiser", after)
 		}
 	}
 	if change.File {
@@ -771,7 +798,48 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 	sort.Strings(change.Members)
 	sort.Strings(change.Imports)
 	change.Vars = sortedSet(change.Vars)
+	change.Impure = pure.first()
 	return change
+}
+
+// pureJudge gathers, over the changed variables of a file, what keeps a
+// live initialiser from being pure, and whether a pure one may fail.
+type pureJudge struct {
+	change *GoChange
+	// why holds, by variable, what keeps its initialiser from being pure.
+	why map[string]string
+}
+
+// judge reads the initialiser of the variable key in one version of the
+// file, which version names.
+func (p *pureJudge) judge(key, version string, file *goFile) {
+	if !file.live[key] {
+		return
+	}
+	if why := file.impure[key]; why != "" {
+		if p.why == nil {
+			p.why = map[string]string{}
+		}
+		if _, had := p.why[key]; !had {
+			p.why[key] = version + " of " + varName(key) + " is not pure: " + why
+		}
+		return
+	}
+	p.change.Probe = p.change.Probe || file.probe[key]
+}
+
+// first returns, of the variables in name order, why the first one's
+// initialiser is not pure; "" when every one is.
+func (p *pureJudge) first() string {
+	keys := make([]string, 0, len(p.why))
+	for key := range p.why {
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return ""
+	}
+	sort.Strings(keys)
+	return p.why[keys[0]]
 }
 
 // embeds reports whether the struct or interface type of that name in a

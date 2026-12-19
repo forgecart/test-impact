@@ -435,6 +435,9 @@ type selection struct {
 	declared   map[string]map[string]bool
 	clauses    map[string]string
 	interfaces map[string]map[string]bool
+	// pure are the constants and the convertible types each package
+	// declares, by the same keys (pureIn).
+	pure map[string]pureDecls
 	// start is what the startup rules read of the trees (startup.go),
 	// shared with the selection of stale.
 	start *startState
@@ -1366,6 +1369,26 @@ func (s *selection) pickStart(dir, reason string) bool {
 	return s.pickLinks(dir, reason)
 }
 
+// pickInitialisers is the startup rule for changed initialisers of
+// package-level variables that call or receive (GoChange.Live, Uses.Live):
+// where one is not pure in a version (impure says why), every test whose
+// binary links the package in dir (pickStart); where each is pure, one test
+// of each such binary when one may still fail at start (probe), else none.
+// A pure initialiser registers nothing and acts on no state but its
+// variable's value (pure.go): the tests that read the value are those that
+// executed a function that names the variable, which the rule of changed
+// declarations picks.
+func (s *selection) pickInitialisers(dir, reason, impure string, probe bool) bool {
+	switch {
+	case impure != "":
+		return s.pickStart(dir, reason+", and "+impure)
+	case probe:
+		return s.pickCheapest(dir, reason+": it is pure, so it registers nothing and acts alike in every test of the binary, where it may still fail at start: the cheapest test of its binary")
+	}
+	s.notes = append(s.notes, reason+": it is pure and cannot fail, so no test is picked for the start of the binaries that link "+dir)
+	return false
+}
+
 // isTestName reports whether name is that of a function go test runs by
 // name: a test, a fuzz target (its seed corpus) or an example. An example
 // runs only when it says what it prints (TestsOf); one that does not is
@@ -1434,7 +1457,7 @@ func (s *selection) goFile(c Change) bool {
 		reached = s.pickStart(dir, "its binary links the package "+dir+", whose file "+c.Path+" has an init function and an import that went, changed or takes a predeclared name") || reached
 	}
 	if change.Live {
-		reached = s.pickStart(dir, "its binary links the package "+dir+", and the initialiser of "+strings.Join(change.Vars, ", ")+" in "+c.Path+" changed or is new") || reached
+		reached = s.pickInitialisers(dir, "its binary links the package "+dir+", and the initialiser of "+strings.Join(change.Vars, ", ")+" in "+c.Path+" changed or is new", change.Impure, change.Probe) || reached
 	}
 	if change.Directives {
 		reached = s.pickStart(dir, "its binary links the package "+dir+", and a //go: directive of "+c.Path+" changed") || reached
@@ -1583,7 +1606,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 			if src == nil || !mentions(src, exported, members) {
 				continue
 			}
-			uses, ok := findUses(src, s.in.Config.ImportPath(b.dir), b.pkg, user == b.dir, exported, members, s.structIn(b.dir, false))
+			uses, ok := findUses(src, s.in.Config.ImportPath(b.dir), b.pkg, user == b.dir, exported, members, s.structIn(b.dir, false), s.resolver(user, false))
 			if !ok {
 				// A file that does not parse may name anything.
 				reached = s.pickFuncs(s.ix.byFile[file], func(key string) string {
@@ -1644,7 +1667,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 			}
 			if uses.Live {
 				live := func() bool {
-					return s.pickStart(user, "its binary links the package "+user+", and the initialiser of a variable of "+file+" uses "+what+", changed in "+b.origin)
+					return s.pickInitialisers(user, "its binary links the package "+user+", and the initialiser of a variable of "+file+" uses "+what+", changed in "+b.origin, uses.Impure, uses.Probe)
 				}
 				if onlyDirect {
 					s.withhold(live)
@@ -1712,7 +1735,53 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 			return ok && s.structIn(inner, old)(name)
 		},
 		interfaces: s.interfacesIn(dir, old),
+		constants: func(name string) bool {
+			return s.pureIn(dir, old).constants[name]
+		},
+		convertible: func(name string) bool {
+			return s.pureIn(dir, old).convertible[name]
+		},
+		typeNames: func(name string) bool {
+			return s.pureIn(dir, old).typeNames[name]
+		},
+		importedConstants: func(importPath, name string) bool {
+			inner, ok := cfg.PackageDir(importPath)
+			return ok && s.pureIn(inner, old).constants[name]
+		},
+		importedConvertible: func(importPath, name string) bool {
+			inner, ok := cfg.PackageDir(importPath)
+			return ok && s.pureIn(inner, old).convertible[name]
+		},
+		importedTypeNames: func(importPath, name string) bool {
+			inner, ok := cfg.PackageDir(importPath)
+			return ok && s.pureIn(inner, old).typeNames[name]
+		},
 	}
+}
+
+// pureIn returns what a pure initialiser asks of the names the package in
+// dir declares (pureNames), in the map's commit when old is true, else in
+// the tree under test, read from its Go files and its test files at the
+// first question. The files are those the tree under test lists, as for
+// structIn.
+func (s *selection) pureIn(dir string, old bool) pureDecls {
+	key, read := "new "+dir, s.in.Source.New
+	if old {
+		key, read = "old "+dir, s.in.Source.Old
+	}
+	if decls, ok := s.pure[key]; ok {
+		return decls
+	}
+	var files [][]byte
+	for _, file := range append(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)...) {
+		files = append(files, read(file))
+	}
+	decls := pureNames(files)
+	if s.pure == nil {
+		s.pure = map[string]pureDecls{}
+	}
+	s.pure[key] = decls
+	return decls
 }
 
 // interfacesIn answers whether an interface type of the package in dir has

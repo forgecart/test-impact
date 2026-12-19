@@ -90,10 +90,10 @@ func (r *Row) Gone() {}
 		{"a constant after the last of an iota block", strings.Replace(old, "\tSecond\n", "\tSecond\n\tThird\n", 1), want{}},
 		{"a variable's value", strings.Replace(old, "{1, 2}", "{1, 2, 3}", 1), want{Names: []string{"table"}, Vars: []string{"table"}}},
 		{"a new variable that only holds a value", old + "\nvar added = 1\n", want{Vars: []string{"added"}}},
-		{"a new variable whose initialiser calls", old + "\nvar added = fmt.Sprint(1)\n", want{Vars: []string{"added"}, Live: true, LiveStrict: true}},
+		{"a new variable whose initialiser calls", old + "\nvar added = fmt.Sprint(1)\n", want{Vars: []string{"added"}, Live: true, LiveStrict: true, Impure: "the initialiser of added is not pure: it calls fmt.Sprint, which is not known to act on its arguments alone"}},
 		{
 			"a variable whose initialiser stops calling", strings.Replace(old, "var made = fmt.Sprint(1)", "var made = \"1\"", 1),
-			want{Names: []string{"made"}, Vars: []string{"made"}, Live: true, LiveStrict: true},
+			want{Names: []string{"made"}, Vars: []string{"made"}, Live: true, LiveStrict: true, Impure: "the old initialiser of made is not pure: it calls fmt.Sprint, which is not known to act on its arguments alone"},
 		},
 		{"a field's tag", strings.Replace(old, `json:"name"`, `json:"title"`, 1), want{Names: []string{"Row"}, Members: []string{"Name"}}},
 		{
@@ -209,7 +209,7 @@ func d() Row { return Row{Name: "x"} }
 func (r Rows) e() int { return hidden }
 `
 	got, ok := testimpact.FindUses([]byte(same), "m/p", "p", true, names, members)
-	if want := (testimpact.Uses{Package: "p", Funcs: []string{"a", "b", "d", "Rows.e"}, Decls: []string{"cached", "made", "Twice", "Again"}, Vars: true, Live: true}); !ok || !reflect.DeepEqual(got, want) {
+	if want := (testimpact.Uses{Package: "p", Funcs: []string{"a", "b", "d", "Rows.e"}, Decls: []string{"cached", "made", "Twice", "Again"}, Vars: true, Live: true, Impure: "the initialiser of made is not pure: it calls build, which is not known to act on its arguments alone"}); !ok || !reflect.DeepEqual(got, want) {
 		t.Errorf("uses in the declaring package = %+v, want %+v", got, want)
 	}
 	const other = `package q

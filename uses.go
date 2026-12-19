@@ -23,6 +23,11 @@ type Uses struct {
 	// Vars is true when one of Decls is a variable; Live when the
 	// initialiser of one calls or receives.
 	Vars, Live bool
+	// Impure says why the initialiser of a Live one is not pure (pureInit),
+	// "" when each is; Probe is true when a pure one may still fail when
+	// the process starts.
+	Impure string
+	Probe  bool
 }
 
 // FindUses reads a Go file for the places that name a changed declaration
@@ -36,14 +41,16 @@ type Uses struct {
 // selector on the name the file gives an import names that package's
 // declaration, never one of the file's own package.
 func FindUses(src []byte, importPath, pkg string, same bool, names, members map[string]bool) (Uses, bool) {
-	return findUses(src, importPath, pkg, same, names, members, nil)
+	return findUses(src, importPath, pkg, same, names, members, nil, nil)
 }
 
 // findUses is FindUses that also knows which names are struct types the
 // package importPath declares (structTypes), asked only of a nil converted
 // to a pointer to one of them in an initialiser, which runs nothing (inert).
-// A nil isStruct knows none.
-func findUses(src []byte, importPath, pkg string, same bool, names, members map[string]bool, isStruct func(string) bool) (Uses, bool) {
+// A nil isStruct knows none. known knows the file's own package in the
+// tree under test, which pureInit asks of a Live initialiser; nil knows
+// nothing of it.
+func findUses(src []byte, importPath, pkg string, same bool, names, members map[string]bool, isStruct func(string) bool, known *typeResolver) (Uses, bool) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
 	if err != nil {
@@ -114,6 +121,7 @@ func findUses(src []byte, importPath, pkg string, same bool, names, members map[
 		return found
 	}
 	conversions := nilConversions{isStruct: isStruct, bare: own, qualifiers: qualifiers}
+	scope := newInitScope(file, known, nilConversions{isStruct: known.structTypes(), bare: true})
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
@@ -148,9 +156,20 @@ func findUses(src []byte, importPath, pkg string, same bool, names, members map[
 					for _, name := range s.Names {
 						uses.Decls = append(uses.Decls, name.Name)
 					}
-					if d.Tok == token.VAR {
-						uses.Vars = true
-						uses.Live = uses.Live || !inert(s, conversions)
+					if d.Tok != token.VAR {
+						continue
+					}
+					uses.Vars = true
+					if inert(s, conversions) {
+						continue
+					}
+					uses.Live = true
+					why, probe := pureInit(s, scope)
+					switch {
+					case why != "" && uses.Impure == "":
+						uses.Impure = "the initialiser of " + s.Names[0].Name + " is not pure: " + why
+					case why == "":
+						uses.Probe = uses.Probe || probe
 					}
 				}
 			}

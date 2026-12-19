@@ -398,7 +398,7 @@ func TestStartupAtProbePicksTheCheapestTestOfEachBinary(t *testing.T) {
 			knob{name: "a live initialiser", in: registryKnobInput(t, registryKnobMap(t), map[string][2]string{
 				"libs/i/v.go": {"package i\n\nimport \"expvar\"\n\nvar _ = expvar.NewInt(\"x\")\n", "package i\n\nimport \"expvar\"\n\nvar _ = expvar.NewInt(\"y\")\n"}, e: {"{}", "{\"e\": 1}"},
 			})},
-			"its binary links the package libs/i, and the initialiser of _ in libs/i/v.go changed or is new",
+			"its binary links the package libs/i, and the initialiser of _ in libs/i/v.go changed or is new, and the initialiser of _ is not pure: it calls expvar.NewInt, which is not known to act on its arguments alone",
 		},
 		{
 			knob{name: "a directive", in: registryKnobInput(t, registryKnobMap(t), map[string][2]string{
@@ -413,7 +413,7 @@ func TestStartupAtProbePicksTheCheapestTestOfEachBinary(t *testing.T) {
 				"libs/x/x.go": {"package x\n\nconst Name = \"x\"\n\nconst Interval = 60\n\nfunc New() {}\n", "package x\n\nconst Name = \"y\"\n\nconst Interval = 60\n\nfunc New() {}\n"},
 				e:             {"{}", "{\"e\": 1}"},
 			})},
-			"its binary links the package libs/i, and the initialiser of a variable of libs/i/v.go uses Name, changed in libs/x/x.go",
+			"its binary links the package libs/i, and the initialiser of a variable of libs/i/v.go uses Name, changed in libs/x/x.go, and the initialiser of _ is not pure: it calls expvar.NewString, which is not known to act on its arguments alone",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
