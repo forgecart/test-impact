@@ -433,6 +433,10 @@ type selection struct {
 	// embedded is what the source of each package says of its //go:embed
 	// variables, read when a file it embeds first changes (embedreaders.go).
 	embedded map[string]*embedSource
+	// testDecls is what the test files of each package directory declare
+	// and name, read when a test file of it first changes outside its test
+	// functions (testrefs.go).
+	testDecls map[string]*testRefs
 	// seedCalls are the calls of Seed's rule that wait for the stand-in
 	// (seedsOf); standIns are the stand-ins resolveSeeds picked, and
 	// dropped the tests a stand-in answered for.
@@ -1263,9 +1267,11 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 }
 
 // testFile: a changed test file of the module. Where only test functions
-// changed, those tests run; anything else in the file (a helper, TestMain,
-// a declaration, an import that went, a directive) reaches every test of
-// its package.
+// changed, those tests run. Anything else in the file (a helper, TestMain,
+// a declaration, an import, a directive) reaches the tests that name a
+// changed declaration, directly or through the package's other test-file
+// declarations, where the package's test files show them (testrefs.go),
+// and every test of its package where they do not.
 func (s *selection) testFile(c Change) bool {
 	dir := path.Dir(c.Path)
 	updated := s.in.Source.New(c.Path)
@@ -1285,7 +1291,11 @@ func (s *selection) testFile(c Change) bool {
 		// A test function the new tree no longer has is gone, not changed.
 	}
 	if !onlyTests {
-		return s.pickPackage(dir, "the test file "+c.Path+" of its package changed outside its test functions")
+		reached, why := s.testFileDecls(c, dir)
+		if why == "" {
+			return reached
+		}
+		return s.pickPackage(dir, "the test file "+c.Path+" of its package changed outside its test functions: "+why)
 	}
 	reached := false
 	for _, name := range changed {
