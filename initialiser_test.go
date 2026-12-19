@@ -157,9 +157,19 @@ func TestANilPointerToAStructTypeRunsNothingAtStart(t *testing.T) {
 			[]string{"e2e/x TestOther"},
 		},
 		{
+			// The predeclared nil: the package declares none of its own.
 			"a nil pointer to an array type",
 			guardFile(before, "\ntype Ring [2]*Guard\n\nvar _ = (*Ring)(nil)\n"),
 			guardFile(grown, "\ntype Ring [2]*Guard\n\nvar _ = (*Ring)(nil)\n"),
+			nil,
+			nil,
+		},
+		{
+			// A slice converted to a pointer to an array panics when it is
+			// too short.
+			"a pointer to an array type from the package's own nil",
+			guardFile(before, "\ntype Ring [2]*Guard\n\nvar nil = []*Guard{}\n\nvar _ = (*Ring)(nil)\n"),
+			guardFile(grown, "\ntype Ring [2]*Guard\n\nvar nil = []*Guard{}\n\nvar _ = (*Ring)(nil)\n"),
 			nil,
 			[]string{"e2e/x TestOther"},
 		},

@@ -290,12 +290,13 @@ type typeResolver struct {
 	// interfaces reports whether an interface type of the package has a
 	// method of a name (interfaceMethods).
 	interfaces func(name string) bool
-	// constants and convertible report whether the package declares a
-	// name as a constant, or as a type a conversion to cannot fail; the
+	// constants, convertible and typeNames report whether the package
+	// declares a name as a constant, as a type a conversion to cannot
+	// fail, or as a type of any kind; the
 	// imported ones ask the same of the workspace package at an import path
 	// (pureNames). A pure initialiser asks them (pureInit).
-	constants, convertible                 func(name string) bool
-	importedConstants, importedConvertible func(importPath, name string) bool
+	constants, convertible, typeNames                         func(name string) bool
+	importedConstants, importedConvertible, importedTypeNames func(importPath, name string) bool
 }
 
 // structTypes is the resolver's struct types of the package; nil for a nil

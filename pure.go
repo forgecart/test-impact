@@ -22,8 +22,8 @@ import (
 // cannot fail (and any operator between two constants, which the compiler
 // evaluates), function literals (made, never called), composite literals
 // of such values whose keys cannot fail to hash, the address of one,
-// conversions that cannot fail, and calls of pureCalls with constant
-// arguments. No function value, no method, no value of another package's
+// conversions that cannot fail (a nil pointer of a declared type among
+// them), and calls of pureCalls with constant arguments. No function value, no method, no value of another package's
 // variable reaches a call it makes, so it can register nothing and change
 // no state that a test reads elsewhere: what changed is the variable's value
 // alone, which the tests read that executed a function that names it (the
@@ -144,7 +144,7 @@ func (sc initScope) pureLiteral(lit *ast.CompositeLit, elided ast.Expr) (why str
 // pureCall: a conversion that cannot fail of a pure value, or a call of
 // pureCalls with constant arguments.
 func (sc initScope) pureCall(call *ast.CallExpr) (why string, fails bool) {
-	if sc.conversions.runsNothing(call) {
+	if sc.conversions.runsNothing(call) || sc.nilPointer(call) {
 		return "", false
 	}
 	if len(call.Args) == 1 && !call.Ellipsis.IsValid() && sc.convertible(call.Fun) {
@@ -164,6 +164,41 @@ func (sc initScope) pureCall(call *ast.CallExpr) (why string, fails bool) {
 		}
 	}
 	return "it calls " + name + ", which is not known to act on its arguments alone", false
+}
+
+// nilPointer reports whether call converts the predeclared nil to a
+// pointer to a type that the package, or a workspace package the file
+// imports, declares (any type, an alias among them): a nil pointer of any
+// type is made without running code or failing. The nil is the predeclared
+// one where the package declares no nil of its own; and a name that is a
+// type there, *T can be no dereference of a function's pointer.
+func (sc initScope) nilPointer(call *ast.CallExpr) bool {
+	if len(call.Args) != 1 || call.Ellipsis.IsValid() || sc.types == nil || sc.types.declares("nil") {
+		return false
+	}
+	if arg, ok := call.Args[0].(*ast.Ident); !ok || arg.Name != "nil" {
+		return false
+	}
+	fun := call.Fun
+	for paren, ok := fun.(*ast.ParenExpr); ok; paren, ok = fun.(*ast.ParenExpr) {
+		fun = paren.X
+	}
+	star, ok := fun.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	switch t := star.X.(type) {
+	case *ast.Ident:
+		return sc.types.typeNames != nil && sc.types.typeNames(t.Name)
+	case *ast.SelectorExpr:
+		q, ok := t.X.(*ast.Ident)
+		if !ok || !sc.packageName(q.Name) || sc.types.importedTypeNames == nil {
+			return false
+		}
+		importPath := sc.importOf(q.Name)
+		return importPath != "" && sc.types.importedTypeNames(importPath, t.Sel.Name)
+	}
+	return false
 }
 
 // stdImport returns the path of the standard library package the file
@@ -254,8 +289,9 @@ func (sc initScope) constant(e ast.Expr) bool {
 type pureDecls struct {
 	// constants are the names every file that declares one declares as a
 	// constant; convertible those every file that declares one declares as
-	// a type a conversion to cannot fail.
-	constants, convertible map[string]bool
+	// a type a conversion to cannot fail; typeNames those every such file
+	// declares as a type of any kind.
+	constants, convertible, typeNames map[string]bool
 }
 
 // pureNames reads the constants and the convertible types of one package:
@@ -266,6 +302,7 @@ type pureDecls struct {
 // parse leaves the package with none.
 func pureNames(files [][]byte) pureDecls {
 	constants, convertible, other := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	typeNames, values := map[string]bool{}, map[string]bool{}
 	declared := map[string]bool{}
 	// renamed are the types declared as a predeclared type's name, judged
 	// once every name of the package is known.
@@ -284,6 +321,7 @@ func pureNames(files [][]byte) pureDecls {
 		for _, decl := range file.Decls {
 			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
 				other[fn.Name.Name] = true
+				values[fn.Name.Name] = true
 			}
 			d, ok := decl.(*ast.GenDecl)
 			if !ok {
@@ -293,6 +331,7 @@ func pureNames(files [][]byte) pureDecls {
 				switch s := spec.(type) {
 				case *ast.ValueSpec:
 					for _, name := range s.Names {
+						values[name.Name] = true
 						if d.Tok == token.CONST {
 							constants[name.Name] = true
 						} else {
@@ -301,6 +340,7 @@ func pureNames(files [][]byte) pureDecls {
 					}
 				case *ast.TypeSpec:
 					name := s.Name.Name
+					typeNames[name] = true
 					switch t := s.Type.(type) {
 					case *ast.StructType, *ast.MapType, *ast.ChanType, *ast.FuncType, *ast.InterfaceType, *ast.StarExpr:
 						convertible[name] = true
@@ -338,5 +378,8 @@ func pureNames(files [][]byte) pureDecls {
 		delete(constants, name)
 		delete(convertible, name)
 	}
-	return pureDecls{constants: constants, convertible: convertible}
+	for name := range values {
+		delete(typeNames, name)
+	}
+	return pureDecls{constants: constants, convertible: convertible, typeNames: typeNames}
 }

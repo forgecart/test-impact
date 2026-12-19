@@ -291,6 +291,18 @@ func TestAnInitialiserThatNamesAChangedDeclarationIsJudgedPure(t *testing.T) {
 			c:    "package c\n\nimport \"example.com/repo/libs/g\"\n\n" + structure + "var _ g.Member = (*member)(nil)\n\nfunc Find() {}\n",
 		},
 		{
+			name: "a blank assertion of an alias of another package's type",
+			g:    [2]string{member + "\ntype Set struct{}\n", grown + "\ntype Set struct{ n int }\n"},
+			c:    "package c\n\nimport \"example.com/repo/libs/g\"\n\ntype Set = g.Set\n\nvar _ g.Member = (*Set)(nil)\n\nfunc Find() {}\n",
+		},
+		{
+			name:   "a blank assertion in a package that declares its own nil",
+			g:      [2]string{member, grown},
+			c:      "package c\n\nimport \"example.com/repo/libs/g\"\n\ntype Set = g.Set\n\nvar nil = []int{}\n\nvar _ g.Member = (*Set)(nil)\n\nfunc Find() {}\n",
+			want:   everyPureTest,
+			reason: "the initialiser of _ is not pure: it calls (*Set), which is not known to act on its arguments alone",
+		},
+		{
 			name:   "an assertion of a value a function makes",
 			g:      [2]string{member, grown},
 			c:      "package c\n\nimport \"example.com/repo/libs/g\"\n\n" + structure + "var _ g.Member = newMember()\n\nfunc newMember() *member { return nil }\n\nfunc Find() {}\n",

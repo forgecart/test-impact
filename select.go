@@ -1715,6 +1715,9 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 		convertible: func(name string) bool {
 			return s.pureIn(dir, old).convertible[name]
 		},
+		typeNames: func(name string) bool {
+			return s.pureIn(dir, old).typeNames[name]
+		},
 		importedConstants: func(importPath, name string) bool {
 			inner, ok := cfg.PackageDir(importPath)
 			return ok && s.pureIn(inner, old).constants[name]
@@ -1722,6 +1725,10 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 		importedConvertible: func(importPath, name string) bool {
 			inner, ok := cfg.PackageDir(importPath)
 			return ok && s.pureIn(inner, old).convertible[name]
+		},
+		importedTypeNames: func(importPath, name string) bool {
+			inner, ok := cfg.PackageDir(importPath)
+			return ok && s.pureIn(inner, old).typeNames[name]
 		},
 	}
 }
