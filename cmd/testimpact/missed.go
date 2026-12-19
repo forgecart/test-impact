@@ -632,6 +632,10 @@ const (
 	classSelected = "selected"
 	// classUnjudged: what the newest landing's run selected is not known.
 	classUnjudged = "unjudged"
+	// classRecordedOnly: the newest landings' runs left it out, and it
+	// failed only when recorded: it passed under go test -run and failed
+	// again under the recorder (recordedonly.go). No MISS, and no pass.
+	classRecordedOnly = "recorded-only"
 )
 
 // leftOut is one landing whose run of the gate did not select a test, and
@@ -651,6 +655,9 @@ type verdict struct {
 	// why says, for a test that is no miss, what makes it none; for a
 	// miss, what the plan of every file since the map's commit says of it.
 	why string
+	// only is, for a test that failed only when recorded, how it ran
+	// again.
+	only recordedOnly
 }
 
 // heldAgainst is a module's recording after a merge held against what the
@@ -794,6 +801,16 @@ func (h *heldAgainst) missed() []string {
 	return missed
 }
 
+// recordedOnly makes each miss that failed only when recorded (only, by
+// "<package> <name>") no miss.
+func (h *heldAgainst) recordedOnly(only map[string]recordedOnly) {
+	for i, v := range h.verdicts {
+		if o, ok := only[v.test]; ok && v.class == classMiss {
+			h.verdicts[i].class, h.verdicts[i].only = classRecordedOnly, o
+		}
+	}
+}
+
 // rulesNamed is how many landings a miss names with their rule; the others
 // are named alone.
 const rulesNamed = 5
@@ -817,10 +834,10 @@ func (h *heldAgainst) print(text, mark *strings.Builder) {
 	for _, v := range h.verdicts {
 		count[v.class]++
 	}
-	_, _ = fmt.Fprintf(text, "testimpact: %s: backstop: every test was recorded after the merge; every test was last recorded together at %s, %s; held against what the %s's merge-queue runs selected: %d MISS, %d failed though selected, %d not judged\n",
-		h.module, orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged])
-	_, _ = fmt.Fprintf(mark, "Every test was recorded after the merge. Every test was last recorded together at `%s`; %s. Held against what the %s's merge-queue runs selected before the merge: **MISS: %d** (a test that failed and that the newest pull requests' runs had left out), failed though selected: %d, not judged: %d.\n\n",
-		orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged])
+	_, _ = fmt.Fprintf(text, "testimpact: %s: backstop: every test was recorded after the merge; every test was last recorded together at %s, %s; held against what the %s's merge-queue runs selected: %d MISS, %d failed though selected, %d not judged%s\n",
+		h.module, orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged], onlyCount(count[classRecordedOnly]))
+	_, _ = fmt.Fprintf(mark, "Every test was recorded after the merge. Every test was last recorded together at `%s`; %s. Held against what the %s's merge-queue runs selected before the merge: **MISS: %d** (a test that failed and that the newest pull requests' runs had left out), failed though selected: %d, not judged: %d%s.\n\n",
+		orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged], onlyCount(count[classRecordedOnly]))
 	for _, v := range h.verdicts {
 		class := classTag(h.classes, v.test)
 		switch v.class {
@@ -828,6 +845,12 @@ func (h *heldAgainst) print(text, mark *strings.Builder) {
 			said := h.missText(v)
 			_, _ = fmt.Fprintf(text, "::error title=Missed by the selection::%s\n", commandData(said))
 			_, _ = fmt.Fprintf(mark, "- MISS%s `%s`: %s\n", class, v.test, strings.TrimPrefix(said, "MISS"+class+" "+h.module+": "+v.test+" "))
+		case classRecordedOnly:
+			var requests []string
+			for _, left := range v.left {
+				requests = append(requests, left.landing.name())
+			}
+			printRecordedOnly(text, mark, h.module, v.test, class, "the "+h.gate+" selected it for none of the pull requests of the push: "+strings.Join(requests, ", "), v.only)
 		case classSelected:
 			_, _ = fmt.Fprintf(text, "testimpact: %s: failed though selected, not a miss%s: %s: %s\n", h.module, class, v.test, v.why)
 			_, _ = fmt.Fprintf(mark, "- failed though selected, not a miss%s: `%s`: %s\n", class, v.test, v.why)

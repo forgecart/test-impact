@@ -72,6 +72,13 @@ type Rule struct {
 	// from its base, the gate's question, such a file reaches the tests
 	// that opened it, as any file does.
 	RecordingOnly bool
+	// Except are globs of path.Match for the files of a rule of a
+	// directory that it leaves out, such as a doc.go that holds only the
+	// package's comment: such a file is judged as any file is, by the map,
+	// and a later rule may still take it. A glob without a / matches a
+	// file's name in any directory under the rule's; one with a / matches
+	// the file's path under the rule's directory.
+	Except []string
 	// moduleFile marks the built-in rules of a module's go.mod and go.sum,
 	// which Input.BuildList answers for where it is worked out.
 	moduleFile bool
@@ -113,6 +120,12 @@ type Share struct {
 	Builders []string
 	// Why says what is shared.
 	Why string
+	// Held says that the state is the kit's held fixture (Kit.Hold), which
+	// the holder of each package builds for the package's test processes:
+	// where the map holds what that holder executed (Map.Holders), a
+	// change reaches the package's tests only through what it executed
+	// (held.go).
+	Held bool
 }
 
 // Registry is package state that init functions fill through listed
@@ -716,7 +729,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			}
 			continue
 		}
-		if rule, ok := cfg.fullRuleBut(c.Path, false, in.Blocks); ok {
+		if rule, ok := cfg.fullRuleBut(c.Path, false, in.Blocks); ok && !s.commentsOnly(c) {
 			plan.Full = append(plan.Full, c.Path+" changed: "+rule.Why)
 			continue
 		}
@@ -1121,14 +1134,6 @@ func (s *selection) withhold(widest func() bool) {
 	s.withholding = was
 }
 
-// sharers returns the functions whose tests stand on a Share's state.
-func (s *selection) sharers(share Share) []int {
-	if at, ok := s.ix.place[share.Entry]; ok && len(s.ix.byFunc[at]) > 0 {
-		return []int{at}
-	}
-	return s.ix.packageFuncs(share.Package)
-}
-
 // pickPackage selects every test of the tree under test in a package.
 func (s *selection) pickPackage(dir, reason string) bool {
 	picked := false
@@ -1145,8 +1150,9 @@ func (s *selection) pickPackage(dir, reason string) bool {
 // of the config says what it reaches (OtherFilesFull): it is no Go file
 // and no module's go.mod or go.sum, lies outside the planned module, and
 // is no quiet file, no file of typed queries or of their generator
-// (sqlcListed), no proto file, no project file, no file of the database in
-// a map that holds a catalog to judge it by, and no file a package embeds.
+// (sqlcListed), no proto file code is generated from (ProtoSource), no
+// project file, no file of the database in a map that holds a catalog to
+// judge it by, and no file a package embeds.
 // The callers read the tools and the rules of every test before. A script
 // a test opens may still decide how every test runs, so a reader does not
 // answer for it.
@@ -1155,7 +1161,7 @@ func (s *selection) unlisted(file string) bool {
 	if !cfg.otherFilesFull() || strings.HasSuffix(file, ".go") || moduleFile(file) || strings.HasPrefix(file, s.in.Map.Module+"/") {
 		return false
 	}
-	if anyMatches(cfg.Quiet, file) || cfg.queryFile(file) || strings.HasSuffix(file, ".proto") || cfg.IsProjectFile(file) {
+	if anyMatches(cfg.Quiet, file) || cfg.queryFile(file) || cfg.ProtoSource(file) || cfg.IsProjectFile(file) {
 		return false
 	}
 	if _, ok := cfg.sqlcConfig(file); ok || s.sqlcListed(file) {
@@ -1222,7 +1228,7 @@ func (s *selection) change(c Change, plan *Plan) bool {
 	case strings.HasSuffix(c.Path, ".go"):
 		reached = s.goFile(c) || reached
 		reached = s.sharedFile(c) || reached
-	case strings.HasSuffix(c.Path, ".proto"):
+	case s.in.Config.ProtoSource(c.Path):
 		reached = s.protoFile(c, plan) || reached
 	}
 
@@ -1258,6 +1264,28 @@ func (s *selection) change(c Change, plan *Plan) bool {
 		}
 	}
 	return reached
+}
+
+// commentsOnly reports whether a changed file is a Go file of a package
+// whose two versions differ in comments and spacing alone (CommentsOnly):
+// the go command builds the same code from both, so a rule of every test
+// (Config.FullRun), which stands for what the file's code decides, does
+// not take it. It is judged as any file is: it reaches the tests that
+// opened it, and the packages that embed it. A test file is left out, for
+// the go command reads the output comment of an example as the test's
+// assertion; and so is a file the go command builds into no package (in
+// testdata, or named, or in a directory named, with a leading "." or
+// "_"), whose use only what reads it as text knows.
+func (s *selection) commentsOnly(c Change) bool {
+	if c.Status != 'M' || !strings.HasSuffix(c.Path, ".go") || strings.HasSuffix(c.Path, "_test.go") {
+		return false
+	}
+	for _, part := range strings.Split(c.Path, "/") {
+		if part == "testdata" || strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_") {
+			return false
+		}
+	}
+	return CommentsOnly(s.in.Source.Old(c.Path), s.in.Source.New(c.Path))
 }
 
 // testPackageOf returns the nearest directory at or above dir, inside the
@@ -1452,9 +1480,7 @@ func (s *selection) sharedFile(c Change) bool {
 	}
 	reached := false
 	if share, ok := s.in.Config.sharedBy(c.Path); ok {
-		reached = s.pickFuncs(s.sharers(share), func(string) string {
-			return "executed the package " + share.Package + ", and " + c.Path + " changed: " + share.Why
-		})
+		reached = s.pickShared(share, c)
 	}
 	dir := path.Dir(c.Path)
 	for _, at := range s.ix.lost[dir] {
@@ -1934,9 +1960,11 @@ func sortedKeys(set map[string]bool) []string {
 	return keys
 }
 
-// protoFile: a changed proto file reaches the tests that executed its
-// generated code, the registration every process runs left out, and the
-// tests that read its descriptor (descriptorReaders).
+// protoFile: a changed proto file code is generated from (ProtoSource)
+// reaches the tests that executed its generated code, the registration
+// every process runs left out, and the tests that read its descriptor
+// (descriptorReaders). Where its go_package names no directory of the
+// workspace, nothing says which code it makes, and every test runs.
 func (s *selection) protoFile(c Change, plan *Plan) bool {
 	src := s.in.Source.New(c.Path)
 	if src == nil {

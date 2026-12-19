@@ -36,7 +36,11 @@ import (
 // which the ledger hands to no test. The fixture is state that one process
 // builds and every test stands on, as the config's shared section says of
 // such state: the code that builds it is declared there, and reaches every
-// test that executed the kit's entry.
+// test that executed the kit's entry. Where the hold names a coverVar, the
+// holder writes its coverage as its last act into the directory that
+// variable names, and the map keeps what it executed beside the tests'
+// records (holderCoverage): a change to the fixture's code then reaches
+// the package's tests only through what their holder executed.
 //
 // The holder runs beside the package's tests and takes no lane: what it
 // holds of the container's memory is in the use that admit reads. Packages
@@ -58,6 +62,14 @@ const (
 
 // noTest is the -test.run of a holder: a pattern no test's name matches.
 const noTest = "^$"
+
+// holderCoverDirName is the directory in the holder's scratch directory
+// that the hold's coverVar names (holderCoverage), and holderProfileName
+// the text profile go tool covdata folds it into.
+const (
+	holderCoverDirName = "coverage-at-end"
+	holderProfileName  = "holder.profile"
+)
 
 // The most of a holder's output the recorder keeps: the longest line it
 // reads as one (a longer one hands nothing over), and the last bytes of
@@ -92,6 +104,10 @@ type holding struct {
 	holds    bool
 	handover secret.Value
 	output   outputTail
+	// cover is the holder's GOCOVERDIR, and atEnd the directory the hold's
+	// coverVar names, into which the holder writes its coverage as its
+	// last act; "" without a coverVar.
+	cover, atEnd string
 }
 
 // printed is the last of what the holder wrote, once it has ended: its
@@ -138,6 +154,9 @@ func (p *pool) runHeld(names []string) ([]testimpact.Recorded, error) {
 	if why != "" {
 		return p.failSetup(names, tests, why, h.printed()), nil
 	}
+	if held, ok := p.holderCoverage(h); ok {
+		tests = append(tests, held)
+	}
 	return tests, nil
 }
 
@@ -175,9 +194,17 @@ func (p *pool) hold() (*holding, string) {
 	// with the recording's scratch directory at its end.
 	cover := filepath.Join(scratch, coverDirName)
 	newCoverDir(cover)
+	h.cover = cover
 	call := testCall{
 		dir: p.pkgDir, binary: p.binary, args: []string{"-test.run", noTest},
 		env: append(slices.Clone(r.env), hold.Var+"="+hold.Value, "GOCOVERDIR="+cover), scratch: scratch,
+	}
+	if hold.CoverVar != "" {
+		// Where the holder writes its coverage as its last act: what it
+		// executed, kept beside the tests' records (holderCoverage).
+		h.atEnd = filepath.Join(scratch, holderCoverDirName)
+		newCoverDir(h.atEnd)
+		call.env = append(call.env, hold.CoverVar+"="+h.atEnd)
 	}
 	process, err := r.tests.startHolder(call, line)
 	if err != nil {
@@ -246,6 +273,52 @@ func (p *pool) release(h *holding) string {
 	}
 	_, _ = fmt.Fprintln(p.r.stdout, ended)
 	return ""
+}
+
+// holderCoverage returns what the package's holder executed, as the record
+// of a holder (testimpact.Recorded.Holder), where the hold names a coverVar:
+// the coverage the holder wrote into that variable's directory as its last
+// act, with what the processes it started wrote at their ends into its
+// GOCOVERDIR, folded into a text profile by go tool covdata. A binary built
+// with coverage writes nothing at its end once its testing.M has run (go
+// test's own profile is written then, of the run up to there): only the
+// kit can write what the holder ran after, the hold and the removal of the
+// fixture among it, so a holder that wrote nothing there gives no record.
+// Without one, or where the coverage cannot be read, ok is false and the
+// map says nothing of the holder: a change to what it builds then reaches
+// the package's tests as without a record (held.go of testimpact).
+func (p *pool) holderCoverage(h *holding) (testimpact.Recorded, bool) {
+	r := p.r
+	if h.atEnd == "" {
+		return testimpact.Recorded{}, false
+	}
+	skip := func(why string) (testimpact.Recorded, bool) {
+		_, _ = fmt.Fprintf(r.stdout, "testimpact: %s: %s; the map keeps nothing of what its holder executed\n", p.dir, why)
+		return testimpact.Recorded{}, false
+	}
+	if entries, err := os.ReadDir(h.atEnd); err != nil || len(entries) == 0 {
+		return skip("its holder wrote no coverage into the directory " + r.config.Kit.Hold.CoverVar + " named")
+	}
+	inputs := []string{h.atEnd}
+	if entries, err := os.ReadDir(h.cover); err == nil && len(entries) > 0 {
+		inputs = append(inputs, h.cover)
+	}
+	for _, dir := range inputs {
+		if strings.Contains(dir, ",") {
+			return skip("the directory of its holder's coverage holds a comma, which go tool covdata's -i takes for a separator")
+		}
+	}
+	profile := filepath.Join(filepath.Dir(h.atEnd), holderProfileName)
+	_ = os.Remove(profile)
+	if printed, err := r.programs.output(p.ctx, p.pkgDir, true, "go", "tool", "covdata", "textfmt", "-i="+strings.Join(inputs, ","), "-o="+profile); err != nil {
+		return skip("go tool covdata could not read its holder's coverage: " + tail(string(printed), 5))
+	}
+	rec := testimpact.Recorded{Test: testimpact.Test{Package: p.dir, Passed: true}, Holder: true}
+	if _, found, err := r.readProfile(profile, false, &rec); err != nil || !found {
+		return skip("its holder's coverage profile could not be read")
+	}
+	_, _ = fmt.Fprintf(r.stdout, "testimpact: %s: its holder executed %d functions\n", p.dir, len(rec.Funcs))
+	return rec, true
 }
 
 // endHolder closes a holder's input and waits for its end, at most

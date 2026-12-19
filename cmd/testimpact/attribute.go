@@ -234,7 +234,7 @@ func attribute(ctx context.Context, args []string, w world, stdout, stderr io.Wr
 		return fail.Wrap(err, codeRead, "find the root")
 	}
 	a := &attributor{
-		ctx: ctx, w: w, cfg: cfg, root: abs, module: dir, commit: done.Commit, runs: runs, budget: *budget, start: w.clock.Now(),
+		ctx: ctx, w: w, cfg: cfg, says: "attribute", root: abs, module: dir, commit: done.Commit, runs: runs, budget: *budget, start: w.clock.Now(),
 		stdout: stdout, git: &git{ctx: ctx, root: abs, programs: w.programs}, worktrees: map[string]string{}, held: map[string]testimpact.Test{},
 	}
 	if *configFile != "" {
@@ -326,6 +326,9 @@ type attributor struct {
 	ctx context.Context
 	w   world
 	cfg *testimpact.Config
+	// says is the command that runs the tests again, as its lines name
+	// it: attribute, or backstop (recordedonly.go).
+	says string
 	// root is the clone at the recording's commit, module the module's
 	// directory under it, commit the recording's, and configFile the
 	// -config given, made absolute, or "".
@@ -343,6 +346,8 @@ type attributor struct {
 	scratch    string
 	worktrees  map[string]string
 	recordings int
+	// recorded is what the last run again under the recorder printed.
+	recorded []byte
 	// held are the tests of the map before, by "<package> <name>".
 	held map[string]testimpact.Test
 	// candidates are the landings since the module's recording of every
@@ -555,9 +560,10 @@ func (a *attributor) underRecorder(f testimpact.Failure) (string, error) {
 	if a.configFile != "" {
 		args = append(args, "-config", a.configFile)
 	}
-	_, _ = fmt.Fprintf(a.stdout, "testimpact: %s: attribute: at %s: testimpact %s\n", a.module, short(a.commit), shellLine(args))
+	_, _ = fmt.Fprintf(a.stdout, "testimpact: %s: %s: at %s: testimpact %s\n", a.module, a.says, short(a.commit), shellLine(args))
 	printed, _ := a.w.programs.output(a.ctx, a.root, true, a.self, args...)
 	_, _ = a.stdout.Write(printed)
+	a.recorded = printed
 	if a.ctx.Err() != nil {
 		return "", fail.Wrap(a.ctx.Err(), codeProgram, "record "+f.String()+" again")
 	}
@@ -609,7 +615,7 @@ func (a *attributor) goTest(dir, commit string, f testimpact.Failure) (string, e
 		goArgs = append(goArgs, "-tags="+strings.Join(tags, ","))
 	}
 	goArgs = append(goArgs, "-run", "^"+regexp.QuoteMeta(f.Name)+"$", ".")
-	_, _ = fmt.Fprintf(a.stdout, "testimpact: %s: attribute: at %s in %s: go %s\n", a.module, short(commit), f.Package, shellLine(goArgs))
+	_, _ = fmt.Fprintf(a.stdout, "testimpact: %s: %s: at %s in %s: go %s\n", a.module, a.says, short(commit), f.Package, shellLine(goArgs))
 	printed, err := a.w.programs.output(a.ctx, pkgDir, true, "go", goArgs...)
 	_, _ = a.stdout.Write(printed)
 	if a.ctx.Err() != nil {

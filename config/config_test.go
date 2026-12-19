@@ -46,6 +46,7 @@ module: {prefix: example.com/shop/}
 fullRun:
   - {path: ci/build.sh, why: "it builds every binary", selector: true}
   - {path: "**/Makefile", why: "a make file builds the tests", recordingOnly: true}
+  - {path: ci/gate/, why: "the gate", except: [doc.go, "*_test.go", "testdata/*.json"]}
 tooling:
   - {path: tools/gen/, package: tools/gen, why: "it generates code"}
 shared:
@@ -100,6 +101,7 @@ record: {maxAutoLanes: 4}
 	if want := []testimpact.Rule{
 		{Pattern: "ci/build.sh", Why: "it builds every binary", Selector: true},
 		{Pattern: "**/Makefile", Why: "a make file builds the tests", RecordingOnly: true},
+		{Pattern: "ci/gate/", Why: "the gate", Except: []string{"doc.go", "*_test.go", "testdata/*.json"}},
 	}; !reflect.DeepEqual(got.FullRun, want) {
 		t.Errorf("fullRun = %+v, want %+v", got.FullRun, want)
 	}
@@ -191,6 +193,16 @@ func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
 		{"a star outside shared paths", "version: 1\nfullRun: [{path: \"ci*\", why: x}]\n", "fullRun[0].path"},
 		{"a workflow that is a directory", "version: 1\ngithub: {mapWorkflow: .github/}\n", "github.mapWorkflow"},
 		{"no why in fullRun", "version: 1\nfullRun: [{path: a}]\n", "fullRun[0].why"},
+		{"an except of a file's rule", "version: 1\nfullRun: [{path: a.sh, why: x, except: [b]}]\n", "fullRun[0].except is set on \"a.sh\""},
+		{"an except of a rule of a name", "version: 1\nfullRun: [{path: \"**/a.sh\", why: x, except: [b]}]\n", "fullRun[0].except is set on \"**/a.sh\""},
+		{"an empty except", "version: 1\nfullRun: [{path: a/, why: x, except: [\"\"]}]\n", "fullRun[0].except[0] is empty"},
+		{"an except that is no glob", "version: 1\nfullRun: [{path: a/, why: x, except: [\"[doc.go\"]}]\n", "fullRun[0].except[0] is \"[doc.go\": syntax error in pattern"},
+		{"an except of **", "version: 1\nfullRun: [{path: a/, why: x, except: [\"**/doc.go\"]}]\n", "fullRun[0].except[0]"},
+		{"an absolute except", "version: 1\nfullRun: [{path: a/, why: x, except: [/doc.go]}]\n", "fullRun[0].except[0]"},
+		{"an except of a directory", "version: 1\nfullRun: [{path: a/, why: x, except: [b/]}]\n", "fullRun[0].except[0]"},
+		{"an except with ..", "version: 1\nfullRun: [{path: a/, why: x, except: [../b.go]}]\n", "fullRun[0].except[0]"},
+		{"an except with a backslash", "version: 1\nfullRun: [{path: a/, why: x, except: ['b\\*.go']}]\n", "fullRun[0].except[0]"},
+		{"an except that is no list", "version: 1\nfullRun: [{path: a/, why: x, except: doc.go}]\n", "fullRun[0].except"},
 		{"no why in tooling", "version: 1\ntooling: [{path: a, package: a}]\n", "tooling[0].why"},
 		{"keyed files without paths", "version: 1\nkeyedEmbeds: [{why: x}]\n", "keyedEmbeds[0].paths is empty"},
 		{"no why in keyed files", "version: 1\nkeyedEmbeds: [{paths: [a/]}]\n", "keyedEmbeds[0].why"},

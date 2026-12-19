@@ -11,7 +11,7 @@
 //	testimpact modules
 //	testimpact matrix -dir <plans> -out <outputs file>
 //	testimpact merge [-previous <map.json.gz> -plan <plan.json> [-tests <tests.json>]] -out <map.json.gz> <shard.json.gz>...
-//	testimpact backstop -plan <plan.json> -recorded <file> [-selections <file> [-attribution <file>]] [-summary <file>]
+//	testimpact backstop -plan <plan.json> -recorded <file> [-selections <file> [-attribution <file>]] [-confirm <n>] [-confirm-budget <duration>] [-summary <file>]
 //	testimpact selections -repo owner/name -dir <plans> [-pull-request-runs] -out <file>
 //	testimpact attribute -module e2e -plan <plan.json> -recorded <file> -selections <file> -map-before <map.json.gz> [-reruns <n>] [-budget <duration>] -out <file>
 //	testimpact levels -module e2e -before <levels.json> -selections <file> -plan <plan.json> -recorded <file> -map-before <map.json.gz> -map <map.json.gz> [-attribution <file>] -out <levels.json>
@@ -393,18 +393,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		// map holds blocks; the recording after a landing (no base) records
 		// every test that executed a changed function (testimpact.Carry).
 		in.Blocks = *base != ""
-		if in.BuildList = buildList(g, src, in.Changes); in.BuildList != nil && in.BuildList.Problem == "" {
-			// The selector is built from the tree under test: it must
-			// know its own modules to say none of them moved.
-			selector, ok := []string(nil), false
-			if w.links != nil {
-				selector, ok = w.links()
-			}
-			if !ok {
-				in.BuildList = &testimpact.BuildList{Problem: "the selector cannot read what it is built with, so it cannot say that no module of its own moved"}
-			}
-			in.BuildList.Selector = selector
-		}
+		in.BuildList = selectorBuildList(g, src, w, in.Changes)
 		if in.BuildList != nil && in.BuildList.Problem == "" {
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: module files changed; of the versions the workspace is built from, %d moved\n", in.Module, len(in.BuildList.Moved))
 			for _, mod := range in.BuildList.Moved {
@@ -537,6 +526,25 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		return fail.Wrap(err, codeRead, "write the plan")
 	}
 	return writeFile(*out, data)
+}
+
+// selectorBuildList is buildList with the modules the selector itself is
+// built with: the selector is built from the tree under test, and must know
+// its own modules to say none of them moved.
+func selectorBuildList(g *git, src *trees, w world, changes []testimpact.Change) *testimpact.BuildList {
+	list := buildList(g, src, changes)
+	if list == nil || list.Problem != "" {
+		return list
+	}
+	selector, ok := []string(nil), false
+	if w.links != nil {
+		selector, ok = w.links()
+	}
+	if !ok {
+		list = &testimpact.BuildList{Problem: "the selector cannot read what it is built with, so it cannot say that no module of its own moved"}
+	}
+	list.Selector = selector
+	return list
 }
 
 // recordingPlan is a plan as plan writes it: the selection's plan and, for
@@ -1223,6 +1231,12 @@ func readRecordingPlan(file string) (*recordingPlan, map[string][]string, error)
 // (inherited)". The classes change no verdict and not the exit status; a
 // file that cannot be read, or is of another recording, is said so and
 // passed over.
+//
+// Each failed test that would be a MISS runs again first, in the root at
+// the recording's commit (recordedonly.go): one that passes under go test
+// -run and fails again under the recorder failed only when recorded. It is
+// printed as a warning with what the recorder printed, counted apart, and
+// is no MISS; anything that cannot tell keeps the MISS.
 func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("testimpact backstop", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -1234,6 +1248,8 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	testsFile := flags.String("tests", "", "the tests of the tree, as plan -tests takes them, for tests that are no Go tests")
 	selectionsFile := flags.String("selections", "", "what the gate's merge-queue runs selected for the landings since the recording before (testimpact selections): a failed test is held against them, pull request by pull request")
 	attributionPath := flags.String("attribution", "", "what testimpact attribute said of the recording's failed tests: each one's class is printed beside its verdict, which it does not change")
+	confirm := flags.Int("confirm", confirmMost, "how many failed tests that would be a MISS run again at most, at the recording's commit in the root (go test -run, then the recorder), before they count: one that passes under go test -run and fails again under the recorder failed only when recorded, and is no MISS; 0 runs none, and each stays a MISS")
+	confirmWithin := flags.Duration("confirm-budget", confirmBudget, "the time those runs again may take; a test whose run is past it stays a MISS")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
@@ -1320,6 +1336,18 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 			missed = append(missed, id)
 		}
 	}
+	// A test that would be a MISS runs again: one that failed only when
+	// recorded is no MISS (recordedonly.go).
+	only, stays, err := confirmMisses(ctx, w, cfg, *root, *configFile, p.Module, done.Commit, missed, *confirm, *confirmWithin, stdout)
+	if err != nil {
+		return err
+	}
+	if held != nil {
+		held.recordedOnly(only)
+		missed = held.missed()
+	} else {
+		missed = slices.DeleteFunc(missed, func(id string) bool { _, ok := only[id]; return ok })
+	}
 	var text, mark strings.Builder
 	_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop at %s: %d of %d tests that were to be recorded were recorded, %d were not, %d failed\n", p.Module, done.Commit, len(due)-len(lost), len(due), len(lost), len(done.Failed))
 	_, _ = fmt.Fprintf(&mark, "### Test selection, the backstop: %s\n\nAt `%s`: **%d of %d** tests that were to be recorded were recorded, **%d were not** (they are not in the map and are always selected), %d failed.\n\n", p.Module, done.Commit, len(due)-len(lost), len(due), len(lost), len(done.Failed))
@@ -1333,6 +1361,9 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	if unattributed != "" {
 		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: the attribution was not read (%s): no class is printed\n", p.Module, unattributed)
 	}
+	for _, line := range stays {
+		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: %s\n", p.Module, line)
+	}
 	switch {
 	case held != nil:
 		held.print(&text, &mark)
@@ -1341,8 +1372,11 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	case p.Instead == nil:
 		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: the recording is of the plan's own picks: nothing to hold it against\n", p.Module)
 	default:
-		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: every test was to be recorded in place of a plan of %d tests for the changes since the map's commit %s; %d MISS\n", p.Module, len(p.Instead.Picks), p.Instead.Since, len(missed))
-		_, _ = fmt.Fprintf(&mark, "Every test was to be recorded in place of a plan of %d tests for the changes since the map's commit `%s`. **MISS: %d** (a test that failed and that the plan had not picked).\n\n", len(p.Instead.Picks), p.Instead.Since, len(missed))
+		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: every test was to be recorded in place of a plan of %d tests for the changes since the map's commit %s; %d MISS%s\n", p.Module, len(p.Instead.Picks), p.Instead.Since, len(missed), onlyCount(len(only)))
+		_, _ = fmt.Fprintf(&mark, "Every test was to be recorded in place of a plan of %d tests for the changes since the map's commit `%s`. **MISS: %d** (a test that failed and that the plan had not picked)%s.\n\n", len(p.Instead.Picks), p.Instead.Since, len(missed), onlyCount(len(only)))
+		for _, id := range slices.Sorted(maps.Keys(only)) {
+			printRecordedOnly(&text, &mark, p.Module, id, classTag(classes, id), "the plan for the changes since the map's commit had not picked it", only[id])
+		}
 	}
 	for _, id := range missed {
 		if held != nil {
@@ -2149,7 +2183,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	}
 	if name := coverageFlag(w.getenv("GOFLAGS")); name != "" {
 		// The recording's coverage is its own (recordPart): go refuses -race
-		// beside -covermode=set, and a coverage flag would be overridden by
+		// beside -covermode=set (atomic with kit.hold.coverVar), and a coverage flag would be overridden by
 		// it or change what it reads. Refused before anything is built, and
 		// not stripped: the recording would then build what GOFLAGS did not
 		// say.
@@ -2280,6 +2314,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 
 	var tests []testimpact.Recorded
 	var failed []string
+	holders := 0
 	for _, part := range mine {
 		var names []string
 		if picked != nil {
@@ -2290,6 +2325,11 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 			return err
 		}
 		for _, t := range recorded {
+			if t.Holder {
+				// What the package's holder executed (hold.go): no test.
+				holders++
+				continue
+			}
 			if !t.Passed {
 				failed = append(failed, t.Package+" "+t.Name)
 			}
@@ -2301,7 +2341,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	}
 	// What follows reads the recorded tests' code; the line says where the
 	// recording stands should that take long.
-	_, _ = fmt.Fprintf(r.stdout, "testimpact: %d tests of %s recorded; reading what their code names\n", len(tests), r.module)
+	_, _ = fmt.Fprintf(r.stdout, "testimpact: %d tests of %s recorded; reading what their code names\n", len(tests)-holders, r.module)
 	m := testimpact.BuildBlocks(strings.TrimSpace(string(commit)), r.module, r.profiles.Known(), tests, packages, r.profiles.Layouts())
 	m.SetLinked(r.linked)
 	m.Variant = *variant
@@ -2337,7 +2377,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 		return err
 	}
 	if len(failed) > 0 {
-		return fail.Newf(codeFailed, "%d of %d tests failed when recorded (%s); the map holds them as failed, and they are always selected", len(failed), len(tests), strings.Join(failed, ", "))
+		return fail.Newf(codeFailed, "%d of %d tests failed when recorded (%s); the map holds them as failed, and they are always selected", len(failed), len(tests)-holders, strings.Join(failed, ", "))
 	}
 	return nil
 }
@@ -2716,7 +2756,14 @@ func (r *recorder) recordPart(ctx context.Context, part testimpact.Part, declare
 	pkgDir := filepath.Join(r.root, filepath.FromSlash(dir))
 	binary := filepath.Join(scratch, "package.test")
 	_ = os.Remove(binary)
-	build := []string{"test", "-c", "-cover", "-covermode=set", "-coverpkg=" + r.config.CoverPackages(), "-o", binary}
+	mode := "set"
+	if kit := r.config.Kit; kit != nil && kit.Hold != nil && kit.Hold.CoverVar != "" {
+		// A holder writes its coverage itself (hold.go), and
+		// runtime/coverage writes counters only of a binary whose counters
+		// are atomic.
+		mode = "atomic"
+	}
+	build := []string{"test", "-c", "-cover", "-covermode=" + mode, "-coverpkg=" + r.config.CoverPackages(), "-o", binary}
 	if tags := r.config.Build.Tags; len(tags) > 0 {
 		build = append(build, "-tags="+strings.Join(tags, ","))
 	}

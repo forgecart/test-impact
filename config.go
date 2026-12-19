@@ -398,9 +398,13 @@ type Kit struct {
 // package's tests; that process, the holder, makes the fixture, writes one
 // line that starts with LinePrefix and waits until its standard input ends.
 // The rest of the line is the handover, which every test process of the
-// package is given as Var.
+// package is given as Var. CoverVar, where set, names the variable by which
+// the holder is told the directory it writes its coverage into as its last
+// act (runtime/coverage's WriteMetaDir and WriteCountersDir): the recording
+// then keeps what the holder executed (Map.Holders).
 type KitHold struct {
 	Var, Value, LinePrefix string
+	CoverVar               string
 }
 
 // KitCopy is the kit's own setup files, copied before the recording's
@@ -667,7 +671,8 @@ func (c *Config) FullRule(file string) (Rule, bool) { return c.fullRuleBut(file,
 // recording runs when fromBase is set (Input.Blocks: the change is judged
 // from its base). A test file the go command builds into its package's
 // test binary (packageTestFile) falls under no rule of the selector's own
-// code (Rule.Selector).
+// code (Rule.Selector), and a file a rule's Except names under no rule
+// that names it.
 func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase bool) (Rule, bool) {
 	for _, rule := range c.fullRules() {
 		if butModuleFiles && rule.moduleFile {
@@ -679,11 +684,28 @@ func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase bool) (Rule, 
 		if rule.Selector && packageTestFile(file) {
 			continue
 		}
-		if matches(rule.Pattern, file) {
+		if matches(rule.Pattern, file) && !rule.excepts(file) {
 			return rule, true
 		}
 	}
 	return Rule{}, false
+}
+
+// excepts reports whether a glob of the rule's Except names file, a file
+// under the rule's directory.
+func (r Rule) excepts(file string) bool {
+	under := strings.TrimPrefix(file, r.Pattern)
+	for _, glob := range r.Except {
+		name := under
+		if !strings.Contains(glob, "/") {
+			name = path.Base(file)
+		}
+		// The config refuses a glob that is no pattern of path.Match.
+		if ok, _ := path.Match(glob, name); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // toolOf returns the tool file falls under.
@@ -708,10 +730,11 @@ func (c *Config) sharedBy(file string) (Share, bool) {
 	return Share{}, false
 }
 
-// GeneratedFrom reports whether code is generated from file: a proto file,
-// or a file the config's Generated.From or Generated.FromContaining names.
+// GeneratedFrom reports whether code is generated from file: a proto file
+// (ProtoSource), or a file the config's Generated.From or
+// Generated.FromContaining names.
 func (c *Config) GeneratedFrom(file string) bool {
-	if anyMatches(c.Generated.From, file) || strings.HasSuffix(file, ".proto") {
+	if anyMatches(c.Generated.From, file) || c.ProtoSource(file) {
 		return true
 	}
 	for _, part := range c.Generated.FromContaining {
@@ -720,6 +743,21 @@ func (c *Config) GeneratedFrom(file string) bool {
 		}
 	}
 	return false
+}
+
+// ProtoSource reports whether file is a proto file code is generated
+// from: a .proto file in no testdata directory (inTestdata), and under
+// Generated.Proto.Root where the config names one. Any other .proto file is
+// a fixture or a file of some other use, judged as any file is: it picks
+// the tests that opened it. A fixture's go_package, where it has one, names
+// no package of the workspace, and a rule that wanted it to would make
+// every change to it run every test.
+func (c *Config) ProtoSource(file string) bool {
+	if !strings.HasSuffix(file, ".proto") || inTestdata(file) {
+		return false
+	}
+	root := c.Generated.Proto.Root
+	return root == "" || strings.HasPrefix(file, root+"/")
 }
 
 // generatedDir reports whether the package in dir is generated code the
