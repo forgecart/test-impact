@@ -73,7 +73,7 @@ func readProto(src *trees, root string, gen generated) {
 	packageOf := map[string]string{}
 	imports := map[string][]string{}
 	for _, file := range src.allFiles(root) {
-		if !strings.HasPrefix(file, root+"/") || !strings.HasSuffix(file, ".proto") {
+		if !cfg.ProtoSource(file) {
 			continue
 		}
 		body := string(src.New(file))

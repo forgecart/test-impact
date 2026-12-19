@@ -70,7 +70,14 @@ func (c *Config) sqlcFile(file string) bool {
 	if sqlc == nil || !SqlcConfigName(file) || !anyMatches(sqlc.ConfigFiles, file) {
 		return false
 	}
-	return !slices.Contains(strings.Split(path.Dir(file), "/"), "testdata")
+	return !inTestdata(file)
+}
+
+// inTestdata reports whether file lies in a testdata directory, which the
+// go command leaves out: it holds fixtures the tests read, no package of
+// the workspace and nothing code is generated from.
+func inTestdata(file string) bool {
+	return slices.Contains(strings.Split(path.Dir(file), "/"), "testdata")
 }
 
 // sqlcEntry is an entry of a config of sqlc: the paths of its query files

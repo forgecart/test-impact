@@ -40,10 +40,11 @@ type moduleKeys struct {
 }
 
 type fullRunKeys struct {
-	Path          text `yaml:"path"`
-	Why           text `yaml:"why"`
-	Selector      bool `yaml:"selector"`
-	RecordingOnly bool `yaml:"recordingOnly"`
+	Path          text   `yaml:"path"`
+	Why           text   `yaml:"why"`
+	Selector      bool   `yaml:"selector"`
+	RecordingOnly bool   `yaml:"recordingOnly"`
+	Except        []text `yaml:"except"`
 }
 
 type toolKeys struct {
