@@ -201,6 +201,7 @@ Use one base commit for Nx and for testimpact. Then, in CI:
 4. **Run the picked tests:** `testimpact run -plan <plan>`.
    It runs `go test -count=1 -run '<pattern>' <packages>` in the module's directory, once for each group of packages in the plan.
    It fails when any of those calls fails.
+   `-packages <dir,...>` runs only the picks of those packages (see [Burn-in of the picked tests](#burn-in-of-the-picked-tests)).
 
 This guide assumes each module's map is already at hand.
 Recording and publishing maps are sketched in the [README](../README.md#ci-on-github-hosted-runners).
@@ -306,6 +307,57 @@ Notes on the script:
 - `GOFLAGS=-count=1` keeps Go's test cache from answering when Nx runs the target.
   It does not change Nx's own cache: Nx still replays a cached pass of the target when its hash did not change.
 - A dependency task that fails stops the script, as it would stop the test target.
+
+## Only some packages: `run -packages`
+
+`testimpact run -plan <plan> -packages <dir,...>` runs the picked tests of the listed packages only.
+Each one is a package directory under the workspace root, as the plan's picks name it: `libs/payments/fees`, or `libs/payments` for the module's own package.
+Separate them with commas.
+
+- Only the `go test` calls of a group that holds a listed package run, and each with only its listed packages.
+  The `-run` pattern stays the group's: a package shares a group only when no picked name is an unpicked test of it, so the pattern runs exactly the picks of the packages that remain.
+- A listed package that the plan picks no test in is refused with exit code 64, with the plan's packages in the message.
+  So a typo never makes a run of nothing that passes.
+  Intersect a list of your own with the plan's packages first: `jq -r '.picks[].Package' <plan> | sort -u`.
+  An empty `-packages` is refused too: skip the run when the list is empty.
+- It works with `-count` and `-n`: `-n` prints exactly the calls it would make.
+- Without `-packages`, `run` makes every call of the plan.
+
+`run` does not read or change `GOFLAGS`: `go test` takes it from the environment, as it would without testimpact.
+
+## Burn-in of the picked tests
+
+A burn-in runs the tests a change reaches several times, in a shuffled order and under the race detector, to find a flaky test before it lands.
+Run it on the picked tests only, and only on the packages the change touched:
+
+```bash
+#!/usr/bin/env bash
+# Usage: burn-in.sh <base commit> <plan>   (the plan of one module, made with -base)
+set -euo pipefail
+
+base="$1"
+plan="$2"
+[ "$(testimpact action -plan "$plan" -mode on)" = picked ] || exit 0
+
+# The package directories of the changed Go files ...
+touched="$(git diff --name-only "$base" HEAD -- '*.go' | xargs -r -n1 dirname | sort -u)"
+# ... that the plan picks tests in.
+picked="$(jq -r '.picks[].Package' "$plan" | sort -u)"
+packages="$(comm -12 <(printf '%s\n' "$touched") <(printf '%s\n' "$picked") | paste -sd, -)"
+if [ -z "$packages" ]; then
+  echo "the change touches no package the plan picks tests in"
+  exit 0
+fi
+
+GOFLAGS="${GOFLAGS:+$GOFLAGS }-shuffle=on -race" \
+  testimpact run -plan "$plan" -count 5 -packages "$packages"
+```
+
+- `-count 5` runs each picked test five times; Go's test cache never answers any of them.
+- `-shuffle=on` and `-race` reach `go test` through `GOFLAGS`.
+  `go test` prints the shuffle's seed, so a failing order can be run again with `-shuffle=<seed>`.
+- On Linux `-race` needs cgo. It makes the tests slower and larger: size the job's timeout for five runs under it.
+- Keep `-race` out of `GOFLAGS` in the job that records the maps: `testimpact record` refuses it ([Limitations](../README.md#limitations)).
 
 ## Why the picked tests run outside nx-go's test target
 
@@ -418,6 +470,7 @@ With `nx.projectFile` set, a change to `e2e/project.json` runs every end-to-end 
 - **Target options are not applied.**
   `testimpact run` does not read the test target's options: `race`, `tags`, `timeout`, `cover`, `verbose`.
   Pass the ones you need through `GOFLAGS`, for example `GOFLAGS='-race -timeout=15m'`.
+  Not to `testimpact record`: it refuses `-race` and coverage flags in `GOFLAGS`, since it sets the coverage of the test binaries itself.
   For build tags, set `build.constraints: gate` and `build.tags` in `.testimpact.yaml`.
   Then the plan counts the test files a build with those tags compiles, and `testimpact run` passes them to `go test` as `-tags`.
   With the default `build.constraints: all`, the plan counts every test file, whatever its build constraint.
