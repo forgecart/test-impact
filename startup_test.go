@@ -885,14 +885,14 @@ func TestAnInitFunctionThatDoesMoreThanRegisterPicksEveryLinker(t *testing.T) {
 			map[string]string{"libs/i/w.go": "package i\n\nimport \"expvar\"\n\nvar _ = expvar.NewInt(\"x\")\n"},
 			map[string]string{"libs/i/w.go": registered},
 			'M', true,
-			"its binary links the package libs/i, and the initialiser of _ in libs/i/w.go changed or is new",
+			"its binary links the package libs/i, and the initialiser of _ in libs/i/w.go changed or is new, and the old initialiser of _ is not pure: it calls expvar.NewInt, which is not known to act on its arguments alone",
 		},
 		{
 			"an initialiser that stops calling",
 			map[string]string{"libs/i/w.go": "package i\n\nvar n = compute()\n\nfunc compute() int { return 5 }\n"},
 			map[string]string{"libs/i/w.go": registering("", "var n = 5\n\nfunc compute() int { return 5 }\n\n", pass)},
 			'M', true,
-			"its binary links the package libs/i, and the initialiser of n in libs/i/w.go changed or is new",
+			"its binary links the package libs/i, and the initialiser of n in libs/i/w.go changed or is new, and the old initialiser of n is not pure: it calls compute, which is not known to act on its arguments alone",
 		},
 		{
 			// The rule Live judges by inert and lets a field read through a

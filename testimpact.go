@@ -67,7 +67,14 @@
 //     went in a file, that has a new or changed variable whose initialiser
 //     calls or receives (inert), or a changed //go: directive, or a file
 //     with an init function that lost or swapped an import: each runs when
-//     a process starts, whatever the test executes after. An init function
+//     a process starts, whatever the test executes after. Such an
+//     initialiser that is pure in both versions (pure.go: literals,
+//     constants, conversions that cannot fail, composite literals and the
+//     calls of a short list of the standard library with constant
+//     arguments) registers nothing: it reaches the tests that read its
+//     variable (the rule above), and the cheapest test of each binary that
+//     links the package only where it may still fail at start, as a
+//     pattern that does not compile does. An init function
 //     that only calls, with arguments that cannot fail, the writers of a
 //     listed registry (Registries), in a file
 //     with no new or changed variable whose initialiser may run code or
