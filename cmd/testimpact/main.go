@@ -46,7 +46,9 @@
 // was killed while others ran beside it is recorded again alone before
 // anything of it is kept (pool.go). Each test's binary is started through
 // a launcher, this command as "testimpact launch", which measures it
-// (launch.go), and writes its coverage profile through a pipe (carry.go).
+// (launch.go), and writes its coverage profile through a pipe (carry.go),
+// with the counters of its processes of the same binary that ended before
+// it folded in (childcover.go).
 //
 // -variant records the pass of one of the config's variants: the test
 // binaries built with its build tags added, the packages listed as they
@@ -2171,8 +2173,9 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	}
 	r := &recorder{
 		ctx: ctx, root: abs, module: path.Clean(filepath.ToSlash(*module)), programs: w.programs, tests: w.tests, clock: w.clock,
-		stdout: stdout, stderr: stderr, linked: map[string][]string{}, history: map[string]testimpact.Cost{},
+		stdout: stdout, stderr: stderr, linked: map[string][]string{}, names: map[string]string{}, history: map[string]testimpact.Cost{},
 		counts: counts{again: map[string]int{}, waited: map[string]int{}}, config: cfg,
+		coverInit: !goflagNamed(w.getenv("GOFLAGS"), "overlay"),
 	}
 	r.budget, r.jobs = w.budget(), *jobs
 	r.limits = r.budget.limits()
@@ -2502,8 +2505,13 @@ type recorder struct {
 	// the test binaries held.
 	profiles *testimpact.Profiles
 	// linked are the import paths each test binary links, by the directory
-	// of its package.
+	// of its package, and names the name of each package.
 	linked map[string][]string
+	names  map[string]string
+	// coverInit says that each test binary is built with the test file
+	// that tells its processes a coverage directory (childcover.go): false
+	// where GOFLAGS holds an -overlay of its own.
+	coverInit bool
 	// history is what each test cost when it was recorded before, by
 	// "<package> <name>", as the plan says: its limit (testLimit) and its
 	// size among the tests that run beside it (admit.go).
@@ -2574,6 +2582,7 @@ func (r *recorder) source(file string) []byte {
 // listed is a package as "go list -json" prints it.
 type listed struct {
 	ImportPath      string
+	Name            string
 	Dir             string
 	Imports         []string
 	TestImports     []string
@@ -2601,7 +2610,7 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 		// packages are listed as its binaries are built.
 		list = append(list, "-tags="+strings.Join(r.config.Build.Tags, ","))
 	}
-	list = append(list, "-json=ImportPath,Dir,Imports,TestImports,XTestImports,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,TestGoFiles,XTestGoFiles,EmbedPatterns,TestEmbedPatterns,XTestEmbedPatterns,Deps", "./...")
+	list = append(list, "-json=ImportPath,Name,Dir,Imports,TestImports,XTestImports,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,TestGoFiles,XTestGoFiles,EmbedPatterns,TestEmbedPatterns,XTestEmbedPatterns,Deps", "./...")
 	out, err := r.programs.output(r.ctx, filepath.Join(r.root, filepath.FromSlash(r.module)), false, "go", list...)
 	if err != nil {
 		return nil, nil, fail.Wrap(err, codeBuild, "go list in "+r.module)
@@ -2639,6 +2648,9 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 		}
 		if !ok || strings.HasSuffix(dir, ".test") || p.Dir == "" {
 			continue
+		}
+		if r.names != nil && r.names[dir] == "" && !strings.HasSuffix(p.Name, "_test") {
+			r.names[dir] = p.Name
 		}
 		pkg := packages[dir]
 		for _, imported := range append(append(p.Imports, p.TestImports...), p.XTestImports...) {
@@ -2707,6 +2719,17 @@ func (r *recorder) recordPart(ctx context.Context, part testimpact.Part, declare
 	build := []string{"test", "-c", "-cover", "-covermode=set", "-coverpkg=" + r.config.CoverPackages(), "-o", binary}
 	if tags := r.config.Build.Tags; len(tags) > 0 {
 		build = append(build, "-tags="+strings.Join(tags, ","))
+	}
+	if r.coverInit {
+		// A child the test starts of this binary, with an environment of
+		// its own, is told the test's coverage directory (childcover.go).
+		overlay, err := coverOverlay(scratch, pkgDir, r.names[dir])
+		if err != nil {
+			return nil, err
+		}
+		if overlay != "" {
+			build = append(build, overlay)
+		}
 	}
 	if built, err := r.programs.output(ctx, pkgDir, true, "go", append(build, ".")...); err != nil {
 		return nil, fail.Wrap(err, codeBuild, "build the test binary of "+dir+": "+tail(string(built), 20))
