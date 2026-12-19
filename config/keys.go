@@ -19,6 +19,7 @@ type fileKeys struct {
 	Tooling    []toolKeys     `yaml:"tooling"`
 	Shared     []shareKeys    `yaml:"shared"`
 	Registries []registryKeys `yaml:"registries"`
+	Keyed      []keyedKeys    `yaml:"keyedEmbeds"`
 	OtherFiles text           `yaml:"otherFiles"`
 	Quiet      []text         `yaml:"quiet"`
 	Build      buildKeys      `yaml:"build"`
@@ -66,6 +67,12 @@ type registryKeys struct {
 	Helpers []text `yaml:"helpers"`
 	Readers []text `yaml:"readers"`
 	Why     text   `yaml:"why"`
+}
+
+type keyedKeys struct {
+	Paths []text `yaml:"paths"`
+	Every []text `yaml:"every"`
+	Why   text   `yaml:"why"`
 }
 
 type buildKeys struct {

@@ -101,21 +101,23 @@ func (s *selection) pickEmbedded(dir string, c Change, wide string) bool {
 		return s.pickFuncs(s.ix.packageFuncs(dir), func(string) string { return wide })
 	}
 	reached := false
+	keyed := s.keyedOf(dir, c)
 	for _, v := range vars {
 		reads := "which can read " + v.name + " of " + dir + ", whose //go:embed patterns take " + c.Path + ", which changed"
+		if keyed != nil && keyed.problem != "" {
+			reads += " (its keys cannot be followed: " + keyed.problem + ")"
+		}
 		for _, key := range v.readers {
 			at, ok := s.ix.place[key]
 			if !ok {
 				continue
 			}
-			reached = s.pickFuncs([]int{at}, func(string) string { return "executed " + show(key) + ", " + reads }) || reached
+			reached = s.pickReaders(keyed, []int{at}, "executed "+show(key)+", "+reads) || reached
 			if !s.ix.sometimes[at] {
 				continue
 			}
 			spread := func() bool {
-				return s.pickFuncs(s.ix.byDir[dir], func(string) string {
-					return "executed the package " + dir + ", and " + show(key) + ", " + reads + ", is one a test executes in one run and not in another"
-				})
+				return s.pickReaders(keyed, s.ix.byDir[dir], "executed the package "+dir+", and "+show(key)+", "+reads+", is one a test executes in one run and not in another")
 			}
 			if s.narrowed(RuleSometimes, levelFunction) {
 				s.withhold(spread)
@@ -128,6 +130,24 @@ func (s *selection) pickEmbedded(dir string, c Change, wide string) bool {
 		}
 	}
 	return reached
+}
+
+// pickReaders picks the tests that executed one of the functions, with
+// the reason why; of a keyed file whose keys can be followed (keyedOf),
+// only those its changed keys reach, the reason followed by theirs.
+func (s *selection) pickReaders(keyed *keyReach, funcs []int, why string) bool {
+	if keyed == nil || keyed.problem != "" {
+		return s.pickFuncs(funcs, func(string) string { return why })
+	}
+	picked := false
+	for _, f := range funcs {
+		for _, at := range s.ix.byFunc[f] {
+			if more, ok := keyed.tests[at]; ok {
+				picked = s.pick(at, why+", and "+more) || picked
+			}
+		}
+	}
+	return picked
 }
 
 // embedReaders returns the //go:embed variables of the package in dir that

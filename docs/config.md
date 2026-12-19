@@ -304,6 +304,47 @@ Every test that executed the package is picked instead, as before, when any of t
 - the map holds no function of the package, or is an imported one, or `shared` lists a Go file of the package;
 - a reader is one a test executes in one run and not in another, unless the level is `sometimes=function` ([levels](levels.md)).
 
+Where the config lists the file as keyed ([`keyedEmbeds`](#keyedembeds)), the readers' tests are narrowed further, to those that may have asked for a key whose value changed.
+
+### `keyedEmbeds`
+
+Embedded files of one shape: a JSON object whose keys the code names, such as the texts of messages by their identifier, one file for each part of the program.
+One reader reads them all, so the [embedded files](#embedded-files) rule picks every test that executed it, while a test only sees the value of a key it asks for.
+
+| key | type | default | refused |
+|---|---|---|---|
+| `paths` | list of patterns | required | empty list; see patterns |
+| `every` | list of function keys | `[]` | see function keys |
+| `why` | reason | required | blank |
+
+Default: `[]`.
+
+A changed file that `paths` takes, and that the embedded files rule judges by the readers of its variable, picks of the tests that executed a reader only these, each with the reader's reason followed by its own:
+
+- the tests of the package that embeds the file, which are the ones to hold every file to the reader's rules: a file the reader refuses fails every test that reads it, and these first;
+- the tests that executed a function of the tree under test whose body names a key whose value changed: as a string literal, as a string constant whose value it is (followed through other constants, a sum of strings and a conversion, in the package or in one it imports), or as a package-level variable whose initialiser names one (followed the same way); a function literal of such a variable is its file's `(vars)`;
+- the tests that executed a function of `every`: one that reads every key (a list of them all), or a key that a text made at run time names;
+- the tests of a package whose test files name a changed key, the same way.
+
+A function that names a key and that the map does not hold stands for every function of its package.
+An `init` function that names one, or a package-level initialiser that names one and calls, stands for every test whose binary links the package.
+A key that the code makes at run time out of parts no constant holds is not followed: list the functions that take such a key in `every`.
+
+Every test that executed a reader is picked instead, as the embedded files rule picks, with a reason that ends `(its keys cannot be followed: <why>)`, when:
+
+- the file is no JSON object at the map's commit or in the tree under test, holds more than one JSON value, or gives a key twice;
+- a key came or went;
+- a Go file that has to be read does not parse.
+
+A change that leaves every value as it was (white space, the order of the keys) picks the tests of the embedding package alone.
+
+```yaml
+keyedEmbeds:
+  - paths: [internal/text/messages/]
+    every: ["internal/text/catalog.go#Catalog.Keys"]
+    why: "the texts of the messages by their identifier"
+```
+
 ### `build`
 
 | key | type | default | refused |

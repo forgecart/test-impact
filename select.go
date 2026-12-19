@@ -437,6 +437,8 @@ type selection struct {
 	// and name, read when a test file of it first changes outside its test
 	// functions (testrefs.go).
 	testDecls map[string]*testRefs
+	// keyed is what each changed keyed file reaches (keyedOf).
+	keyed map[string]*keyReach
 	// seedCalls are the calls of Seed's rule that wait for the stand-in
 	// (seedsOf); standIns are the stand-ins resolveSeeds picked, and
 	// dropped the tests a stand-in answered for.
