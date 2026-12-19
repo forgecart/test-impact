@@ -100,7 +100,16 @@
 //     or a test file of its package outside the test functions, names the
 //     variable the generated code declares for it;
 //   - it executed a package that embeds a changed file or embeds from a
-//     directory above it, or that stands for a changed tool (Tooling);
+//     directory above it, or that stands for a changed tool (Tooling). A
+//     changed file that an unexported //go:embed variable takes reaches
+//     only the tests that executed a function that can read the variable,
+//     where the package's own source shows every such function: one that
+//     names it, or a package-level variable that holds it (embedreaders.go
+//     has the rule and every fallback to the whole package: a file added or
+//     removed, an exported or escaping variable, an init function or an
+//     initialiser that reads it, reflection, a test file that names it or
+//     embeds the file, a Go file of the package changed since the map's
+//     commit, a map without the package's functions);
 //   - it opened a changed file, or the nearest directory above a file that
 //     was added or removed;
 //   - a changed migration or fixture touches what it used of its database
@@ -1555,14 +1564,9 @@ func (ix *index) links(at int, importPath string) (links, known bool) {
 func (ix *index) embeds(file string) []string {
 	var packages []string
 	for dir := path.Dir(file); dir != "." && dir != "/"; dir = path.Dir(dir) {
-		rel := strings.Split(strings.TrimPrefix(file, dir+"/"), "/")
+		rel := strings.TrimPrefix(file, dir+"/")
 		for _, pattern := range ix.patterns[dir] {
-			pattern = strings.TrimPrefix(pattern, "all:")
-			taken := false
-			for depth := 1; depth <= len(rel) && !taken; depth++ {
-				taken, _ = path.Match(pattern, strings.Join(rel[:depth], "/"))
-			}
-			if taken {
+			if patternTakes(pattern, rel) {
 				packages = append(packages, dir)
 				break
 			}
