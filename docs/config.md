@@ -471,7 +471,7 @@ The files that make the tests' databases. These rules are shaped for PostgreSQL,
 | `database.fixtures` | list of patterns | `[]` | see patterns |
 | `database.fixturesDir` | directory | none | see directories |
 | `database.defaultSchema` | schema name | `public` | a name holding `.`, a space, a tab or `"` |
-| `database.filesMap` | section | absent | see below |
+| `database.filesMap` | section | absent | see below; `exclusive` is a boolean |
 | `database.setupCode` | list of patterns | `[]` | see patterns |
 | `database.argumentFunctions` | map of function name to digest | `{}` | a blank name; a digest that is not 12 lower-case hex digits |
 | `database.kinds` | map of kind name to section | `{}` | a name that does not match `[a-z0-9][a-z0-9_-]*` or is longer than 64; a kind without `roles`, `migrations` or `fixtures`; a key the kind may not have |
@@ -484,6 +484,12 @@ The files that make the tests' databases. These rules are shaped for PostgreSQL,
 - `filesMap`: the functions whose execution shows that a test read the embedded migrations (`embeddedOpen`), read the embedded roles (`embeddedRoles`) or applied migrations itself (`migrate`).
   When the section is present, all three are required function keys.
   Without it, every map is read as one of tests on a shared database, and the tests that read or embed the files are still picked.
+  `exclusive` (boolean, default `false`) says that these functions are the only ways a test reads or applies the embedded files.
+  Set it where every test binary's setup executes the package that embeds the files, say to hand the trees to the kit, so that the `//go:embed` rule would pick every test for every migration.
+  With it, a changed file that `roles`, `migrations` or `fixtures` hold is judged, in a map that holds a catalog, by what each test used of its database and by these functions alone, not also by who executed the embedding package.
+  The map is then read as one of tests on a shared database whether or not it holds the three functions: a test on the shared database runs by what its statements name, and the cheapest test of each way answers for Seed.
+  Any other file the package embeds, such as a README beside the migrations, and every file in a map without a catalog, still reach the tests that executed the package.
+  A test that opens the files itself is still picked.
 - `setupCode`: the Go code that sets every test's database up the same way, such as the kit's own package.
   Its reads of the catalog are not taken as a test's own.
 - `argumentFunctions`: database functions that a migration calls as a statement of its own, `SELECT f('<table>')`, and that change only the table their argument names.
@@ -495,7 +501,7 @@ The files that make the tests' databases. These rules are shaped for PostgreSQL,
   A function the catalog does not hold at all, and no changed migration makes, such as one an extension keeps in a schema of the system, is pinned by its identity: the digest of its name as its one body, `sha256("create_x\x00")`, first 12 hex digits.
   For a C function whose symbol is its own name, the two are the same digest.
 - `kinds`: databases of other kinds that the tests hold beside the one the keys above describe, each with a schema tree of its own, by a name of the kind ([the test-kit protocol](kit.md#databases-of-several-kinds)).
-  Each kind takes the keys `roles`, `migrations`, `fixtures`, `fixturesDir`, `defaultSchema`, `filesMap` and `argumentFunctions`, read as above for that kind alone, with the same defaults; `setupCode` and `legacySeed` are the whole section's.
+  Each kind takes the keys `roles`, `migrations`, `fixtures`, `fixturesDir`, `defaultSchema`, `filesMap` (with its `exclusive`) and `argumentFunctions`, read as above for that kind alone, with the same defaults; `setupCode` and `legacySeed` are the whole section's.
   A changed file of a kind is read against the catalog the kit wrote of that kind, and reaches the tests by what they used of a database of that kind.
   A file that a kind's patterns hold is that kind's, even where a pattern of the keys above holds it too; among kinds, the first by name that holds it.
   Without `kinds`, every database is of the one kind the keys above describe, as before.

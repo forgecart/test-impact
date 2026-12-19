@@ -504,6 +504,7 @@ func (v *validator) oneDatabase(key string, d databaseKindKeys) testimpact.Datab
 			EmbeddedOpen:  v.funcKey(key+".filesMap.embeddedOpen", d.FilesMap.EmbeddedOpen),
 			EmbeddedRoles: v.funcKey(key+".filesMap.embeddedRoles", d.FilesMap.EmbeddedRoles),
 			Migrate:       v.funcKey(key+".filesMap.migrate", d.FilesMap.Migrate),
+			Exclusive:     d.FilesMap.Exclusive,
 		}
 	}
 	if len(d.ArgumentFunctions) > 0 {

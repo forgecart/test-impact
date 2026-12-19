@@ -199,6 +199,18 @@ const (
 // shared database, which the kit made: no test of it ran the function, the
 // rule of a function it does hold still applies, and its tests on the
 // shared database are judged by what their statements name.
+//
+// Such a map's tests may still all execute the package that embeds the
+// files: each test binary's setup may ask it for the trees, to hand them to
+// the kit. The //go:embed rule (select.go) then picks every test for every
+// migration. A config whose filesMap is exclusive (FilesMap.Exclusive)
+// says that its functions are the only ways a test reads or applies the
+// embedded files: a file that the database's roles, migrations or fixtures
+// patterns hold is judged by these rules alone, those functions' among
+// them, and not by who executed the embedding package; and the map is read
+// as one of the shared database, as above, whether or not it holds the
+// three functions. Any other file the package embeds, and every file of a
+// map without a catalog, keeps the //go:embed rule.
 
 // Catalog is the catalog of the tests' database at the map's commit, as
 // the kit wrote it (the kit protocol's catalog).
@@ -1339,6 +1351,11 @@ type dbState struct {
 	// files.
 	embedded, roles, migrate []int
 	files                    bool
+	// exclusive is true where the config's FilesMap says its functions are
+	// the only ways a test reads or applies the embedded files
+	// (FilesMap.Exclusive): the map is read as one of the shared database,
+	// files is false, and yet these rules stand for a file's every reach.
+	exclusive bool
 	// rowsSeeded is true when a test of the map seeds its database by the
 	// fixtures' rows alone (DBUse.fromRows): only then may one such test
 	// answer for Seed (seedsOf).
@@ -1371,6 +1388,9 @@ func (s *selection) db(name string) *dbState {
 			} else {
 				d.files = false
 			}
+		}
+		if fm.Exclusive {
+			d.files, d.exclusive = false, true
 		}
 	} else {
 		d.files = false
@@ -1921,11 +1941,13 @@ func first(a, b string) string {
 
 // dbChange applies the rules of a changed migration, fixture or roles file
 // and reports whether it reached a test. handled is true only in a map
-// whose tests make their databases from the files (dbState.files): there
-// these rules stand for the file's every reach. For any other file handled
-// is false, and for any other map: the caller then reads the file by its
-// other rules as well (who opened it, who embeds it), as it did before
-// these rules were applied to such a map.
+// whose tests make their databases from the files (dbState.files), or one
+// whose config says the filesMap functions are the only readers of the
+// embedded files (dbState.exclusive): there these rules stand for the
+// file's every reach. For any other file handled is false, and for any
+// other map: the caller then reads the file by its other rules as well
+// (who opened it, who embeds it), as it did before these rules were
+// applied to such a map.
 //
 // The file is read as its database's (Config.dbOf): against that
 // database's catalog, for the tests by what they used of it.
@@ -1949,7 +1971,7 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 		}
 		return reached, false
 	}
-	handled = d.files
+	handled = d.files || d.exclusive
 
 	// What the kit cannot stand in for: the test read the embedded files,
 	// or applied migrations itself. Its own code read the files, before its
