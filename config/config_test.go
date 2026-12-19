@@ -52,6 +52,8 @@ shared:
   - {paths: [testdata/seed*], package: kit/seed, entry: "kit/seed/seed.go#Load", builders: ["kit/seed/seed.go#Builder.Build"], why: "the seed rows"}
 registries:
   - {package: app/plugins, var: registry, writers: [Register], helpers: [mustAdd], readers: ["app/plugins/run.go#All"], why: "the plugins"}
+keyedEmbeds:
+  - {paths: [app/text/messages/], every: ["app/text/text.go#Catalog.Keys"], why: "the texts by key"}
 otherFiles: reached
 quiet: [docs/, "**/README.md"]
 build: {constraints: gate, cgo: true, tags: [integration]}
@@ -112,6 +114,9 @@ record: {maxAutoLanes: 4}
 	}
 	if len(got.Shared) != 1 || got.Shared[0].Entry != "kit/seed/seed.go#Load" || len(got.Registries) != 1 || got.Registries[0].Var != "registry" || len(got.Tooling) != 1 {
 		t.Errorf("shared %+v, registries %+v, tooling %+v", got.Shared, got.Registries, got.Tooling)
+	}
+	if want := []testimpact.KeyedEmbed{{Paths: []string{"app/text/messages/"}, Every: []string{"app/text/text.go#Catalog.Keys"}, Why: "the texts by key"}}; !reflect.DeepEqual(got.KeyedEmbeds, want) {
+		t.Errorf("keyedEmbeds = %+v, want %+v", got.KeyedEmbeds, want)
 	}
 	if s := got.Generated.Sqlc; s == nil || s.ConfigOut != "svc/{name}/gen" || s.QueriesPackage.To != "/gen" || got.Generated.Proto.Root != "api" {
 		t.Errorf("generated = %+v", got.Generated)
@@ -187,6 +192,9 @@ func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
 		{"a workflow that is a directory", "version: 1\ngithub: {mapWorkflow: .github/}\n", "github.mapWorkflow"},
 		{"no why in fullRun", "version: 1\nfullRun: [{path: a}]\n", "fullRun[0].why"},
 		{"no why in tooling", "version: 1\ntooling: [{path: a, package: a}]\n", "tooling[0].why"},
+		{"keyed files without paths", "version: 1\nkeyedEmbeds: [{why: x}]\n", "keyedEmbeds[0].paths is empty"},
+		{"no why in keyed files", "version: 1\nkeyedEmbeds: [{paths: [a/]}]\n", "keyedEmbeds[0].why"},
+		{"a keyed file's reader that is no function", "version: 1\nkeyedEmbeds: [{paths: [a/], every: [\"a/a.go\"], why: x}]\n", "keyedEmbeds[0].every[0]"},
 		{"no why in shared", "version: 1\nshared: [{paths: [a], package: a, entry: \"a/a.go#F\"}]\n", "shared[0].why"},
 		{"no why in registries", "version: 1\nregistries: [{package: a, var: r, writers: [W], readers: [\"a/a.go#R\"]}]\n", "registries[0].why"},
 		{"no why in nx.jobInputs", "version: 1\nnx: {projectFile: project.json, jobInputs: [{path: a}]}\n", "nx.jobInputs[0].why"},

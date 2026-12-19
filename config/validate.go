@@ -261,6 +261,15 @@ func (v *validator) config(f *fileKeys) testimpact.Config {
 	for i, r := range f.Registries {
 		cfg.Registries = append(cfg.Registries, v.registry(fmt.Sprintf("registries[%d]", i), r))
 	}
+	for i, k := range f.Keyed {
+		key := fmt.Sprintf("keyedEmbeds[%d]", i)
+		if len(k.Paths) == 0 {
+			v.refuse(key+".paths", "is empty: name the embedded files whose keys the code names")
+		}
+		cfg.KeyedEmbeds = append(cfg.KeyedEmbeds, testimpact.KeyedEmbed{
+			Paths: v.patterns(key+".paths", k.Paths, anyPattern), Every: v.funcKeys(key+".every", k.Every), Why: v.why(key+".why", k.Why),
+		})
+	}
 	switch testimpact.OtherFiles(f.OtherFiles) {
 	case "":
 	case testimpact.OtherFilesFull, testimpact.OtherFilesReached:
