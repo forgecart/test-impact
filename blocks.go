@@ -10,6 +10,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"slices"
 	"sort"
 )
 
@@ -219,7 +220,14 @@ func (m *Map) checkBlocks() string {
 			return fmt.Sprintf("the map's function %d marks blocks that are not of its %d", at, len(blocks.At)/2)
 		}
 	}
-	for _, t := range m.Tests {
+	tests := m.Tests
+	if len(m.Holders) > 0 {
+		tests = slices.Clone(m.Tests)
+		for _, h := range m.Holders {
+			tests = append(tests, h.record())
+		}
+	}
+	for _, t := range tests {
 		if len(t.Seen) != 0 && len(t.Seen) != len(t.Executed) {
 			return fmt.Sprintf("the map's test %s names the blocks of %d functions and executed %d", t.ID(), len(t.Seen), len(t.Executed))
 		}
@@ -887,6 +895,20 @@ func align(a, b []string) [][2]int {
 	return pairs
 }
 
+// versions returns the two versions of a changed Go file, the map's and
+// the tree's, read for their functions' statements once.
+func (s *selection) versions(file string) [2]*bodies {
+	versions, read := s.bodies[file]
+	if !read {
+		versions = [2]*bodies{readBodies(s.in.Source.Old(file)), readBodies(s.in.Source.New(file))}
+		if s.bodies == nil {
+			s.bodies = map[string][2]*bodies{}
+		}
+		s.bodies[file] = versions
+	}
+	return versions
+}
+
 // pickBlocks judges a function whose body changed by its blocks: it selects
 // the tests that executed a block the change touches, and those of which
 // the map does not say which blocks they executed. judged is false where
@@ -904,14 +926,7 @@ func (s *selection) pickBlocks(c Change, change GoChange, fn string) (picked, ju
 		return false, false
 	}
 	blocks := s.in.Map.Blocks[at]
-	versions, read := s.bodies[c.Path]
-	if !read {
-		versions = [2]*bodies{readBodies(s.in.Source.Old(c.Path)), readBodies(s.in.Source.New(c.Path))}
-		if s.bodies == nil {
-			s.bodies = map[string][2]*bodies{}
-		}
-		s.bodies[c.Path] = versions
-	}
+	versions := s.versions(c.Path)
 	hit, ok := touched(versions[0], versions[1], fn, blocks)
 	if !ok || (blocks.Sometimes != "" && meets(blocks.Sometimes, hit)) {
 		return false, false

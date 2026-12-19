@@ -113,6 +113,12 @@ type Share struct {
 	Builders []string
 	// Why says what is shared.
 	Why string
+	// Held says that the state is the kit's held fixture (Kit.Hold), which
+	// the holder of each package builds for the package's test processes:
+	// where the map holds what that holder executed (Map.Holders), a
+	// change reaches the package's tests only through what it executed
+	// (held.go).
+	Held bool
 }
 
 // Registry is package state that init functions fill through listed
@@ -1112,14 +1118,6 @@ func (s *selection) withhold(widest func() bool) {
 	s.withholding = was
 }
 
-// sharers returns the functions whose tests stand on a Share's state.
-func (s *selection) sharers(share Share) []int {
-	if at, ok := s.ix.place[share.Entry]; ok && len(s.ix.byFunc[at]) > 0 {
-		return []int{at}
-	}
-	return s.ix.packageFuncs(share.Package)
-}
-
 // pickPackage selects every test of the tree under test in a package.
 func (s *selection) pickPackage(dir, reason string) bool {
 	picked := false
@@ -1417,9 +1415,7 @@ func (s *selection) sharedFile(c Change) bool {
 	}
 	reached := false
 	if share, ok := s.in.Config.sharedBy(c.Path); ok {
-		reached = s.pickFuncs(s.sharers(share), func(string) string {
-			return "executed the package " + share.Package + ", and " + c.Path + " changed: " + share.Why
-		})
+		reached = s.pickShared(share, c)
 	}
 	dir := path.Dir(c.Path)
 	for _, at := range s.ix.lost[dir] {

@@ -20,6 +20,7 @@ To use it, set `kit.protocol: use-v1` in the config, and the `database` keys tha
 | `kit.catalogsVar` (`TESTIMPACT_DB_CATALOGS`) | only with `database.kinds`: for every test process of a recording, one directory | writes the catalog of the first database of each kind it hands over, as `<kind>.json` there, if that file is not there yet ([below](#databases-of-several-kinds)) |
 | `kit.dirVar` (no default) | only when `kit.copy` made a copy: its directory | reads its own setup files from there, and nothing else |
 | `kit.hold.var` (no default) | only with `kit.hold`: `kit.hold.value` for the package's holder, the holder's handover for each test process of the package | holds one fixture for the package's tests, or takes the one it is handed ([below](#one-fixture-for-a-packages-tests)) |
+| `kit.hold.coverVar` (no default) | only with it in `kit.hold`: an empty directory of its own for each package's holder | writes the holder's coverage there as the holder's last act ([below](#what-the-holder-executed)) |
 
 Tests run side by side, so write each line with one `write` call to a file opened for appending, and write the catalog whole: to a temporary name first, then rename it.
 
@@ -198,8 +199,9 @@ Its error output names the package, says what became of its holder, and shows th
 
 What the recorder does not do, and why:
 
-- It records no coverage of the holder: what the holder runs to make the fixture runs once for all the package's tests, so no test executed it.
+- It hands no test the holder's coverage: what the holder runs to make the fixture runs once for all the package's tests, so no test executed it.
   The fixture is state that one process builds and the tests stand on: declare the code that builds it under [`shared`](config.md#shared), with an `entry` that each test process runs (the function by which the kit takes the fixture, say), so that a change to that code reaches every test on the fixture.
+  With `kit.hold.coverVar`, the map keeps what each holder executed beside the tests' records ([below](#what-the-holder-executed)).
 - It hands no test what the holder opens: the holder opens what it opens of the repository before the package's first test starts and after its last test ended, while no test of the package runs.
   A holder that opens files of the repository while the tests run would have them handed to the tests that run then.
 - It prints the handover nowhere: the handover may hold a password. The line that carries it is left out of the holder's output the recorder shows.
@@ -209,6 +211,29 @@ What the recorder does not do, and why:
 No holder outlives the recorder.
 A recording that is stopped (SIGINT or SIGTERM) closes the holder's input and waits for its end as above.
 A recorder that is killed takes the holder with it: the holder is started through the launcher that starts each test, which the kernel tells to end when the recorder ends; the launcher passes SIGTERM on to the holder and ends what is left of the holder's session.
+
+### What the holder executed
+
+A test binary built with coverage writes its counters when its `testing.M` has run, and nothing after: what the holder runs once its tests' run is over, the hold and the removal of the fixture among it, is in no profile go writes.
+With `kit.hold.coverVar`, the recorder starts each holder with that variable set to an empty directory of its own, and the kit writes the holder's coverage there as the holder's last act, once the fixture is removed:
+
+```go
+if dir := os.Getenv("EXAMPLE_TEST_HOLDER_COVERAGE"); dir != "" {
+	err := coverage.WriteMetaDir(dir) // runtime/coverage
+	if err == nil {
+		err = coverage.WriteCountersDir(dir)
+	}
+	// a holder that cannot write it fails
+}
+```
+
+`runtime/coverage` writes the counters of a binary built with `-covermode=atomic` alone, so with `coverVar` set `record` builds every test binary so.
+The recorder folds that directory, with what the processes the holder started wrote into its `GOCOVERDIR`, through `go tool covdata textfmt`, and the map keeps it as what the package's holder executed: its functions and their blocks, as a test's.
+A holder that writes nothing there, or whose coverage cannot be read, leaves no record, and the recording says so; its package's tests are recorded as ever.
+A change to a [`held`](config.md#shared) share then reaches a package's tests only through what their holder executed.
+
+With `coverVar` set the kit promises that the holder executes what a run of the package's tests without the hold executes to make, migrate and remove the fixture: a branch of the fixture's code that only such a run takes is in no record, and a change to it reaches no test through the share.
+A kit whose holder takes another way than a plain run of its tests leaves `coverVar` out.
 
 ## What the kit promises
 

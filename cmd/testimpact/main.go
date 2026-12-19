@@ -2149,7 +2149,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	}
 	if name := coverageFlag(w.getenv("GOFLAGS")); name != "" {
 		// The recording's coverage is its own (recordPart): go refuses -race
-		// beside -covermode=set, and a coverage flag would be overridden by
+		// beside -covermode=set (atomic with kit.hold.coverVar), and a coverage flag would be overridden by
 		// it or change what it reads. Refused before anything is built, and
 		// not stripped: the recording would then build what GOFLAGS did not
 		// say.
@@ -2280,6 +2280,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 
 	var tests []testimpact.Recorded
 	var failed []string
+	holders := 0
 	for _, part := range mine {
 		var names []string
 		if picked != nil {
@@ -2290,6 +2291,11 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 			return err
 		}
 		for _, t := range recorded {
+			if t.Holder {
+				// What the package's holder executed (hold.go): no test.
+				holders++
+				continue
+			}
 			if !t.Passed {
 				failed = append(failed, t.Package+" "+t.Name)
 			}
@@ -2301,7 +2307,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	}
 	// What follows reads the recorded tests' code; the line says where the
 	// recording stands should that take long.
-	_, _ = fmt.Fprintf(r.stdout, "testimpact: %d tests of %s recorded; reading what their code names\n", len(tests), r.module)
+	_, _ = fmt.Fprintf(r.stdout, "testimpact: %d tests of %s recorded; reading what their code names\n", len(tests)-holders, r.module)
 	m := testimpact.BuildBlocks(strings.TrimSpace(string(commit)), r.module, r.profiles.Known(), tests, packages, r.profiles.Layouts())
 	m.SetLinked(r.linked)
 	m.Variant = *variant
@@ -2337,7 +2343,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 		return err
 	}
 	if len(failed) > 0 {
-		return fail.Newf(codeFailed, "%d of %d tests failed when recorded (%s); the map holds them as failed, and they are always selected", len(failed), len(tests), strings.Join(failed, ", "))
+		return fail.Newf(codeFailed, "%d of %d tests failed when recorded (%s); the map holds them as failed, and they are always selected", len(failed), len(tests)-holders, strings.Join(failed, ", "))
 	}
 	return nil
 }
@@ -2716,7 +2722,14 @@ func (r *recorder) recordPart(ctx context.Context, part testimpact.Part, declare
 	pkgDir := filepath.Join(r.root, filepath.FromSlash(dir))
 	binary := filepath.Join(scratch, "package.test")
 	_ = os.Remove(binary)
-	build := []string{"test", "-c", "-cover", "-covermode=set", "-coverpkg=" + r.config.CoverPackages(), "-o", binary}
+	mode := "set"
+	if kit := r.config.Kit; kit != nil && kit.Hold != nil && kit.Hold.CoverVar != "" {
+		// A holder writes its coverage itself (hold.go), and
+		// runtime/coverage writes counters only of a binary whose counters
+		// are atomic.
+		mode = "atomic"
+	}
+	build := []string{"test", "-c", "-cover", "-covermode=" + mode, "-coverpkg=" + r.config.CoverPackages(), "-o", binary}
 	if tags := r.config.Build.Tags; len(tags) > 0 {
 		build = append(build, "-tags="+strings.Join(tags, ","))
 	}
