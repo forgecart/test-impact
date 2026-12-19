@@ -1195,8 +1195,8 @@ func (s *selection) change(c Change, plan *Plan) bool {
 	reached = s.typedQueries(c, plan) || reached
 	if handled {
 		// A migration, a fixture or the roles, in a map whose tests make
-		// their databases from the files: the database's rules stand for
-		// the file's every reach.
+		// their databases from the files, or whose filesMap is exclusive:
+		// the database's rules stand for the file's every reach.
 		return reached
 	}
 

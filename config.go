@@ -336,6 +336,13 @@ func (d *Database) databaseOf(file string) (name, kind string) {
 // and roles and the one that applies migrations.
 type FilesMap struct {
 	EmbeddedOpen, EmbeddedRoles, Migrate string
+	// Exclusive says that these functions are the only ways a test reads
+	// or applies the embedded files of the database: a changed file its
+	// roles, migrations or fixtures patterns hold is judged by the
+	// database's rules alone, and not also by the //go:embed rule, and the
+	// map's tests are read as on a shared database whether or not the map
+	// holds the three functions (dbuse.go). False keeps both readings.
+	Exclusive bool
 }
 
 // LegacySeed is how the blocks of the kit's Seed said the way a test

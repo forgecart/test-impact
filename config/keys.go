@@ -136,6 +136,7 @@ type filesMapKeys struct {
 	EmbeddedOpen  text `yaml:"embeddedOpen"`
 	EmbeddedRoles text `yaml:"embeddedRoles"`
 	Migrate       text `yaml:"migrate"`
+	Exclusive     bool `yaml:"exclusive"`
 }
 
 type legacySeedKeys struct {

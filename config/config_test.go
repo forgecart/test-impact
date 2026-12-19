@@ -549,3 +549,30 @@ kit: {protocol: use-v1, catalogsVar: EXAMPLE_TEST_DB_CATALOGS}
 		t.Errorf("a kit without the variable: %+v, %v; want %s and no kinds", neutral.Kit, err, testimpact.NeutralCatalogsVar)
 	}
 }
+
+// A files map may say its functions are the only readers of the embedded
+// files, for the unnamed database and for a kind alone; it says so only
+// where it is set.
+func TestAFilesMapMayBeExclusive(t *testing.T) {
+	t.Parallel()
+	const file = `version: 1
+database:
+  migrations: [db/main/]
+  filesMap: {embeddedOpen: "db/embed.go#files.Open", embeddedRoles: "db/embed.go#Roles", migrate: "kit/db/migrate.go#Migrate"}
+  kinds:
+    accounts:
+      migrations: [db/accounts/]
+      filesMap: {embeddedOpen: "db/embed.go#accounts.Open", embeddedRoles: "db/embed.go#Roles", migrate: "kit/db/migrate.go#Migrate", exclusive: true}
+`
+	got, err := config.Parse([]byte(file), "x.yaml")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if fm := got.Database.FilesMap; fm == nil || fm.Exclusive {
+		t.Errorf("the unnamed database's files map = %+v, want one that is not exclusive", fm)
+	}
+	want := &testimpact.FilesMap{EmbeddedOpen: "db/embed.go#accounts.Open", EmbeddedRoles: "db/embed.go#Roles", Migrate: "kit/db/migrate.go#Migrate", Exclusive: true}
+	if fm := got.Database.Kinds["accounts"].FilesMap; !reflect.DeepEqual(fm, want) {
+		t.Errorf("the kind accounts' files map = %+v, want %+v", fm, want)
+	}
+}
