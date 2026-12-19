@@ -433,6 +433,8 @@ type selection struct {
 	// embedded is what the source of each package says of its //go:embed
 	// variables, read when a file it embeds first changes (embedreaders.go).
 	embedded map[string]*embedSource
+	// keyed is what each changed keyed file reaches (keyedOf).
+	keyed map[string]*keyReach
 	// seedCalls are the calls of Seed's rule that wait for the stand-in
 	// (seedsOf); standIns are the stand-ins resolveSeeds picked, and
 	// dropped the tests a stand-in answered for.
