@@ -11,7 +11,7 @@
 //	testimpact modules
 //	testimpact matrix -dir <plans> -out <outputs file>
 //	testimpact merge [-previous <map.json.gz> -plan <plan.json> [-tests <tests.json>]] -out <map.json.gz> <shard.json.gz>...
-//	testimpact backstop -plan <plan.json> -recorded <file> [-selections <file> [-attribution <file>]] [-summary <file>]
+//	testimpact backstop -plan <plan.json> -recorded <file> [-selections <file> [-attribution <file>]] [-confirm <n>] [-confirm-budget <duration>] [-summary <file>]
 //	testimpact selections -repo owner/name -dir <plans> [-pull-request-runs] -out <file>
 //	testimpact attribute -module e2e -plan <plan.json> -recorded <file> -selections <file> -map-before <map.json.gz> [-reruns <n>] [-budget <duration>] -out <file>
 //	testimpact levels -module e2e -before <levels.json> -selections <file> -plan <plan.json> -recorded <file> -map-before <map.json.gz> -map <map.json.gz> [-attribution <file>] -out <levels.json>
@@ -1231,6 +1231,12 @@ func readRecordingPlan(file string) (*recordingPlan, map[string][]string, error)
 // (inherited)". The classes change no verdict and not the exit status; a
 // file that cannot be read, or is of another recording, is said so and
 // passed over.
+//
+// Each failed test that would be a MISS runs again first, in the root at
+// the recording's commit (recordedonly.go): one that passes under go test
+// -run and fails again under the recorder failed only when recorded. It is
+// printed as a warning with what the recorder printed, counted apart, and
+// is no MISS; anything that cannot tell keeps the MISS.
 func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("testimpact backstop", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -1242,6 +1248,8 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	testsFile := flags.String("tests", "", "the tests of the tree, as plan -tests takes them, for tests that are no Go tests")
 	selectionsFile := flags.String("selections", "", "what the gate's merge-queue runs selected for the landings since the recording before (testimpact selections): a failed test is held against them, pull request by pull request")
 	attributionPath := flags.String("attribution", "", "what testimpact attribute said of the recording's failed tests: each one's class is printed beside its verdict, which it does not change")
+	confirm := flags.Int("confirm", confirmMost, "how many failed tests that would be a MISS run again at most, at the recording's commit in the root (go test -run, then the recorder), before they count: one that passes under go test -run and fails again under the recorder failed only when recorded, and is no MISS; 0 runs none, and each stays a MISS")
+	confirmWithin := flags.Duration("confirm-budget", confirmBudget, "the time those runs again may take; a test whose run is past it stays a MISS")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
@@ -1328,6 +1336,18 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 			missed = append(missed, id)
 		}
 	}
+	// A test that would be a MISS runs again: one that failed only when
+	// recorded is no MISS (recordedonly.go).
+	only, stays, err := confirmMisses(ctx, w, cfg, *root, *configFile, p.Module, done.Commit, missed, *confirm, *confirmWithin, stdout)
+	if err != nil {
+		return err
+	}
+	if held != nil {
+		held.recordedOnly(only)
+		missed = held.missed()
+	} else {
+		missed = slices.DeleteFunc(missed, func(id string) bool { _, ok := only[id]; return ok })
+	}
 	var text, mark strings.Builder
 	_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop at %s: %d of %d tests that were to be recorded were recorded, %d were not, %d failed\n", p.Module, done.Commit, len(due)-len(lost), len(due), len(lost), len(done.Failed))
 	_, _ = fmt.Fprintf(&mark, "### Test selection, the backstop: %s\n\nAt `%s`: **%d of %d** tests that were to be recorded were recorded, **%d were not** (they are not in the map and are always selected), %d failed.\n\n", p.Module, done.Commit, len(due)-len(lost), len(due), len(lost), len(done.Failed))
@@ -1341,6 +1361,9 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	if unattributed != "" {
 		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: the attribution was not read (%s): no class is printed\n", p.Module, unattributed)
 	}
+	for _, line := range stays {
+		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: %s\n", p.Module, line)
+	}
 	switch {
 	case held != nil:
 		held.print(&text, &mark)
@@ -1349,8 +1372,11 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	case p.Instead == nil:
 		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: the recording is of the plan's own picks: nothing to hold it against\n", p.Module)
 	default:
-		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: every test was to be recorded in place of a plan of %d tests for the changes since the map's commit %s; %d MISS\n", p.Module, len(p.Instead.Picks), p.Instead.Since, len(missed))
-		_, _ = fmt.Fprintf(&mark, "Every test was to be recorded in place of a plan of %d tests for the changes since the map's commit `%s`. **MISS: %d** (a test that failed and that the plan had not picked).\n\n", len(p.Instead.Picks), p.Instead.Since, len(missed))
+		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: every test was to be recorded in place of a plan of %d tests for the changes since the map's commit %s; %d MISS%s\n", p.Module, len(p.Instead.Picks), p.Instead.Since, len(missed), onlyCount(len(only)))
+		_, _ = fmt.Fprintf(&mark, "Every test was to be recorded in place of a plan of %d tests for the changes since the map's commit `%s`. **MISS: %d** (a test that failed and that the plan had not picked)%s.\n\n", len(p.Instead.Picks), p.Instead.Since, len(missed), onlyCount(len(only)))
+		for _, id := range slices.Sorted(maps.Keys(only)) {
+			printRecordedOnly(&text, &mark, p.Module, id, classTag(classes, id), "the plan for the changes since the map's commit had not picked it", only[id])
+		}
 	}
 	for _, id := range missed {
 		if held != nil {
