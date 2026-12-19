@@ -94,7 +94,7 @@ Switch to `-mode on` once the shadow runs show no misses.
 2. **merge** folds the shards into the module's map: one gzipped JSON file that names the commit it was recorded at.
    With `-previous` and `-plan`, it carries the tests that were not recorded again from the map before.
 3. **plan** compares the map's commit with the tree under test (or, with `-base`, only the change from that base) and applies its rules to each changed file:
-   changed functions and the tests that executed them (with `-base`, by the blocks of the function each test executed, where the map holds them); package-level state and `init` functions; files the tests opened or packages embed; module versions in `go.mod` and `go.sum`; the paths the config lists; and, with a kit, migrations and fixtures by what each test used.
+   changed functions and the tests that executed them (with `-base`, by the blocks of the function each test executed, where the map holds them); package-level state and `init` functions; files the tests opened or packages embed (an unexported `//go:embed` variable by the functions that read it); module versions in `go.mod` and `go.sum`; the paths the config lists; and, with a kit, migrations and fixtures by what each test used.
    A method that came, went or changed its signature reaches the code that selects it and the users of its type; an unexported one reaches the users of its type only when an interface type of its package has a method of its name, or when the package does not parse.
    It writes a plan as JSON and prints it, with the reason for every pick and the changed files that reach no test.
 4. **run** calls `go test -count=1 -run <pattern>` for the picked tests in the module's directory, so Go's test cache never answers for them.

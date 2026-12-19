@@ -430,6 +430,9 @@ type selection struct {
 	// no stand-in for Seed may be (resolveSeeds).
 	inDB        bool
 	codeReached map[int]bool
+	// embedded is what the source of each package says of its //go:embed
+	// variables, read when a file it embeds first changes (embedreaders.go).
+	embedded map[string]*embedSource
 	// seedCalls are the calls of Seed's rule that wait for the stand-in
 	// (seedsOf); standIns are the stand-ins resolveSeeds picked, and
 	// dropped the tests a stand-in answered for.
@@ -1214,11 +1217,11 @@ func (s *selection) change(c Change, plan *Plan) bool {
 		reached = s.protoFile(c, plan) || reached
 	}
 
-	// A package may embed any file, a Go file among them.
+	// A package may embed any file, a Go file among them. The tests that
+	// can read it are those that executed a reader of the variable that
+	// takes it, where the package's source shows them (pickEmbedded).
 	for _, embedder := range s.ix.embeds(c.Path) {
-		reached = s.pickFuncs(s.ix.packageFuncs(embedder), func(string) string {
-			return "executed the package " + embedder + ", one of whose //go:embed patterns takes " + c.Path + ", which changed"
-		}) || reached
+		reached = s.pickEmbedded(embedder, c, "executed the package "+embedder+", one of whose //go:embed patterns takes "+c.Path+", which changed") || reached
 	}
 	// The nearest directory a package embeds from answers for a new one
 	// below it: an embed pattern takes whole trees.
@@ -1230,9 +1233,7 @@ func (s *selection) change(c Change, plan *Plan) bool {
 			if strings.HasSuffix(c.Path, ".go") && in == embedder && !slices.Contains(s.in.Map.Packages[embedder].Embeds, c.Path) {
 				continue
 			}
-			reached = s.pickFuncs(s.ix.packageFuncs(embedder), func(string) string {
-				return "executed the package " + embedder + ", which embeds from " + in + "/, under which " + c.Path + " changed"
-			}) || reached
+			reached = s.pickEmbedded(embedder, c, "executed the package "+embedder+", which embeds from "+in+"/, under which "+c.Path+" changed") || reached
 		}
 		if len(embedders) > 0 {
 			break

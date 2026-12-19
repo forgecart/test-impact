@@ -1,0 +1,521 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package testimpact
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
+	"path"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// The readers of an embedded file. A changed file that a package embeds
+// reaches every test that executed the package (the //go:embed rule), and
+// that is often far too many: the package that embeds a directory of data
+// holds other code too, which most tests execute, while one function reads
+// the files. Where the package's own source shows every function that can
+// read the variable the files are embedded into, a changed file reaches only
+// the tests that executed one of them.
+//
+// What can read it: the functions whose bodies name the variable, or a
+// package-level variable that holds it (its initialiser names the
+// variable, or another such, and calls nothing: a slice or a map of it,
+// its address, a function literal that reads it). A function that the
+// variable is handed to, or that a reader calls, needs no name of its own:
+// it can only be handed the files by a reader, in the process of the test
+// that executed the reader, which the recording saw execute it. A function
+// literal of a package-level variable is the file's VarsFunc.
+//
+// Every test that executed the package is picked, as before, where that
+// cannot be shown (embedReaders): for a file added or removed (a pattern
+// that names a file it no longer finds fails the build of every binary that
+// links the package); where no //go:embed variable of the package's source
+// takes the file, or a test file's does (test code is no function of the
+// map); where a Go file of the package does not parse, or changed since the
+// map's commit (the map's functions are those of its commit); where the map
+// holds no function of the package, is an imported one (its tests ran
+// against one program, which may have read the files for another test), or
+// the config lists a Go file of the package as Shared (one test process
+// builds from it for the others); and where the variable, or a variable
+// that holds it, is exported or blank, is read by an init function or by
+// an initialiser that calls (each runs when every process that links the
+// package starts), is handed to reflect or unsafe, is named by a
+// //go:linkname directive, or is named by a test file of the package.
+//
+// A changed function among the readers that a test executes only sometimes
+// (Map.Sometimes) reaches every test that executed the package, as the
+// rule sometimes does at its widest; a test that lost a function of the
+// package (Test.Lost) is picked, since which function it executes there now
+// is not known.
+
+// embedSource is what the source of one package says of its //go:embed
+// variables (embedReaders reads it once per package).
+type embedSource struct {
+	// problem says why no variable of the package can be followed; ""
+	// where they can.
+	problem string
+	// vars are the package's //go:embed variables; testPatterns the
+	// patterns of its test files' //go:embed directives.
+	vars         []embedVar
+	testPatterns []string
+}
+
+// embedVar is one //go:embed variable of a package.
+type embedVar struct {
+	name     string
+	patterns []string
+	// readers are the keys of the functions that can read it, sorted;
+	// problem says why they cannot be told.
+	readers []string
+	problem string
+}
+
+// parsedFile is a Go file of the package, with the names its file gives
+// the packages reflect and unsafe.
+type parsedFile struct {
+	path string
+	file *ast.File
+	// unsafeNames are the names of reflect and unsafe in the file; dot is
+	// set where the file imports either with a dot.
+	unsafeNames map[string]bool
+	dot         bool
+}
+
+// pickEmbedded picks, for a changed file the package in dir embeds, the
+// tests that may have read it: those that executed a function that can
+// read the //go:embed variable that takes the file, or, where that cannot
+// be shown (embedSource), those that executed the package (wide, the
+// rule's reason as it always was).
+func (s *selection) pickEmbedded(dir string, c Change, wide string) bool {
+	vars, why := s.embedReaders(dir, c)
+	if why != "" || len(vars) == 0 {
+		if why != "" {
+			wide += " (every function of the package stands for it: " + why + ")"
+		}
+		return s.pickFuncs(s.ix.packageFuncs(dir), func(string) string { return wide })
+	}
+	reached := false
+	for _, v := range vars {
+		reads := "which can read " + v.name + " of " + dir + ", whose //go:embed patterns take " + c.Path + ", which changed"
+		for _, key := range v.readers {
+			at, ok := s.ix.place[key]
+			if !ok {
+				continue
+			}
+			reached = s.pickFuncs([]int{at}, func(string) string { return "executed " + show(key) + ", " + reads }) || reached
+			if !s.ix.sometimes[at] {
+				continue
+			}
+			spread := func() bool {
+				return s.pickFuncs(s.ix.byDir[dir], func(string) string {
+					return "executed the package " + dir + ", and " + show(key) + ", " + reads + ", is one a test executes in one run and not in another"
+				})
+			}
+			if s.narrowed(RuleSometimes, levelFunction) {
+				s.withhold(spread)
+			} else {
+				reached = spread() || reached
+			}
+		}
+		for _, at := range s.ix.lost[dir] {
+			reached = s.pick(at, "executed a function of "+dir+" the tree no longer has under that name, which may read "+v.name+", whose //go:embed patterns take "+c.Path+", which changed") || reached
+		}
+	}
+	return reached
+}
+
+// embedReaders returns the //go:embed variables of the package in dir that
+// take the changed file, each with the functions that can read it; why
+// says why every test that executed the package must run instead, "" for
+// no reason. No variable and no reason: the package's source has no
+// variable that takes the file, and the rule stands as it always was.
+func (s *selection) embedReaders(dir string, c Change) ([]embedVar, string) {
+	if c.Status != 'M' {
+		return nil, ""
+	}
+	src := s.embedSourceOf(dir)
+	rel := strings.TrimPrefix(c.Path, dir+"/")
+	for _, pattern := range src.testPatterns {
+		if patternTakes(pattern, rel) {
+			return nil, ""
+		}
+	}
+	var vars []embedVar
+	for _, v := range src.vars {
+		if slices.ContainsFunc(v.patterns, func(p string) bool { return patternTakes(p, rel) }) {
+			vars = append(vars, v)
+		}
+	}
+	if len(vars) == 0 {
+		return nil, ""
+	}
+	if src.problem != "" {
+		return nil, src.problem
+	}
+	for _, v := range vars {
+		if v.problem != "" {
+			return nil, v.problem
+		}
+	}
+	return vars, ""
+}
+
+// embedSourceOf reads the package in dir once (embedSource).
+func (s *selection) embedSourceOf(dir string) *embedSource {
+	if src, ok := s.embedded[dir]; ok {
+		return src
+	}
+	if s.embedded == nil {
+		s.embedded = map[string]*embedSource{}
+	}
+	src := s.readEmbedSource(dir)
+	s.embedded[dir] = src
+	return src
+}
+
+func (s *selection) readEmbedSource(dir string) *embedSource {
+	src := &embedSource{}
+	var files, tests []parsedFile
+	for _, name := range s.in.Source.GoFiles(dir) {
+		f, ok := parseForEmbeds(name, s.in.Source.New(name))
+		if !ok {
+			src.problem = name + " does not parse"
+			return src
+		}
+		files = append(files, f)
+	}
+	for _, name := range s.in.Source.TestFiles(dir) {
+		f, ok := parseForEmbeds(name, s.in.Source.New(name))
+		if !ok {
+			src.problem = name + " does not parse"
+			return src
+		}
+		tests = append(tests, f)
+	}
+	for _, f := range tests {
+		for _, d := range embedDirectives(f.file) {
+			src.testPatterns = append(src.testPatterns, d.patterns...)
+		}
+	}
+	for _, f := range files {
+		for _, d := range embedDirectives(f.file) {
+			if d.name == "" {
+				src.problem = "a //go:embed directive of " + f.path + " stands before no variable of its own"
+				return src
+			}
+			src.vars = append(src.vars, embedVar{name: d.name, patterns: d.patterns})
+		}
+	}
+	if len(src.vars) == 0 {
+		return src
+	}
+	src.problem = s.embedPackageProblem(dir, files)
+	for i := range src.vars {
+		src.vars[i].readers, src.vars[i].problem = readersOf(src.vars[i].name, files, tests)
+	}
+	return src
+}
+
+// embedPackageProblem says why no variable of the package in dir can be
+// followed, whatever its source says; "" for no reason.
+func (s *selection) embedPackageProblem(dir string, files []parsedFile) string {
+	if s.in.Map.Imported {
+		return "the map is an imported one, whose tests ran against one program that may have read the files for another test"
+	}
+	if len(s.ix.byDir[dir]) == 0 {
+		return "the map holds no function of the package"
+	}
+	for _, list := range [][]Change{s.in.Changes, s.in.Since} {
+		for _, c := range list {
+			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !strings.HasSuffix(c.Path, "_test.go") {
+				return c.Path + " changed since the map's commit, whose functions the map holds"
+			}
+		}
+	}
+	if s.in.Config != nil {
+		for _, f := range files {
+			if _, shared := s.in.Config.sharedBy(f.path); shared {
+				return f.path + " is part of what one test process builds for the others (shared)"
+			}
+		}
+	}
+	return ""
+}
+
+// parseForEmbeds parses a Go file with its comments.
+func parseForEmbeds(name string, body []byte) (parsedFile, bool) {
+	if body == nil {
+		return parsedFile{}, false
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "", body, parser.SkipObjectResolution|parser.ParseComments)
+	if err != nil {
+		return parsedFile{}, false
+	}
+	f := parsedFile{path: name, file: file, unsafeNames: map[string]bool{}}
+	for _, spec := range file.Imports {
+		imported, err := strconv.Unquote(spec.Path.Value)
+		if err != nil || (imported != "reflect" && imported != "unsafe") {
+			continue
+		}
+		switch {
+		case spec.Name == nil:
+			f.unsafeNames[imported] = true
+		case spec.Name.Name == ".":
+			f.dot = true
+		case spec.Name.Name != "_":
+			f.unsafeNames[spec.Name.Name] = true
+		}
+	}
+	return f, true
+}
+
+// embedDirective is a //go:embed directive and the variable it stands
+// before; name is "" where no single variable follows it.
+type embedDirective struct {
+	name     string
+	patterns []string
+}
+
+// embedDirectives returns the //go:embed directives of a file, each with
+// the package-level variable declared next after it: only blank lines and
+// line comments may stand between the two.
+func embedDirectives(file *ast.File) []embedDirective {
+	var specs []*ast.ValueSpec
+	for _, decl := range file.Decls {
+		if gen, ok := decl.(*ast.GenDecl); ok && gen.Tok == token.VAR {
+			for _, spec := range gen.Specs {
+				specs = append(specs, spec.(*ast.ValueSpec))
+			}
+		}
+	}
+	sort.Slice(specs, func(i, j int) bool { return specs[i].Pos() < specs[j].Pos() })
+	var out []embedDirective
+	for _, group := range file.Comments {
+		for _, comment := range group.List {
+			args, ok := strings.CutPrefix(comment.Text, "//go:embed")
+			if !ok || (args != "" && args[0] != ' ' && args[0] != '\t') {
+				continue
+			}
+			d := embedDirective{patterns: splitEmbedArgs(args)}
+			at := sort.Search(len(specs), func(i int) bool { return specs[i].Pos() > comment.End() })
+			if at < len(specs) && len(specs[at].Names) == 1 && len(specs[at].Values) == 0 {
+				d.name = specs[at].Names[0].Name
+			}
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// splitEmbedArgs splits the patterns of a //go:embed directive: separated
+// by spaces, each bare or a Go string literal.
+func splitEmbedArgs(args string) []string {
+	var out []string
+	for args = strings.TrimSpace(args); args != ""; args = strings.TrimSpace(args) {
+		end := strings.IndexAny(args, " \t")
+		if args[0] == '"' || args[0] == '`' {
+			// The shortest prefix that unquotes is the literal.
+			end = -1
+			for i := 2; i <= len(args); i++ {
+				if args[i-1] == args[0] {
+					if _, err := strconv.Unquote(args[:i]); err == nil {
+						end = i
+						break
+					}
+				}
+			}
+			if end < 0 {
+				return append(out, args)
+			}
+			unquoted, _ := strconv.Unquote(args[:end])
+			out = append(out, unquoted)
+			args = args[end:]
+			continue
+		}
+		if end < 0 {
+			end = len(args)
+		}
+		out = append(out, args[:end])
+		args = args[end:]
+	}
+	return out
+}
+
+// patternTakes reports whether a //go:embed pattern, relative to its
+// package's directory, takes the file rel: it matches the file or a
+// directory above it, which it takes whole.
+func patternTakes(pattern, rel string) bool {
+	pattern = strings.TrimPrefix(pattern, "all:")
+	parts := strings.Split(rel, "/")
+	for depth := 1; depth <= len(parts); depth++ {
+		if taken, _ := path.Match(pattern, strings.Join(parts[:depth], "/")); taken {
+			return true
+		}
+	}
+	return false
+}
+
+// readersOf returns the keys of the functions of files that can read the
+// //go:embed variable name, sorted, or why they cannot be told (the
+// comment at the top of this file).
+func readersOf(name string, files, tests []parsedFile) ([]string, string) {
+	if ast.IsExported(name) {
+		return nil, name + " is exported, and any package may read it"
+	}
+	// holders are the variable and the package-level variables that hold
+	// it, each by an initialiser that names one of them.
+	holders := map[string]bool{name: true}
+	keys := map[string]bool{}
+	for grew := true; grew; {
+		grew = false
+		for _, f := range files {
+			for _, decl := range f.file.Decls {
+				gen, ok := decl.(*ast.GenDecl)
+				if !ok || gen.Tok != token.VAR {
+					continue
+				}
+				for _, spec := range gen.Specs {
+					vs := spec.(*ast.ValueSpec)
+					if !slices.ContainsFunc(vs.Values, func(e ast.Expr) bool { return names(e, holders) }) {
+						continue
+					}
+					for _, n := range vs.Names {
+						switch {
+						case n.Name == "_":
+							return nil, "a blank variable of " + f.path + " is initialised from " + name + ", which hands it on when the process starts"
+						case ast.IsExported(n.Name):
+							return nil, n.Name + " of " + f.path + " holds " + name + ", and any package may read it"
+						case !holders[n.Name]:
+							holders[n.Name] = true
+							grew = true
+						}
+					}
+					for _, value := range vs.Values {
+						if callsAtStart(value) {
+							return nil, "the initialiser of " + vs.Names[0].Name + " in " + f.path + " reads " + name + " when every process that links the package starts"
+						}
+						if hasFuncLit(value) {
+							keys[FuncKey(f.path, VarsFunc)] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	held := slices.Sorted(maps.Keys(holders))
+	for _, f := range append(slices.Clone(files), tests...) {
+		for _, group := range f.file.Comments {
+			for _, comment := range group.List {
+				if rest, ok := strings.CutPrefix(comment.Text, "//go:linkname"); ok {
+					for _, field := range strings.Fields(rest) {
+						for _, h := range held {
+							if field == h || strings.HasSuffix(field, "."+h) {
+								return nil, f.path + " names " + h + " in a //go:linkname directive"
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, f := range files {
+		if why := unsafeUse(f, holders); why != "" {
+			return nil, why
+		}
+		for _, decl := range f.file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil || !names(fn.Body, holders) {
+				continue
+			}
+			if fn.Recv == nil && fn.Name.Name == "init" {
+				return nil, "an init function of " + f.path + " reads " + name + " when every process that links the package starts"
+			}
+			keys[FuncKey(f.path, funcName(fn))] = true
+		}
+	}
+	for _, f := range tests {
+		if names(f.file, holders) {
+			return nil, "the test file " + f.path + " names " + strings.Join(held, " or ") + ", and test code is no function of the map"
+		}
+	}
+	return slices.Sorted(maps.Keys(keys)), ""
+}
+
+// names reports whether node names one of the names.
+func names(node ast.Node, of map[string]bool) bool {
+	found := false
+	ast.Inspect(node, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && of[id.Name] {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// callsAtStart reports whether an initialiser calls anything when it runs:
+// a call outside the function literals it makes (a conversion is told from
+// a call by the types, which are not read: it counts as one).
+func callsAtStart(value ast.Expr) bool {
+	calls := false
+	ast.Inspect(value, func(n ast.Node) bool {
+		switch n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			calls = true
+		}
+		return !calls
+	})
+	return calls
+}
+
+// hasFuncLit reports whether an initialiser makes a function literal.
+func hasFuncLit(value ast.Expr) bool {
+	found := false
+	ast.Inspect(value, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// unsafeUse says where a file hands one of holders to reflect or unsafe;
+// "" where it does not. A file that imports either with a dot and names
+// one of them hands it on, for all the selection can tell.
+func unsafeUse(f parsedFile, holders map[string]bool) string {
+	if f.dot && names(f.file, holders) {
+		return f.path + " imports reflect or unsafe with a dot and names a variable the files are read from"
+	}
+	why := ""
+	ast.Inspect(f.file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return why == ""
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		pkg, ok := sel.X.(*ast.Ident)
+		if !ok || !f.unsafeNames[pkg.Name] {
+			return true
+		}
+		for _, arg := range call.Args {
+			if names(arg, holders) {
+				why = f.path + " hands a variable the files are read from to " + pkg.Name + "." + sel.Sel.Name
+				return false
+			}
+		}
+		return true
+	})
+	return why
+}

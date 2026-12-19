@@ -273,7 +273,7 @@ a `tooling` or `fullRun` rule, `quiet`, the sqlc keys (a query file or a config 
 
 - `full`: the plan is full, with the reason `<file> changed: no rule of the config says what it reaches (otherFiles: full)`.
   It is full even when a test opened the file: a script a test opens may still decide how every test runs.
-- `reached`: the file picks the tests that opened it when they were recorded, and the packages that embed it, like any other file.
+- `reached`: the file picks the tests that opened it when they were recorded, and the tests that executed the packages that embed it, like any other file (see [embedded files](#embedded-files)).
 
 `quiet` lists files that `otherFiles: full` lets through, so that they are judged like any other file: documentation, say.
 A quiet file still picks the tests that opened it.
@@ -286,6 +286,23 @@ quiet:
   - docs/
   - CHANGELOG.md
 ```
+
+### Embedded files
+
+A changed file that a package's `//go:embed` pattern takes picks the tests that executed the package.
+Where the pattern stands before an unexported variable, the package's own source can say which functions read it, and the file picks only the tests that executed one of them:
+a function that names the variable (one that returns it or hands it to another function among them), a function that names a package-level variable initialised from it without a call (`var sources = []fs.FS{files}`), and a function literal of such a variable.
+A function that the variable is handed to, or that calls a reader, needs no name of its own: the recording saw the reader run in the same test.
+Every test that executed the package is picked instead, as before, when any of these holds; where the variable was found, the reason ends with which:
+
+- the file was added or removed, or no `//go:embed` variable of the package's source takes it;
+- a `//go:embed` directive of a test file of the package takes it, or a test file names the variable or one that holds it;
+- the variable, or a variable that holds it, is exported or blank, or is named by a `//go:linkname` directive;
+- an `init` function reads it, or the initialiser of a package-level variable reads it with a call (`var parsed = parse(files)`): each runs when any process that links the package starts;
+- it is handed to `reflect` or `unsafe`;
+- a Go file of the package does not parse, or changed since the map's commit;
+- the map holds no function of the package, or is an imported one, or `shared` lists a Go file of the package;
+- a reader is one a test executes in one run and not in another, unless the level is `sometimes=function` ([levels](levels.md)).
 
 ### `build`
 
@@ -488,7 +505,7 @@ The files that make the tests' databases. These rules are shaped for PostgreSQL,
   Set it where every test binary's setup executes the package that embeds the files, say to hand the trees to the kit, so that the `//go:embed` rule would pick every test for every migration.
   With it, a changed file that `roles`, `migrations` or `fixtures` hold is judged, in a map that holds a catalog, by what each test used of its database and by these functions alone, not also by who executed the embedding package.
   The map is then read as one of tests on a shared database whether or not it holds the three functions: a test on the shared database runs by what its statements name, and the cheapest test of each way answers for Seed.
-  Any other file the package embeds, such as a README beside the migrations, and every file in a map without a catalog, still reach the tests that executed the package.
+  Any other file the package embeds, such as a README beside the migrations, and every file in a map without a catalog, are still judged by the [embedded files](#embedded-files) rule.
   A test that opens the files itself is still picked.
 - `setupCode`: the Go code that sets every test's database up the same way, such as the kit's own package.
   Its reads of the catalog are not taken as a test's own.
