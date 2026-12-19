@@ -25,11 +25,15 @@ import (
 // fails ends with 1 and writes nothing. One test hands its child its own
 // environment, the others an environment of their own, which holds the
 // role alone. Heard is called by the child alone, Role by the tests
-// themselves.
+// themselves. The child lists, named by its argument, is started with an
+// empty environment and writes the names of its environment's variables to
+// its standard output (Names), which its test holds to be none.
 var childCoverFiles = map[string]string{
 	"go.work":       "go 1.27\n\nuse ./libs/m\n",
 	"libs/m/go.mod": "module " + fixturePrefix + "libs/m\n\ngo 1.27\n",
 	"libs/m/relay/relay.go": `package relay
+
+import "strings"
 
 // Heard is what the child speaks writes to its standard error.
 func Heard() string {
@@ -39,6 +43,17 @@ func Heard() string {
 // Role is the role of a child, as its environment says it.
 func Role(name string) string {
 	return "RELAY_ROLE=" + name
+}
+
+// Names is what the child lists writes to its standard output: the name
+// of each variable of environ, one to a line.
+func Names(environ []string) string {
+	var names strings.Builder
+	for _, pair := range environ {
+		name, _, _ := strings.Cut(pair, "=")
+		names.WriteString(name + "\n")
+	}
+	return names.String()
 }
 `,
 	"libs/m/relay/relay_test.go": `package relay
@@ -52,6 +67,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "lists" {
+		_, _ = os.Stdout.WriteString(Names(os.Environ()))
+		os.Exit(0)
+	}
 	switch os.Getenv("RELAY_ROLE") {
 	case "speaks":
 		_, _ = os.Stderr.WriteString(Heard())
@@ -107,6 +126,22 @@ func TestAChildWhoseStandardErrorIsGoneEndsWithItsOwnCode(t *testing.T) {
 		t.Errorf("the child ended with %v, want exit status 1", err)
 	}
 }
+
+func TestAChildGivenAnEmptyEnvironmentFindsItEmpty(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(self, "lists")
+	c.Env = []string{}
+	out, err := c.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out); got != "" {
+		t.Errorf("the names of the child's variables: got %q, want none", got)
+	}
+}
 `,
 	"cover.testimpact.yaml": "version: 1\nmodule:\n  prefix: " + fixturePrefix + "\n",
 }
@@ -123,6 +158,8 @@ func TestAChildWhoseStandardErrorIsGoneEndsWithItsOwnCode(t *testing.T) {
 // which holds no GOCOVERDIR whatever the test's holds. Recorded, the tests
 // pass as they do under go test; and what the child executed is its
 // test's (Heard), beside what the test executed in its own process (Role).
+// A child started with an empty environment finds it empty, as under go
+// test, and what it executed (Names) is no test's.
 func TestATestsChildOfItsOwnBinaryWritesNothingToItsStandardErrorAndItsCoverageToTheTest(t *testing.T) {
 	t.Setenv("GOCOVERDIR", "")
 	recordChildCover(t)
@@ -194,6 +231,7 @@ func recordChildCover(t *testing.T) {
 	}
 	executed := map[string][]string{}
 	for _, test := range m.Tests {
+		executed[test.Name] = []string{}
 		for _, at := range test.Executed {
 			executed[test.Name] = append(executed[test.Name], m.Funcs[at])
 		}
@@ -203,8 +241,13 @@ func recordChildCover(t *testing.T) {
 		"TestTheChildsStandardErrorIsWhatItWrote":                      {heard, role},
 		"TestTheStandardErrorOfAChildOfItsOwnEnvironmentIsWhatItWrote": {heard, role},
 		"TestAChildWhoseStandardErrorIsGoneEndsWithItsOwnCode":         {role},
+		"TestAChildGivenAnEmptyEnvironmentFindsItEmpty":                {},
 	} {
-		got := executed[name]
+		got, recorded := executed[name]
+		if !recorded {
+			t.Errorf("%s is not in the map", name)
+			continue
+		}
 		slices.Sort(got)
 		if !slices.Equal(got, want) {
 			t.Errorf("%s executed %q, want %q: what its child executed, and what it did itself", name, got, want)
