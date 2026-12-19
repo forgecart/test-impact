@@ -265,7 +265,10 @@ Notes:
   A module at the root (`use .`) is not supported, and neither is a repository without `go.work`.
 - It records Go tests, each top-level test in a process of its own, so a recording takes longer than `go test`.
   Tests of other kinds come in through `import`, as coverage profiles of the Go program they ran against.
-- It records the functions the test process executed. Functions that child processes of the test execute are not recorded; files they open are.
+- It records the functions the test process executed, and those its child processes of the same test binary executed and wrote out as they ended (a helper process that ends with `os.Exit`, say).
+  Each test's processes are given a `GOCOVERDIR` of the test's own; one set in the recorder's environment is overridden.
+  A child started with an environment of its own finds the test's through `/proc`, by a test file `record` adds to each test binary through `-overlay` (not where `GOFLAGS` holds an `-overlay` of its own).
+  Functions that other child processes execute (programs built apart, a child that runs its own tests to their end, one killed or still running when the test ends) are not recorded; files they open are.
 - A pass of the tests with other build tags or environment variables is recorded only where the config declares it as a variant. A test's record holds what it did in every recorded pass, so a pass's plan may run a test for code only another pass runs.
 - A test is judged by what it did when it was recorded. A path it takes only in some runs counts once a recording has seen it.
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.

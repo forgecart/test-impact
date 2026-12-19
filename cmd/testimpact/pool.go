@@ -364,13 +364,20 @@ func (p *pool) start(t *waiting) {
 	r := p.r
 	lane, a := p.begin(t)
 	dir := p.lane(lane)
+	cover := filepath.Join(dir, coverDirName)
 	call := testCall{
 		dir: p.pkgDir, binary: p.binary,
 		args: []string{
 			"-test.run", "^" + t.name + "$", "-test.v", "-test.count=1", "-test.timeout=" + a.limit.String(),
+			"-test.gocoverdir=" + cover,
 			"-test.coverprofile=" + filepath.Join(dir, profileFileName),
 		},
-		env:     append(append(r.useEnv(dir), r.env...), p.env...),
+		// GOCOVERDIR last, so that it is the one the process gets: one of
+		// the recorder's own environment (a recorder run under go test
+		// -cover, say) is no test's, would gather the counters of every
+		// test's children in one place, and leave them out of each test's
+		// profile.
+		env:     append(append(append(r.useEnv(dir), r.env...), p.env...), "GOCOVERDIR="+cover),
 		started: func(pid int) { a.pid.Store(int64(pid)) },
 		scratch: dir,
 	}
@@ -416,6 +423,9 @@ func (p *pool) begin(t *waiting) (int, *active) {
 	// The tests' kit writes what the test used of its databases to the
 	// file its process's environment names, anew for each test.
 	_ = os.Remove(used)
+	// The coverage directory is empty for each test: counters a test
+	// before it left there would be folded into this test's profile.
+	newCoverDir(filepath.Join(dir, coverDirName))
 	// A test whose end was said meanwhile leaves before this one begins: a
 	// test that is over is beside no test. (One whose process ends in the
 	// moment after this is beside it for that moment, as any test that
@@ -517,6 +527,9 @@ func (p *pool) finish(e ended) (again *waiting) {
 		}
 	}
 	blocks, found, err := r.readProfile(filepath.Join(dir, profileFileName), !p.folded, &rec)
+	// The counters are in the profile: their files, as large as the
+	// workspace's coverage, are not kept until the lane's next test.
+	_ = os.RemoveAll(filepath.Join(dir, coverDirName))
 	if err == nil && found && p.folded && blocks != p.whole {
 		err = fail.Newf(codeRead, "the coverage profile lists %d blocks, the binary's profile %d: it is not whole", blocks, p.whole)
 	}

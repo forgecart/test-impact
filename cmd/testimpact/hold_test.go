@@ -584,7 +584,7 @@ func TestWithoutAHoldNoHolderStarts(t *testing.T) {
 			name, _, _ := strings.Cut(pair, "=")
 			names = append(names, name)
 		}
-		if want := []string{r.kitVar("use"), r.kitVar("catalog")}; !slices.Equal(names, want) {
+		if want := []string{r.kitVar("use"), r.kitVar("catalog"), "GOCOVERDIR"}; !slices.Equal(names, want) {
 			t.Errorf("%s was told %q, want %q", name, names, want)
 		}
 	}

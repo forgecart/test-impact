@@ -168,9 +168,16 @@ func (p *pool) hold() (*holding, string) {
 		return h, "its holder could not be started: " + err.Error()
 	}
 	began := r.clock.Now()
+	// The holder and what it starts of a binary built with coverage write
+	// their counters where no test's profile reads them (coverDirName says
+	// why they need a directory at all): what a holder executes is no
+	// test's. The directory is emptied for each package's holder, and goes
+	// with the recording's scratch directory at its end.
+	cover := filepath.Join(scratch, coverDirName)
+	newCoverDir(cover)
 	call := testCall{
 		dir: p.pkgDir, binary: p.binary, args: []string{"-test.run", noTest},
-		env: append(slices.Clone(r.env), hold.Var+"="+hold.Value), scratch: scratch,
+		env: append(slices.Clone(r.env), hold.Var+"="+hold.Value, "GOCOVERDIR="+cover), scratch: scratch,
 	}
 	process, err := r.tests.startHolder(call, line)
 	if err != nil {
