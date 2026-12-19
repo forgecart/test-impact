@@ -214,6 +214,7 @@ jobs:
 
 Each step that may fail on its own input (`record`, `backstop`) keeps the status, so that `attribute` and `levels` still run and the level file is still published; the job fails at the end.
 Running `attribute` before `backstop` lets `backstop -attribution attribution.json` print each failed test's class beside its verdict.
+`backstop` runs again each failed test that would be a MISS, in the clone at the recording's commit and with the job's environment, as `attribute` does: one that passes under `go test -run` twice and fails again under the recorder failed only when recorded, and is a warning, not a MISS. Whatever cannot tell (a run that fails, skips or passes only once, a pass under the recorder, a run past `-confirm-budget`, a test past `-confirm`) keeps the MISS.
 In `trust.mode: off`, `levels` writes no file, and the artifact holds the map alone.
 
 ### The gate workflow

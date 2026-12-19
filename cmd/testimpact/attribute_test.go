@@ -41,9 +41,14 @@ type attributeWorld struct {
 	// recorder is what each run of a test under the recorder does in turn
 	// (rerunPasses or rerunFails), by "<package> <name>".
 	recorder map[string][]string
+	// recorderSays is what a run of a test under the recorder that fails
+	// prints of it, by id, before the count.
+	recorderSays map[string]string
 	// atHead is what go test -run of a test does at the head, by id; it
-	// fails where it is not set.
-	atHead map[string]string
+	// fails where it is not set. headRuns, where it holds a test, says
+	// what each such run does in turn before atHead answers.
+	atHead   map[string]string
+	headRuns map[string][]string
 	// landings are the commits of the landings, oldest first, and redFrom
 	// the first of them each test is red at, by id: it passes before it,
 	// and at every one where it has none.
@@ -139,7 +144,7 @@ func (w *attributeWorld) record(ctx context.Context, dir string, args []string) 
 		w.t.Fatalf("write the map: %v", err)
 	}
 	if !passed {
-		return []byte("testimpact: 1 of 1 tests failed\n"), fail.New(codeFailed, "1 of 1 tests failed")
+		return []byte(w.recorderSays[id] + "testimpact: 1 of 1 tests failed\n"), fail.New(codeFailed, "1 of 1 tests failed")
 	}
 	return nil, nil
 }
@@ -173,6 +178,9 @@ func (w *attributeWorld) goTest(ctx context.Context, dir string, args []string) 
 	if commit == w.head {
 		if got, ok := w.atHead[id]; ok {
 			outcome = got
+		}
+		if runs := w.headRuns[id]; len(runs) > 0 {
+			outcome, w.headRuns[id] = runs[0], runs[1:]
 		}
 	} else if from := w.redFrom[id]; from == "" || slices.Index(w.landings, commit) < slices.Index(w.landings, from) {
 		outcome = rerunPasses
