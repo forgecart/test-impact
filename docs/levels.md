@@ -95,6 +95,7 @@ Only a recording made with `plan -every` whose shards hold every test of the new
 Times are the new map's `recordedAt`, never the clock.
 
 - **Exposure** of a rule: a landing whose gate plan, judged at the rule's current shared level, the rule's next narrower level would have reduced. The plan must be of the map before.
+  A gate plan of an older map (the merge-queue run started before the map before was published) is planned again: `levels` plans the landing's change (its first parent to it) from the map before, at the levels the gate's plan was judged at, and that plan is the exposure. A failed test of the recording that the plan made again leaves out is never clean: at a rule's next level it is a reach miss, at the plan's own levels the landing is no exposure (and, without `-attribution`, the test widens the rule). A landing counts once, whichever plan judged it. Where the map before is of a commit after the landing, or the clone cannot answer for the landing's trees, the landing is no exposure, and `levels` says why.
 - **Reach miss**: a test that the next level dropped, where all of these hold:
   - its record in the new map executes a function the landing changed or added;
   - its record in the map before did not;

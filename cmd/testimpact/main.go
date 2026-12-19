@@ -393,18 +393,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		// map holds blocks; the recording after a landing (no base) records
 		// every test that executed a changed function (testimpact.Carry).
 		in.Blocks = *base != ""
-		if in.BuildList = buildList(g, src, in.Changes); in.BuildList != nil && in.BuildList.Problem == "" {
-			// The selector is built from the tree under test: it must
-			// know its own modules to say none of them moved.
-			selector, ok := []string(nil), false
-			if w.links != nil {
-				selector, ok = w.links()
-			}
-			if !ok {
-				in.BuildList = &testimpact.BuildList{Problem: "the selector cannot read what it is built with, so it cannot say that no module of its own moved"}
-			}
-			in.BuildList.Selector = selector
-		}
+		in.BuildList = selectorBuildList(g, src, w, in.Changes)
 		if in.BuildList != nil && in.BuildList.Problem == "" {
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: module files changed; of the versions the workspace is built from, %d moved\n", in.Module, len(in.BuildList.Moved))
 			for _, mod := range in.BuildList.Moved {
@@ -537,6 +526,25 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		return fail.Wrap(err, codeRead, "write the plan")
 	}
 	return writeFile(*out, data)
+}
+
+// selectorBuildList is buildList with the modules the selector itself is
+// built with: the selector is built from the tree under test, and must know
+// its own modules to say none of them moved.
+func selectorBuildList(g *git, src *trees, w world, changes []testimpact.Change) *testimpact.BuildList {
+	list := buildList(g, src, changes)
+	if list == nil || list.Problem != "" {
+		return list
+	}
+	selector, ok := []string(nil), false
+	if w.links != nil {
+		selector, ok = w.links()
+	}
+	if !ok {
+		list = &testimpact.BuildList{Problem: "the selector cannot read what it is built with, so it cannot say that no module of its own moved"}
+	}
+	list.Selector = selector
+	return list
 }
 
 // recordingPlan is a plan as plan writes it: the selection's plan and, for

@@ -647,10 +647,19 @@ func TestLevelsJudgesEachLandingAndInput(t *testing.T) {
 			exposed: []string{landingTwo},
 		},
 		{
-			name:    "a landing whose plan was made from another map than the map before is no exposure",
+			name:    "a landing whose plan was made from another map, and that came before the map before, is no exposure",
 			change:  func(r *fullRun) { r.planFrom(0, sideCommit) },
 			exposed: []string{landingTwo},
-			said:    "testimpact: e2e: levels: commit " + short(landingOne) + " (" + short(landingOne) + ") is no exposure: its plan was made from the map of " + short(sideCommit) + ", not from the map before the recording, " + short(firstCommit) + "\n",
+			said:    "testimpact: e2e: levels: commit " + short(landingOne) + " (" + short(landingOne) + ") is no exposure: its plan was made from the map of " + short(sideCommit) + ", not from the map before the recording, " + short(firstCommit) + ", and it cannot be planned again from that map: the landing's first parent does not descend from the map's commit in this clone\n",
+		},
+		{
+			name: "a landing planned from another map that git cannot answer for is no exposure",
+			change: func(r *fullRun) {
+				replannable(r)
+				r.clone.brokenFile = "e2e/a/a_test.go"
+			},
+			exposed: []string{landingTwo},
+			said:    "is no exposure: its plan was made from the map of " + short(sideCommit) + ", not from the map before the recording, " + short(firstCommit) + ", and it cannot be planned again from that map: git gave no answer about a file of the landing: ",
 		},
 		{
 			name: "a landing planned from another map still widens by a failed test its levels left out",
@@ -781,6 +790,127 @@ func TestLevelsJudgesEachLandingAndInput(t *testing.T) {
 				t.Errorf("levels printed\n%s\nwant it to say %q", printed, c.said)
 			}
 		})
+	}
+}
+
+// replannable makes the gate's plan of landingOne one of an older map, and
+// the clone able to plan it again from the map before: its first parent
+// descends from the map's commit, its tree holds e2e's workspace and test
+// file, and the map before holds F as a function a test executes only
+// sometimes, so that at the widest the change to F picks TestF, and TestG by
+// F's package, and sometimes=function leaves TestG out.
+func replannable(r *fullRun) {
+	r.planFrom(0, sideCommit)
+	c := r.clone
+	c.ancestors = append(c.ancestors, firstCommit+" "+landingOne+"^")
+	c.tracked = "e2e/a/a_test.go\x00"
+	c.blobs[firstCommit+":libs/p/p.go"] = libraryBefore
+	c.blobs[landingOne+":e2e/a/a_test.go"] = testsOfA
+	c.blobs[landingOne+":go.work"] = "go 1.27\n\nuse ./e2e\n"
+	c.blobs[landingOne+":e2e/go.mod"] = "module " + fixturePrefix + "e2e\n\ngo 1.27\n"
+	c.diffs[firstCommit+" "+landingOne] = "M\x00libs/p/p.go\x00"
+	c.diffs[firstCommit+" "+landingOne+"^"] = ""
+	r.before = testimpact.Build(firstCommit, "e2e", []string{"libs/p/p.go#Unused"}, []testimpact.Recorded{
+		{Test: testimpact.Test{Package: "e2e/a", Name: "TestF", Passed: true}, Funcs: []string{"libs/p/p.go#F"}},
+		{Test: testimpact.Test{Package: "e2e/a", Name: "TestG", Passed: true}, Funcs: []string{"libs/p/p.go#G"}},
+	}, map[string]testimpact.Package{"e2e/a": {Imports: []string{"libs/p"}}, "libs/p": {}})
+	r.before.Sometimes = []int{slices.Index(r.before.Funcs, "libs/p/p.go#F")}
+}
+
+// A landing whose gate plan was made from an older map, because the merge
+// queue's run started before the map before was published, is planned
+// again from the map before, from its first parent, at the levels its plan
+// was judged at: that plan is its exposure. With the landing after it,
+// planned from the map before, the window of two is whole and sometimes
+// narrows; each landing is counted once.
+func TestLevelsPlansAgainALandingPlannedFromAnOlderMap(t *testing.T) {
+	t.Parallel()
+	r := newFullRun(t, shadowNarrows)
+	replannable(r)
+	printed, data, err := r.levels(filepath.Join(t.TempDir(), "e2e.levels.json"))
+	if err != nil {
+		t.Fatalf("levels: %v\n%s", err, printed)
+	}
+	if got := readLevelFile(t, data).Levels["e2e"][testimpact.RuleSometimes]; !reflect.DeepEqual(got, testimpact.RuleState{Level: "function", LastNarrow: fullRunRecordedAt}) {
+		t.Errorf("sometimes = %+v, want narrowed to function", got)
+	}
+	for _, line := range []string{
+		"testimpact: e2e: levels: commit " + short(landingOne) + " (" + short(landingOne) + ") is judged by its plan made again from the map before the recording, " + short(firstCommit) + ": its gate's plan was made from the map of " + short(sideCommit) + "\n",
+		"2 landings whose plans said what the levels would do, 2 of them an exposure of some rule, 0 failed tests that the levels left out\n",
+		"testimpact: e2e: levels (shadow): sometimes=function: narrowed: 2 exposures, 0 reach misses\n",
+	} {
+		if !strings.Contains(printed, line) {
+			t.Errorf("levels printed\n%s\nwant the line\n%s", printed, line)
+		}
+	}
+	if want := "git merge-base --is-ancestor " + firstCommit + " " + landingOne + "^"; !slices.Contains(r.clone.calls, want) {
+		t.Errorf("git was asked %q, want %q: the landing came after the map before", r.clone.calls, want)
+	}
+
+	// The plan made again is what is judged: where it leaves nothing out
+	// at a next level (no function of the map before runs only sometimes),
+	// the landing is no exposure, whatever its gate's plan said.
+	r = newFullRun(t, shadowNarrows)
+	replannable(r)
+	r.before.Sometimes = nil
+	_, data, err = r.levels(filepath.Join(t.TempDir(), "e2e.levels.json"))
+	if err != nil {
+		t.Fatalf("levels: %v", err)
+	}
+	if got := readLevelFile(t, data).Levels["e2e"][testimpact.RuleSometimes]; !reflect.DeepEqual(got.Exposures, []testimpact.LevelExposure{{Landing: landingTwo}}) {
+		t.Errorf("sometimes = %+v, want the exposure of the landing planned from the map before alone", got)
+	}
+}
+
+// A landing planned again is never a clean exposure by a failed test of
+// the recording that its plan made again leaves out: at a rule's next level
+// the test is a reach miss of the exposure, and the rule holds; at the
+// plan's own levels the landing is no exposure, and the test widens the
+// rule, though the gate's plan of the older map did not leave it out.
+func TestALandingPlannedAgainCountsNoFailedTestItLeavesOutAsClean(t *testing.T) {
+	t.Parallel()
+	r := newFullRun(t, shadowNarrows)
+	replannable(r)
+	r.done.Failed = []string{"e2e/a TestG"}
+	printed, data, err := r.levels(filepath.Join(t.TempDir(), "e2e.levels.json"))
+	if err != nil {
+		t.Fatalf("levels: %v\n%s", err, printed)
+	}
+	want := testimpact.RuleState{Level: "package", Exposures: []testimpact.LevelExposure{
+		{Landing: landingOne, ReachMisses: []string{"e2e/a TestG"}},
+		{Landing: landingTwo},
+	}}
+	if got := readLevelFile(t, data).Levels["e2e"][testimpact.RuleSometimes]; !reflect.DeepEqual(got, want) {
+		t.Errorf("sometimes = %+v, want %+v", got, want)
+	}
+	if line := "sometimes=package: held: 1 reach misses in its last 2 exposures, more than 0"; !strings.Contains(printed, line) {
+		t.Errorf("levels printed\n%s\nwant %q", printed, line)
+	}
+
+	// Judged at sometimes=function, the plan made again leaves the failed
+	// TestG out at its own level: no exposure, and sometimes widens.
+	r = newFullRun(t, shadowTwoRules)
+	replannable(r)
+	r.landings = r.landings[:1]
+	r.levelsBefore = narrowBoth()
+	r.levelsBefore.Levels["e2e"][testimpact.RuleStale] = testimpact.RuleState{Level: "db+came"}
+	levels := r.landings[0].Selections["e2e"].Levels
+	levels.Effective[testimpact.RuleSometimes] = "function"
+	levels.Next = map[testimpact.RuleID]testimpact.NextLevel{testimpact.RuleStale: {Level: "came", Picks: 1, Dropped: []string{"e2e/a TestF"}}}
+	r.done.Failed = []string{"e2e/a TestG"}
+	printed, data, err = r.levels(filepath.Join(t.TempDir(), "e2e.levels.json"))
+	if err != nil {
+		t.Fatalf("levels: %v\n%s", err, printed)
+	}
+	f := readLevelFile(t, data)
+	if got := f.Levels["e2e"][testimpact.RuleSometimes]; got.Level != "package" || len(got.Exposures) > 0 {
+		t.Errorf("sometimes = %+v, want widened to package by the failed TestG", got)
+	}
+	if got := f.Levels["e2e"][testimpact.RuleStale]; len(got.Exposures) > 0 {
+		t.Errorf("stale = %+v, want no exposure", got)
+	}
+	if line := "sometimes=package: widened: 1 failed tests its narrower level left out (e2e/a TestG)"; !strings.Contains(printed, line) {
+		t.Errorf("levels printed\n%s\nwant %q", printed, line)
 	}
 }
 
