@@ -111,7 +111,7 @@ record: {maxAutoLanes: 4}
 		t.Errorf("database = %+v", d)
 	}
 	want := &testimpact.Kit{
-		Protocol: "use-v1", UseVar: "TESTIMPACT_DB_USE", CatalogVar: "TESTIMPACT_DB_CATALOG", DirVar: "SHOP_TEST_DIR",
+		Protocol: "use-v1", UseVar: "TESTIMPACT_DB_USE", CatalogVar: "TESTIMPACT_DB_CATALOG", CatalogsVar: "TESTIMPACT_DB_CATALOGS", DirVar: "SHOP_TEST_DIR",
 		Copy:        &testimpact.KitCopy{From: "sql", Dirs: []string{"migrations"}, Files: []string{"roles.sql"}, Requires: "migrations"},
 		SeedFailure: &testimpact.SeedFailure{Prefix: "kit: seed ", Keep: 2}, SeedSource: "the test kit",
 	}
@@ -190,6 +190,14 @@ func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
 		{"a variable that is no identifier", "version: 1\nregistries: [{package: a, var: 1r, writers: [W], readers: [\"a/a.go#R\"], why: x}]\n", "registries[0].var"},
 		{"a digest of upper case", "version: 1\ndatabase: {argumentFunctions: {app.f: 0123456789AB}}\n", "database.argumentFunctions.app.f"},
 		{"a short digest", "version: 1\ndatabase: {argumentFunctions: {app.f: abc}}\n", "database.argumentFunctions.app.f"},
+		{"a kind of upper case", "version: 1\ndatabase: {kinds: {Accounts: {migrations: [db/accounts/]}}}\n", "database.kinds.Accounts"},
+		{"a kind with a slash", "version: 1\ndatabase: {kinds: {\"a/b\": {migrations: [db/accounts/]}}}\n", "database.kinds.a/b"},
+		{"a kind without files", "version: 1\ndatabase: {kinds: {accounts: {fixturesDir: db/fixtures}}}\n", "database.kinds.accounts"},
+		{"a kind's setup code", "version: 1\ndatabase: {kinds: {accounts: {migrations: [db/accounts/], setupCode: [kit/]}}}\n", "database.kinds.accounts.setupCode"},
+		{"a kind's digest", "version: 1\ndatabase: {kinds: {accounts: {migrations: [db/accounts/], argumentFunctions: {f: abc}}}}\n", "database.kinds.accounts.argumentFunctions.f"},
+		{"a kind's directory where a file is meant", "version: 1\ndatabase: {kinds: {accounts: {roles: [db/]}}}\n", "database.kinds.accounts.roles[0]"},
+		{"a catalogs variable of lower case", "version: 1\nkit: {protocol: use-v1, catalogsVar: cats}\n", "kit.catalogsVar"},
+		{"a hold on the catalogs variable", "version: 1\nkit: {protocol: use-v1, hold: {var: TESTIMPACT_DB_CATALOGS, value: hold, linePrefix: \"held \"}}\n", "kit.hold.var"},
 		{"a variable of lower case", "version: 1\nkit: {protocol: use-v1, useVar: test_use}\n", "kit.useVar"},
 		{"a variable that starts with a digit", "version: 1\nkit: {protocol: use-v1, catalogVar: 1CAT}\n", "kit.catalogVar"},
 		{"a copy without its variable", "version: 1\nkit: {protocol: use-v1, copy: {from: sql}}\n", "kit.copy"},
@@ -480,5 +488,48 @@ func TestATrustSectionIsRefusedNamingTheKey(t *testing.T) {
 		if !fail.Has(err, entry.CodeUsage) || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v, want %s saying %q", c.name, err, entry.CodeUsage, c.says)
 		}
+	}
+}
+
+// A database kind holds the keys of one database, with its defaults; the
+// section's setup code and legacy seed are the whole section's.
+func TestADatabaseKindHoldsItsOwnFiles(t *testing.T) {
+	t.Parallel()
+	const file = `version: 1
+database:
+  migrations: [db/main/]
+  fixtures: [db/fixtures/main/]
+  fixturesDir: db/fixtures/main
+  setupCode: [kit/db/]
+  kinds:
+    accounts:
+      migrations: [db/accounts/]
+      fixtures: [db/fixtures/accounts/]
+      fixturesDir: db/fixtures/accounts
+      defaultSchema: members
+      argumentFunctions: {create_x: 0123456789ab}
+kit: {protocol: use-v1, catalogsVar: EXAMPLE_TEST_DB_CATALOGS}
+`
+	got, err := config.Parse([]byte(file), "x.yaml")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	d := got.Database
+	if !slices.Equal(d.KindNames(), []string{"accounts"}) || d.DefaultSchema != testimpact.NeutralSchema || !slices.Equal(d.Migrations, []string{"db/main/"}) {
+		t.Fatalf("database = %+v, want the unnamed database and the kind accounts", d)
+	}
+	want := &testimpact.Database{
+		Migrations: []string{"db/accounts/"}, Fixtures: []string{"db/fixtures/accounts/"}, FixturesDir: "db/fixtures/accounts",
+		DefaultSchema: "members", ArgumentFunctions: map[string]string{"create_x": "0123456789ab"},
+	}
+	if !reflect.DeepEqual(d.Kinds["accounts"], want) {
+		t.Errorf("the kind accounts = %+v, want %+v", d.Kinds["accounts"], want)
+	}
+	if got.Kit == nil || got.Kit.CatalogsVar != "EXAMPLE_TEST_DB_CATALOGS" {
+		t.Errorf("kit = %+v, want the catalogs variable EXAMPLE_TEST_DB_CATALOGS", got.Kit)
+	}
+	neutral, err := config.Parse([]byte("version: 1\nkit: {protocol: use-v1}\n"), "x.yaml")
+	if err != nil || neutral.Kit.CatalogsVar != testimpact.NeutralCatalogsVar || neutral.Database.Kinds != nil {
+		t.Errorf("a kit without the variable: %+v, %v; want %s and no kinds", neutral.Kit, err, testimpact.NeutralCatalogsVar)
 	}
 }

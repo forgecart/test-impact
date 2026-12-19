@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"go/build"
 	"io"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -23,11 +24,13 @@ const configWhy = "the selector's config decides every rule"
 // The neutral values of the config's keys that have one: what holds where a
 // repository says nothing (package config applies them).
 const (
-	// NeutralUseVar and NeutralCatalogVar are the variables a test kit
-	// is told its use file and its catalog file by, where the config's kit
-	// names none.
-	NeutralUseVar     = "TESTIMPACT_DB_USE"
-	NeutralCatalogVar = "TESTIMPACT_DB_CATALOG"
+	// NeutralUseVar, NeutralCatalogVar and NeutralCatalogsVar are the
+	// variables a test kit is told its use file, its catalog file and the
+	// directory of the catalogs of the database kinds by, where the
+	// config's kit names none.
+	NeutralUseVar      = "TESTIMPACT_DB_USE"
+	NeutralCatalogVar  = "TESTIMPACT_DB_CATALOG"
+	NeutralCatalogsVar = "TESTIMPACT_DB_CATALOGS"
 	// NeutralMapArtifact and NeutralSelectionArtifact start the names of
 	// the artifacts a map and a gate job's plans are published as.
 	NeutralMapArtifact       = "test-impact-map-"
@@ -86,6 +89,12 @@ type Config struct {
 	Generated Generated
 	// Database says which files make the tests' databases.
 	Database Database
+	// dbAll and dbName make a config one database's (forDatabase): dbAll
+	// is the whole database section, by which a file is placed in its
+	// database, and dbName the database the config is of; dbAll is nil in
+	// a config of every database.
+	dbAll  *Database
+	dbName string
 	// Kit is the tests' kit and the protocol it writes; nil for none.
 	Kit *Kit
 	// Nx is the workspace's task runner; nil for none.
@@ -217,6 +226,51 @@ type Database struct {
 	// blocks it executed of the kit's Seed; nil reads such a record as
 	// seeded by the fixtures.
 	LegacySeed *LegacySeed
+	// Kinds are the databases of a named kind that the tests hold beside
+	// the one the keys above describe, each by its name, with its own
+	// files, catalog and use: a migration of a kind is judged by the
+	// catalog and the use of that kind's database alone (dbuse.go). Each
+	// holds the keys above but SetupCode and LegacySeed, which are the
+	// whole section's, and no Kinds. nil for one database, the unnamed one.
+	Kinds map[string]*Database
+}
+
+// KindNames are the names of the database kinds, sorted; nil for none.
+func (d *Database) KindNames() []string {
+	if len(d.Kinds) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(d.Kinds))
+}
+
+// fileKind says what a file is to this database alone: "migration",
+// "fixture", "roles", or empty.
+func (d *Database) fileKind(file string) string {
+	switch {
+	case anyMatches(d.Roles, file):
+		return "roles"
+	case !strings.HasSuffix(file, ".sql"):
+		return ""
+	case anyMatches(d.Migrations, file):
+		return "migration"
+	case anyMatches(d.Fixtures, file):
+		return "fixture"
+	}
+	return ""
+}
+
+// databaseOf returns the database a file makes, "" for the unnamed one,
+// and what it is to it (fileKind): a kind's patterns, in the order of the
+// kinds' names, before those of the unnamed database, so that a kind's
+// files may lie under a pattern of the unnamed one. kind is empty for a
+// file of no database.
+func (d *Database) databaseOf(file string) (name, kind string) {
+	for _, name := range d.KindNames() {
+		if kind := d.Kinds[name].fileKind(file); kind != "" {
+			return name, kind
+		}
+	}
+	return "", d.fileKind(file)
 }
 
 // FilesMap names, by key, the functions that read the embedded migrations
@@ -253,6 +307,10 @@ type Kit struct {
 	// the catalog file and the copy of the kit's files; DirVar "" makes no
 	// copy.
 	UseVar, CatalogVar, DirVar string
+	// CatalogsVar names the variable of the directory the kit writes the
+	// catalog of each database kind into (Database.Kinds), as
+	// "<kind>.json"; the recorder sets it only where the config has kinds.
+	CatalogsVar string
 	// Copy is what the recorder copies for the kit; nil for nothing.
 	Copy *KitCopy
 	// SeedFailure is the kit's one failure in Seed; nil for none.
@@ -692,27 +750,67 @@ func (c *Config) otherFilesFull() bool {
 	return true
 }
 
-// dbKind says what a changed file is to the database: "migration",
-// "fixture", "roles", or empty.
+// dbKind says what a changed file is to a database: "migration",
+// "fixture", "roles", or empty. In a config of one database
+// (forDatabase) it is empty for a file of another.
 func (c *Config) dbKind(file string) string {
-	switch {
-	case anyMatches(c.Database.Roles, file):
-		return "roles"
-	case !strings.HasSuffix(file, ".sql"):
-		return ""
-	case anyMatches(c.Database.Migrations, file):
-		return "migration"
-	case anyMatches(c.Database.Fixtures, file):
-		return "fixture"
+	if c.dbAll == nil {
+		_, kind := c.Database.databaseOf(file)
+		return kind
 	}
-	return ""
+	name, kind := c.dbAll.databaseOf(file)
+	if name != c.dbName {
+		return ""
+	}
+	return kind
 }
 
-// dbFile reports whether file lies under a pattern of the database's roles,
+// dbOf returns the database a changed file makes, "" for the unnamed one
+// (Database.Kinds).
+func (c *Config) dbOf(file string) string {
+	all := c.dbAll
+	if all == nil {
+		all = &c.Database
+	}
+	name, _ := all.databaseOf(file)
+	return name
+}
+
+// forDatabase returns the config of one database: its Database is the
+// kind's section, with the whole section's SetupCode and LegacySeed, and
+// dbKind places a file in no other database. For the unnamed database of
+// a config without kinds it is the config itself.
+func (c *Config) forDatabase(name string) *Config {
+	if len(c.Database.Kinds) == 0 && name == "" {
+		return c
+	}
+	one := *c
+	one.dbAll, one.dbName = &c.Database, name
+	if name != "" {
+		kind := Database{}
+		if d := c.Database.Kinds[name]; d != nil {
+			kind = *d
+		}
+		kind.SetupCode, kind.LegacySeed, kind.Kinds = c.Database.SetupCode, c.Database.LegacySeed, nil
+		one.Database = kind
+	}
+	return &one
+}
+
+// dbFile reports whether file lies under a pattern of a database's roles,
 // migrations or fixtures, whatever its name: what the kit reads of the
 // repository for its own setup.
 func (c *Config) dbFile(file string) bool {
-	return anyMatches(c.Database.Roles, file) || anyMatches(c.Database.Migrations, file) || anyMatches(c.Database.Fixtures, file)
+	d := &c.Database
+	if anyMatches(d.Roles, file) || anyMatches(d.Migrations, file) || anyMatches(d.Fixtures, file) {
+		return true
+	}
+	for _, kind := range d.Kinds {
+		if anyMatches(kind.Roles, file) || anyMatches(kind.Migrations, file) || anyMatches(kind.Fixtures, file) {
+			return true
+		}
+	}
+	return false
 }
 
 // setupCode reports whether a Go file is of Database.SetupCode.

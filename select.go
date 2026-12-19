@@ -401,9 +401,9 @@ type selection struct {
 	texts    []string
 	interned map[string]int
 	extra    map[string]*Pick
-	// dbs is the reading of migrations and fixtures, made when the first
-	// one is met (dbuse.go).
-	dbs *dbState
+	// dbs is the reading of the migrations and fixtures of each database,
+	// "" the unnamed one, made when the first of it is met (dbuse.go).
+	dbs map[string]*dbState
 	// bodies are the two versions of each changed Go file read for its
 	// statements, and notes what the blocks said of each function judged
 	// by them (blocks.go).
@@ -454,8 +454,11 @@ type selection struct {
 // answered by a stand-in once every other rule has picked (resolveSeeds):
 // left are the tests that seed by the fixtures' rows alone, are in the
 // tree, and used none of objects, what Seed's writes reach through it;
-// used those that used one, each with why.
+// used those that used one, each with why. database is the migration's
+// database: Seed writes the rows of each database apart, so a stand-in
+// answers for its own database's Seed alone.
 type seedCall struct {
+	database       string
 	file, did, why string
 	left           []int
 	used           map[int]string
@@ -487,21 +490,32 @@ func (s *selection) resolveSeeds(code func(at int) bool, plan *Plan) {
 	for _, c := range s.in.Changes {
 		changed[path.Dir(c.Path)] = true
 	}
-	standIn := -1
-	for at, t := range m.Tests {
-		if !t.DB.fromRows() || !t.Passed || t.Skipped || t.ReadsLost || !s.head[t.ID()] || changed[t.Package] || code(at) {
-			continue
+	// The stand-in of each database, by what the tests used of it.
+	standIns := map[string]int{}
+	standInOf := func(database string) int {
+		if at, ok := standIns[database]; ok {
+			return at
 		}
-		if standIn < 0 || t.Millis < m.Tests[standIn].Millis {
-			standIn = at
+		standIn := -1
+		for at, t := range s.db(database).in.Map.Tests {
+			if !t.DB.fromRows() || !t.Passed || t.Skipped || t.ReadsLost || !s.head[t.ID()] || changed[t.Package] || code(at) {
+				continue
+			}
+			if standIn < 0 || t.Millis < m.Tests[standIn].Millis {
+				standIn = at
+			}
 		}
+		standIns[database] = standIn
+		return standIn
 	}
 	s.inDB = true
 	defer func() { s.inDB = false }()
 	var files []string
 	objects := map[string]map[string]bool{}
 	did := map[string]string{}
+	answeredBy := map[string]int{}
 	for _, call := range s.seedCalls {
+		standIn := standInOf(call.database)
 		used := slices.Sorted(maps.Keys(call.used))
 		if len(call.left) == 0 {
 			// Every test that seeds so used what Seed's writes reach:
@@ -532,6 +546,7 @@ func (s *selection) resolveSeeds(code func(at int) bool, plan *Plan) {
 			objects[call.file] = map[string]bool{}
 			files = append(files, call.file)
 			did[call.file] = call.did
+			answeredBy[call.file] = standIn
 		}
 		for _, k := range call.objects {
 			objects[call.file][k] = true
@@ -541,8 +556,11 @@ func (s *selection) resolveSeeds(code func(at int) bool, plan *Plan) {
 	if len(files) == 0 {
 		return
 	}
-	s.standIns = append(s.standIns, standIn)
 	for _, file := range files {
+		standIn := answeredBy[file]
+		if !slices.Contains(s.standIns, standIn) {
+			s.standIns = append(s.standIns, standIn)
+		}
 		answered := answeredSeed{file: file, did: did[file], objects: sortedKeys(objects[file])}
 		s.answered = append(s.answered, answered)
 		s.seedNote(plan, file+" "+did[file]+": Seed is answered by "+m.Tests[standIn].ID()+", which seeds its database by the fixtures' rows: a test that seeds so and used none of "+strings.Join(answered.objects, ", ")+" is not picked for Seed.")
@@ -1127,7 +1145,7 @@ func (s *selection) unlisted(file string) bool {
 	if _, ok := cfg.sqlcConfig(file); ok || s.sqlcListed(file) {
 		return false
 	}
-	if cfg.dbKind(file) != "" && s.in.Map.Catalog != nil {
+	if cfg.dbKind(file) != "" && s.in.Map.catalogOf(cfg.dbOf(file)) != nil {
 		return false
 	}
 	if len(s.ix.embeds(file)) > 0 {

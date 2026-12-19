@@ -494,8 +494,14 @@ func hidesCode(st []sqlToken) string {
 // objects the statements of its code name (DBUse.Named, DBUse.Truncates),
 // and those of the statements the kit saw it send (UseLine.Statements),
 // reading the code by cfg's module prefix, setup code and default schema.
-// The map must hold its catalog.
-func NameUse(cfg *Config, m *Map, src TextSource) { nameUse(cfg, m, src) }
+// It reads each database of the map apart (Map.database): the names of a
+// test's code against the catalog of each database it holds, for its use
+// of that database. A database without its catalog is left as it is.
+func NameUse(cfg *Config, m *Map, src TextSource) {
+	for _, name := range m.databases() {
+		nameUse(cfg.forDatabase(name), m.database(name), src)
+	}
+}
 
 // nameUse is NameUse, and returns the index it read the text with; nil when
 // the map holds no catalog.

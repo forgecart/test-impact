@@ -145,7 +145,8 @@ func (c *clone) workspace(args []string) {
 }
 
 // kitVar returns the name of the kit's variable of the clone's config,
-// which: "use", "catalog" or "dir"; "" for a config without a kit. The
+// which: "use", "catalog", "catalogs" or "dir"; "" for a config without a
+// kit. The
 // tests' processes ask it while the command runs, by the config do read.
 func (c *clone) kitVar(which string) string {
 	cfg := c.cfg
@@ -160,6 +161,8 @@ func (c *clone) kitVar(which string) string {
 		return cfg.Kit.UseVar
 	case "catalog":
 		return cfg.Kit.CatalogVar
+	case "catalogs":
+		return cfg.Kit.CatalogsVar
 	case "dir":
 		return cfg.Kit.DirVar
 	}

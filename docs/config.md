@@ -410,6 +410,7 @@ The files that make the tests' databases. These rules are shaped for PostgreSQL,
 | `database.filesMap` | section | absent | see below |
 | `database.setupCode` | list of patterns | `[]` | see patterns |
 | `database.argumentFunctions` | map of function name to digest | `{}` | a blank name; a digest that is not 12 lower-case hex digits |
+| `database.kinds` | map of kind name to section | `{}` | a name that does not match `[a-z0-9][a-z0-9_-]*` or is longer than 64; a kind without `roles`, `migrations` or `fixtures`; a key the kind may not have |
 
 - `roles`, `migrations`, `fixtures`: the files of each kind. A migration and a fixture must also end in `.sql`.
   A changed file of these kinds is judged by what each test used of its database, in a map that holds a catalog.
@@ -425,8 +426,35 @@ The files that make the tests' databases. These rules are shaped for PostgreSQL,
   The key is the function's name without its schema.
   The value is the digest of its body as reviewed: the first 12 hex digits of the SHA-256 of each of its bodies in the catalog, each followed by a zero byte.
   When a migration replaces the function, its calls count as unknown until the digest is reviewed again.
+  The call's first argument is the table, a string, cast or not (`'orders'::regclass`); any other argument must be a constant, a string, a number, `true`, `false` or `null`, by its place or by its name (`shards => 4`), and the review vouches that none changes another table: `SELECT create_x('orders', 'customer_id')`.
+  A function that is not written in SQL, such as one written in C, has as its body what the kit writes for it, the name of its symbol.
+  A function the catalog does not hold at all, and no changed migration makes, such as one an extension keeps in a schema of the system, is pinned by its identity: the digest of its name as its one body, `sha256("create_x\x00")`, first 12 hex digits.
+  For a C function whose symbol is its own name, the two are the same digest.
+- `kinds`: databases of other kinds that the tests hold beside the one the keys above describe, each with a schema tree of its own, by a name of the kind ([the test-kit protocol](kit.md#databases-of-several-kinds)).
+  Each kind takes the keys `roles`, `migrations`, `fixtures`, `fixturesDir`, `defaultSchema`, `filesMap` and `argumentFunctions`, read as above for that kind alone, with the same defaults; `setupCode` and `legacySeed` are the whole section's.
+  A changed file of a kind is read against the catalog the kit wrote of that kind, and reaches the tests by what they used of a database of that kind.
+  A file that a kind's patterns hold is that kind's, even where a pattern of the keys above holds it too; among kinds, the first by name that holds it.
+  Without `kinds`, every database is of the one kind the keys above describe, as before.
 
 `database.legacySeed` also exists. It reads maps recorded by kits that did not yet write `seededFromRows`; a new repository leaves it out.
+
+```yaml
+database:
+  migrations: [db/main/]
+  fixtures: [db/fixtures/main/]
+  fixturesDir: db/fixtures/main
+  setupCode: [internal/testdb/]
+  kinds:
+    accounts:
+      migrations: [db/accounts/]
+      fixtures: [db/fixtures/accounts/]
+      fixturesDir: db/fixtures/accounts
+      argumentFunctions:
+        # Written in C, kept by an extension outside the catalog the kit
+        # writes: pinned by its identity. It distributes the table it is
+        # handed, and changes no other.
+        create_x: "842979184d4a"
+```
 
 ### `kit`
 
@@ -438,6 +466,7 @@ The section is absent by default: the recorder then sets no variable and copies 
 | `kit.protocol` | text | required when `kit` is present | any value but `use-v1` |
 | `kit.useVar` | environment variable name | `TESTIMPACT_DB_USE` | see names |
 | `kit.catalogVar` | environment variable name | `TESTIMPACT_DB_CATALOG` | see names |
+| `kit.catalogsVar` | environment variable name | `TESTIMPACT_DB_CATALOGS` | see names |
 | `kit.dirVar` | environment variable name | none | see names |
 | `kit.copy` | section | absent | given without `kit.dirVar` |
 | `kit.seedFailure` | section | absent | see below |
@@ -446,6 +475,7 @@ The section is absent by default: the recorder then sets no variable and copies 
 
 - `useVar`: the recorder sets it, for each test process, to a file where the kit appends one JSON line per database the test used.
 - `catalogVar`: the recorder sets it, once per recording, to a file where the kit writes the catalog of the first database it hands over.
+- `catalogsVar`: with `database.kinds`, the recorder sets it, once per recording, to a directory where the kit writes the catalog of the first database of each kind it hands over, as `<kind>.json`. Without kinds it is not set.
 - `dirVar` and `copy`: before it starts watching the files tests open, the recorder copies the kit's own setup files to a scratch directory, and sets `dirVar` to it.
   The kit then reads its setup files from there, so its reads do not count as every test's reads.
   - `copy.from`: directory, required.
@@ -459,7 +489,7 @@ The section is absent by default: the recorder then sets no variable and copies 
 - `seedSource`: names, in the reason of a stand-in test, the code that writes the same rows into every test.
 - `hold`: the kit holds one fixture for every test process of a package, made once by a process of the package's test binary, the holder, that the recorder starts before the package's tests and ends after them ([the test-kit protocol](kit.md#one-fixture-for-a-packages-tests)).
   When the section is present, all three keys are required.
-  - `var`: environment variable name: the variable the holder is started with set to `value`, and each test process of the package with the holder's handover. Refused when it is `useVar`, `catalogVar` or `dirVar`.
+  - `var`: environment variable name: the variable the holder is started with set to `value`, and each test process of the package with the holder's handover. Refused when it is `useVar`, `catalogVar`, `catalogsVar` or `dirVar`.
   - `value`: text, not blank and without a NUL byte: what asks the package's test binary to hold.
   - `linePrefix`: text, not blank and without a line end: the start of the line the holder writes to its standard output; the rest of the line is the handover.
 

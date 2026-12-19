@@ -89,7 +89,7 @@ Switch to `-mode on` once the shadow runs show no misses.
 
 1. **record** builds each package's test binary with coverage of every package of the workspace, and runs each top-level test in a process of its own.
    The test's coverage profile says which functions it executed. inotify on the repository's directories says which files it opened.
-   A test kit can also report what each test used of its databases (the `kit` section of the config).
+   A test kit can also report what each test used of its databases (the `kit` section of the config), of one kind or of several, each with its own schema tree.
    Tests run side by side, as many as the container's processors and memory allow (`-jobs`); `-shard k/n` records one part of a module.
 2. **merge** folds the shards into the module's map: one gzipped JSON file that names the commit it was recorded at.
    With `-previous` and `-plan`, it carries the tests that were not recorded again from the map before.

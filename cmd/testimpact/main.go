@@ -1842,8 +1842,12 @@ func (t *trees) New(file string) []byte {
 // Fixtures lists the fixture files of the tree under test
 // (testimpact.FixtureSource), under the config's Database.FixturesDir: a
 // config without one has fixtures that cannot be listed.
-func (t *trees) Fixtures() ([]string, bool) {
-	dir := t.cfg.Database.FixturesDir
+func (t *trees) Fixtures() ([]string, bool) { return t.FixturesIn(t.cfg.Database.FixturesDir) }
+
+// FixturesIn lists the files of the tree under test under dir, the
+// fixtures directory of one database (testimpact.FixtureDirSource); ""
+// is a directory that cannot be listed.
+func (t *trees) FixturesIn(dir string) ([]string, bool) {
 	if dir == "" {
 		return nil, false
 	}
@@ -2113,15 +2117,23 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	// Every test's process is told where the tests' kit writes the catalog
-	// of the first database it hands over, once for the recording, and
-	// where the kit finds the files it applies for itself: a copy outside
-	// the repository, made before the repository is watched, so that the
-	// watch sees only what a test opens itself (the kit protocol, the
-	// config's kit). Where each test's kit writes what the test used of
-	// its databases, its process alone is told (pool.start). Without a kit
-	// no variable is set and nothing is copied.
+	// of the first database it hands over, once for the recording, with
+	// database kinds also the directory it writes the catalog of each
+	// kind into, and where the kit finds the files it applies for itself:
+	// a copy outside the repository, made before the repository is
+	// watched, so that the watch sees only what a test opens itself (the
+	// kit protocol, the config's kit). Where each test's kit writes what
+	// the test used of its databases, its process alone is told
+	// (pool.start). Without a kit no variable is set and nothing is copied.
+	kinds := cfg.Database.KindNames()
 	if kit := cfg.Kit; kit != nil {
 		r.env = []string{kit.CatalogVar + "=" + filepath.Join(scratch, catalogFileName)}
+		if len(kinds) > 0 {
+			if err := os.Mkdir(filepath.Join(scratch, catalogsDirName), 0o700); err != nil {
+				return fail.Wrap(err, codeRead, "make the directory of the kinds' catalogs")
+			}
+			r.env = append(r.env, kit.CatalogsVar+"="+filepath.Join(scratch, catalogsDirName))
+		}
 		copied, err := copyKitFiles(abs, filepath.Join(scratch, dbDirName), kit.Copy)
 		if err != nil {
 			return err
@@ -2165,13 +2177,30 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	m.SetLinked(r.linked)
 	// With the catalog the kit wrote for the first test that held a
 	// database, the map tells what each test used of its own; without one
-	// (no test of this shard held a database) it tells nothing of it.
+	// (no test of this shard held a database) it tells nothing of it. So
+	// for each database kind, by the catalog the kit wrote of it.
 	if data, err := os.ReadFile(filepath.Join(scratch, catalogFileName)); err == nil {
 		catalog, err := testimpact.CatalogOf(data)
 		if err != nil {
 			return fail.Wrap(err, codeRead, "read the catalog the tests' kit wrote")
 		}
 		m.Catalog = catalog
+	}
+	for _, kind := range kinds {
+		data, err := os.ReadFile(filepath.Join(scratch, catalogsDirName, kind+".json"))
+		if err != nil {
+			continue
+		}
+		catalog, err := testimpact.CatalogOf(data)
+		if err != nil {
+			return fail.Wrap(err, codeRead, "read the catalog the tests' kit wrote of the database kind "+kind)
+		}
+		if m.Catalogs == nil {
+			m.Catalogs = map[string]*testimpact.Catalog{}
+		}
+		m.Catalogs[kind] = catalog
+	}
+	if m.Catalog != nil || len(m.Catalogs) > 0 {
 		testimpact.NameUse(cfg, m, diskText{root: abs})
 	}
 	if err := writeMap(m, *out, stdout); err != nil {
@@ -2282,6 +2311,7 @@ func parseShard(text string) (shard, count int, ok bool) {
 const (
 	useFileName     = "use.jsonl"
 	catalogFileName = "catalog.json"
+	catalogsDirName = "catalogs"
 	dbDirName       = "db"
 )
 

@@ -886,14 +886,56 @@ func (f *sqlFile) calls(c *cursor, what string) {
 	}
 }
 
-// call reads SELECT f('<table>') for a function of ArgumentFunctions; any
-// other SELECT is not understood.
+// call reads SELECT f('<table>', ...) for a function of
+// ArgumentFunctions: the first argument a string that names the table, cast
+// or not, and every other a constant, by its place or by its name
+// (name => 'value'), which the review of the function vouches changes no
+// other table. Any other SELECT is not understood.
 func (f *sqlFile) call(c *cursor) {
 	fn, ok := c.name()
-	if !ok || !c.punct("(") || c.done() || c.t[c.i].kind != tokString || c.i+2 != len(c.t) || !c.t[c.i+1].punct(")") {
+	if !ok || !c.punct("(") || c.done() || c.t[c.i].kind != tokString {
+		f.lost(c)
+		return
+	}
+	table := c.t[c.i].text
+	c.i++
+	c.cast()
+	for c.punct(",") {
+		if c.i+2 < len(c.t) && c.t[c.i].name() && c.t[c.i+1].punct("=") && c.t[c.i+2].punct(">") {
+			c.i += 3
+		}
+		if !c.constant() {
+			f.lost(c)
+			return
+		}
+	}
+	if !c.punct(")") || !c.done() {
 		f.lost(c)
 		return
 	}
 	bare := fn[strings.LastIndexByte(fn, '.')+1:]
-	f.refs = append(f.refs, sqlRef{class: classRelation, role: roleArgument, name: c.t[c.i].text, what: "SELECT " + bare, by: bare})
+	f.refs = append(f.refs, sqlRef{class: classRelation, role: roleArgument, name: table, what: "SELECT " + bare, by: bare})
+}
+
+// cast consumes a cast to a type named by one word, '<text>'::regclass,
+// if it is next.
+func (c *cursor) cast() {
+	if c.i+1 < len(c.t) && c.t[c.i].punct("::") && c.t[c.i+1].name() {
+		c.i += 2
+	}
+}
+
+// constant consumes a constant, cast or not: a string, a number, true,
+// false or null.
+func (c *cursor) constant() bool {
+	if c.done() {
+		return false
+	}
+	switch t := c.t[c.i]; {
+	case t.kind == tokString, t.kind == tokNumber, t.is("true"), t.is("false"), t.is("null"):
+		c.i++
+		c.cast()
+		return true
+	}
+	return false
 }

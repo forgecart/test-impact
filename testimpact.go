@@ -256,6 +256,10 @@ type Map struct {
 	// without the kit's use, whose migrations and fixtures are then read
 	// as any other file a test opened (dbuse.go).
 	Catalog *Catalog `json:"catalog,omitempty"`
+	// Catalogs are the catalogs of the databases of a named kind
+	// (Database.Kinds of the config), by kind; nil in a map of one
+	// database. A kind without one is read as a map without a catalog is.
+	Catalogs map[string]*Catalog `json:"catalogs,omitempty"`
 	// Blocks are the blocks of each function of Funcs, at the function's
 	// place; nil for a function no test's record names blocks of (none
 	// executed it, or the recording could not lay it out: code outside
@@ -315,6 +319,10 @@ type Test struct {
 	// a test that held none, and in a map recorded without the kit's use
 	// (dbuse.go).
 	DB *DBUse `json:"db,omitempty"`
+	// DBs is what the test used of the databases of a named kind
+	// (Database.Kinds of the config), by kind, as DB is of the unnamed
+	// one; nil for a test that held none.
+	DBs map[string]*DBUse `json:"dbs,omitempty"`
 	// PeakKiB is the most memory the test's processes held when it was
 	// recorded, in KiB, and CPUMillis the processor time they took, user
 	// and system: what the next recording sizes the test by when it runs
@@ -745,10 +753,15 @@ func Merge(shards []*Map) (*Map, error) {
 	}
 	m.SetLinked(links)
 	catalogs := make([]*Catalog, 0, len(shards))
+	kinds := map[string][]*Catalog{}
 	for _, shard := range shards {
 		catalogs = append(catalogs, shard.Catalog)
+		for name, c := range shard.Catalogs {
+			kinds[name] = append(kinds[name], c)
+		}
 	}
 	m.Catalog = joinCatalogs(catalogs...)
+	m.Catalogs = joinKindCatalogs(kinds)
 	return m, nil
 }
 
@@ -936,6 +949,7 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 			// What it has ever been seen to use of its database grows the
 			// same way (dbuse.go).
 			rec.DB = joinUse(rec.DB, seedWay(was))
+			rec.DBs = joinUses(rec.DBs, was.DBs)
 			// A recording of the test clears what an earlier one lost; what
 			// this landing took away is lost now.
 			rec.Lost = lost
@@ -988,6 +1002,13 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	// The catalog is the recording's, where it holds one: it is of the
 	// landing's commit.
 	m.Catalog = joinCatalogs(fresh.Catalog, previous.Catalog)
+	kinds := map[string][]*Catalog{}
+	for _, from := range []*Map{fresh, previous} {
+		for name, c := range from.Catalogs {
+			kinds[name] = append(kinds[name], c)
+		}
+	}
+	m.Catalogs = joinKindCatalogs(kinds)
 	return m, nil
 }
 
