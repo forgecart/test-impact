@@ -19,7 +19,7 @@
 //	testimpact prlevels -repo owner/name -pr <n> -head-ref <branch> -shared <levels.json> -out <own.json> [-requests 60]
 //	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-base <commit> [-levels <levels.json> [-own <own.json>]]] [-every | -full-after <d> -min-age <d>] -out <plan.json>
 //	testimpact action -plan <plan.json> -mode shadow|on
-//	testimpact run [-count <n>] -plan <plan.json>
+//	testimpact run [-count <n>] [-packages <dir,...>] -plan <plan.json>
 //	testimpact compare -plan <plan.json> -log <file> [-summary <file>] [-out <file>]
 //	testimpact verdict -plan <plan.json> -log <file> -map <map.json.gz> [-rerun <n>] -out <module.verdict.json>
 //
@@ -111,7 +111,9 @@
 // opened under its own module's root, and so answers a change outside the
 // module (say, migrations the tests' kit applies) or in a database with the
 // result of a tree without it.
-// run refuses -count 0, which would leave the flag out.
+// run refuses -count 0, which would leave the flag out. With -packages it
+// makes only the calls of those package directories, each with only those
+// of its packages, and refuses a directory the plan picks no test in.
 //
 // verdict sorts each failure of a gate job's run of its tests (verdict.go):
 // a flake where a run of it again passes, inherited where the map the plan
@@ -824,8 +826,27 @@ func runPlan(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 	planFile := flags.String("plan", "", "the plan (testimpact plan -out)")
 	dryRun := flags.Bool("n", false, "print the commands and run nothing")
 	count := flags.Int("count", 1, "go test's -count, 1 or more: each picked test runs that many times and is never answered from Go's test cache")
+	only := flags.String("packages", "", "run only the picked tests of these package directories under the root, separated by commas, each one the plan picks tests in (default: every package of the plan)")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
+	}
+	// -packages given, even empty, names the packages to run; left out, the
+	// plan runs whole.
+	var listed []string
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "packages" {
+			listed = []string{}
+		}
+	})
+	if listed != nil {
+		for dir := range strings.SplitSeq(*only, ",") {
+			if strings.TrimSpace(dir) == "" {
+				return fail.Newf(entry.CodeUsage, "testimpact run -packages %q names an empty package: it takes package directories under the root, separated by commas, such as libs/payments/fees", *only)
+			}
+			if dir = path.Clean(dir); !contains(listed, dir) {
+				listed = append(listed, dir)
+			}
+		}
 	}
 	// A picked test runs: the plan picked it because the change reaches it,
 	// and Go's test cache keys a result by the test's binary, its arguments,
@@ -869,8 +890,14 @@ func runPlan(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 			}
 		}
 	}
+	runs := p.Runs
+	if listed != nil {
+		if runs, err = runsOf(p, listed); err != nil {
+			return err
+		}
+	}
 	failed := 0
-	for _, r := range p.Runs {
+	for _, r := range runs {
 		goArgs := []string{"test", "-count=" + strconv.Itoa(*count)}
 		if tags := cfg.Build.Tags; len(tags) > 0 {
 			// The tests are built as the config's build section says.
@@ -886,9 +913,52 @@ func runPlan(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 		}
 	}
 	if failed > 0 {
-		return fail.Newf(codeFailed, "tests failed in %d of %d go test calls", failed, len(p.Runs))
+		return fail.Newf(codeFailed, "tests failed in %d of %d go test calls", failed, len(runs))
 	}
 	return nil
+}
+
+// runsOf returns the go test calls of a picked plan that test the listed
+// package directories (under the root, as the plan's picks name them), each
+// call with only those of its packages. A call's pattern stays as it is: a
+// package shares a call only when no name of the call is an unpicked test of
+// it (testimpact.Plan.GoRuns), so the pattern runs exactly the picked tests
+// of whichever of its packages remain. A listed package that no call of the
+// plan tests is refused: a typo, or a package whose tests the plan did not
+// pick, would otherwise run nothing and pass.
+func runsOf(p testimpact.Plan, listed []string) ([]testimpact.Run, error) {
+	// dirOf turns a call's package, ./<dir> under the module, into the
+	// package's directory under the root.
+	dirOf := func(pkg string) string {
+		return path.Join(p.Module, strings.TrimPrefix(pkg, "./"))
+	}
+	var known []string
+	for _, r := range p.Runs {
+		for _, pkg := range r.Packages {
+			if dir := dirOf(pkg); !contains(known, dir) {
+				known = append(known, dir)
+			}
+		}
+	}
+	for _, dir := range listed {
+		if !contains(known, dir) {
+			sort.Strings(known)
+			return nil, fail.Newf(entry.CodeUsage, "testimpact run -packages names %q, a package the plan picks no test in: it takes package directories under the root, and the plan's are %s", dir, strings.Join(known, ", "))
+		}
+	}
+	var runs []testimpact.Run
+	for _, r := range p.Runs {
+		kept := testimpact.Run{Pattern: r.Pattern}
+		for _, pkg := range r.Packages {
+			if contains(listed, dirOf(pkg)) {
+				kept.Packages = append(kept.Packages, pkg)
+			}
+		}
+		if len(kept.Packages) > 0 {
+			runs = append(runs, kept)
+		}
+	}
+	return runs, nil
 }
 
 // shellLine joins args as a shell would read them back.
@@ -2035,6 +2105,14 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	if *module == "" {
 		return fail.New(entry.CodeUsage, "record takes -module <dir>, the module's directory under the root")
 	}
+	if name := coverageFlag(w.getenv("GOFLAGS")); name != "" {
+		// The recording's coverage is its own (recordPart): go refuses -race
+		// beside -covermode=set, and a coverage flag would be overridden by
+		// it or change what it reads. Refused before anything is built, and
+		// not stripped: the recording would then build what GOFLAGS did not
+		// say.
+		return fail.Newf(entry.CodeUsage, "GOFLAGS holds %s, which record cannot take: it builds each test binary with coverage of its own (-cover -covermode=set -coverpkg=<every package of the workspace>), go refuses -race beside -covermode=set, and a coverage flag of GOFLAGS would be overridden; leave it out of GOFLAGS for record, and keep it for the runs of the tests (testimpact run, go test)", name)
+	}
 	abs, err := filepath.Abs(*root)
 	if err != nil {
 		return fail.Wrap(err, codeRead, "find the root")
@@ -2210,6 +2288,28 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 		return fail.Newf(codeFailed, "%d of %d tests failed when recorded (%s); the map holds them as failed, and they are always selected", len(failed), len(tests), strings.Join(failed, ", "))
 	}
 	return nil
+}
+
+// coverageFlag returns the first flag of goflags, GOFLAGS as go reads it
+// (flags separated by spaces, each -flag or -flag=value), that a recording's
+// build of the test binaries cannot take: -race, which go refuses beside
+// -covermode=set, and any coverage flag (-cover, -covermode, -coverpkg,
+// -coverprofile and the like), which the recording sets for itself. A bool
+// flag set false is no such flag. Empty when goflags holds none.
+func coverageFlag(goflags string) string {
+	for _, field := range strings.Fields(goflags) {
+		name, value, valued := strings.Cut(strings.TrimLeft(field, "-"), "=")
+		if !strings.HasPrefix(field, "-") || name != "race" && !strings.HasPrefix(name, "cover") {
+			continue
+		}
+		if (name == "race" || name == "cover") && valued {
+			if off, err := strconv.ParseBool(value); err == nil && !off {
+				continue
+			}
+		}
+		return field
+	}
+	return ""
 }
 
 // copyKitFiles copies what the tests' kit reads of the repository for its

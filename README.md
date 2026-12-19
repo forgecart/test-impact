@@ -117,7 +117,7 @@ And it runs every test when it has no map it can trust (none, one of another mod
 | `fetch -repo <owner/name> -module <dir> -out <map>` | downloads the newest map that a push run of the recording workflow on the trunk published as an artifact; reads the token from `GH_TOKEN`; `-levels-out <file>` also writes the shared level file the same artifact holds, where it is of the map's module and commit |
 | `plan -module <dir> -map <map> -out <plan>` | plans the tests a change reaches; `-base`, `-head` and `-trunk` say which change, and which maps to trust; with `-base` and `trust.mode: shadow` or `on`, `-levels <file>` names the shared level file, and `-own <file>` the pull request's own level; each rule is judged at the wider of the two; in `shadow` the plan records what the impact levels would have saved and left out, in `on` it picks at the levels ([docs/levels.md](docs/levels.md)) |
 | `action -plan <plan> -mode on\|shadow` | prints what to do with a plan |
-| `run -plan <plan>` | runs the picked tests; `-n` prints the `go test` calls only |
+| `run -plan <plan>` | runs the picked tests; `-n` prints the `go test` calls only; `-count <n>` runs each picked test that many times; `-packages <dir,...>` runs only the picks of those package directories under the root, separated by commas, and refuses one the plan picks no test in; `GOFLAGS` reaches `go test` as it is |
 | `compare -plan <plan> -log <file>` | holds a plan against the output of a run of every test, and names each failed test the impact levels would have left out (`LEVELS`); `-summary` appends Markdown, `-out` writes JSON |
 | `verdict -plan <plan> -log <file> -map <map> -out <file>` | sorts each failed test of a gate job: a flake when a run of it again passes (`-rerun`, default `trust.checks.rerun`), inherited when the map the plan read holds it as failed or skipped, otherwise the pull request's own; a package that failed without naming a test, or an empty log, is `nontest`; writes `<module>.verdict.json` beside the plan, and exits 0 whatever it finds |
 | `modules` | prints the modules of `go.work`, each of which has a map of its own |
@@ -250,6 +250,7 @@ Notes:
 - With `-base`, the plan judges only the files the pull request changed, each from the map's commit.
 - `record` fails when a test fails. The map of the last push that recorded cleanly then stays the newest, and the plans judge every change since it.
 - Commit `.testimpact.yaml` first: a change to it makes every plan full, and so does a change to a workflow file no rule lists.
+- A burn-in of the picked tests (`run -count 5` with `GOFLAGS='-shuffle=on -race'`, only for the packages the change touched, through `run -packages`) is sketched in [docs/nx.md](docs/nx.md#burn-in-of-the-picked-tests). Keep `-race` out of the recording job's `GOFLAGS`.
 
 ## Limitations
 
@@ -263,6 +264,9 @@ Notes:
 - A test is judged by what it did when it was recorded. A path it takes only in some runs counts once a recording has seen it.
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.
 - Generated code must be in place before `record`.
+- `record` builds each test binary with coverage of its own (`-cover -covermode=set`), which go refuses beside `-race`.
+  So `record` refuses `GOFLAGS` that hold `-race` or a coverage flag (`-cover`, `-covermode`, `-coverpkg`, `-coverprofile`), with exit code 64 and the flag's name, rather than leave it out on its own.
+  Leave such flags out of `GOFLAGS` for `record`, and pass them to the runs of the tests (`run`, `go test`) only.
 - `fetch` and `selections` speak to GitHub's REST API and read GitHub Actions artifacts only.
 - The database rules are shaped for PostgreSQL, and they need a test kit that writes use lines ([docs/kit.md](docs/kit.md)).
 - The base, the map's commit and the trunk must be in the clone. In a shallow clone they may be missing, and the plan is then full.
