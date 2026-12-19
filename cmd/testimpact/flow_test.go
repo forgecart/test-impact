@@ -102,6 +102,8 @@ type clone struct {
 	// holders are the holders of the kit's hold, by package (hold_test.go);
 	// nil for a test that gives none.
 	holders *fakeHolders
+	// env is the command's environment, by variable; nil for none.
+	env map[string]string
 }
 
 // processRun is one process of a test, as the recorder started it.
@@ -535,7 +537,7 @@ func (c *clone) do(stdout io.Writer, args ...string) error {
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	w := world{getenv: func(string) string { return "" }, programs: c, clock: c.clock, links: func() ([]string, bool) { return c.links, !c.blind }, tests: c}
+	w := world{getenv: func(name string) string { return c.env[name] }, programs: c, clock: c.clock, links: func() ([]string, bool) { return c.links, !c.blind }, tests: c}
 	w.budget = func() budget {
 		if c.budget != nil {
 			return c.budget

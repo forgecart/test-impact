@@ -270,6 +270,7 @@ func (v *validator) config(f *fileKeys) testimpact.Config {
 	}
 	cfg.Quiet = v.patterns("quiet", f.Quiet, anyPattern)
 	v.build(f, &cfg)
+	v.variants(f, &cfg)
 	v.generated(f, &cfg)
 	v.database(f, &cfg)
 	if f.Kit != nil {
@@ -337,6 +338,41 @@ func (v *validator) build(f *fileKeys, cfg *testimpact.Config) {
 		}
 	}
 	cfg.Build.Tags = texts(f.Build.Tags)
+}
+
+// variants checks the variants: each a name of its own, and the build tags
+// or the environment variables that make its pass another than the plain
+// one.
+func (v *validator) variants(f *fileKeys, cfg *testimpact.Config) {
+	names := map[string]bool{}
+	for i, variant := range f.Variants {
+		key := fmt.Sprintf("variants[%d]", i)
+		name := string(variant.Name)
+		valid := name != "" && name[0] >= 'a' && name[0] <= 'z'
+		for _, c := range name {
+			valid = valid && (c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-')
+		}
+		switch {
+		case !valid:
+			v.refuse(key+".name", "is %q: a variant's name is lower-case letters, digits and -, and starts with a letter", name)
+		case names[name]:
+			v.refuse(key+".name", "is %q, which an earlier variant has", name)
+		}
+		names[name] = true
+		if len(variant.Tags) == 0 && len(variant.Env) == 0 {
+			v.refuse(key, "has no tags and no env: a variant without either is the plain pass")
+		}
+		for j, tag := range variant.Tags {
+			if tag == "" || strings.ContainsAny(string(tag), " \t,") {
+				v.refuse(fmt.Sprintf("%s.tags[%d]", key, j), "is %q: one build tag, with no space or comma", string(tag))
+			}
+		}
+		var env []string
+		for j, name := range variant.Env {
+			env = append(env, v.envName(fmt.Sprintf("%s.env[%d]", key, j), name))
+		}
+		cfg.Variants = append(cfg.Variants, testimpact.Variant{Name: name, Tags: texts(variant.Tags), Env: env})
+	}
 }
 
 // generated checks the generated section.

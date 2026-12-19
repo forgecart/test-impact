@@ -103,6 +103,11 @@ Switch to `-mode on` once the shadow runs show no misses.
    In `trust.mode: shadow` the plan still runs the widest picks and records what the levels would have left out; in `on` it runs the picks at the levels.
    See [docs/levels.md](docs/levels.md).
 
+A CI job that runs the same tests more than once, such as once plain and once with a build tag and a variable that sends them through a connection proxy, declares each further pass as a variant (`variants` in the config).
+Each pass is recorded into shards of its own (`record -variant`), and `merge` gives each test one record of what it did in every pass, so a change to code only the tagged pass runs still picks the tests that ran it.
+`plan -variant` and `run -variant` plan and run one pass's picks.
+See [docs/config.md](docs/config.md#variants).
+
 Where it cannot tell, it runs the test: a test the map does not hold (new, or never recorded), one that failed or skipped itself when recorded, one that opened more files than the recording could follow.
 And it runs every test when it has no map it can trust (none, one of another module, one whose commit the clone does not hold or, with `-trunk`, that the trunk does not hold), or when a changed file outside the module is one no rule covers.
 
@@ -112,12 +117,12 @@ And it runs every test when it has no map it can trust (none, one of another mod
 
 | command | what it does |
 |---|---|
-| `record -module <dir> -out <file>` | records the tests of a module, or of one shard (`-shard k/n`), or the tests a plan picks (`-plan`); Linux only |
-| `merge -out <map> <shard>...` | folds shards into a map |
+| `record -module <dir> -out <file>` | records the tests of a module, or of one shard (`-shard k/n`), or the tests a plan picks (`-plan`); `-variant <name>` records the pass of one of the config's variants, with its build tags, in an environment that sets its variables; Linux only |
+| `merge -out <map> <shard>...` | folds shards into a map; a test recorded in more than one pass (the plain one and the config's variants) gets one record of what it did in all of them |
 | `fetch -repo <owner/name> -module <dir> -out <map>` | downloads the newest map that a push run of the recording workflow on the trunk published as an artifact; reads the token from `GH_TOKEN`; `-levels-out <file>` also writes the shared level file the same artifact holds, where it is of the map's module and commit |
-| `plan -module <dir> -map <map> -out <plan>` | plans the tests a change reaches; `-base`, `-head` and `-trunk` say which change, and which maps to trust; with `-base` and `trust.mode: shadow` or `on`, `-levels <file>` names the shared level file, and `-own <file>` the pull request's own level; each rule is judged at the wider of the two; in `shadow` the plan records what the impact levels would have saved and left out, in `on` it picks at the levels ([docs/levels.md](docs/levels.md)) |
+| `plan -module <dir> -map <map> -out <plan>` | plans the tests a change reaches; `-base`, `-head` and `-trunk` say which change, and which maps to trust; with `-base` and `trust.mode: shadow` or `on`, `-levels <file>` names the shared level file, and `-own <file>` the pull request's own level; each rule is judged at the wider of the two; in `shadow` the plan records what the impact levels would have saved and left out, in `on` it picks at the levels ([docs/levels.md](docs/levels.md)); `-variant <name>` plans the pass of one of the config's variants, and is full where the map holds no recording of it |
 | `action -plan <plan> -mode on\|shadow` | prints what to do with a plan |
-| `run -plan <plan>` | runs the picked tests; `-n` prints the `go test` calls only |
+| `run -plan <plan>` | runs the picked tests; `-n` prints the `go test` calls only; `-variant <name>` runs a plan of that variant, with its build tags |
 | `compare -plan <plan> -log <file>` | holds a plan against the output of a run of every test, and names each failed test the impact levels would have left out (`LEVELS`); `-summary` appends Markdown, `-out` writes JSON |
 | `verdict -plan <plan> -log <file> -map <map> -out <file>` | sorts each failed test of a gate job: a flake when a run of it again passes (`-rerun`, default `trust.checks.rerun`), inherited when the map the plan read holds it as failed or skipped, otherwise the pull request's own; a package that failed without naming a test, or an empty log, is `nontest`; writes `<module>.verdict.json` beside the plan, and exits 0 whatever it finds |
 | `modules` | prints the modules of `go.work`, each of which has a map of its own |
@@ -260,6 +265,7 @@ Notes:
 - It records Go tests, each top-level test in a process of its own, so a recording takes longer than `go test`.
   Tests of other kinds come in through `import`, as coverage profiles of the Go program they ran against.
 - It records the functions the test process executed. Functions that child processes of the test execute are not recorded; files they open are.
+- A pass of the tests with other build tags or environment variables is recorded only where the config declares it as a variant. A test's record holds what it did in every recorded pass, so a pass's plan may run a test for code only another pass runs.
 - A test is judged by what it did when it was recorded. A path it takes only in some runs counts once a recording has seen it.
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.
 - Generated code must be in place before `record`.

@@ -304,6 +304,70 @@ quiet:
 
 `build.tags`, when set, are also passed to `go test` as `-tags`, by `record` and by `run`, whatever `build.constraints` says.
 
+### `variants`
+
+Passes of the tests beside the plain one: the same packages built with more build tags, and run with more environment variables set.
+For example, a CI job that runs the database tests twice, once plain and once with the tag `viaproxy` and a variable that points them at a connection proxy.
+Code that only such a pass runs, such as a file that only the tag builds, is in no record of the plain pass, so a change to it would reach no test.
+Declare each pass here, and record it as a variant of its own.
+
+| key | type | default | refused |
+|---|---|---|---|
+| `name` | text | required | empty; anything but lower-case letters, digits and `-`, starting with a letter; a name an earlier variant has |
+| `tags` | list of build tags | `[]` | an empty tag; a tag holding a space, a tab or a comma |
+| `env` | list of environment variable names | `[]` | see names |
+
+Default: `[]`. A variant with neither `tags` nor `env` is refused: it would be the plain pass.
+
+```yaml
+variants:
+  - name: proxy
+    tags: [viaproxy]
+    env: [SHOP_TEST_PROXY_URL]
+```
+
+`env` holds names alone. The values are those of the environment the command runs in, never the config's, so the config holds no address and no secret.
+
+- `record -variant <name>` records the variant's pass: the test binaries are built with `build.tags` and the variant's tags, `go list` lists the packages with them, and the tests run in the recorder's environment.
+  It refuses a variant one of whose variables is not set or is empty: the pass would otherwise be the plain one under the variant's name.
+  The shard says which variant it holds. Record the plain pass and each variant into shards of their own, from the same commit; `-shard`, `-plan` and `-packages` work as for the plain pass, so a variant may record only the packages its pass runs.
+- `merge` takes the shards of every pass together.
+  A test recorded in more than one pass gets one record that holds what it did in all of them: the functions it executed, the blocks of each, the files it opened, what it used of its databases.
+  It counts as passed where it passed in every pass, and as skipped only where it skipped itself in every pass.
+  The packages and what each test binary links are those of every pass's build.
+  The map lists the variants it holds under `variants`. A test recorded twice in one pass is still refused.
+  The map's format does not change: a map without variants is read as before, and a selector that does not know variants reads a map with them as one of the joined records.
+- `plan -variant <name>` plans the variant's pass.
+  With `build.constraints: gate`, only the test files of the variant's build count.
+  A map that holds no recording of the variant makes the plan full, with the reason: what only the variant's pass runs is in no record.
+  The plan names its variant.
+- `run -variant <name>` runs the picks of a plan of that variant, with the variant's tags, and refuses a plan of another pass, and a variant whose variables are not set.
+  `verdict` runs a failed test of such a plan again with the variant's tags, and, where it runs tests again (`-rerun` above 0), refuses the same way.
+- Without `-variant`, `plan` plans the plain pass.
+  It picks every test that any pass of the map reached: a change to the code of the proxy's file picks the tests that ran it through the proxy, in every pass that runs the plan.
+  With `build.constraints: gate`, a test file that only a variant's build holds counts too, so that the plans of the recording never lose its tests. In the plain pass, `go test -run` then matches no test of that name, which is harmless.
+
+So a CI job that runs two passes plans each pass and runs its picks:
+
+```sh
+testimpact plan -module services/orders -map map.json.gz -base "$base" -out plain.json
+testimpact plan -module services/orders -map map.json.gz -base "$base" -variant proxy -out proxy.json
+testimpact run -plan plain.json
+SHOP_TEST_PROXY_URL="$PROXY_URL" testimpact run -plan proxy.json -variant proxy
+```
+
+And the recording records each pass into shards of its own, then merges them:
+
+```sh
+testimpact record -module services/orders -shard 0/2 -out plain-0.shard.json.gz
+SHOP_TEST_PROXY_URL="$PROXY_URL" testimpact record -module services/orders -shard 0/2 -variant proxy -out proxy-0.shard.json.gz
+# ... the other shards of each pass ...
+testimpact merge -out services-orders.json.gz plain-*.shard.json.gz proxy-*.shard.json.gz
+```
+
+Each test holds the reach of every pass, so a pass's plan may pick a test for code only another pass runs: it never picks fewer tests than its own pass reaches.
+Add a variant with a recording of every test (`plan -every`): until a map holds the variant, its plans are full.
+
 ### `generated`
 
 Generated code and what it is generated from.
@@ -639,6 +703,7 @@ The rule behind them: where nothing says what a file reaches, every test runs.
 - The module prefix is derived, and refused when it does not fit every module.
 - `otherFiles: full`: a changed file outside the Go code and outside the module runs every test.
 - `build.constraints: all`: every test file counts.
+- No `variants`: the tests run in one pass, and `-variant` is refused.
 - No `tooling`, `shared` or `registries`: an `init` change reaches every test that links its package.
 - No database rules and no kit: database files are judged like any other file, so `otherFiles: full` applies.
 - No `nx`: project files are ordinary files, and `prune` refuses.

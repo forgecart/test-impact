@@ -112,6 +112,8 @@ type gateJob struct {
 	plan, mapFile, log    string
 	programs              *reruns
 	stdout, stderr, wrote string
+	// env is the job's environment, by variable; nil for none.
+	env map[string]string
 }
 
 // The tests of the map the gate's plan read, in the package e2e/a.
@@ -209,7 +211,7 @@ func (j *gateJob) verdict(args ...string) (verdictFile, error) {
 	j.wrote = filepath.Join(j.t.TempDir(), "e2e.verdict.json")
 	all := append([]string{"verdict", "-root", j.root, "-config", j.config, "-plan", j.plan, "-log", j.log, "-map", j.mapFile, "-out", j.wrote}, args...)
 	var stdout, stderr bytes.Buffer
-	w := world{getenv: func(string) string { return "" }, programs: j.programs, clock: clock.NewFake(theDay)}
+	w := world{getenv: func(name string) string { return j.env[name] }, programs: j.programs, clock: clock.NewFake(theDay)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	j.programs.cancel = cancel
@@ -567,6 +569,31 @@ func TestARunAgainTakesTheConfigsBuildTags(t *testing.T) {
 		t.Fatalf("verdict: %v", err)
 	}
 	if want := []string{"e2e/a: go test -count=1 -v -tags=integration,slow -run ^" + heldPassed + "$ ."}; !slices.Equal(j.programs.calls, want) {
+		t.Errorf("the programs started = %q, want %q", j.programs.calls, want)
+	}
+}
+
+// A failure of a variant's pass runs again in that pass: with the
+// variant's build tags beside the config's, in the job's environment, which
+// must set the variant's variables.
+func TestARunAgainOfAVariantsPlanTakesTheVariantsTags(t *testing.T) {
+	t.Parallel()
+	p := gatePlan()
+	p.Variant = "proxy"
+	j := newGateJob(t, "", p, failedLog(heldPassed), map[string][]string{"e2e/a " + heldPassed: {rerunPasses}})
+	j.config = filepath.Join(t.TempDir(), "variants.testimpact.yaml")
+	text := strings.Replace(fixtureConfigText, "build: {constraints: gate}", "build: {constraints: gate, tags: [integration]}", 1) + variantsConfigText[len(fixtureConfigText):]
+	if err := os.WriteFile(j.config, []byte(text), 0o600); err != nil {
+		t.Fatalf("write the config: %v", err)
+	}
+	if _, err := j.verdict(); !fail.Has(err, entry.CodeUsage) {
+		t.Errorf("verdict of the variant's plan without its variable: %v, want %s", err, entry.CodeUsage)
+	}
+	j.env = map[string]string{"EXAMPLE_PROXY_URL": "the-proxy-address"}
+	if _, err := j.verdict(); err != nil {
+		t.Fatalf("verdict: %v", err)
+	}
+	if want := []string{"e2e/a: go test -count=1 -v -tags=integration,viaproxy -run ^" + heldPassed + "$ ."}; !slices.Equal(j.programs.calls, want) {
 		t.Errorf("the programs started = %q, want %q", j.programs.calls, want)
 	}
 }

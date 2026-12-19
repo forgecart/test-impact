@@ -82,6 +82,9 @@ type Config struct {
 	Quiet      []string
 	// Build says which test files the tests are built from.
 	Build BuildSettings
+	// Variants are the passes the tests run in beside the plain one, each
+	// with build tags and environment variables of its own; nil for none.
+	Variants []Variant
 	// Generated says which code is generated and from what.
 	Generated Generated
 	// Database says which files make the tests' databases.
@@ -103,6 +106,9 @@ type Config struct {
 	// File is the config's own path under the root, "" when it lies
 	// outside the root or there is none: a change to it runs every test.
 	File string
+	// variant is the variant the config was taken for (ForVariant); ""
+	// for the plain pass.
+	variant string
 }
 
 // OtherFiles is what a changed file reaches that no rule of the config
@@ -141,6 +147,59 @@ type BuildSettings struct {
 	Cgo  bool
 	Tags []string
 }
+
+// Variant is a pass of the tests beside the plain one: the same packages,
+// built with more build tags and run with more environment variables set,
+// such as a pass that runs the database tests through a connection proxy.
+// Code that only such a pass runs is in no record of the plain pass: a
+// recording of the variant (testimpact record -variant) holds it, and the
+// map holds what each test did in every pass recorded (Merge).
+type Variant struct {
+	// Name names the variant in the commands' -variant and in the map.
+	Name string
+	// Tags are the build tags the variant adds to Build.Tags.
+	Tags []string
+	// Env are the names of the environment variables the variant's pass
+	// sets: their values are the environment's, never the config's.
+	Env []string
+}
+
+// Variant returns the variant of the name.
+func (c *Config) Variant(name string) (Variant, bool) {
+	for _, v := range c.Variants {
+		if v.Name == name {
+			return v, true
+		}
+	}
+	return Variant{}, false
+}
+
+// ForVariant returns the config of the variant's pass: its tags added to
+// Build.Tags, so that the tests are built with them and, with
+// ConstraintsGate, only the test files its build holds count (Built). ""
+// returns the config itself; false for a name the config does not list.
+func (c *Config) ForVariant(name string) (*Config, bool) {
+	if name == "" {
+		return c, true
+	}
+	v, ok := c.Variant(name)
+	if !ok {
+		return nil, false
+	}
+	out := *c
+	out.Build.Tags = slices.Clone(c.Build.Tags)
+	for _, tag := range v.Tags {
+		if !slices.Contains(out.Build.Tags, tag) {
+			out.Build.Tags = append(out.Build.Tags, tag)
+		}
+	}
+	out.variant = name
+	return &out, true
+}
+
+// VariantName is the variant the config was taken for (ForVariant); "" for
+// the plain pass.
+func (c *Config) VariantName() string { return c.variant }
 
 // Generated is the repository's generated code.
 type Generated struct {
@@ -660,26 +719,56 @@ func (c *Config) ProjectOf(file, module string) string {
 // ConstraintsGate, whether the gate's build holds the file (its build
 // constraint and the system or processor in its name match the system the
 // tests run on, with Build.Tags and Build.Cgo); with ConstraintsAll, every
-// file. A file that cannot be judged is held.
+// file. A file that cannot be judged is held. Of a config taken for a
+// variant (ForVariant) the build is the variant's; of any other, a file
+// that the build of one of the config's variants holds counts too, so that
+// the plain pass's plans, the recording's among them, never lose a test
+// that only a variant's build has (its -run pattern in the plain pass
+// matches nothing, which is harmless).
 func (c *Config) Built(file string, src []byte) bool {
 	switch c.Build.Constraints {
 	case ConstraintsGate:
-		ctx := build.Default
-		ctx.CgoEnabled = c.Build.Cgo
-		ctx.BuildTags = slices.Clone(c.Build.Tags)
-		ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
-		match, err := ctx.MatchFile(path.Dir(file), path.Base(file))
-		return err != nil || match
+		if c.builds(file, src, c.Build.Tags) {
+			return true
+		}
+		if c.variant != "" {
+			return false
+		}
+		for _, v := range c.Variants {
+			if c.builds(file, src, append(slices.Clone(c.Build.Tags), v.Tags...)) {
+				return true
+			}
+		}
+		return false
 	case ConstraintsAll:
 		return true
 	}
 	return true
 }
 
+// builds reports whether a build for the system the tests run on, with
+// Build.Cgo and these tags, holds the file; a file that cannot be judged is
+// held.
+func (c *Config) builds(file string, src []byte, tags []string) bool {
+	ctx := build.Default
+	ctx.CgoEnabled = c.Build.Cgo
+	ctx.BuildTags = slices.Clone(tags)
+	ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
+	match, err := ctx.MatchFile(path.Dir(file), path.Base(file))
+	return err != nil || match
+}
+
 // AllConstraints reports whether every test file counts, whatever its
 // build constraint (ConstraintsAll): two files may then declare a test of
 // one name.
 func (c *Config) AllConstraints() bool { return c.Build.Constraints != ConstraintsGate }
+
+// ManyBuilds reports whether the test files of more than one build count:
+// every test file (AllConstraints), or those of the plain build and of the
+// variants' builds. Two files may then declare a test of one name.
+func (c *Config) ManyBuilds() bool {
+	return c.AllConstraints() || (c.variant == "" && len(c.Variants) > 0)
+}
 
 // otherFilesFull reports whether a file no rule lists runs every test.
 func (c *Config) otherFilesFull() bool {

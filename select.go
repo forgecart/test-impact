@@ -172,6 +172,10 @@ type Pick struct {
 type Plan struct {
 	// Module is the directory of the module, "e2e".
 	Module string `json:"module"`
+	// Variant is the variant whose pass the plan is for (testimpact plan
+	// -variant, Config.Variants); "" for the plain pass. testimpact run
+	// runs a plan of a variant only when told the same variant.
+	Variant string `json:"variant,omitempty"`
 	// MapCommit is the commit of the map the selection read; empty without
 	// a map.
 	MapCommit string `json:"mapCommit"`
