@@ -4,7 +4,9 @@
 package testimpact
 
 import (
+	"maps"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -58,4 +60,24 @@ func MoveSharedOn(t Trust, ladders []Ladder, before map[RuleID]RuleState, ev Lev
 // than any rule's is yet.
 func MoveOwnOn(t Trust, ladders []Ladder, own, shared map[RuleID]string, outcome OwnOutcome) map[RuleID]string {
 	return t.moveOwn(ladders, own, shared, outcome)
+}
+
+// ReachOfTestFile is the reading of a package's test files (testrefs.go) on
+// its own. files are the package's Go files, test files among them, as the
+// tree under test has them; file, one of them, was old at the map's commit.
+// It returns the test functions the change reaches, each with why, or why
+// it cannot tell.
+func ReachOfTestFile(files map[string]string, file, old string) (map[string]string, string) {
+	tests, others, all := map[string][]byte{}, map[string][]byte{}, map[string][]byte{}
+	for name, body := range files {
+		all[name] = []byte(body)
+		if strings.HasSuffix(name, "_test.go") {
+			tests[name] = []byte(body)
+		} else {
+			others[name] = []byte(body)
+		}
+	}
+	judged, why := judgeTestFile(readTestRefs(tests, others), file, []byte(old), all[file], all)
+	maps.DeleteFunc(judged.reasons, func(name, _ string) bool { return !isTestName(name) })
+	return judged.reasons, why
 }

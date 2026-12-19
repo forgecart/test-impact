@@ -186,7 +186,7 @@ func TestATestRunsOnlyForAReasonThatNamesIt(t *testing.T) {
 			"a helper of a test file", "e2e/host/host_test.go", "package host\n\nfunc helper() { println() }\n\nfunc TestHold(t *testing.T) { helper() }\n", 'M',
 			testimpact.ModePicked,
 			[]string{"e2e/host TestHold"},
-			"the test file e2e/host/host_test.go of its package changed outside its test functions",
+			"references helper of e2e/host/host_test.go, which changed",
 		},
 		{
 			"test data no recorded test opened", "e2e/team/testdata/case.json", "{\"a\": 1}", 'M',
