@@ -65,6 +65,10 @@ type clone struct {
 	// listed is what go list answers; binary what the test binary does,
 	// by test.
 	listed string
+	// covdata are the directories each go tool covdata textfmt read, and
+	// covdataFails makes it fail.
+	covdata      [][]string
+	covdataFails bool
 	// work is what go list answers for the packages of the workspace.
 	work   string
 	binary map[string]testRun
@@ -282,6 +286,30 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 		return resolveLikeGo(dir)
 	case strings.HasPrefix(line, "go list "):
 		return []byte(c.listed), nil
+	case strings.HasPrefix(line, "go tool covdata textfmt "):
+		// As go tool covdata folds the coverage the directories after -i
+		// hold: here what each holds in its coveredFileName (hold_test.go).
+		var dirs []string
+		var out string
+		for _, arg := range args {
+			if list, ok := strings.CutPrefix(arg, "-i="); ok {
+				dirs = strings.Split(list, ",")
+			}
+			if file, ok := strings.CutPrefix(arg, "-o="); ok {
+				out = file
+			}
+		}
+		profile := "mode: set\n"
+		for _, dir := range dirs {
+			if covered, err := os.ReadFile(filepath.Join(dir, coveredFileName)); err == nil {
+				profile += string(covered)
+			}
+		}
+		if c.covdataFails {
+			return []byte("covdata: no applicable files\n"), refused
+		}
+		c.covdata = append(c.covdata, dirs)
+		return nil, os.WriteFile(out, []byte(profile), 0o600)
 	case strings.HasPrefix(line, "go test -c "):
 		// The binary is the file after -o.
 		return nil, os.WriteFile(args[slices.Index(args, "-o")+1], []byte("binary"), 0o700)

@@ -139,7 +139,9 @@
 //   - a changed Go file is part of what one test process builds for the
 //     others (Shared: the database template, the pool, the migrator): it
 //     reaches every test that stands on what was built, whichever test's
-//     recording happened to hold the building;
+//     recording happened to hold the building; of what the kit's holder
+//     builds, where the map holds what the holder of the test's package
+//     executed (Map.Holders), only a change the holder executed (held.go);
 //   - a changed function is one a test was seen to execute in one recording
 //     and not in another (Map.Sometimes): it reaches every test that
 //     executed its package; a changed Go file lies in a package of which
@@ -295,8 +297,48 @@ type Map struct {
 	// place; nil for a function no test's record names blocks of (none
 	// executed it, or the recording could not lay it out: code outside
 	// every function declaration, a function a file declares twice), and
-	// empty in a map without blocks (blocks.go).
+	// empty in a map without blocks (blocks.go). A holder's record (Holders)
+	// names blocks as a test's does.
 	Blocks []*FuncBlocks `json:"blocks,omitempty"`
+	// Holders are what the holder of each package (the config's kit.hold)
+	// executed, sorted by package, where the recording kept it (the
+	// config's kit.hold.coverVar): its functions and their blocks, by the
+	// places of Funcs and of each function's FuncBlocks.Seen, as a test's
+	// record names them. Absent from a map recorded before holders were
+	// kept, and for a package whose holder wrote no coverage: a change to
+	// what the holder builds then reaches the package's tests as before
+	// (held.go).
+	Holders []Holder `json:"holders,omitempty"`
+}
+
+// HolderVersion is the version of a holder's record (Holder.Version) this
+// selector writes and reads: 1, what the holder executed when it was last
+// recorded, block by block, from its start to its end. A record of another
+// version is not read: the package's tests are then judged as without one.
+const HolderVersion = 1
+
+// Holder is what one package's holder executed: the process of the
+// package's test binary that holds the kit's fixture for the package's test
+// processes (the config's kit.hold), from its start to its end.
+type Holder struct {
+	// Version is the version of the record (HolderVersion).
+	Version int `json:"version"`
+	// Package is the directory of the package, "e2e/orders".
+	Package string `json:"package"`
+	// Executed and Seen are what it executed, as a test's (Test.Executed,
+	// Test.Seen).
+	Executed []int `json:"executed"`
+	Seen     []int `json:"seen,omitempty"`
+	// Lost are the package directories of functions an earlier recording
+	// showed it executed and that the tree no longer has under that name,
+	// as a test's (Test.Lost).
+	Lost []string `json:"lost,omitempty"`
+}
+
+// record returns the holder as a test's record of what it executed, for
+// what reads the one as the other.
+func (h Holder) record() Test {
+	return Test{Package: h.Package, Executed: h.Executed, Seen: h.Seen, Lost: h.Lost}
 }
 
 // Test is one top-level test and what it did.
@@ -541,6 +583,13 @@ func Read(r io.Reader) (*Map, error) {
 			}
 		}
 	}
+	for _, h := range m.Holders {
+		for _, at := range h.Executed {
+			if at < 0 || at >= len(m.Funcs) {
+				return nil, fail.Newf(CodeMap, "the map's holder of %s names function %d of %d", h.Package, at, len(m.Funcs))
+			}
+		}
+	}
 	for _, at := range m.Sometimes {
 		if at < 0 || at >= len(m.Funcs) {
 			return nil, fail.Newf(CodeMap, "the map marks function %d of %d", at, len(m.Funcs))
@@ -572,6 +621,10 @@ type Recorded struct {
 	// Funcs, as a set of the function's layout (FuncBlocks.Seen), "" where
 	// that is not known; nil where it is known of none.
 	Seen []string
+	// Holder marks the record of the holder of the package Package
+	// (Map.Holders), which is no test: Name is empty, and of Test only
+	// what it executed and Lost are read.
+	Holder bool
 }
 
 // Build makes a map from recorded tests. known are the keys of every
@@ -631,7 +684,9 @@ func BuildBlocks(commit, module string, known []string, tests []Recorded, packag
 	}
 	// The tests in the map's order, so that the sets of a function stand in
 	// the same order whatever order the recording handed the tests over in.
-	tests = slices.Clone(tests)
+	// A package's holder recorded in more than one part or pass is one
+	// record, of what it executed in any of them.
+	tests = joinHolders(tests)
 	sort.SliceStable(tests, func(i, j int) bool { return tests[i].ID() < tests[j].ID() })
 	// sets are the places of each function's sets in its FuncBlocks.Seen.
 	sets := map[int]map[string]int{}
@@ -680,6 +735,10 @@ func BuildBlocks(commit, module string, known []string, tests []Recorded, packag
 		if some {
 			test.Seen = seen
 		}
+		if t.Holder {
+			m.Holders = append(m.Holders, Holder{Version: HolderVersion, Package: test.Package, Executed: test.Executed, Seen: test.Seen, Lost: test.Lost})
+			continue
+		}
 		sort.Strings(test.Read)
 		test.Read = slices.Compact(test.Read)
 		test.ReadBeside = among(test.ReadBeside, test.Read)
@@ -698,6 +757,41 @@ func BuildBlocks(commit, module string, known []string, tests []Recorded, packag
 		m.Blocks = nil
 	}
 	return m
+}
+
+// joinHolders returns a copy of recs in which each package has at most one
+// holder's record, at the place of its first: what any of them executed
+// (joinPasses; BuildBlocks joins a function named twice).
+func joinHolders(recs []Recorded) []Recorded {
+	out := make([]Recorded, 0, len(recs))
+	at := map[string]int{}
+	for _, rec := range recs {
+		if !rec.Holder {
+			out = append(out, rec)
+			continue
+		}
+		if i, ok := at[rec.Package]; ok {
+			out[i] = joinPasses(out[i], rec)
+			continue
+		}
+		at[rec.Package] = len(out)
+		out = append(out, rec)
+	}
+	return out
+}
+
+// holderRecord returns the record of a holder of m as a recording hands it
+// over: what it executed by name.
+func holderRecord(m *Map, h Holder) Recorded {
+	t := h.record()
+	rec := Recorded{Test: t, Holder: true}
+	for i, f := range t.Executed {
+		rec.Funcs = append(rec.Funcs, m.Funcs[f])
+		if len(t.Seen) > 0 {
+			rec.Seen = append(rec.Seen, m.seen(t, i))
+		}
+	}
+	return rec
 }
 
 // among returns those of files that all (sorted) holds, sorted and each
@@ -731,7 +825,7 @@ func without(files, not []string) []string {
 // what its pass alone runs is code a change to which reaches the test, and
 // its plans run it in every pass. The packages and what each test binary
 // links are joined the same way: a variant's build may import and link
-// more.
+// more, and so is what each package's holder executed (Map.Holders).
 func Merge(shards []*Map) (*Map, error) {
 	if len(shards) == 0 {
 		return nil, fail.New(CodeMap, "no shard to merge")
@@ -795,6 +889,13 @@ func Merge(shards []*Map) (*Map, error) {
 			}
 			at[t.ID()] = len(tests)
 			tests = append(tests, rec)
+		}
+		// A package's holder runs in every shard and pass that records
+		// tests of the package: BuildBlocks joins its records.
+		for _, h := range shard.Holders {
+			if h.Version == HolderVersion {
+				tests = append(tests, holderRecord(shard, h))
+			}
 		}
 	}
 	for key := range differ {
@@ -1095,6 +1196,7 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		}
 		tests = append(tests, rec)
 	}
+	tests = append(tests, carryHolders(previous, fresh, all, head, kept)...)
 	packages := fresh.Packages
 	if len(packages) == 0 {
 		packages = previous.Packages
@@ -1140,6 +1242,78 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	}
 	m.Catalogs = joinKindCatalogs(kinds)
 	return m, nil
+}
+
+// carryHolders returns the records of the holders (Map.Holders) of a
+// landing's map, as Carry makes it: where the recording recorded a
+// package's holder, what it executed this time and what the map before
+// says it executed and the tree still has, as a test recorded again keeps
+// both; where it recorded tests of a package and not its holder, none (the
+// holder wrote no coverage, or the binary holds nothing now); and for a
+// package none of whose tests it recorded, the map before's, carried as a
+// test is (kept). A record of another version (HolderVersion) is not
+// carried, nor one of a package the landing's tree has no test of, nor any
+// after a recording of every test (all).
+func carryHolders(previous, fresh *Map, all bool, head map[string][]string, kept func(Test) (keys, sets, lost []string)) []Recorded {
+	before := map[string]Holder{}
+	for _, h := range previous.Holders {
+		if h.Version == HolderVersion {
+			before[h.Package] = h
+		}
+	}
+	var out []Recorded
+	held := map[string]bool{}
+	for _, h := range fresh.Holders {
+		if h.Version != HolderVersion {
+			continue
+		}
+		held[h.Package] = true
+		rec := holderRecord(fresh, h)
+		if was, ok := before[h.Package]; ok && !all {
+			// As for a test recorded again: the blocks of both recordings
+			// where both say which; a record of the function's text before
+			// says nothing of the blocks it has now.
+			rec.Seen = padSets(rec.Seen, len(rec.Funcs))
+			now := map[string]int{}
+			for i, key := range rec.Funcs {
+				now[key] = i
+			}
+			keys, sets, lost := kept(was.record())
+			for i, key := range keys {
+				at, again := now[key]
+				switch {
+				case !again:
+					rec.Funcs = append(rec.Funcs, key)
+					rec.Seen = append(rec.Seen, sets[i])
+				case rec.Seen[at] != "" && sets[i] != "":
+					rec.Seen[at] = joinSets(rec.Seen[at], sets[i])
+				}
+			}
+			rec.Lost = lost
+		}
+		out = append(out, rec)
+	}
+	if all {
+		return out
+	}
+	recorded := map[string]bool{}
+	for _, t := range fresh.Tests {
+		recorded[t.Package] = true
+	}
+	for _, h := range previous.Holders {
+		if h.Version != HolderVersion || held[h.Package] || recorded[h.Package] || len(head[h.Package]) == 0 {
+			continue
+		}
+		keys, sets, lost := kept(h.record())
+		rec := Recorded{Test: Test{Package: h.Package, Lost: h.Lost}, Funcs: keys, Seen: sets, Holder: true}
+		for _, dir := range lost {
+			if !slices.Contains(rec.Lost, dir) {
+				rec.Lost = append(slices.Clone(rec.Lost), dir)
+			}
+		}
+		out = append(out, rec)
+	}
+	return out
 }
 
 // seedWayOf returns what reads the way a test of the map before seeded its

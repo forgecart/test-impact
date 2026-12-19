@@ -213,11 +213,16 @@ This is the one thing the neutral defaults cannot know: declare every such piece
 | `entry` | function key | required | see function keys |
 | `builders` | list of function keys | `[]` | see function keys |
 | `why` | reason | required | blank |
+| `held` | boolean | `false` | `true` without `kit.hold` |
 
 Default: `[]`.
 
 A change to a Go file under `paths` reaches every test that executed `entry`.
-Where the map does not hold `entry`, it reaches every test that executed any function of `package`.
+Where the map does not hold `entry` at all, it reaches every test that executed any function of `package`, and the reason says so; a map that holds `entry`, as a map of tests whose binaries link `package` does, reaches only the tests that executed it, even none.
+
+`held: true` says that the state is the kit's held fixture ([`kit.hold`](#kit)), which each package's holder makes for the package's tests.
+Where the map keeps what a package's holder executed (`kit.hold.coverVar`), the change reaches the package's tests only where it touches what that holder executed: a function whose body changed in a block the holder executed (as the function rule judges a test's blocks), or one the map does not say the holder's blocks of.
+A change beyond the bodies of functions (a declaration, an import, an init function, a `//go:` directive) reaches every test that executed `entry`, as does any change for a package whose holder the map keeps nothing of, and for every package in a map recorded before holders were kept.
 No rule of the planner reads `builders`: they name the functions of `package` that build the state, for a repository's own checks that everything those functions reach lies under `paths` or under a `fullRun` path.
 
 ```yaml
@@ -616,10 +621,14 @@ The section is absent by default: the recorder then sets no variable and copies 
   With it, `backstop` and `compare` can tell a failure that a stand-in test already showed (`ANSWERED`) from a miss. Without it, no failure is answered that way, which is stricter.
 - `seedSource`: names, in the reason of a stand-in test, the code that writes the same rows into every test.
 - `hold`: the kit holds one fixture for every test process of a package, made once by a process of the package's test binary, the holder, that the recorder starts before the package's tests and ends after them ([the test-kit protocol](kit.md#one-fixture-for-a-packages-tests)).
-  When the section is present, all three keys are required.
+  When the section is present, `var`, `value` and `linePrefix` are required.
   - `var`: environment variable name: the variable the holder is started with set to `value`, and each test process of the package with the holder's handover. Refused when it is `useVar`, `catalogVar`, `catalogsVar` or `dirVar`.
   - `value`: text, not blank and without a NUL byte: what asks the package's test binary to hold.
   - `linePrefix`: text, not blank and without a line end: the start of the line the holder writes to its standard output; the rest of the line is the handover.
+  - `coverVar`: environment variable name, optional: the variable the holder is started with set to an empty directory, into which it writes its coverage as its last act ([what the holder executed](kit.md#what-the-holder-executed)).
+    The map then keeps what each package's holder executed, and a change to a [`held`](#shared) share reaches a package's tests only through what their holder executed.
+    With it, `record` builds the test binaries with `-covermode=atomic` in place of `set`: `runtime/coverage` writes the counters of no other mode.
+    Refused when it is `var`, `useVar`, `catalogVar`, `catalogsVar`, `dirVar` or `GOCOVERDIR`.
 
 Keep `otherFiles: full` until `testimpact uses -a <map> -b <map>` shows that two recordings of the same tests agree on what they used of their databases.
 
@@ -636,7 +645,7 @@ kit:
     requires: migrations
   seedFailure: {prefix: "testdb: apply fixture ", keep: 2}
   seedSource: "internal/testdb seed.go"
-  hold: {var: SHOP_TEST_DB_HELD, value: hold, linePrefix: "testdb held "}
+  hold: {var: SHOP_TEST_DB_HELD, value: hold, linePrefix: "testdb held ", coverVar: SHOP_TEST_DB_HOLDER_COVERAGE}
 ```
 
 ### `nx`

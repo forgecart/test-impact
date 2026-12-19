@@ -58,6 +58,7 @@ type shareKeys struct {
 	Entry    text   `yaml:"entry"`
 	Builders []text `yaml:"builders"`
 	Why      text   `yaml:"why"`
+	Held     bool   `yaml:"held"`
 }
 
 type registryKeys struct {
@@ -173,6 +174,7 @@ type kitHoldKeys struct {
 	Var        text `yaml:"var"`
 	Value      text `yaml:"value"`
 	LinePrefix text `yaml:"linePrefix"`
+	CoverVar   text `yaml:"coverVar"`
 }
 
 type kitCopyKeys struct {

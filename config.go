@@ -398,9 +398,13 @@ type Kit struct {
 // package's tests; that process, the holder, makes the fixture, writes one
 // line that starts with LinePrefix and waits until its standard input ends.
 // The rest of the line is the handover, which every test process of the
-// package is given as Var.
+// package is given as Var. CoverVar, where set, names the variable by which
+// the holder is told the directory it writes its coverage into as its last
+// act (runtime/coverage's WriteMetaDir and WriteCountersDir): the recording
+// then keeps what the holder executed (Map.Holders).
 type KitHold struct {
 	Var, Value, LinePrefix string
+	CoverVar               string
 }
 
 // KitCopy is the kit's own setup files, copied before the recording's
