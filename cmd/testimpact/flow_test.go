@@ -138,6 +138,10 @@ type testRun struct {
 	// writes of the test's databases to the file its environment names.
 	kit  []string
 	uses string
+	// catalogs are the catalogs the kit writes, by the kind of their
+	// database: "" to the file of the catalog's variable, a kind to
+	// "<kind>.json" in the directory of the catalogs' variable.
+	catalogs map[string]string
 	// peakKiB and cpuMillis are what the kernel says of the process when
 	// it has ended; killed makes a failure of the test one by a kill.
 	peakKiB, cpuMillis int64
@@ -453,6 +457,16 @@ func (c *clone) runTest(ctx context.Context, call testCall) testEnd {
 	}
 	if did.uses != "" {
 		if err := os.WriteFile(valueOf(call.env, c.kitVar("use")), []byte(did.uses), 0o600); err != nil {
+			end.err = err
+			return end
+		}
+	}
+	for kind, body := range did.catalogs {
+		file := valueOf(call.env, c.kitVar("catalog"))
+		if kind != "" {
+			file = filepath.Join(valueOf(call.env, c.kitVar("catalogs")), kind+".json")
+		}
+		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
 			end.err = err
 			return end
 		}

@@ -117,6 +117,19 @@ type databaseKeys struct {
 	SetupCode         []text          `yaml:"setupCode"`
 	ArgumentFunctions map[text]text   `yaml:"argumentFunctions"`
 	LegacySeed        *legacySeedKeys `yaml:"legacySeed"`
+	// Kinds are the databases of a named kind: the keys of one database,
+	// without those that are the whole section's.
+	Kinds map[text]*databaseKindKeys `yaml:"kinds"`
+}
+
+type databaseKindKeys struct {
+	Roles             []text        `yaml:"roles"`
+	Migrations        []text        `yaml:"migrations"`
+	Fixtures          []text        `yaml:"fixtures"`
+	FixturesDir       text          `yaml:"fixturesDir"`
+	DefaultSchema     text          `yaml:"defaultSchema"`
+	FilesMap          *filesMapKeys `yaml:"filesMap"`
+	ArgumentFunctions map[text]text `yaml:"argumentFunctions"`
 }
 
 type filesMapKeys struct {
@@ -140,6 +153,7 @@ type kitKeys struct {
 	Protocol    text             `yaml:"protocol"`
 	UseVar      text             `yaml:"useVar"`
 	CatalogVar  text             `yaml:"catalogVar"`
+	CatalogsVar text             `yaml:"catalogsVar"`
 	DirVar      text             `yaml:"dirVar"`
 	Copy        *kitCopyKeys     `yaml:"copy"`
 	SeedFailure *seedFailureKeys `yaml:"seedFailure"`

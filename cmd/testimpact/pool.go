@@ -501,9 +501,19 @@ func (p *pool) finish(e ended) (again *waiting) {
 	dir := p.lane(e.lane)
 	if used, err := os.ReadFile(filepath.Join(dir, useFileName)); err == nil {
 		lines, err := testimpact.ReadUseLines(used)
-		rec.DB = testimpact.FoldUse(lines)
+		kinds := r.config.Database.KindNames()
+		rec.DB, rec.DBs = testimpact.FoldUses(lines, kinds)
 		if err != nil {
-			rec.DB = &testimpact.DBUse{Unsure: "the use the kit wrote could not be read"}
+			// Which databases the lines were of is not known: the use of
+			// each is not.
+			const unread = "the use the kit wrote could not be read"
+			rec.DB, rec.DBs = &testimpact.DBUse{Unsure: unread}, nil
+			for _, kind := range kinds {
+				if rec.DBs == nil {
+					rec.DBs = map[string]*testimpact.DBUse{}
+				}
+				rec.DBs[kind] = &testimpact.DBUse{Unsure: unread}
+			}
 		}
 	}
 	blocks, found, err := r.readProfile(filepath.Join(dir, profileFileName), !p.folded, &rec)

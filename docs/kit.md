@@ -17,6 +17,7 @@ To use it, set `kit.protocol: use-v1` in the config, and the `database` keys tha
 |---|---|---|
 | `kit.useVar` (`TESTIMPACT_DB_USE`) | for each test process: a file of its own, removed before each test | appends one line for each database the test held, when the test gives it back |
 | `kit.catalogVar` (`TESTIMPACT_DB_CATALOG`) | for every test process of a recording: one path | writes the catalog of the first database it hands over, if the file is not there yet |
+| `kit.catalogsVar` (`TESTIMPACT_DB_CATALOGS`) | only with `database.kinds`: for every test process of a recording, one directory | writes the catalog of the first database of each kind it hands over, as `<kind>.json` there, if that file is not there yet ([below](#databases-of-several-kinds)) |
 | `kit.dirVar` (no default) | only when `kit.copy` made a copy: its directory | reads its own setup files from there, and nothing else |
 | `kit.hold.var` (no default) | only with `kit.hold`: `kit.hold.value` for the package's holder, the holder's handover for each test process of the package | holds one fixture for the package's tests, or takes the one it is handed ([below](#one-fixture-for-a-packages-tests)) |
 
@@ -33,6 +34,7 @@ One JSON object a line. Blank lines are skipped.
 | field | type | meaning |
 |---|---|---|
 | `database` | text | the database's name |
+| `kind` | text | optional: the kind of the database, one of `database.kinds` of the config; left out for a database of the one kind the `database` keys themselves describe ([below](#databases-of-several-kinds)) |
 | `tables` | object | by table, `"<schema>.<name>"`: the counts the test caused |
 | `sequences` | object | by sequence, `"<schema>.<name>"`: the sequences the test used |
 | `seeded` | boolean | the kit's Seed step wrote the fixtures into this database |
@@ -103,6 +105,42 @@ One JSON object, written once per recording:
 
 A map without a catalog cannot judge database files by use: every test with a use line then runs for every changed migration, and for every changed fixture when it seeded.
 `database.argumentFunctions` pins a function by a digest of its bodies in this catalog (see [config.md](config.md#database)).
+For a function that is not written in SQL, such as one written in C, PostgreSQL keeps the name of its symbol as its body (`prosrc`): write that.
+A kit may also leave out the functions of the system's own schemas, such as those an extension adds there.
+
+## Databases of several kinds
+
+Tests may hold databases of more than one kind, each made from a schema tree of its own: for example one made from `db/main/` and one from `db/accounts/`.
+A migration of one is read against the catalog of that one, and reaches the tests by what they used of that one.
+The config names each kind beside the database the `database` keys describe, with its own files (`database.kinds`, see [config.md](config.md#database)):
+
+```yaml
+database:
+  migrations: [db/main/]
+  fixtures: [db/fixtures/main/]
+  fixturesDir: db/fixtures/main
+  kinds:
+    accounts:
+      migrations: [db/accounts/]
+      fixtures: [db/fixtures/accounts/]
+      fixturesDir: db/fixtures/accounts
+```
+
+What the kit does for a database of a kind:
+
+- It writes `"kind": "<kind>"` on the database's use line. A line without `kind` is of the database the `database` keys describe, as before.
+- It writes the catalog of the first database of the kind it hands over to `<kit.catalogsVar>/<kind>.json`, as it writes the other catalog: whole, once per recording, if that file is not there yet.
+  The recorder makes the directory and sets the variable only where the config has kinds.
+
+What the reader does:
+
+- A changed file under a kind's patterns is that kind's, even where a pattern of the `database` keys holds it too.
+- It is read against that kind's catalog, by what each test used of that kind's database, as the rules above read a file of one database.
+  A table of the same name in the other database is another table.
+- What a test's code and statements name is read against the catalog of each database it holds, for its use of that one.
+- A kind whose catalog the map does not hold is read as a map without a catalog: every test that holds a database of that kind runs for its changed files.
+- Seed is each database's own: the test that answers for Seed is one that seeds a database of the file's kind.
+- A line whose `kind` the config does not name makes the use of the database of no kind not known: such a test runs for every migration and fixture of it.
 
 ## The copy of the kit's setup files
 
@@ -132,7 +170,7 @@ kit:
 
 For each package it records, before the package's first test:
 
-1. The recorder starts the package's test binary once more, in the package's directory, asked to run no test (`-test.run ^$`), with `kit.hold.var` set to `kit.hold.value` beside `kit.catalogVar` and `kit.dirVar` (not `kit.useVar`: it is no test).
+1. The recorder starts the package's test binary once more, in the package's directory, asked to run no test (`-test.run ^$`), with `kit.hold.var` set to `kit.hold.value` beside `kit.catalogVar`, `kit.catalogsVar` (with kinds) and `kit.dirVar` (not `kit.useVar`: it is no test).
    That process is the package's holder. Its standard input is a pipe the recorder holds.
 2. The holder makes the fixture, writes one line to its standard output that starts with `kit.hold.linePrefix`, and then waits until its standard input ends.
    The rest of that line is the handover: whatever the kit needs to find the fixture, such as a database's name.
@@ -175,7 +213,7 @@ A recorder that is killed takes the holder with it: the holder is started throug
 ## What the kit promises
 
 1. Every database a test uses is handed over by the kit, and gets one use line when it is given back. A database a test opens another way is invisible to the database rules.
-2. The catalog is written once per recording when `kit.catalogVar` is set.
+2. The catalog is written once per recording when `kit.catalogVar` is set, and the catalog of each kind once when `kit.catalogsVar` is.
 3. With `kit.dirVar` set, the kit reads its setup files only from that directory, and still writes use lines.
 4. No migration, fixture or roles file reads a count of the whole database, such as `pg_database_size`, `pg_stat_database`, `reltuples` or `n_live_tup`: every Seed moves those alike, and no test's use holds them.
 5. A line with `statements` lists every statement the test sent on that database, and no value: every constant is masked.
@@ -189,5 +227,6 @@ Keep `otherFiles: full` until the two agree.
 `use-v1` is the one protocol this version reads. A later protocol will be a new value of `kit.protocol`, with its own reader.
 
 A reader of `use-v1` skips a field it does not know. So a field that a line may leave out, and that changes the meaning of no other field, joins `use-v1` rather than make a new protocol: `statements` is one.
+`kind` is one too: a reader from before it reads a line of a kind as one more database of the test, judged against the one catalog, which can only run the test for more.
 A line without it reads as it always did. A reader from before it reads a line with it as one without, and judges the test by the counts and the names of its code alone, as it always did.
 A change that an older reader would read wrongly, such as a field whose absence would mean something else, is a new protocol.

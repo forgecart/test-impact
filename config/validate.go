@@ -434,34 +434,31 @@ func (v *validator) sqlc(s *sqlcKeys) *testimpact.Sqlc {
 // database checks the database section.
 func (v *validator) database(f *fileKeys, cfg *testimpact.Config) {
 	d := f.Database
-	cfg.Database.Roles = v.patterns("database.roles", d.Roles, filePattern)
-	cfg.Database.Migrations = v.patterns("database.migrations", d.Migrations, anyPattern)
-	cfg.Database.Fixtures = v.patterns("database.fixtures", d.Fixtures, anyPattern)
-	if d.FixturesDir != "" {
-		cfg.Database.FixturesDir = v.dir("database.fixturesDir", d.FixturesDir)
-	}
-	if d.DefaultSchema != "" {
-		if strings.ContainsAny(string(d.DefaultSchema), ". \t\"") {
-			v.refuse("database.defaultSchema", "is %q: one schema's name", string(d.DefaultSchema))
-		}
-		cfg.Database.DefaultSchema = string(d.DefaultSchema)
-	}
-	if d.FilesMap != nil {
-		cfg.Database.FilesMap = &testimpact.FilesMap{
-			EmbeddedOpen:  v.funcKey("database.filesMap.embeddedOpen", d.FilesMap.EmbeddedOpen),
-			EmbeddedRoles: v.funcKey("database.filesMap.embeddedRoles", d.FilesMap.EmbeddedRoles),
-			Migrate:       v.funcKey("database.filesMap.migrate", d.FilesMap.Migrate),
-		}
+	schema := cfg.Database.DefaultSchema
+	cfg.Database = v.oneDatabase("database", databaseKindKeys{
+		Roles: d.Roles, Migrations: d.Migrations, Fixtures: d.Fixtures, FixturesDir: d.FixturesDir,
+		DefaultSchema: d.DefaultSchema, FilesMap: d.FilesMap, ArgumentFunctions: d.ArgumentFunctions,
+	})
+	if cfg.Database.DefaultSchema == "" {
+		cfg.Database.DefaultSchema = schema
 	}
 	cfg.Database.SetupCode = v.patterns("database.setupCode", d.SetupCode, anyPattern)
-	if len(d.ArgumentFunctions) > 0 {
-		cfg.Database.ArgumentFunctions = map[string]string{}
-		// In the order of the names, so that the first refusal is the
-		// same each time.
-		for _, fn := range slices.Sorted(maps.Keys(d.ArgumentFunctions)) {
-			key := "database.argumentFunctions." + string(fn)
-			v.nonEmpty("database.argumentFunctions", fn)
-			cfg.Database.ArgumentFunctions[string(fn)] = v.digest(key, d.ArgumentFunctions[fn])
+	if len(d.Kinds) > 0 {
+		cfg.Database.Kinds = map[string]*testimpact.Database{}
+		for _, name := range slices.Sorted(maps.Keys(d.Kinds)) {
+			key := "database.kinds." + string(name)
+			if !kindName(string(name)) {
+				v.refuse(key, "is %q: a kind's name matches [a-z0-9][a-z0-9_-]*, at most 64 characters, as the kit writes its catalog to <name>.json", string(name))
+			}
+			kind := databaseKindKeys{}
+			if d.Kinds[name] != nil {
+				kind = *d.Kinds[name]
+			}
+			one := v.oneDatabase(key, kind)
+			if len(one.Migrations)+len(one.Fixtures)+len(one.Roles) == 0 {
+				v.refuse(key, "names no migrations, fixtures or roles: a kind is known by its files")
+			}
+			cfg.Database.Kinds[string(name)] = &one
 		}
 	}
 	if l := d.LegacySeed; l != nil {
@@ -486,17 +483,75 @@ func (v *validator) database(f *fileKeys, cfg *testimpact.Config) {
 	}
 }
 
+// oneDatabase checks the keys of one database, under key: the section's
+// own, or a kind's.
+func (v *validator) oneDatabase(key string, d databaseKindKeys) testimpact.Database {
+	var out testimpact.Database
+	out.Roles = v.patterns(key+".roles", d.Roles, filePattern)
+	out.Migrations = v.patterns(key+".migrations", d.Migrations, anyPattern)
+	out.Fixtures = v.patterns(key+".fixtures", d.Fixtures, anyPattern)
+	if d.FixturesDir != "" {
+		out.FixturesDir = v.dir(key+".fixturesDir", d.FixturesDir)
+	}
+	if d.DefaultSchema != "" {
+		if strings.ContainsAny(string(d.DefaultSchema), ". \t\"") {
+			v.refuse(key+".defaultSchema", "is %q: one schema's name", string(d.DefaultSchema))
+		}
+		out.DefaultSchema = string(d.DefaultSchema)
+	}
+	if d.FilesMap != nil {
+		out.FilesMap = &testimpact.FilesMap{
+			EmbeddedOpen:  v.funcKey(key+".filesMap.embeddedOpen", d.FilesMap.EmbeddedOpen),
+			EmbeddedRoles: v.funcKey(key+".filesMap.embeddedRoles", d.FilesMap.EmbeddedRoles),
+			Migrate:       v.funcKey(key+".filesMap.migrate", d.FilesMap.Migrate),
+		}
+	}
+	if len(d.ArgumentFunctions) > 0 {
+		out.ArgumentFunctions = map[string]string{}
+		// In the order of the names, so that the first refusal is the
+		// same each time.
+		for _, fn := range slices.Sorted(maps.Keys(d.ArgumentFunctions)) {
+			v.nonEmpty(key+".argumentFunctions", fn)
+			out.ArgumentFunctions[string(fn)] = v.digest(key+".argumentFunctions."+string(fn), d.ArgumentFunctions[fn])
+		}
+	}
+	return out
+}
+
+// kindName reports whether a database kind's name is one: lower-case
+// letters, digits, _ and -, starting with a letter or a digit, at most 64.
+func kindName(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		case i > 0 && (c == '_' || c == '-'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // kit checks the kit section.
 func (v *validator) kit(k *kitKeys) *testimpact.Kit {
 	if string(k.Protocol) != testimpact.KitProtocol {
 		v.refuse("kit.protocol", "is %q: this selector reads the kit protocol %s alone", string(k.Protocol), testimpact.KitProtocol)
 	}
-	kit := &testimpact.Kit{Protocol: string(k.Protocol), UseVar: testimpact.NeutralUseVar, CatalogVar: testimpact.NeutralCatalogVar, SeedSource: string(k.SeedSource)}
+	kit := &testimpact.Kit{
+		Protocol: string(k.Protocol), UseVar: testimpact.NeutralUseVar, CatalogVar: testimpact.NeutralCatalogVar,
+		CatalogsVar: testimpact.NeutralCatalogsVar, SeedSource: string(k.SeedSource),
+	}
 	if k.UseVar != "" {
 		kit.UseVar = v.envName("kit.useVar", k.UseVar)
 	}
 	if k.CatalogVar != "" {
 		kit.CatalogVar = v.envName("kit.catalogVar", k.CatalogVar)
+	}
+	if k.CatalogsVar != "" {
+		kit.CatalogsVar = v.envName("kit.catalogsVar", k.CatalogsVar)
 	}
 	if k.DirVar != "" {
 		kit.DirVar = v.envName("kit.dirVar", k.DirVar)
@@ -534,7 +589,7 @@ func (v *validator) kitHold(h *kitHoldKeys, kit *testimpact.Kit) *testimpact.Kit
 	hold := &testimpact.KitHold{
 		Var: v.envName("kit.hold.var", h.Var), Value: v.nonEmpty("kit.hold.value", h.Value), LinePrefix: v.nonEmpty("kit.hold.linePrefix", h.LinePrefix),
 	}
-	for _, other := range []struct{ key, name string }{{"kit.useVar", kit.UseVar}, {"kit.catalogVar", kit.CatalogVar}, {"kit.dirVar", kit.DirVar}} {
+	for _, other := range []struct{ key, name string }{{"kit.useVar", kit.UseVar}, {"kit.catalogVar", kit.CatalogVar}, {"kit.catalogsVar", kit.CatalogsVar}, {"kit.dirVar", kit.DirVar}} {
 		if hold.Var == other.name {
 			v.refuse("kit.hold.var", "is %q, the variable of %s too: the handover needs a variable of its own", hold.Var, other.key)
 		}

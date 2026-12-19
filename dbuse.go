@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -254,6 +255,97 @@ func joinCatalogs(catalogs ...*Catalog) *Catalog {
 	return joined
 }
 
+// joinKindCatalogs joins the catalogs of each database kind as
+// joinCatalogs does; nil for none.
+func joinKindCatalogs(kinds map[string][]*Catalog) map[string]*Catalog {
+	var out map[string]*Catalog
+	for name, catalogs := range kinds {
+		if joined := joinCatalogs(catalogs...); joined != nil {
+			if out == nil {
+				out = map[string]*Catalog{}
+			}
+			out[name] = joined
+		}
+	}
+	return out
+}
+
+// joinUses joins what a test used of each database kind as joinUse does;
+// nil for none.
+func joinUses(fresh, was map[string]*DBUse) map[string]*DBUse {
+	if len(fresh)+len(was) == 0 {
+		return nil
+	}
+	out := map[string]*DBUse{}
+	for name, use := range was {
+		out[name] = use
+	}
+	for name, use := range fresh {
+		out[name] = joinUse(use, was[name])
+	}
+	return out
+}
+
+// The databases of a map. A config may name kinds of database beside the
+// unnamed one (Database.Kinds): each has its own migrations and fixtures,
+// its own catalog (Map.Catalogs) and its own use in each test (Test.DBs).
+// Every rule of this file reads one database at a time: a migration of a
+// kind is read against that kind's catalog, and reaches the tests by what
+// they used of that kind's database alone. So the rules read the map of
+// one database (Map.database), whose Catalog is the kind's and whose
+// tests' DB is their use of the kind, with the config of that database
+// (Config.forDatabase). A map and a config without kinds are their
+// unnamed database's as they are.
+
+// databases returns the names of the map's databases: "" for the unnamed
+// one, then the kinds that have a catalog or a test's use, sorted.
+func (m *Map) databases() []string {
+	names := map[string]bool{}
+	for name := range m.Catalogs {
+		names[name] = true
+	}
+	for _, t := range m.Tests {
+		for name := range t.DBs {
+			names[name] = true
+		}
+	}
+	return append([]string{""}, sortedKeys(names)...)
+}
+
+// catalogOf returns the catalog of one database of the map; nil where it
+// has none.
+func (m *Map) catalogOf(name string) *Catalog {
+	if name == "" {
+		return m.Catalog
+	}
+	return m.Catalogs[name]
+}
+
+// hasCatalog reports whether the map holds the catalog of any database:
+// whether it was recorded with the kit's use.
+func (m *Map) hasCatalog() bool {
+	return m.Catalog != nil || len(m.Catalogs) > 0
+}
+
+// database returns the map of one database: for a kind, a copy whose
+// Catalog is the kind's and whose tests' DB is their use of the kind, and
+// nothing else changed, so that a test is at the same place in both. The
+// tests' uses and the catalog are shared with m, not copied. For the
+// unnamed database it is m itself.
+func (m *Map) database(name string) *Map {
+	if name == "" {
+		return m
+	}
+	one := *m
+	one.Catalog, one.Catalogs = m.Catalogs[name], nil
+	one.Tests = make([]Test, len(m.Tests))
+	for at, t := range m.Tests {
+		t.DB, t.DBs = t.DBs[name], nil
+		one.Tests[at] = t
+	}
+	return &one
+}
+
 // joinUse returns what a test used in the recording just made (fresh) and
 // in those before it (was): a test does not reach the same tables every
 // time it runs, for code it starts may work in the background, and a
@@ -360,7 +452,7 @@ func unionUse(a, b *DBUse) *DBUse {
 // the test opened every migration. They are left out; what the test opens
 // itself is in its new recording.
 func ownReads(cfg *Config, m *Map, read []string) []string {
-	if m.Catalog != nil {
+	if m.hasCatalog() {
 		return read
 	}
 	var own []string
@@ -380,7 +472,9 @@ func ownReads(cfg *Config, m *Map, read []string) []string {
 // recording's counts and not in the other's, when one recording saw rows of
 // a table updated or deleted and the other did not, when only one says the
 // test walks the catalog, when only one knows the test's use, or when only
-// one says the test seeds by the fixtures' rows alone.
+// one says the test seeds by the fixtures' rows alone. Each database is
+// compared apart (Map.database), a kind's differences named by it; a test
+// counts once, where it holds a database in both.
 func DiffUse(a, b *Map) (lines []string, compared int) {
 	before := map[string]Test{}
 	for _, t := range a.Tests {
@@ -412,28 +506,60 @@ func DiffUse(a, b *Map) (lines []string, compared int) {
 		}
 		return out
 	}
+	// differ says how one test's use of one database differs.
+	differ := func(was, now *DBUse) []string {
+		var parts []string
+		if (was.Unsure == "") != (now.Unsure == "") {
+			parts = append(parts, "its use is known in one recording only")
+		}
+		if one, two := only(used(was), used(now)), only(used(now), used(was)); len(one)+len(two) > 0 {
+			parts = append(parts, "used only in the first: "+strings.Join(one, ", ")+"; only in the second: "+strings.Join(two, ", "))
+		}
+		if one, two := only(set(was.Changed), set(now.Changed)), only(set(now.Changed), set(was.Changed)); len(one)+len(two) > 0 {
+			parts = append(parts, "rows updated or deleted only in the first: "+strings.Join(one, ", ")+"; only in the second: "+strings.Join(two, ", "))
+		}
+		if (was.Catalog == "") != (now.Catalog == "") {
+			parts = append(parts, "walks the catalog in one recording only ("+first(was.Catalog, now.Catalog)+")")
+		}
+		if fromRows := func(u *DBUse) bool { return u.Seeded && u.SeededFromRows && !u.SeededByFixtures }; fromRows(was) != fromRows(now) {
+			parts = append(parts, "seeded by the fixtures' rows in one recording only")
+		}
+		return parts
+	}
+	// Each database apart, a kind's parts named by it (Map.database).
+	databases := map[string]bool{}
+	for _, m := range []*Map{a, b} {
+		for _, name := range m.databases() {
+			databases[name] = true
+		}
+	}
 	for _, t := range b.Tests {
 		was, ok := before[t.ID()]
-		if !ok || was.DB == nil || t.DB == nil {
+		if !ok {
+			continue
+		}
+		held := false
+		var parts []string
+		for _, name := range sortedKeys(databases) {
+			one, two := was.DB, t.DB
+			if name != "" {
+				one, two = was.DBs[name], t.DBs[name]
+			}
+			if one == nil || two == nil {
+				continue
+			}
+			held = true
+			for _, part := range differ(one, two) {
+				if name != "" {
+					part = "the database kind " + name + ": " + part
+				}
+				parts = append(parts, part)
+			}
+		}
+		if !held {
 			continue
 		}
 		compared++
-		var parts []string
-		if (was.DB.Unsure == "") != (t.DB.Unsure == "") {
-			parts = append(parts, "its use is known in one recording only")
-		}
-		if one, two := only(used(was.DB), used(t.DB)), only(used(t.DB), used(was.DB)); len(one)+len(two) > 0 {
-			parts = append(parts, "used only in the first: "+strings.Join(one, ", ")+"; only in the second: "+strings.Join(two, ", "))
-		}
-		if one, two := only(set(was.DB.Changed), set(t.DB.Changed)), only(set(t.DB.Changed), set(was.DB.Changed)); len(one)+len(two) > 0 {
-			parts = append(parts, "rows updated or deleted only in the first: "+strings.Join(one, ", ")+"; only in the second: "+strings.Join(two, ", "))
-		}
-		if (was.DB.Catalog == "") != (t.DB.Catalog == "") {
-			parts = append(parts, "walks the catalog in one recording only ("+first(was.DB.Catalog, t.DB.Catalog)+")")
-		}
-		if fromRows := func(u *DBUse) bool { return u.Seeded && u.SeededFromRows && !u.SeededByFixtures }; fromRows(was.DB) != fromRows(t.DB) {
-			parts = append(parts, "seeded by the fixtures' rows in one recording only")
-		}
 		if len(parts) > 0 {
 			lines = append(lines, t.ID()+": "+strings.Join(parts, "; "))
 		}
@@ -478,8 +604,11 @@ func (u *DBUse) seedWay() *DBUse {
 // protocol's use line).
 type UseLine struct {
 	Database string `json:"database"`
-	Shared   bool   `json:"shared"`
-	Seeded   bool   `json:"seeded"`
+	// Kind names the kind of the database (Database.Kinds of the config);
+	// empty for the unnamed one, and in a line of a kit of one database.
+	Kind   string `json:"kind,omitempty"`
+	Shared bool   `json:"shared"`
+	Seeded bool   `json:"seeded"`
 	// SeededFromRows is set where every Seed of the database wrote the
 	// fixtures' rows; a line of an older kit lacks it.
 	SeededFromRows bool                 `json:"seededFromRows"`
@@ -621,6 +750,41 @@ func FoldUse(lines []UseLine) *DBUse {
 	}
 	use.Scanned, use.Inserted, use.Changed, use.Sequences = sortedKeys(scanned), sortedKeys(inserted), sortedKeys(changed), sortedKeys(sequences)
 	return use
+}
+
+// FoldUses makes a test's use of each of its databases from the lines of
+// the databases it held, by their kind (UseLine.Kind): db from the lines
+// of no kind, as FoldUse does, and dbs by kind; each nil where it held
+// none. A line of a kind that is not among kinds says the test held a
+// database no rule reads: the use of the unnamed database is then not
+// known, so that the test runs for every changed migration and fixture of
+// it, rather than for none.
+func FoldUses(lines []UseLine, kinds []string) (db *DBUse, dbs map[string]*DBUse) {
+	byKind := map[string][]UseLine{}
+	stray := ""
+	for _, line := range lines {
+		if line.Kind != "" && !slices.Contains(kinds, line.Kind) {
+			stray = first(stray, line.Kind)
+			continue
+		}
+		byKind[line.Kind] = append(byKind[line.Kind], line)
+	}
+	db = FoldUse(byKind[""])
+	if stray != "" {
+		if db == nil {
+			db = &DBUse{}
+		}
+		db.Unsure = fmt.Sprintf("the kit wrote a use line for the database kind %q, which the config's database.kinds does not name", stray)
+	}
+	for _, name := range kinds {
+		if use := FoldUse(byKind[name]); use != nil {
+			if dbs == nil {
+				dbs = map[string]*DBUse{}
+			}
+			dbs[name] = use
+		}
+	}
+	return db, dbs
 }
 
 // The most of the statements a kit may write (the kit protocol's limits):
@@ -812,6 +976,16 @@ type FixtureSource interface {
 	Fixtures() (files []string, ok bool)
 }
 
+// FixtureDirSource is a Source that lists the files of the tree under test
+// under one directory: the fixtures directory of a database
+// (Database.FixturesDir, of the unnamed database or of a kind); ok is
+// false when it could not, or dir is "". Where a Source is one, it lists
+// the fixtures of every database; a FixtureSource alone lists only the
+// unnamed database's.
+type FixtureDirSource interface {
+	FixturesIn(dir string) (files []string, ok bool)
+}
+
 // catalogWords are the relations and functions of the system catalogs
 // through which a statement finds out what objects there are, or reads an
 // object by a name it was handed.
@@ -901,13 +1075,10 @@ func newDBGraph(m *Map, byNames bool, schema string) *dbGraph {
 	}
 	for name, bodies := range c.Functions {
 		fn := key(KindFunction, name)
-		sum := sha256.New()
 		for _, body := range bodies {
-			sum.Write([]byte(body))
-			sum.Write([]byte{0})
 			g.body(fn, body)
 		}
-		g.digests[fn] = hex.EncodeToString(sum.Sum(nil))[:12]
+		g.digests[fn] = bodiesDigest(bodies)
 	}
 	note := func(at int, k, how string) {
 		if g.users[k] == nil {
@@ -1153,8 +1324,12 @@ func below(start string, edges map[string][]string) (order []string, from map[st
 	return order, from
 }
 
-// dbState is the part of a selection that reads migrations and fixtures.
+// dbState is the part of a selection that reads the migrations and
+// fixtures of one database.
 type dbState struct {
+	// in is the selection's input as the database's: its map and its
+	// config (Map.database, Config.forDatabase).
+	in    Input
 	graph *dbGraph
 	// usable is false for a map without a catalog.
 	usable bool
@@ -1170,40 +1345,47 @@ type dbState struct {
 	rowsSeeded bool
 }
 
-// db prepares the selection's reading of migrations and fixtures: the
-// graph, and what every changed migration and fixture makes.
-func (s *selection) db() *dbState {
-	if s.dbs != nil {
-		return s.dbs
+// db prepares the selection's reading of the migrations and fixtures of
+// one database, "" the unnamed one: the graph, and what every changed
+// migration and fixture of it makes.
+func (s *selection) db(name string) *dbState {
+	if d := s.dbs[name]; d != nil {
+		return d
 	}
-	s.dbs = &dbState{}
-	m := s.in.Map
+	if s.dbs == nil {
+		s.dbs = map[string]*dbState{}
+	}
+	in := s.in
+	in.Map, in.Config = s.in.Map.database(name), s.in.Config.forDatabase(name)
+	d := &dbState{in: in}
+	s.dbs[name] = d
+	m := in.Map
 	if m.Catalog == nil {
-		return s.dbs
+		return d
 	}
-	s.dbs.files = true
-	if fm := s.in.Config.Database.FilesMap; fm != nil {
-		for key, places := range map[string]*[]int{fm.EmbeddedOpen: &s.dbs.embedded, fm.EmbeddedRoles: &s.dbs.roles, fm.Migrate: &s.dbs.migrate} {
+	d.files = true
+	if fm := in.Config.Database.FilesMap; fm != nil {
+		for key, places := range map[string]*[]int{fm.EmbeddedOpen: &d.embedded, fm.EmbeddedRoles: &d.roles, fm.Migrate: &d.migrate} {
 			if at, ok := s.ix.place[key]; ok {
 				*places = []int{at}
 			} else {
-				s.dbs.files = false
+				d.files = false
 			}
 		}
 	} else {
-		s.dbs.files = false
+		d.files = false
 	}
-	s.dbs.usable = true
-	g := newDBGraph(m, !s.dbs.files, s.in.Config.schema())
-	s.dbs.graph = g
+	d.usable = true
+	g := newDBGraph(m, !d.files, in.Config.schema())
+	d.graph = g
 	var files []string
 	// The files that landed after the map's commit are read with those of
 	// the change (Input.Since): a table one of them made is known to a
 	// file of the change, and the stale rule asks what each of them reached.
-	for _, c := range append(append([]Change(nil), s.in.Changes...), s.in.Since...) {
-		if kind := s.in.Config.dbKind(c.Path); (kind == "migration" || kind == "fixture") && g.files[c.Path] == nil {
+	for _, c := range append(append([]Change(nil), in.Changes...), in.Since...) {
+		if kind := in.Config.dbKind(c.Path); (kind == "migration" || kind == "fixture") && g.files[c.Path] == nil {
 			f := &sqlFile{}
-			for _, src := range [][]byte{s.in.Source.Old(c.Path), s.in.Source.New(c.Path)} {
+			for _, src := range [][]byte{in.Source.Old(c.Path), in.Source.New(c.Path)} {
 				if src == nil {
 					continue
 				}
@@ -1248,11 +1430,11 @@ func (s *selection) db() *dbState {
 			}
 		}
 	}
-	g.seed(s.in)
+	g.seed(in)
 	for _, t := range m.Tests {
-		s.dbs.rowsSeeded = s.dbs.rowsSeeded || t.DB.fromRows()
+		d.rowsSeeded = d.rowsSeeded || t.DB.fromRows()
 	}
-	return s.dbs
+	return d
 }
 
 // late reads again, once every file is declared, what declare read of each
@@ -1416,12 +1598,21 @@ func (f *sqlFile) keyFromBefore(g *dbGraph, parent string) bool {
 // as it was before the change: a fixture the change adds is left out, one
 // it changes or removes is read as the map's commit has it.
 func (g *dbGraph) seed(in Input) {
-	lister, ok := in.Source.(FixtureSource)
-	if !ok {
+	var listed []string
+	var ok bool
+	switch lister := in.Source.(type) {
+	case FixtureDirSource:
+		listed, ok = lister.FixturesIn(in.Config.Database.FixturesDir)
+	case FixtureSource:
+		if in.Config.dbName != "" {
+			g.seedUnknown = "the fixtures of the database kind " + in.Config.dbName + " are not listed"
+			return
+		}
+		listed, ok = lister.Fixtures()
+	default:
 		g.seedUnknown = "the fixtures of the tree under test are not listed"
 		return
 	}
-	listed, ok := lister.Fixtures()
 	if !ok {
 		g.seedUnknown = "the fixtures of the tree under test could not be listed"
 		return
@@ -1735,13 +1926,17 @@ func first(a, b string) string {
 // is false, and for any other map: the caller then reads the file by its
 // other rules as well (who opened it, who embeds it), as it did before
 // these rules were applied to such a map.
+//
+// The file is read as its database's (Config.dbOf): against that
+// database's catalog, for the tests by what they used of it.
 func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 	kind := s.in.Config.dbKind(c.Path)
 	if kind == "" {
 		return false, false
 	}
-	d := s.db()
-	m := s.in.Map
+	database := s.in.Config.dbOf(c.Path)
+	d := s.db(database)
+	m, cfg := d.in.Map, d.in.Config
 	did := map[byte]string{'A': "was added", 'D': "was removed", 'M': "changed"}[c.Status]
 	if !d.usable {
 		// No catalog: no test of the recording took a database of its own,
@@ -1765,7 +1960,7 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 	s.inDB = false
 	// The marks say the function by its key: "<file> <function>" for the
 	// readers, "<package> <function>" for the migrator.
-	if fm := s.in.Config.Database.FilesMap; fm != nil && kind == "migration" {
+	if fm := cfg.Database.FilesMap; fm != nil && kind == "migration" {
 		reached = s.pickFuncs(d.embedded, func(string) string {
 			return "read the embedded migrations (" + show(fm.EmbeddedOpen) + "), where " + c.Path + " " + did
 		}) || reached
@@ -1774,7 +1969,7 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 			return "applied migrations itself (" + path.Dir(file) + " " + fn + "), and " + c.Path + " " + did
 		}) || reached
 	}
-	if fm := s.in.Config.Database.FilesMap; fm != nil && kind == "roles" {
+	if fm := cfg.Database.FilesMap; fm != nil && kind == "roles" {
 		reached = s.pickFuncs(d.roles, func(string) string {
 			return "read the embedded roles (" + show(fm.EmbeddedRoles) + "), and " + c.Path + " " + did
 		}) || reached
@@ -1914,7 +2109,7 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 				used[at] = "seeds its database by the fixtures' rows, and used the " + k + " (" + users[at] + "), " + via + ", and " + why
 			}
 		}
-		call := seedCall{file: c.Path, did: did, why: why, used: map[int]string{}, objects: objects}
+		call := seedCall{database: database, file: c.Path, did: did, why: why, used: map[int]string{}, objects: objects}
 		for at, t := range m.Tests {
 			switch {
 			case t.DB == nil || !t.DB.Seeded:
@@ -2051,9 +2246,9 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 			}
 			continue
 		case roleArgument:
-			fn, known := d.graph.functions[ref.by]
+			fn := d.graph.functions[ref.by]
 			switch {
-			case !known || d.graph.digests[fn] != s.argumentFunctions()[ref.by]:
+			case !d.graph.believed(ref.by, cfg.Database.ArgumentFunctions):
 				problem = first(problem, "the function "+ref.by+" is not the one the config's database.argumentFunctions was reviewed against, so what its call touches is not known")
 				continue
 			case d.graph.touched[fn]:
@@ -2198,11 +2393,44 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 	return reached, handled
 }
 
-// argumentFunctions returns the functions believed to change only the
-// table their argument names, with the digests they were reviewed at
-// (Database.ArgumentFunctions of the config).
-func (s *selection) argumentFunctions() map[string]string {
-	return s.in.Config.Database.ArgumentFunctions
+// believed reports whether the function a migration calls by its name
+// without a schema is the one the config's database.argumentFunctions was
+// reviewed at: the digest of its bodies in the catalog. A function the
+// catalog does not hold, and no changed file makes, is one whose code the
+// kit does not list, such as one written in C that an extension keeps in a
+// schema of the system: it is believed by its identity, the digest of its
+// name as its one body (IdentityDigest). A function a changed file makes
+// and the catalog does not hold has no digest, and is not believed.
+func (g *dbGraph) believed(name string, reviewed map[string]string) bool {
+	want, ok := reviewed[name]
+	if !ok {
+		return false
+	}
+	if fn, known := g.functions[name]; known {
+		return g.digests[fn] == want
+	}
+	return IdentityDigest(name) == want
+}
+
+// IdentityDigest is the digest that database.argumentFunctions pins a
+// function by where the catalog does not hold it: the digest of a function
+// whose one body is its name. The body that a catalog of PostgreSQL holds
+// of a function written in C is the name of its symbol, which is often
+// the function's own name: such a function then has the one digest,
+// whether the kit lists it or not.
+func IdentityDigest(name string) string {
+	return bodiesDigest([]string{name})
+}
+
+// bodiesDigest is the digest of a function's bodies: the first 12 hex
+// digits of the SHA-256 of each body followed by a zero byte.
+func bodiesDigest(bodies []string) string {
+	sum := sha256.New()
+	for _, body := range bodies {
+		sum.Write([]byte(body))
+		sum.Write([]byte{0})
+	}
+	return hex.EncodeToString(sum.Sum(nil))[:12]
 }
 
 // dependsOn returns the edges of dependents turned round: each object with
