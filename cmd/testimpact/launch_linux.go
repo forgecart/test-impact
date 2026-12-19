@@ -40,11 +40,22 @@ func leadsItsSession(pid int) bool {
 // it lives. So such a launcher starts no binary where none runs yet, and
 // when its binary has ended it ends whatever else is left of its session,
 // if it leads one. ctx ends when the launcher is told to end.
+//
+// Whether it was told is not read from ctx alone once the binary has
+// ended: another goroutine cancels ctx a moment after the signal arrives,
+// and a binary the launcher passed the signal on to may have ended before
+// that moment, or one may have ended on its own as the recorder did (a
+// holder, whose input ends with the recorder). A launcher that passed on a
+// signal to end was told, and one whose parent is no longer the process
+// that started it has outlived its recorder, told yet or not: the kernel
+// hands a process to its new parent before it sends the word.
 func launch(ctx context.Context, args []string, stderr io.Writer) error {
 	if len(args) < 2 {
 		return fail.New(entry.CodeUsage, "launch takes the file of its report and a binary with its arguments; a recording starts it, nobody else")
 	}
 	report, binary := args[0], args[1]
+	// The process that started the launcher: the recorder, while it lives.
+	recorder := os.Getppid()
 	// Where the kernel must kill for memory and kills one process, it takes
 	// a test first: a test that was killed is recorded again alone, the
 	// tests' database server and the recorder, in the same container,
@@ -74,20 +85,40 @@ func launch(ctx context.Context, args []string, stderr io.Writer) error {
 		signal.Stop(asked)
 		return fail.Wrap(err, codeProgram, "start "+binary)
 	}
+	// told is set once a signal to end has been passed on; it is read once
+	// the passing has stopped.
+	told := false
 	var passing sync.WaitGroup
 	passing.Go(func() {
-		for sig := range asked {
-			_ = process.Signal(sig)
+		done := ctx.Done()
+		for {
+			select {
+			case sig, open := <-asked:
+				if !open {
+					return
+				}
+				told = told || sig != syscall.SIGQUIT
+				_ = process.Signal(sig)
+			case <-done:
+				// ctx ends on the same signals: one that came before asked
+				// listened reached ctx alone, and is passed on here, once.
+				done = nil
+				if !told {
+					told = true
+					_ = process.Signal(syscall.SIGTERM)
+				}
+			}
 		}
 	})
 	state, err := process.Wait()
 	signal.Stop(asked)
 	close(asked)
 	passing.Wait()
-	if own := os.Getpid(); ctx.Err() != nil && leadsItsSession(own) {
-		// Told to end: what the binary left running in the launcher's
-		// session is ended here, since the recorder will not come to it.
-		// The launcher lives, so the session's id is no other session's.
+	if own := os.Getpid(); (told || ctx.Err() != nil || os.Getppid() != recorder) && leadsItsSession(own) {
+		// Told to end, or the recorder is gone: what the binary left running
+		// in the launcher's session is ended here, since the recorder will
+		// not come to it. The launcher lives, so the session's id is no
+		// other session's.
 		endSession(own)
 	}
 	if err != nil {

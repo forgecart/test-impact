@@ -65,7 +65,12 @@ func TestMain(m *testing.M) {
 //   - sleeps: waits for ever;
 //   - recorder: starts a holder that stays and has a child, as the
 //     recorder starts one, writes each line the holder writes, and waits
-//     for ever.
+//     for ever;
+//   - parent: starts a holder that holds and has a child through the
+//     launcher, in a session of its own as the recorder does, but without
+//     the word of its own end (Pdeathsig), passes the holder's output on
+//     and waits for ever: killed, it ends the holder's input, the holder
+//     ends on its own, and the launcher has outlived its parent untold.
 func fakeKit(role string) int {
 	switch role {
 	case "holds", "stays":
@@ -107,6 +112,26 @@ func fakeKit(role string) int {
 		}, func(line string) { fmt.Println(line) })
 		if err != nil {
 			fmt.Println("no holder:", err)
+			return 2
+		}
+		waitForEver()
+	case "parent":
+		self, err := os.Executable()
+		if err != nil {
+			return 2
+		}
+		scratch := os.Getenv(kitScratch)
+		launcher := exec.Command(self, launchArgs(filepath.Join(scratch, launchedFileName), self, []string{"-test.run", noTest})...)
+		launcher.Env = append(os.Environ(), kitRole+"=holds", kitChild+"=true", holdVar+"=hold", kitMark+"="+filepath.Join(scratch, "mark"))
+		launcher.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		launcher.Stdout, launcher.Stderr = os.Stdout, os.Stderr
+		// The holder's input is a pipe only this process writes to: it ends
+		// when this process does.
+		if _, err := launcher.StdinPipe(); err != nil {
+			return 2
+		}
+		if err := launcher.Start(); err != nil {
+			fmt.Println("no launcher:", err)
 			return 2
 		}
 		waitForEver()
@@ -330,5 +355,66 @@ func TestNoRealHolderOutlivesItsRecorder(t *testing.T) {
 		if !waitUntil(30*time.Second, func() bool { return !alive(pid) }) {
 			t.Errorf("the %s (%d) still runs 30 s after its recorder was killed", name, pid)
 		}
+	}
+}
+
+// A launcher that outlives its recorder ends what the holder left running
+// even where the word of the recorder's end has not reached it by the time
+// the holder ended: here it never does, and the holder ends on its own, as
+// it does when the recorder's end ends its input.
+func TestALauncherThatOutlivesItsRecorderUntoldLeavesNothingRunning(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("find the test binary: %v", err)
+	}
+	scratch := t.TempDir()
+	parent := exec.Command(self)
+	parent.Env = append(os.Environ(), kitRole+"=parent", kitScratch+"="+scratch)
+	out, err := parent.StdoutPipe()
+	if err != nil {
+		t.Fatalf("pipe the parent's output: %v", err)
+	}
+	if err := parent.Start(); err != nil {
+		t.Fatalf("start the parent: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = parent.Process.Kill()
+		_ = parent.Wait()
+	})
+	lines := bufio.NewScanner(out)
+	var fields map[string]string
+	for fields == nil && lines.Scan() {
+		if strings.HasPrefix(lines.Text(), holdPrefix) {
+			fields = handoverOf(t, lines.Text())
+		}
+	}
+	if fields == nil {
+		t.Fatalf("the parent's holder wrote no line: %v", lines.Err())
+	}
+	holder, launcher, child := pidOf(t, fields, "pid"), pidOf(t, fields, "parent"), pidOf(t, fields, "child")
+	t.Cleanup(func() {
+		// What this test finds running of the launcher's session at its end
+		// is its own to end.
+		for _, pid := range []int{child, holder, launcher} {
+			if alive(pid) && inSession(pid, launcher) {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+	if !alive(holder) || !alive(launcher) || !alive(child) {
+		t.Fatalf("holder %d, launcher %d, child %d running: %v, %v, %v; want all three while the parent runs", holder, launcher, child, alive(holder), alive(launcher), alive(child))
+	}
+	if err := parent.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatalf("kill the parent: %v", err)
+	}
+	_ = parent.Wait()
+	for name, pid := range map[string]int{"holder": holder, "launcher": launcher, "child": child} {
+		if !waitUntil(30*time.Second, func() bool { return !alive(pid) }) {
+			t.Errorf("the %s (%d) still runs 30 s after its parent was killed", name, pid)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(scratch, "mark")); err != nil || string(got) != "input ended\n" {
+		t.Errorf("the holder's mark = %q (%v), want that it saw its input end and ended on its own", got, err)
 	}
 }
