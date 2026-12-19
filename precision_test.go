@@ -357,8 +357,8 @@ func selectorFixture() (*testimpact.Map, map[string][]string, map[string]string)
 // other binary (the go command's rule foreignTestFile rests on): a test
 // file of the selector is none of the selector's code, and reaches what
 // any test file reaches, the tests of its own package by the rules of a
-// test file: a change to tools/cmd/selector/flow_test.go alone runs no
-// test of another module. The selector's code still runs every test, and
+// test file (a helper, the tests that call it): a change to
+// tools/cmd/selector/flow_test.go alone runs no test of another module. The selector's code still runs every test, and
 // so does its test data: unlike a test file, only a reading of today's code
 // says the selector does not open it when it runs, and its run in the gate
 // is no recorded test.
@@ -394,7 +394,7 @@ func TestATestFileOfTheSelectorReachesWhatAnyTestFileReaches(t *testing.T) {
 			tools:    true,
 			change:   map[string]string{flow: "package main\n\nimport \"testing\"\n\nfunc helper() int { return 2 }\n\nfunc TestFlowA(t *testing.T) { _ = helper() }\n\nfunc TestFlowB(t *testing.T) {}\n"},
 			wantMode: testimpact.ModePicked,
-			want:     []string{"tools/cmd/selector TestFlowA", "tools/cmd/selector TestFlowB"},
+			want:     []string{"tools/cmd/selector TestFlowA"},
 		},
 		{
 			name:     "a Go file of the selector",
