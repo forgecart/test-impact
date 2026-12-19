@@ -231,6 +231,16 @@ type Map struct {
 	// not in it: whoever runs those tests answers that, and Select answers
 	// for changes to the Go side alone.
 	Imported bool `json:"imported,omitempty"`
+	// Variant is the variant a shard was recorded in (testimpact record
+	// -variant, Config.Variants); "" for the plain pass, and in a map that
+	// Merge made.
+	Variant string `json:"variant,omitempty"`
+	// Variants are the variants whose recordings the map holds beside the
+	// plain pass's, sorted: each test holds what it did in every pass
+	// recorded together (Merge). A plan for a variant the map does not
+	// hold has no record of what only the variant runs. Absent from a map
+	// of the plain pass alone, as from every map before variants.
+	Variants []string `json:"variants,omitempty"`
 	// Funcs are the functions of the workspace that some recorded test
 	// binary could have executed, each "<file>#<function>", sorted; a test
 	// names the ones it executed by their place here.
@@ -686,7 +696,13 @@ func without(files, not []string) []string {
 }
 
 // Merge folds the maps of a recording's shards into one. The shards must be
-// of one commit and one module; a test recorded twice is refused.
+// of one commit and one module; a test recorded twice in one pass is
+// refused. A test recorded in more than one pass, the plain one and the
+// variants (Map.Variant), holds what it did in all of them (joinPasses):
+// what its pass alone runs is code a change to which reaches the test, and
+// its plans run it in every pass. The packages and what each test binary
+// links are joined the same way: a variant's build may import and link
+// more.
 func Merge(shards []*Map) (*Map, error) {
 	if len(shards) == 0 {
 		return nil, fail.New(CodeMap, "no shard to merge")
@@ -695,7 +711,11 @@ func Merge(shards []*Map) (*Map, error) {
 	var known []string
 	var tests []Recorded
 	packages := map[string]Package{}
+	// seen are the tests recorded so far, by pass and ID; at the place of
+	// each test's record in tests, by ID.
 	seen := map[string]bool{}
+	at := map[string]int{}
+	variants := map[string]bool{}
 	// The shards are of one commit: a function has one layout in all of
 	// them. One that two shards lay out differently has none in the map.
 	layouts := map[string]Layout{}
@@ -705,8 +725,17 @@ func Merge(shards []*Map) (*Map, error) {
 			return nil, fail.Newf(CodeMap, "the shards are of %s at %s and of %s at %s: one recording has one commit and one module",
 				first.Module, first.Commit, shard.Module, shard.Commit)
 		}
+		if shard.Variant != "" {
+			variants[shard.Variant] = true
+		}
+		for _, name := range shard.Variants {
+			variants[name] = true
+		}
 		known = append(known, shard.Funcs...)
 		for dir, pkg := range shard.Packages {
+			if had, ok := packages[dir]; ok {
+				pkg = joinPackage(had, pkg)
+			}
 			packages[dir] = pkg
 		}
 		for key, layout := range shard.layouts() {
@@ -716,17 +745,26 @@ func Merge(shards []*Map) (*Map, error) {
 			layouts[key] = layout
 		}
 		for _, t := range shard.Tests {
-			if seen[t.ID()] {
+			pass := shard.Variant + " " + t.ID()
+			if seen[pass] {
+				if shard.Variant != "" {
+					return nil, fail.Newf(CodeMap, "two shards of the variant %s recorded the test %s", shard.Variant, t.ID())
+				}
 				return nil, fail.Newf(CodeMap, "two shards recorded the test %s", t.ID())
 			}
-			seen[t.ID()] = true
+			seen[pass] = true
 			rec := Recorded{Test: t}
-			for i, at := range t.Executed {
-				rec.Funcs = append(rec.Funcs, shard.Funcs[at])
+			for i, f := range t.Executed {
+				rec.Funcs = append(rec.Funcs, shard.Funcs[f])
 				if len(t.Seen) > 0 {
 					rec.Seen = append(rec.Seen, shard.seen(t, i))
 				}
 			}
+			if i, ok := at[t.ID()]; ok {
+				tests[i] = joinPasses(tests[i], rec)
+				continue
+			}
+			at[t.ID()] = len(tests)
 			tests = append(tests, rec)
 		}
 	}
@@ -737,10 +775,13 @@ func Merge(shards []*Map) (*Map, error) {
 	for _, shard := range shards {
 		m.Imported = m.Imported || shard.Imported
 	}
+	if len(variants) > 0 {
+		m.Variants = sortedKeys(variants)
+	}
 	links := map[string][]string{}
 	for _, shard := range shards {
 		for dir, paths := range shard.links() {
-			links[dir] = paths
+			links[dir] = append(links[dir], paths...)
 		}
 	}
 	m.SetLinked(links)
@@ -750,6 +791,68 @@ func Merge(shards []*Map) (*Map, error) {
 	}
 	m.Catalog = joinCatalogs(catalogs...)
 	return m, nil
+}
+
+// joinPasses returns one test's record of two passes (Config.Variants): what
+// it executed, opened and used of its databases in either, each function's
+// blocks of both (BuildBlocks joins a function named twice). It passed
+// where it passed in both, and skipped itself where it did in both: a pass
+// in which it ran says what it does, and the gate runs it in that pass as
+// it was recorded there. What it cost is the more of the two, for a
+// recording sizes each pass's run of it by it.
+func joinPasses(a, b Recorded) Recorded {
+	out := a
+	out.Funcs = append(slices.Clone(a.Funcs), b.Funcs...)
+	out.Seen = nil
+	if len(a.Seen) > 0 || len(b.Seen) > 0 {
+		out.Seen = append(padSets(a.Seen, len(a.Funcs)), padSets(b.Seen, len(b.Funcs))...)
+	}
+	out.Passed = a.Passed && b.Passed
+	out.Skipped = a.Skipped && b.Skipped
+	out.ReadsLost = a.ReadsLost || b.ReadsLost
+	out.Alone = a.Alone || b.Alone
+	out.Millis, out.PeakKiB, out.CPUMillis = max(a.Millis, b.Millis), max(a.PeakKiB, b.PeakKiB), max(a.CPUMillis, b.CPUMillis)
+	out.Share, out.Beside = max(a.Share, b.Share), max(a.Beside, b.Beside)
+	// What it opened itself, alone, in either pass is its own; what it was
+	// only seen to open beside other tests stays marked so (Test.ReadBeside).
+	own := append(without(a.Read, a.ReadBeside), without(b.Read, b.ReadBeside)...)
+	out.ReadBeside = without(append(slices.Clone(a.ReadBeside), b.ReadBeside...), own)
+	out.Read = append(slices.Clone(a.Read), b.Read...)
+	out.Lost = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(a.Lost), b.Lost...))))
+	if len(out.Lost) == 0 {
+		out.Lost = nil
+	}
+	out.DB = unionUse(a.DB, b.DB)
+	if out.SeedFailure == "" {
+		out.SeedFailure = b.SeedFailure
+	}
+	return out
+}
+
+// padSets returns sets with "" for each function of n it does not say the
+// blocks of.
+func padSets(sets []string, n int) []string {
+	out := slices.Clone(sets)
+	for len(out) < n {
+		out = append(out, "")
+	}
+	return out[:n]
+}
+
+// joinPackage returns what two recordings saw of a package: what either
+// saw it import and embed. Two shards of one pass see the same; a
+// variant's build may hold more of it.
+func joinPackage(a, b Package) Package {
+	union := func(x, y []string) []string {
+		if len(y) == 0 {
+			return x
+		}
+		if len(x) == 0 {
+			return y
+		}
+		return slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(x), y...))))
+	}
+	return Package{Imports: union(a.Imports, b.Imports), Embeds: union(a.Embeds, b.Embeds), Patterns: union(a.Patterns, b.Patterns)}
 }
 
 // Carry makes the map of a landing from the map before it and a recording
@@ -969,6 +1072,12 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	m := BuildBlocks(fresh.Commit, fresh.Module, known, tests, packages, layouts)
 	m.FullCommit, m.FullAt = previous.FullCommit, previous.FullAt
 	m.Imported = fresh.Imported || previous.Imported
+	// A test recorded again keeps what the map before says it did, in every
+	// pass the map before recorded (Merge), and a carried test is as it
+	// was: the map holds the variants either holds.
+	if len(fresh.Variants)+len(previous.Variants) > 0 {
+		m.Variants = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(fresh.Variants), previous.Variants...))))
+	}
 	place := make(map[string]int, len(m.Funcs))
 	for i, key := range m.Funcs {
 		place[key] = i

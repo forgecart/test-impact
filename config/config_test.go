@@ -55,6 +55,9 @@ registries:
 otherFiles: reached
 quiet: [docs/, "**/README.md"]
 build: {constraints: gate, cgo: true, tags: [integration]}
+variants:
+  - {name: proxy, tags: [viaproxy], env: [SHOP_TEST_PROXY_URL]}
+  - {name: replica-2, env: [SHOP_TEST_REPLICA]}
 generated:
   dirs: [gen]
   from: [api/]
@@ -100,6 +103,12 @@ record: {maxAutoLanes: 4}
 	}
 	if want := (testimpact.BuildSettings{Constraints: testimpact.ConstraintsGate, Cgo: true, Tags: []string{"integration"}}); !reflect.DeepEqual(got.Build, want) {
 		t.Errorf("build = %+v, want %+v", got.Build, want)
+	}
+	if want := []testimpact.Variant{
+		{Name: "proxy", Tags: []string{"viaproxy"}, Env: []string{"SHOP_TEST_PROXY_URL"}},
+		{Name: "replica-2", Env: []string{"SHOP_TEST_REPLICA"}},
+	}; !reflect.DeepEqual(got.Variants, want) {
+		t.Errorf("variants = %+v, want %+v", got.Variants, want)
 	}
 	if len(got.Shared) != 1 || got.Shared[0].Entry != "kit/seed/seed.go#Load" || len(got.Registries) != 1 || got.Registries[0].Var != "registry" || len(got.Tooling) != 1 {
 		t.Errorf("shared %+v, registries %+v, tooling %+v", got.Shared, got.Registries, got.Tooling)
@@ -197,6 +206,13 @@ func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
 		{"a kit without a protocol", "version: 1\nkit: {useVar: USE}\n", "kit.protocol"},
 		{"another otherFiles", "version: 1\notherFiles: some\n", "otherFiles"},
 		{"other constraints", "version: 1\nbuild: {constraints: none}\n", "build.constraints"},
+		{"a variant without a name", "version: 1\nvariants: [{tags: [x]}]\n", "variants[0].name"},
+		{"a variant's name of upper case", "version: 1\nvariants: [{name: Proxy, tags: [x]}]\n", "variants[0].name"},
+		{"a variant's name twice", "version: 1\nvariants: [{name: proxy, tags: [x]}, {name: proxy, env: [X]}]\n", "variants[1].name"},
+		{"a variant without tags or env", "version: 1\nvariants: [{name: proxy}]\n", "variants[0] has no tags and no env"},
+		{"a variant's tag with a comma", "version: 1\nvariants: [{name: proxy, tags: [\"a,b\"]}]\n", "variants[0].tags[0]"},
+		{"a variant's variable of lower case", "version: 1\nvariants: [{name: proxy, env: [proxy_url]}]\n", "variants[0].env[0]"},
+		{"an unknown key of a variant", "version: 1\nvariants: [{name: proxy, tags: [x], values: [y]}]\n", "variants[0].values"},
 		{"no lane", "version: 1\nrecord: {maxAutoLanes: 0}\n", "record.maxAutoLanes"},
 		{"a job without its target", "version: 1\nnx: {projectFile: project.json, testsOnly: [e2e]}\n", "nx.testsOnly[0]"},
 		{"a prefix without its slash", "version: 1\nmodule: {prefix: example.com/shop}\n", "module.prefix"},
@@ -217,7 +233,7 @@ func TestTheExampleConfigIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load %s: %v", file, err)
 	}
-	if cfg.ModulePrefix != "example.com/repo/" || cfg.Kit == nil || cfg.Nx == nil || cfg.Generated.Sqlc == nil || cfg.Database.FilesMap == nil || cfg.Database.LegacySeed == nil || len(cfg.Registries) != 1 || len(cfg.Shared) != 1 {
+	if cfg.ModulePrefix != "example.com/repo/" || cfg.Kit == nil || cfg.Nx == nil || cfg.Generated.Sqlc == nil || cfg.Database.FilesMap == nil || cfg.Database.LegacySeed == nil || len(cfg.Registries) != 1 || len(cfg.Shared) != 1 || len(cfg.Variants) != 1 {
 		t.Errorf("the example config = %+v, want every section set", cfg)
 	}
 }

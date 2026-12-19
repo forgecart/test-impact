@@ -22,6 +22,7 @@ type fileKeys struct {
 	OtherFiles text           `yaml:"otherFiles"`
 	Quiet      []text         `yaml:"quiet"`
 	Build      buildKeys      `yaml:"build"`
+	Variants   []variantKeys  `yaml:"variants"`
 	Generated  generatedKeys  `yaml:"generated"`
 	Database   databaseKeys   `yaml:"database"`
 	Kit        *kitKeys       `yaml:"kit"`
@@ -71,6 +72,12 @@ type buildKeys struct {
 	Constraints text   `yaml:"constraints"`
 	Cgo         bool   `yaml:"cgo"`
 	Tags        []text `yaml:"tags"`
+}
+
+type variantKeys struct {
+	Name text   `yaml:"name"`
+	Tags []text `yaml:"tags"`
+	Env  []text `yaml:"env"`
 }
 
 type generatedKeys struct {

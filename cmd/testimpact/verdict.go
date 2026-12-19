@@ -149,6 +149,13 @@ func gateVerdict(ctx context.Context, args []string, w world, stdout, stderr io.
 	if err != nil {
 		return err
 	}
+	// A failure of a variant's pass runs again in that pass: with its tags,
+	// in the job's environment, which sets its variables.
+	if runs > 0 {
+		if cfg, err = forVariant(cfg, p.Variant, "verdict of a plan", w.getenv, true); err != nil {
+			return err
+		}
+	}
 	log, err := os.ReadFile(*logFile)
 	if err != nil {
 		return fail.Wrap(err, codeRead, "read the log "+*logFile)

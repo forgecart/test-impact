@@ -308,6 +308,51 @@ func joinUse(fresh, was *DBUse) *DBUse {
 	}
 }
 
+// unionUse returns what a test used of its databases in two passes of one
+// recording (Merge, joinPasses): what it used in either. Where either pass's
+// use is not known, it is not known. A test judged by the names on the
+// shared database in one pass (DBUse.shared) and by its own counts in the
+// other is judged by neither alone: its use is not known.
+func unionUse(a, b *DBUse) *DBUse {
+	if a == nil || b == nil {
+		if a == nil {
+			return b
+		}
+		return a
+	}
+	a, b = a.seedWay(), b.seedWay()
+	sharedA, sharedB := strings.HasPrefix(a.Unsure, sharedUse), strings.HasPrefix(b.Unsure, sharedUse)
+	unsure := ""
+	switch {
+	case a.Unsure != "" && !sharedA:
+		unsure = a.Unsure
+	case b.Unsure != "" && !sharedB:
+		unsure = b.Unsure
+	case sharedA && sharedB:
+		unsure = a.Unsure
+	case sharedA || sharedB:
+		unsure = "its passes used their databases each another way: one on the shared database, one on its own"
+	}
+	union := func(x, y []string) []string {
+		set := map[string]bool{}
+		for _, value := range append(append([]string(nil), x...), y...) {
+			set[value] = true
+		}
+		if len(set) == 0 {
+			return nil
+		}
+		return sortedKeys(set)
+	}
+	return &DBUse{
+		Unsure: unsure, Seeded: a.Seeded || b.Seeded,
+		SeededFromRows: a.SeededFromRows || b.SeededFromRows, SeededByFixtures: a.SeededByFixtures || b.SeededByFixtures,
+		Scanned: union(a.Scanned, b.Scanned), Inserted: union(a.Inserted, b.Inserted),
+		Changed: union(a.Changed, b.Changed), Sequences: union(a.Sequences, b.Sequences),
+		Named: union(a.Named, b.Named), Truncates: union(a.Truncates, b.Truncates),
+		Catalog: first(a.Catalog, b.Catalog),
+	}
+}
+
 // ownReads returns the files a test of the map opened itself. A map
 // recorded without the kit's use (it holds no catalog) counts the kit's own
 // reading of the migrations, the fixtures and the roles as the test's:

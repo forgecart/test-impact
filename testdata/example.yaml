@@ -61,6 +61,10 @@ registries:
 otherFiles: reached
 quiet: [docs/]
 build: {constraints: gate, cgo: false, tags: []}
+# The database tests run once more through a connection proxy: built with its
+# tag, and told its address by a variable of the job's.
+variants:
+  - {name: proxy, tags: [viaproxy], env: [EXAMPLE_TEST_PROXY_URL]}
 generated:
   dirs: [gen]
   from: [proto/, db/sqlc/, db/migrations/, tools/protolint/, tools/cmd/protolint/]
