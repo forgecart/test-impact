@@ -95,7 +95,9 @@
 //     not Go (edgeRule); every such binary where the map does not list
 //     what it links;
 //   - it executed generated code whose source changed: the query of a
-//     changed .sql file, the code of a changed .proto file;
+//     changed .sql file, the code of a changed .proto file (one under
+//     testdata, or outside Generated.Proto.Root where the config names
+//     one, is a fixture that generates nothing: ProtoSource);
 //   - it reads the descriptor of a changed .proto file: its test function,
 //     or a test file of its package outside the test functions, names the
 //     variable the generated code declares for it;
@@ -157,7 +159,9 @@
 // the gate never runs it), the selector (its test files left out: each is
 // built into its own package's test binary alone), and a map that is
 // missing, of another format, of another module, or of a commit the trunk
-// does not hold. A project file
+// does not hold. A rule leaves out the files its Except names, and no rule
+// takes a Go file of a package whose change is in its comments alone
+// (CommentsOnly): each is judged as any file is. A project file
 // (project.json) runs every test of the module it is the project of, or
 // lies above or inside, and of no other module (ProjectOf): its targets
 // decide how its own tests run. A project file the config lists under

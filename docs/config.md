@@ -138,6 +138,7 @@ A list of paths whose change runs every test of the planned module.
 | `why` | reason | required | blank |
 | `selector` | boolean | `false` | |
 | `recordingOnly` | boolean | `false` | |
+| `except` | list of globs | `[]` | see below |
 
 Default: `[]`.
 
@@ -150,7 +151,7 @@ These built-in rules always come first, and no config removes them:
 | `.testimpact.yaml`, and the `-config` file when it lies under the root | the selector's config decides every rule |
 
 A changed `go.mod` or `go.sum` is judged by the module versions the two trees resolve to, when those can be worked out; only when they cannot does every test run.
-A `go.mod` under one of your own `fullRun` paths always runs every test.
+A `go.mod` under one of your own `fullRun` paths always runs every test, unless the rule's `except` leaves it out.
 
 Your rules are read after the built-in ones, in the order you list them.
 The first rule that matches gives the reason.
@@ -162,6 +163,17 @@ The first rule that matches gives the reason.
   The rule applies to plans made without `-base` (the plans of a recording), and is skipped by plans made with `-base` (the plans of a change under review).
   When it is skipped, the file is judged like any other file, and so `otherFiles: full` makes the plan full.
   To keep such a file from running every test in review, list it in `quiet` as well.
+- `except` leaves files of a rule's directory out of the rule, such as a `doc.go` that holds only the package's comment, or the package's test files.
+  A file it names is judged like any other file: a Go file by the functions the tests executed, any file by the tests that opened it.
+  A later rule may still take it.
+  Each entry is a glob of Go's `path.Match` (`*`, `?`, `[a-z]`): one without a `/` matches a file's name in any directory under the rule's, one with a `/` matches the file's path under the rule's directory (`testdata/*.json`).
+  Refused: `except` on a rule whose `path` is not a directory (`<dir>/`); an empty entry; one that starts or ends with `/`, holds a backslash, `**` or a `..` element, or is not a clean path; one that is no glob (`[doc.go`).
+  Leave out only files that decide nothing beyond what the map follows: a file the command that runs the tests reads as text still decides how the tests run.
+
+No `fullRun` rule takes a changed Go file of a package (no test file, and none under `testdata` or named, or in a directory named, with a leading `.` or `_`) whose change is in its comments and spacing alone: the go command builds the same code from both versions.
+Such a file is judged like any other file: it picks the tests that opened it, and the tests of the packages that embed it.
+What the go command reads of a comment counts as code: a `//go:` directive (a build constraint, an embed pattern), a `// +build` line, a `//line` directive, cgo's `//export` and `//extern`, every comment of a file that imports `"C"`, and where a line ends (a split line may end a statement).
+A test file is left out because an example's `// Output:` comment is what the test asserts; a new or a removed file under a rule still runs every test.
 
 ```yaml
 fullRun:
@@ -169,6 +181,9 @@ fullRun:
     why: "it decides how every test is built and run"
   - path: scripts/ci/
     why: "the CI scripts decide how every test runs"
+  - path: tools/gate/
+    why: "it decides which tests the gate runs and how"
+    except: [doc.go, "*_test.go", "testdata/*.json"]
   - path: .github/workflows/record-maps.yml
     why: "it decides how the maps are recorded"
     recordingOnly: true
@@ -274,7 +289,7 @@ registries:
 
 `otherFiles` decides what a changed file reaches when no rule says.
 Such a file is not a `.go` file, not a `go.mod` or `go.sum`, lies outside the planned module, and none of these lists it:
-a `tooling` or `fullRun` rule, `quiet`, the sqlc keys (a query file or a config of sqlc, not a schema file), a `.proto` file, the Nx project file (with `nx` set), a database file in a map that holds a catalog, or a `//go:embed` pattern of a package in the map.
+a `tooling` or `fullRun` rule, `quiet`, the sqlc keys (a query file or a config of sqlc, not a schema file), a `.proto` file code is generated from (see [`generated`](#generated)), the Nx project file (with `nx` set), a database file in a map that holds a catalog, or a `//go:embed` pattern of a package in the map.
 
 - `full`: the plan is full, with the reason `<file> changed: no rule of the config says what it reaches (otherFiles: full)`.
   It is full even when a test opened the file: a script a test opens may still decide how every test runs.
@@ -447,10 +462,15 @@ Generated code and what it is generated from.
 - `dirs`: a package with one of these path elements, such as `gen`, is generated code that the tree under test does not hold.
   `plan` then assumes it may act when a process starts.
   Generated code must be in place before `record`.
-- `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file always counts.
+- `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file code is generated from always counts.
   When a module version moves in the same change, such a file makes the plan full: code generated from it may link a module no recording has seen.
-- `proto.root`: the directory of the `.proto` files whose imports `prune` reads, to learn what the generated packages import.
+- `proto.root`: the directory of the `.proto` files code is generated from; `prune` reads their imports, to learn what the generated packages import.
   `proto.importsEvery`: generated packages that import every package of proto code.
+
+**Proto files.** A changed `.proto` file code is generated from picks the tests that executed its generated code (the package its `go_package` names, the registration every process runs left out) and the tests that read its descriptor.
+When its `go_package` names no directory of the workspace, nothing says which code it makes, and every test runs.
+A `.proto` file under a `testdata` directory is a fixture, which the go command leaves out, and so is, with `proto.root` set, a `.proto` file outside the root: no code is generated from either, whatever its `go_package` says.
+It is judged like any other file: it picks the tests that opened it, and with `otherFiles: full` a fixture outside the planned module runs every test unless `quiet` lists it.
 
 `generated.sqlc` describes typed queries made by sqlc. It names sqlc's own config files, or gives a fixed layout, or both:
 

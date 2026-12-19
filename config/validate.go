@@ -79,6 +79,39 @@ func (v *validator) pattern(key string, p text, kind patternKind) string {
 	return s
 }
 
+// excepts checks the except list of a fullRun rule: globs of path.Match,
+// each matched against a file's name where it holds no /, else against
+// the file's path under the rule's directory. Only a rule of a directory
+// has files to leave out.
+func (v *validator) excepts(key string, r fullRunKeys) []string {
+	if len(r.Except) == 0 {
+		return nil
+	}
+	if !strings.HasSuffix(string(r.Path), "/") || strings.HasPrefix(string(r.Path), "**/") {
+		v.refuse(key+".except", "is set on %q: only a rule of a directory (<dir>/) has files to leave out", string(r.Path))
+	}
+	for i, p := range r.Except {
+		at := fmt.Sprintf("%s.except[%d]", key, i)
+		s := string(p)
+		_, err := path.Match(s, "")
+		switch {
+		case s == "":
+			v.refuse(at, "is empty")
+		case strings.HasPrefix(s, "/") || strings.HasSuffix(s, "/"):
+			v.refuse(at, "is %q: a glob of a file under the rule's directory, without a leading or a closing /", s)
+		case strings.Contains(s, `\`):
+			v.refuse(at, "is %q: a glob separates its elements by /, never by a backslash", s)
+		case strings.Contains(s, "**"):
+			v.refuse(at, "is %q: ** is no glob here; a glob without a / matches a file's name in any directory under the rule's", s)
+		case err != nil:
+			v.refuse(at, "is %q: %v", s, err)
+		case hasDotDot(s) || s == "." || path.Clean(s) != s:
+			v.refuse(at, "is %q, not a clean path", s)
+		}
+	}
+	return texts(r.Except)
+}
+
 // patterns checks a list of patterns.
 func (v *validator) patterns(key string, list []text, kind patternKind) []string {
 	for i, p := range list {
@@ -239,7 +272,7 @@ func (v *validator) config(f *fileKeys) testimpact.Config {
 		key := fmt.Sprintf("fullRun[%d]", i)
 		cfg.FullRun = append(cfg.FullRun, testimpact.Rule{
 			Pattern: v.pattern(key+".path", r.Path, anyPattern), Why: v.why(key+".why", r.Why),
-			Selector: r.Selector, RecordingOnly: r.RecordingOnly,
+			Selector: r.Selector, RecordingOnly: r.RecordingOnly, Except: v.excepts(key, r),
 		})
 	}
 	for i, t := range f.Tooling {
