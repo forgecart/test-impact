@@ -148,7 +148,9 @@
 //   - a changed Go file is part of what one test process builds for the
 //     others (Shared: the database template, the pool, the migrator): it
 //     reaches every test that stands on what was built, whichever test's
-//     recording happened to hold the building; of what the kit's holder
+//     recording happened to hold the building, unless the change is to the
+//     bodies of functions alone and the share's builders reach none of
+//     them by name (builders.go); of what the kit's holder
 //     builds, where the map holds what the holder of the test's package
 //     executed (Map.Holders), only a change the holder executed (held.go);
 //   - a changed function is one a test was seen to execute in one recording

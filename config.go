@@ -718,16 +718,27 @@ func (c *Config) toolOf(file string) (Tool, bool) {
 	return Tool{}, false
 }
 
-// sharedBy returns the Share a Go file is a path of.
+// sharedBy returns the first Share a Go file is a path of.
 func (c *Config) sharedBy(file string) (Share, bool) {
+	if shares := c.sharesOf(file); len(shares) > 0 {
+		return shares[0], true
+	}
+	return Share{}, false
+}
+
+// sharesOf returns every Share a Go file is a path of, in the config's
+// order.
+func (c *Config) sharesOf(file string) []Share {
+	var shares []Share
 	for _, share := range c.Shared {
 		for _, pattern := range share.Paths {
 			if start, ok := strings.CutSuffix(pattern, "*"); (ok && strings.HasPrefix(file, start)) || (!ok && matches(pattern, file)) {
-				return share, true
+				shares = append(shares, share)
+				break
 			}
 		}
 	}
-	return Share{}, false
+	return shares
 }
 
 // GeneratedFrom reports whether code is generated from file: a proto file

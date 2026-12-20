@@ -273,6 +273,7 @@ Notes:
 - A pass of the tests with other build tags or environment variables is recorded only where the config declares it as a variant. A test's record holds what it did in every recorded pass, so a pass's plan may run a test for code only another pass runs.
 - A test is judged by what it did when it was recorded. A path it takes only in some runs counts once a recording has seen it.
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.
+  With the functions that build it (`builders`), a change to the bodies of functions alone reaches every test that stands on the state only where the builders reach a changed function by name; anything else under the share's paths reaches them all ([docs/config.md](docs/config.md#shared)).
 - Generated code must be in place before `record`.
 - `record` builds each test binary with coverage of its own (`-cover -covermode=set`), which go refuses beside `-race`.
   So `record` refuses `GOFLAGS` that hold `-race` or a coverage flag (`-cover`, `-covermode`, `-coverpkg`, `-coverprofile`), with exit code 64 and the flag's name, rather than leave it out on its own.
