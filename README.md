@@ -267,8 +267,9 @@ Notes:
 - It records Go tests, each top-level test in a process of its own, so a recording takes longer than `go test`.
   Tests of other kinds come in through `import`, as coverage profiles of the Go program they ran against.
 - It records the functions the test process executed, and those its child processes of the same test binary executed and wrote out as they ended (a helper process that ends with `os.Exit`, say).
-  Each test's processes are given a `GOCOVERDIR` of the test's own; one set in the recorder's environment is overridden.
-  A child started with an environment of its own finds the test's through `/proc`, by a test file `record` adds to each test binary through `-overlay` (not where `GOFLAGS` holds an `-overlay` of its own).
+  Each test's processes are given a `GOCOVERDIR` of the test's own, new for each test, and `TESTIMPACT_GOCOVERDIR` that names the same directory; one set in the recorder's environment is overridden.
+  A child started with an environment of its own finds the test's through `/proc`, in the environment of the nearest process above it that has `TESTIMPACT_GOCOVERDIR`, by a test file `record` adds to each test binary through `-overlay` (not where `GOFLAGS` holds an `-overlay` of its own).
+  The file and the overlay are the same in every recording, written in `testimpact/gocoverdir-init` of the user's cache directory (`$XDG_CACHE_HOME`, else `~/.cache`), so Go's build cache holds the test binaries of the packages that did not change.
   Functions that other child processes execute (programs built apart, a child that runs its own tests to their end, one killed or still running when the test ends) are not recorded; files they open are.
 - A pass of the tests with other build tags or environment variables is recorded only where the config declares it as a variant. A test's record holds what it did in every recorded pass, so a pass's plan may run a test for code only another pass runs.
 - A test is judged by what it did when it was recorded. A path it takes only in some runs counts once a recording has seen it.

@@ -197,7 +197,7 @@ func (p *pool) hold() (*holding, string) {
 	h.cover = cover
 	call := testCall{
 		dir: p.pkgDir, binary: p.binary, args: []string{"-test.run", noTest},
-		env: append(slices.Clone(r.env), hold.Var+"="+hold.Value, "GOCOVERDIR="+cover), scratch: scratch,
+		env: append(slices.Clone(r.env), hold.Var+"="+hold.Value, "GOCOVERDIR="+cover, coverDirVar+"="+cover), scratch: scratch,
 	}
 	if hold.CoverVar != "" {
 		// Where the holder writes its coverage as its last act: what it

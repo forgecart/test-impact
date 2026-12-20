@@ -2306,6 +2306,9 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 		return fail.Wrap(err, codeRead, "make a scratch directory")
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
+	if r.coverInitDir = coverInitHome(w.getenv); r.coverInitDir == "" {
+		r.coverInitDir = filepath.Join(scratch, coverInitDirName)
+	}
 	// Every test's process is told where the tests' kit writes the catalog
 	// of the first database it hands over, once for the recording, with
 	// database kinds also the directory it writes the catalog of each
@@ -2581,8 +2584,12 @@ type recorder struct {
 	names  map[string]string
 	// coverInit says that each test binary is built with the test file
 	// that tells its processes a coverage directory (childcover.go): false
-	// where GOFLAGS holds an -overlay of its own.
-	coverInit bool
+	// where GOFLAGS holds an -overlay of its own. coverInitDir is where the
+	// file and its overlays are written (coverInitHome), and covers counts
+	// the tests' coverage directories (pool.begin).
+	coverInit    bool
+	coverInitDir string
+	covers       int
 	// history is what each test cost when it was recorded before, by
 	// "<package> <name>", as the plan says: its limit (testLimit) and its
 	// size among the tests that run beside it (admit.go).
@@ -2801,7 +2808,7 @@ func (r *recorder) recordPart(ctx context.Context, part testimpact.Part, declare
 	if r.coverInit {
 		// A child the test starts of this binary, with an environment of
 		// its own, is told the test's coverage directory (childcover.go).
-		overlay, err := coverOverlay(scratch, pkgDir, r.names[dir])
+		overlay, err := coverOverlay(r.coverInitDir, pkgDir, r.names[dir])
 		if err != nil {
 			return nil, err
 		}
