@@ -283,3 +283,155 @@ func TestAnEmbeddedFileWhoseReaderIsExecutedSometimesReachesThePackage(t *testin
 		t.Errorf("at sometimes=function picked %q, want %q", narrow, want)
 	}
 }
+
+// kitMap: four recorded tests, two of libs/kit (one in the package, one in
+// its external test package kit_test) and two of libs/app, which imports
+// libs/kit. A test file of libs/kit embeds the package's Go files and its
+// golden directory.
+//
+//	libs/kit TestInternal  executed Helper
+//	libs/kit TestExternal  executed Helper
+//	libs/app TestUses      executed Helper
+//	libs/app TestOther     executed nothing of libs/kit
+func kitMap() *testimpact.Map {
+	rec := func(pkg, name string, keys ...string) testimpact.Recorded {
+		return testimpact.Recorded{Test: testimpact.Test{Package: pkg, Name: name, Passed: true, Millis: 100}, Funcs: keys}
+	}
+	return testimpact.Build("c0", "libs", nil, []testimpact.Recorded{
+		rec("libs/kit", "TestInternal", "libs/kit/kit.go#Helper"),
+		rec("libs/kit", "TestExternal", "libs/kit/kit.go#Helper"),
+		rec("libs/app", "TestUses", "libs/kit/kit.go#Helper"),
+		rec("libs/app", "TestOther", "libs/app/app.go#Run"),
+	}, map[string]testimpact.Package{
+		"libs/app": {Imports: []string{"libs/kit"}},
+		"libs/kit": {
+			Embeds:   []string{"libs/kit/golden/a.txt", "libs/kit/kit.go", "libs/kit/kit_internal_test.go", "libs/kit/kit_test.go", "libs/kit/sources_test.go"},
+			Patterns: []string{"*.go", "golden"},
+		},
+	})
+}
+
+// kitTree is libs/kit and libs/app, with kit.go as given and the embedding
+// test file sources_test.go in the package clause given (kit or kit_test).
+func kitTree(kit, clause string) map[string]string {
+	return map[string]string{
+		"libs/kit/kit.go":               kit,
+		"libs/kit/kit_internal_test.go": "package kit\n\nimport \"testing\"\n\nfunc TestInternal(t *testing.T) { Helper() }\n",
+		"libs/kit/kit_test.go":          "package kit_test\n\nimport \"testing\"\n\nfunc TestExternal(t *testing.T) {}\n",
+		"libs/kit/sources_test.go":      "package " + clause + "\n\nimport \"embed\"\n\n//go:embed *.go golden\nvar sources embed.FS\n",
+		"libs/kit/golden/a.txt":         "one\n",
+		"libs/app/app.go":               "package app\n\nfunc Run() {}\n",
+		"libs/app/app_test.go":          "package app\n\nimport \"testing\"\n\nfunc TestUses(t *testing.T) {}\n\nfunc TestOther(t *testing.T) {}\n",
+	}
+}
+
+const kitGo = "package kit\n\nfunc Helper() int { return 1 }\n\nfunc Other() int { return 2 }\n"
+
+// selectKit selects over kitMap for the changes from old to updated, and
+// returns the picks with every reason of each, one to a line.
+func selectKit(t *testing.T, old, updated map[string]string, changes ...testimpact.Change) ([]string, map[string]string) {
+	t.Helper()
+	plan := selectPlan(t, testimpact.Input{
+		Config: fixtureConfig(t),
+		Map:    kitMap(),
+		Tests: map[string][]string{
+			"libs/kit": {"TestExternal", "TestInternal"},
+			"libs/app": {"TestOther", "TestUses"},
+		},
+		Source:  source{old: old, updated: updated},
+		Changes: changes,
+	})
+	if plan.Mode == testimpact.ModeFull {
+		t.Fatalf("the plan runs every test: %q", plan.Full)
+	}
+	var got []string
+	reasons := map[string]string{}
+	for _, pick := range plan.Picks {
+		got = append(got, pick.Package+" "+pick.Name)
+		var all []string
+		for _, at := range pick.All {
+			all = append(all, plan.PickReasons[at])
+		}
+		reasons[pick.Package+" "+pick.Name] = strings.Join(all, "\n")
+	}
+	slices.Sort(got)
+	return got, reasons
+}
+
+// A file that only a test file's //go:embed directive takes reaches the
+// tests of the package alone, those of its external test package among
+// them: the go command builds both into the one test binary of the
+// directory, and no other binary links the variable. A test of a package
+// that imports it is not picked for having executed the package.
+func TestAFileATestFileEmbedsReachesTheTestsOfItsPackageAlone(t *testing.T) {
+	t.Parallel()
+	kitTests := []string{"libs/kit TestExternal", "libs/kit TestInternal"}
+	for _, clause := range []string{"kit", "kit_test"} {
+		t.Run("package "+clause+", a file it embeds changed", func(t *testing.T) {
+			t.Parallel()
+			old := kitTree(kitGo, clause)
+			updated := kitTree(kitGo, clause)
+			updated["libs/kit/golden/a.txt"] = "two\n"
+			got, reasons := selectKit(t, old, updated, testimpact.Change{Path: "libs/kit/golden/a.txt", Status: 'M'})
+			if !slices.Equal(got, kitTests) {
+				t.Errorf("picked %q, want the tests of libs/kit alone, %q", got, kitTests)
+			}
+			want := "a test of libs/kit, whose test binary alone links sources of libs/kit/sources_test.go, whose patterns take libs/kit/golden/a.txt, which changed"
+			if reasons["libs/kit TestInternal"] != want {
+				t.Errorf("the reasons of TestInternal = %q, want %q", reasons["libs/kit TestInternal"], want)
+			}
+		})
+		t.Run("package "+clause+", a test file added", func(t *testing.T) {
+			t.Parallel()
+			old := kitTree(kitGo, clause)
+			updated := kitTree(kitGo, clause)
+			updated["libs/kit/more_internal_test.go"] = "package kit\n\nimport \"testing\"\n\nfunc TestMore(t *testing.T) {}\n"
+			got, _ := selectKit(t, old, updated, testimpact.Change{Path: "libs/kit/more_internal_test.go", Status: 'A'})
+			if slices.Contains(got, "libs/app TestUses") {
+				t.Errorf("picked %q, want no test of libs/app", got)
+			}
+		})
+		t.Run("package "+clause+", a Go file of the package changed", func(t *testing.T) {
+			t.Parallel()
+			old := kitTree(kitGo, clause)
+			updated := kitTree(strings.Replace(kitGo, "return 2", "return 3", 1), clause)
+			got, _ := selectKit(t, old, updated, testimpact.Change{Path: "libs/kit/kit.go", Status: 'M'})
+			if !slices.Equal(got, kitTests) {
+				t.Errorf("picked %q, want the tests of libs/kit alone, %q (none executed Other)", got, kitTests)
+			}
+		})
+	}
+}
+
+// Where a directive of a Go file of the package that is no test file takes
+// the file too, in the tree under test or as the map's commit had a file
+// that changed, the rule stands as it always was: every test that executed
+// the package.
+func TestAFileTheEmbeddingPackageItselfTakesStillReachesItsImporters(t *testing.T) {
+	t.Parallel()
+	withGolden := "package kit\n\nimport \"embed\"\n\n//go:embed golden\nvar Golden embed.FS\n\nfunc Helper() int { return 1 }\n\nfunc Other() int { return 2 }\n"
+	withoutGolden := "package kit\n\nimport \"embed\"\n\nvar Golden embed.FS\n\nfunc Helper() int { return 1 }\n\nfunc Other() int { return 2 }\n"
+	cases := []struct {
+		name     string
+		old, new string
+		changes  []testimpact.Change
+	}{
+		{"in the tree under test", withGolden, withGolden, nil},
+		{"as the map's commit had it", withGolden, withoutGolden, []testimpact.Change{{Path: "libs/kit/kit.go", Status: 'M'}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			old := kitTree(c.old, "kit")
+			updated := kitTree(c.new, "kit")
+			updated["libs/kit/golden/a.txt"] = "two\n"
+			got, reasons := selectKit(t, old, updated, append(c.changes, testimpact.Change{Path: "libs/kit/golden/a.txt", Status: 'M'})...)
+			if !slices.Contains(got, "libs/app TestUses") {
+				t.Fatalf("picked %q, want TestUses of libs/app among them", got)
+			}
+			if why := "executed the package libs/kit, one of whose //go:embed patterns takes libs/kit/golden/a.txt"; !strings.Contains(reasons["libs/app TestUses"], why) {
+				t.Errorf("the reasons of TestUses = %q, want one to hold %q", reasons["libs/app TestUses"], why)
+			}
+		})
+	}
+}

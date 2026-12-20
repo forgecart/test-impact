@@ -32,12 +32,20 @@ import (
 // that executed the reader, which the recording saw execute it. A function
 // literal of a package-level variable is the file's VarsFunc.
 //
+// A file that only a //go:embed directive of a test file of the package
+// takes reaches the tests of the package alone (testEmbed): the go command
+// builds a test file into the test binary of its own directory and into no
+// other, the package's test files (package p) and those of its external
+// test package (package p_test) into the same one, which no other package
+// imports. A test of another package never links the variable, whichever
+// functions of the package it executed.
+//
 // Every test that executed the package is picked, as before, where that
 // cannot be shown (embedReaders): for a file added or removed (a pattern
 // that names a file it no longer finds fails the build of every binary that
 // links the package); where no //go:embed variable of the package's source
-// takes the file, or a test file's does (test code is no function of the
-// map); where a Go file of the package does not parse, or changed since the
+// takes the file, or a test file's does as well as one of the package's
+// own (test code is no function of the map); where a Go file of the package does not parse, or changed since the
 // map's commit (the map's functions are those of its commit); where the map
 // holds no function of the package, is an imported one (its tests ran
 // against one program, which may have read the files for another test), or
@@ -60,10 +68,23 @@ type embedSource struct {
 	// problem says why no variable of the package can be followed; ""
 	// where they can.
 	problem string
-	// vars are the package's //go:embed variables; testPatterns the
-	// patterns of its test files' //go:embed directives.
-	vars         []embedVar
-	testPatterns []string
+	// vars are the package's //go:embed variables; testEmbeds the
+	// //go:embed directives of its test files.
+	vars       []embedVar
+	testEmbeds []testEmbed
+	// goPatterns are the patterns of every //go:embed directive of the
+	// package's Go files that are no test files, a variable before it or
+	// not; unread is set where one of those files does not parse, and
+	// goPatterns are then not all known.
+	goPatterns []string
+	unread     bool
+}
+
+// testEmbed is a //go:embed directive of a test file of a package; name
+// is "" where no single variable follows it.
+type testEmbed struct {
+	file, name string
+	patterns   []string
 }
 
 // embedVar is one //go:embed variable of a package.
@@ -93,6 +114,13 @@ type parsedFile struct {
 // be shown (embedSource), those that executed the package (wide, the
 // rule's reason as it always was).
 func (s *selection) pickEmbedded(dir string, c Change, wide string) bool {
+	if e, ok := s.testEmbed(dir, c); ok {
+		of := "the //go:embed directive of " + e.file
+		if e.name != "" {
+			of = e.name + " of " + e.file
+		}
+		return s.pickPackage(dir, "a test of "+dir+", whose test binary alone links "+of+", whose patterns take "+c.Path+", which changed")
+	}
 	vars, why := s.embedReaders(dir, c)
 	if why != "" || len(vars) == 0 {
 		if why != "" {
@@ -150,6 +178,49 @@ func (s *selection) pickReaders(keyed *keyReach, funcs []int, why string) bool {
 	return picked
 }
 
+// testEmbed returns the //go:embed directive of a test file of the package
+// in dir that takes the changed file, where no directive of the package's
+// other Go files takes it, as the tree under test has them and as the map's
+// commit had the ones that changed (a variable of the package that took the
+// file before the change may hold it in the binaries the map recorded). Not
+// for an imported map, whose tests ran against a program whose making
+// Go's rules do not tell, nor where a Go file of the package does not
+// parse: the rule then stands as it always was.
+func (s *selection) testEmbed(dir string, c Change) (testEmbed, bool) {
+	if s.in.Map.Imported {
+		return testEmbed{}, false
+	}
+	src := s.embedSourceOf(dir)
+	if src.unread {
+		return testEmbed{}, false
+	}
+	rel := strings.TrimPrefix(c.Path, dir+"/")
+	takes := func(p string) bool { return patternTakes(p, rel) }
+	if slices.ContainsFunc(src.goPatterns, takes) {
+		return testEmbed{}, false
+	}
+	for _, changed := range s.in.Changes {
+		if path.Dir(changed.Path) != dir || !strings.HasSuffix(changed.Path, ".go") || strings.HasSuffix(changed.Path, "_test.go") || changed.Status == 'A' {
+			continue
+		}
+		f, ok := parseForEmbeds(changed.Path, s.in.Source.Old(changed.Path))
+		if !ok {
+			return testEmbed{}, false
+		}
+		for _, d := range embedDirectives(f.file) {
+			if slices.ContainsFunc(d.patterns, takes) {
+				return testEmbed{}, false
+			}
+		}
+	}
+	for _, e := range src.testEmbeds {
+		if slices.ContainsFunc(e.patterns, takes) {
+			return e, true
+		}
+	}
+	return testEmbed{}, false
+}
+
 // embedReaders returns the //go:embed variables of the package in dir that
 // take the changed file, each with the functions that can read it; why
 // says why every test that executed the package must run instead, "" for
@@ -161,8 +232,8 @@ func (s *selection) embedReaders(dir string, c Change) ([]embedVar, string) {
 	}
 	src := s.embedSourceOf(dir)
 	rel := strings.TrimPrefix(c.Path, dir+"/")
-	for _, pattern := range src.testPatterns {
-		if patternTakes(pattern, rel) {
+	for _, e := range src.testEmbeds {
+		if slices.ContainsFunc(e.patterns, func(p string) bool { return patternTakes(p, rel) }) {
 			return nil, ""
 		}
 	}
@@ -206,21 +277,28 @@ func (s *selection) readEmbedSource(dir string) *embedSource {
 		f, ok := parseForEmbeds(name, s.in.Source.New(name))
 		if !ok {
 			src.problem = name + " does not parse"
+			src.unread = true
 			return src
 		}
 		files = append(files, f)
+	}
+	for _, f := range files {
+		for _, d := range embedDirectives(f.file) {
+			src.goPatterns = append(src.goPatterns, d.patterns...)
+		}
 	}
 	for _, name := range s.in.Source.TestFiles(dir) {
 		f, ok := parseForEmbeds(name, s.in.Source.New(name))
 		if !ok {
 			src.problem = name + " does not parse"
+			src.unread = true
 			return src
 		}
 		tests = append(tests, f)
 	}
 	for _, f := range tests {
 		for _, d := range embedDirectives(f.file) {
-			src.testPatterns = append(src.testPatterns, d.patterns...)
+			src.testEmbeds = append(src.testEmbeds, testEmbed{file: f.path, name: d.name, patterns: d.patterns})
 		}
 	}
 	for _, f := range files {
