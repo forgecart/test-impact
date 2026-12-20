@@ -119,7 +119,7 @@ And it runs every test when it has no map it can trust (none, one of another mod
 | command | what it does |
 |---|---|
 | `record -module <dir> -out <file>` | records the tests of a module, or of one shard (`-shard k/n`), or the tests a plan picks (`-plan`); `-variant <name>` records the pass of one of the config's variants, with its build tags, in an environment that sets its variables; Linux only |
-| `merge -out <map> <shard>...` | folds shards into a map; a test recorded in more than one pass (the plain one and the config's variants) gets one record of what it did in all of them |
+| `merge -out <map> <shard>...` | folds shards into a map; a test recorded in more than one pass (the plain one and the config's variants) gets one record of what it did in all of them; `-forget-sometimes <file>` drops the marks of the functions the file lists, one `<file>#<function>` a line, as executed only sometimes |
 | `fetch -repo <owner/name> -module <dir> -out <map>` | downloads the newest map that a push run of the recording workflow on the trunk published as an artifact; reads the token from `GH_TOKEN`; `-levels-out <file>` also writes the shared level file the same artifact holds, where it is of the map's module and commit |
 | `plan -module <dir> -map <map> -out <plan>` | plans the tests a change reaches; `-base`, `-head` and `-trunk` say which change, and which maps to trust; with `-base` and `trust.mode: shadow` or `on`, `-levels <file>` names the shared level file, and `-own <file>` the pull request's own level; each rule is judged at the wider of the two; in `shadow` the plan records what the impact levels would have saved and left out, in `on` it picks at the levels ([docs/levels.md](docs/levels.md)); `-variant <name>` plans the pass of one of the config's variants, and is full where the map holds no recording of it |
 | `action -plan <plan> -mode on\|shadow` | prints what to do with a plan |
@@ -272,6 +272,9 @@ Notes:
   Functions that other child processes execute (programs built apart, a child that runs its own tests to their end, one killed or still running when the test ends) are not recorded; files they open are.
 - A pass of the tests with other build tags or environment variables is recorded only where the config declares it as a variant. A test's record holds what it did in every recorded pass, so a pass's plan may run a test for code only another pass runs.
 - A test is judged by what it did when it was recorded. A path it takes only in some runs counts once a recording has seen it.
+  A function a test executed in one recording and not in another is marked as executed only sometimes, and a change to it reaches every test that executed its package.
+  A function a test executes for the first time is not marked where the landing added it, or where the map before was recorded at another coverage version (a recorder that records more of each test, such as its child processes).
+  Marks a recorder without this rule left in a map are dropped once by the next `merge -forget-sometimes <file>`: the file lists them, one `<file>#<function>` a line, and `gzip -dc map.json.gz | jq -r '.funcs[.sometimes[]]'` prints every mark a map holds.
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.
   With the functions that build it (`builders`), a change to the bodies of functions alone reaches every test that stands on the state only where the builders reach a changed function by name; anything else under the share's paths reaches them all ([docs/config.md](docs/config.md#shared)).
 - Generated code must be in place before `record`.

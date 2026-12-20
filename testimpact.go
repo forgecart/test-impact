@@ -298,6 +298,12 @@ type Map struct {
 	// one reaches every test that executed its package, whichever
 	// recording happened to hold it.
 	Sometimes []int `json:"sometimes,omitempty"`
+	// CoverVersion is the version of what the recorder records of a test's
+	// coverage (CoverVersion) that the map's tests were recorded at: the
+	// oldest of them, where a carried test was recorded at an older one
+	// (Carry). A map without it was recorded before the versions were
+	// kept, and counts as older than every version.
+	CoverVersion int `json:"coverVersion,omitempty"`
 	// Catalog is the catalog of the tests' database; nil in a map recorded
 	// without the kit's use, whose migrations and fixtures are then read
 	// as any other file a test opened (dbuse.go).
@@ -323,6 +329,15 @@ type Map struct {
 	// (held.go).
 	Holders []Holder `json:"holders,omitempty"`
 }
+
+// CoverVersion is the version of what the recorder records of a test's
+// coverage (Map.CoverVersion) this selector writes: 1, what the test's
+// process executed and what the processes of the test's binary it started
+// wrote out as they ended. A recording at another version than the map
+// before's can show a test executing more than it was seen to before
+// without the test doing anything else: Carry does not read that as a
+// function the test executes only sometimes.
+const CoverVersion = 1
 
 // HolderVersion is the version of a holder's record (Holder.Version) this
 // selector writes and reads: 1, what the holder executed when it was last
@@ -915,8 +930,10 @@ func Merge(shards []*Map) (*Map, error) {
 		delete(layouts, key)
 	}
 	m := BuildBlocks(first.Commit, first.Module, known, tests, packages, layouts)
+	m.CoverVersion = first.CoverVersion
 	for _, shard := range shards {
 		m.Imported = m.Imported || shard.Imported
+		m.CoverVersion = min(m.CoverVersion, shard.CoverVersion)
 	}
 	if len(variants) > 0 {
 		m.Variants = sortedKeys(variants)
@@ -1023,6 +1040,14 @@ func joinPackage(a, b Package) Package {
 // test executed it, until the test is recorded again, and then the new
 // recording's blocks stand alone.
 //
+// A function a test executed this time and not before is marked only where
+// it could have been seen before: the map before holds it (Map.Funcs), and
+// was recorded at the recording's coverage version (Map.CoverVersion). A
+// function the landing added, or one that a recorder which records more of
+// a test showed, says nothing of what the test does from run to run. One
+// the test executed before and not this time is marked whatever the
+// versions.
+//
 // What a test of the map before says of the way Seed seeded its databases
 // is read once more where the record says it seeded and not how (an older
 // kit's): from the blocks it executed of the kit's Seed at a text whose
@@ -1063,6 +1088,15 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	for _, f := range previous.Sometimes {
 		if key := previous.Funcs[f]; !gone(key) {
 			sometimes[key] = true
+		}
+	}
+	// could are the functions a test of the map before could have been
+	// seen to execute: none where the recording is of another coverage
+	// version than the map before.
+	could := map[string]bool{}
+	if previous.CoverVersion == fresh.CoverVersion {
+		for _, key := range previous.Funcs {
+			could[key] = true
 		}
 	}
 	// homes are the package directories of the functions of each name in
@@ -1172,7 +1206,7 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 				}
 			}
 			for key := range now {
-				if !then[key] {
+				if !then[key] && could[key] {
 					sometimes[key] = true
 				}
 			}
@@ -1222,6 +1256,17 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	m := BuildBlocks(fresh.Commit, fresh.Module, known, tests, packages, layouts)
 	m.FullCommit, m.FullAt = previous.FullCommit, previous.FullAt
 	m.Imported = fresh.Imported || previous.Imported
+	// The map's tests are of the recording's version where it recorded
+	// every test, and where it recorded none they are the map before's;
+	// otherwise the carried ones may be older.
+	switch {
+	case all:
+		m.CoverVersion = fresh.CoverVersion
+	case len(fresh.Tests) == 0:
+		m.CoverVersion = previous.CoverVersion
+	default:
+		m.CoverVersion = min(previous.CoverVersion, fresh.CoverVersion)
+	}
 	// A test recorded again keeps what the map before says it did, in every
 	// pass the map before recorded (Merge), and a carried test is as it
 	// was: the map holds the variants either holds.
@@ -1255,6 +1300,27 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	}
 	m.Catalogs = joinKindCatalogs(kinds)
 	return m, nil
+}
+
+// ForgetSometimes drops the marks of the functions keys names (each
+// "<file>#<function>") as executed only sometimes (Map.Sometimes), and
+// returns how many it dropped. It is for marks that say nothing of what a
+// test does from run to run, such as those of a recorder that records more
+// of each test than the one before it: once dropped, a mark comes back
+// only when a test is seen to execute the function in one recording and
+// not in another. The blocks a function's tests executed only sometimes
+// (FuncBlocks.Sometimes) stay as they are.
+func (m *Map) ForgetSometimes(keys []string) int {
+	drop := map[string]bool{}
+	for _, key := range keys {
+		drop[key] = true
+	}
+	n := len(m.Sometimes)
+	m.Sometimes = slices.DeleteFunc(m.Sometimes, func(f int) bool { return drop[m.Funcs[f]] })
+	if len(m.Sometimes) == 0 {
+		m.Sometimes = nil
+	}
+	return n - len(m.Sometimes)
 }
 
 // carryHolders returns the records of the holders (Map.Holders) of a

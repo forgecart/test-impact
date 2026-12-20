@@ -77,7 +77,9 @@ func TestAFunctionATestExecutesOnlySometimesIsMarked(t *testing.T) {
 	rec := func(name string, funcs ...string) testimpact.Recorded {
 		return testimpact.Recorded{Test: testimpact.Test{Package: "e2e/a", Name: name, Passed: true}, Funcs: funcs}
 	}
-	before := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+	// Late was in the binaries of the recording before, and TestF did not
+	// execute it then.
+	before := testimpact.Build("c0", "e2e", []string{"libs/p/p.go#Late"}, []testimpact.Recorded{
 		rec("TestF", "libs/p/p.go#Always", "libs/p/p.go#Pass", "libs/p/old.go#Moved"),
 		rec("TestG", "libs/p/q.go#Other"),
 		rec("TestH", "libs/z/z.go#Z"),
