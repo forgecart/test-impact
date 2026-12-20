@@ -102,7 +102,9 @@ type Tool struct {
 // database server's template, which the first process to come migrates and
 // every later one copies. Only the builder's recording holds the code that
 // built it, and which test that was is chance; the change reaches every
-// test that stands on what was built.
+// test that stands on what was built, unless it is to the bodies of
+// functions alone and none of them is among what the Builders reach. A
+// file under the Paths of more than one share is judged by each.
 type Share struct {
 	// Paths are the Go files, each a file, a directory with its closing
 	// slash, or the start of a file's name with a closing "*", whose change
@@ -116,7 +118,12 @@ type Share struct {
 	Entry   string
 	// Builders are the functions of Package that build the state for the
 	// others. Every function of the workspace they reach, by name, must lie
-	// under Paths or under a path of Config.FullRun.
+	// under Paths or under a path of Config.FullRun. Where there are any, a
+	// change to the bodies of functions alone under Paths reaches the tests
+	// that executed Entry only where the builders reach a changed function
+	// by name, and is judged by the tests that executed it otherwise; a
+	// change of any other kind, a file Paths names by itself, and a Held
+	// share are judged as without them (builders.go).
 	Builders []string
 	// Why says what is shared.
 	Why string
@@ -455,6 +462,11 @@ type selection struct {
 	testDecls map[string]*testRefs
 	// keyed is what each changed keyed file reaches (keyedOf).
 	keyed map[string]*keyReach
+	// builders is what the builders of each share reach, by the share's
+	// builders (builderReachOf); values the names each package directory
+	// names as values (valuesIn), nil for one whose file does not parse.
+	builders map[string]*builderReach
+	values   map[string]map[string]bool
 	// seedCalls are the calls of Seed's rule that wait for the stand-in
 	// (seedsOf); standIns are the stand-ins resolveSeeds picked, and
 	// dropped the tests a stand-in answered for.
@@ -1472,15 +1484,24 @@ func (s *selection) goFile(c Change) bool {
 }
 
 // sharedFile: a changed Go file that is part of what one test process
-// builds for the others (Shared), or of a package a test lost a function
-// of (Test.Lost).
+// builds for the others (Shared), of each share whose paths it is under and
+// whose builders may reach the change (reachesChange), or of a package a
+// test lost a function of (Test.Lost).
 func (s *selection) sharedFile(c Change) bool {
-	if DiffGo(s.in.Source.Old(c.Path), s.in.Source.New(c.Path)).Empty() {
+	change := DiffGo(s.in.Source.Old(c.Path), s.in.Source.New(c.Path))
+	if change.Empty() {
 		return false
 	}
 	reached := false
-	if share, ok := s.in.Config.sharedBy(c.Path); ok {
-		reached = s.pickShared(share, c)
+	for _, share := range s.in.Config.sharesOf(c.Path) {
+		// A change to the bodies of functions alone that no builder of the
+		// share reaches is judged as any Go file is (builders.go).
+		if ok, changed := s.reachesChange(share, c, change); !ok {
+			s.notes = append(s.notes, fmt.Sprintf("%s changed (%s): its builders reach none of the functions that changed (%s): the tests that stand on what they build are not picked for it",
+				c.Path, share.Why, strings.Join(changed, ", ")))
+			continue
+		}
+		reached = s.pickShared(share, c) || reached
 	}
 	dir := path.Dir(c.Path)
 	for _, at := range s.ix.lost[dir] {
