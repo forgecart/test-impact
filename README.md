@@ -275,6 +275,7 @@ Notes:
 - A test is judged by what it did when it was recorded. A path it takes only in some runs counts once a recording has seen it.
   A function a test executed in one recording and not in another is marked as executed only sometimes, and a change to it reaches every test that executed its package.
   A function a test executes for the first time is not marked where the landing added it, or where the map before was recorded at another coverage version (a recorder that records more of each test, such as its child processes).
+  Only two recordings that passed are compared: a recording that failed, skipped itself, was stopped or ran out of time ended early, and marks nothing, in either direction, against the record before it or the one after it. The test's record still holds what both recordings executed, and the test runs while its record says it did not pass.
   Marks a recorder without this rule left in a map are dropped once by the next `merge -forget-sometimes <file>`: the file lists them, one `<file>#<function>` a line, and `gzip -dc map.json.gz | jq -r '.funcs[.sometimes[]]'` prints every mark a map holds.
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.
   With the functions that build it (`builders`), a change to the bodies of functions alone reaches every test that stands on the state only where the builders reach a changed function by name; anything else under the share's paths reaches them all ([docs/config.md](docs/config.md#shared)).

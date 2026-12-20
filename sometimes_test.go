@@ -159,3 +159,108 @@ func TestForgetSometimesDropsTheListedMarksAlone(t *testing.T) {
 		t.Errorf("dropped %d, left %v, want 1 and no mark", n, m.Sometimes)
 	}
 }
+
+// A recording that did not run the test to its end, or a record before
+// that did not, marks nothing: a test that failed early (a server it needs
+// never started) executes a part of what it executes when it passes, and
+// what it missed, or reached only on its way out, says nothing of what it
+// does from run to run. The same holds of a test that skipped itself.
+// Its record still holds what either recording executed. Two recordings
+// that passed mark as before.
+func TestARecordingThatDidNotPassMarksNothing(t *testing.T) {
+	t.Parallel()
+	const (
+		always = "libs/p/p.go#Always"
+		serve  = "libs/p/p.go#Serve"
+		report = "libs/p/p.go#Report"
+	)
+	type end struct{ passed, skipped bool }
+	var (
+		passed  = end{passed: true}
+		failed  = end{}
+		skipped = end{passed: true, skipped: true}
+	)
+	rec := func(e end, funcs ...string) []testimpact.Recorded {
+		return []testimpact.Recorded{{Test: testimpact.Test{Package: "e2e/a", Name: "TestF", Passed: e.passed, Skipped: e.skipped}, Funcs: funcs}}
+	}
+	head := map[string][]string{"e2e/a": {"TestF"}}
+	never := func(string) bool { return false }
+	cases := []struct {
+		name     string
+		was, now end
+		before   []string
+		after    []string
+		want     []string
+	}{
+		{"a passing recording loses a function", passed, passed,
+			[]string{always, serve}, []string{always}, []string{serve}},
+		{"a passing recording gains a function", passed, passed,
+			[]string{always}, []string{always, serve}, []string{serve}},
+		{"a failed recording loses a function", passed, failed,
+			[]string{always, serve}, []string{always}, nil},
+		{"a failed recording gains a function", passed, failed,
+			[]string{always, serve}, []string{always, report}, nil},
+		{"a skipped recording loses a function", passed, skipped,
+			[]string{always, serve}, []string{always}, nil},
+		{"a passing recording after a failed one loses a function", failed, passed,
+			[]string{always, report}, []string{always, serve}, nil},
+		{"a passing recording after a failed one gains a function", failed, passed,
+			[]string{always}, []string{always, serve}, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			before := testimpact.Build("c0", "e2e", []string{always, serve, report}, rec(c.was, c.before...), nil)
+			before.CoverVersion = testimpact.CoverVersion
+			fresh := testimpact.Build("c1", "e2e", nil, rec(c.now, c.after...), nil)
+			fresh.CoverVersion = testimpact.CoverVersion
+			m, err := testimpact.Carry(fixtureConfig(t), before, fresh, false, head, never, nil)
+			if err != nil {
+				t.Fatalf("Carry: %v", err)
+			}
+			if got := marked(m); !slices.Equal(got, c.want) {
+				t.Errorf("marked %q, want %q", got, c.want)
+			}
+			want := slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(c.before), c.after...))))
+			var got []string
+			for _, at := range m.Tests[0].Executed {
+				got = append(got, m.Funcs[at])
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("TestF executed %q, want %q", got, want)
+			}
+			if m.Tests[0].Passed != c.now.passed || m.Tests[0].Skipped != c.now.skipped {
+				t.Errorf("TestF passed %t, skipped %t, want those of the recording", m.Tests[0].Passed, m.Tests[0].Skipped)
+			}
+		})
+	}
+}
+
+// Nor does a recording that did not pass mark blocks: the blocks its record
+// holds of a function grow as they do, and none is marked as executed only
+// sometimes.
+func TestAFailedRecordingMarksNoBlocks(t *testing.T) {
+	t.Parallel()
+	head := map[string][]string{"libs/p": {"TestMint", "TestStep"}}
+	never := func(string) bool { return false }
+	tests, layouts := recordRoute(t, routeFile, map[string]string{"TestMint": routeRuns["TestMint"], "TestStep": routeRuns["TestStep"]})
+	before := testimpact.BuildBlocks("c0", "libs/p", nil, tests, routePackages, layouts)
+	tests, layouts = recordRoute(t, routeFile, map[string]string{"TestMint": routeRuns["TestEnd"]})
+	tests[0].Passed = false
+	fresh := testimpact.BuildBlocks("c1", "libs/p", nil, tests, routePackages, layouts)
+	m, err := testimpact.Carry(fixtureConfig(t), before, fresh, false, head, never, nil)
+	if err != nil {
+		t.Fatalf("Carry: %v", err)
+	}
+	route := slices.Index(m.Funcs, "libs/p/p.go#Route")
+	mint := m.Tests[slices.IndexFunc(m.Tests, func(test testimpact.Test) bool { return test.Name == "TestMint" })]
+	if got, want := m.Blocks[route].Seen[mint.Seen[slices.Index(mint.Executed, route)]], "dd07"; got != want {
+		t.Errorf("the blocks of TestMint = %s, want %s: those of both recordings", got, want)
+	}
+	if got := m.Blocks[route].Sometimes; got != "" {
+		t.Errorf("the blocks executed only sometimes = %s, want none", got)
+	}
+	if got := marked(m); got != nil {
+		t.Errorf("marked %q, want none", got)
+	}
+}
