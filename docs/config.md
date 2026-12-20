@@ -315,13 +315,15 @@ quiet:
 ### Embedded files
 
 A changed file that a package's `//go:embed` pattern takes picks the tests that executed the package.
+Where only a `//go:embed` directive of a test file of the package takes it, and no directive of the package's other Go files does (in the tree under test, nor in the map's commit for one of them that changed), it picks the tests of the package alone, with the reason `a test of <package>, whose test binary alone links <variable> of <file>, ...`: the go command builds a test file into the test binary of its own directory only, the files of the package and of its external test package (`package p_test`) into the same one, so a test of another package never links the variable, whatever it executed of the package.
+That holds for a file added or removed as well; it does not for an imported map, or where a Go file of the package does not parse, which leave the rule as below.
 Where the pattern stands before an unexported variable, the package's own source can say which functions read it, and the file picks only the tests that executed one of them:
 a function that names the variable (one that returns it or hands it to another function among them), a function that names a package-level variable initialised from it without a call (`var sources = []fs.FS{files}`), and a function literal of such a variable.
 A function that the variable is handed to, or that calls a reader, needs no name of its own: the recording saw the reader run in the same test.
 Every test that executed the package is picked instead, as before, when any of these holds; where the variable was found, the reason ends with which:
 
 - the file was added or removed, or no `//go:embed` variable of the package's source takes it;
-- a `//go:embed` directive of a test file of the package takes it, or a test file names the variable or one that holds it;
+- a `//go:embed` directive of a test file of the package takes it as well, or a test file names the variable or one that holds it;
 - the variable, or a variable that holds it, is exported or blank, or is named by a `//go:linkname` directive;
 - an `init` function reads it, or the initialiser of a package-level variable reads it with a call (`var parsed = parse(files)`): each runs when any process that links the package starts;
 - it is handed to `reflect` or `unsafe`;
