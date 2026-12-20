@@ -4,6 +4,9 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -35,12 +38,17 @@ import (
 // test's GOCOVERDIR, is told the directory by the binary itself: the
 // recording builds each test binary with one more test file of its package
 // (coverInitFile, through go's -overlay), whose init takes, where the
-// process's environment names no GOCOVERDIR, the one the recording gave
-// the nearest process above it (its test's, read from /proc), and where
-// there is none a directory nothing reads (coverUnclaimedDirName). A
-// GOFLAGS with an -overlay of its own keeps it: go takes one -overlay, and
-// the recording does not take the caller's away; such children then warn
-// as before.
+// process's environment names no GOCOVERDIR, the directory coverDirVar
+// names in the environment of the nearest process above it that has it:
+// the recording sets it beside GOCOVERDIR for each test's process and each
+// holder, and for nothing else. A process with none above it (the binary's
+// listing of its tests, a process the test left behind that outlived it) is
+// told none, and warns as it ends. The test file and the overlay are the
+// same in every recording, and are written where every recording finds
+// them (coverInitHome): a test binary whose package did not change is then
+// one go's build cache holds. A GOFLAGS with an -overlay of its own keeps
+// it: go takes one -overlay, and the recording does not take the caller's
+// away; such children then warn as before.
 //
 // A child the test started with an empty environment is told none: what it
 // finds in its environment is the test's to hold, and a test that asks for
@@ -52,18 +60,20 @@ import (
 // before the init: its coverage is not its test's, and where its standard
 // error was closed the warning still ends it by SIGPIPE.
 
-// coverDirName is the directory in a lane's scratch directory where the
-// coverage counters of a test's processes go.
+// coverDirName starts the name of the directory in a lane's scratch
+// directory where the coverage counters of a test's processes go: one of
+// its own for each test of the recording (pool.begin), so that what a
+// process writes after its test ended reaches no later test.
 const coverDirName = "gocoverdir"
 
-// coverUnclaimedDirName is the directory in the recording's scratch
-// directory where a process of a test binary writes its counters when it
-// finds no test's directory: they are no test's, and nothing reads them.
-const coverUnclaimedDirName = "gocoverdir-unclaimed"
+// coverDirVar is the variable that names a test's coverage directory to
+// the processes of its binary started with an environment of their own,
+// through the environment of a process above them (coverInitSource).
+const coverDirVar = "TESTIMPACT_GOCOVERDIR"
 
 // coverInitFile is the test file the recording adds to each package's
-// test binary, and coverInitDirName the directory of the recording's
-// scratch directory where it and its overlay are written.
+// test binary, and coverInitDirName the directory where it and its overlay
+// are written (coverInitHome).
 const (
 	coverInitFile    = "zz_testimpact_gocoverdir_test.go"
 	coverInitDirName = "gocoverdir-init"
@@ -89,48 +99,91 @@ func goflagNamed(goflags, name string) bool {
 	return false
 }
 
-// coverOverlay writes, into scratch, the test file that tells the
-// processes of the test binary of the package in pkgDir, named name, a
-// coverage directory (coverInitSource) and go's overlay that adds it to the
+// coverInitHome returns the directory where the recording writes the test
+// file of coverInitSource and its overlays, the same for every recording
+// of the user: testimpact/gocoverdir-init in the user's cache directory
+// ($XDG_CACHE_HOME, else $HOME/.cache). go's build cache keys a package's
+// compiled test files by their text and its link by them: a file written
+// anew in each recording's scratch directory, which named that directory,
+// missed the cache for every package in every recording. "" where neither
+// variable names an absolute directory.
+func coverInitHome(getenv func(string) string) string {
+	if dir := getenv("XDG_CACHE_HOME"); filepath.IsAbs(dir) {
+		return filepath.Join(dir, "testimpact", coverInitDirName)
+	}
+	if home := getenv("HOME"); filepath.IsAbs(home) {
+		return filepath.Join(home, ".cache", "testimpact", coverInitDirName)
+	}
+	return ""
+}
+
+// coverOverlay writes, into dir, the test file that tells the processes of
+// the test binary of the package in pkgDir, named name, a coverage
+// directory (coverInitSource) and go's overlay that adds it to the
 // package, and returns the build's flag that names the overlay. It returns
 // "" where the package's name is not known: the binary is then built as it
 // is.
-func coverOverlay(scratch, pkgDir, name string) (string, error) {
+func coverOverlay(dir, pkgDir, name string) (string, error) {
 	if name == "" {
 		return "", nil
 	}
-	dir := filepath.Join(scratch, coverInitDirName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fail.Wrap(err, codeBuild, "make the directory of the coverage directory's test file")
 	}
-	unclaimed := filepath.Join(scratch, coverUnclaimedDirName)
-	if err := os.MkdirAll(unclaimed, 0o700); err != nil {
-		return "", fail.Wrap(err, codeBuild, "make the directory of the coverage no test claims")
-	}
-	source := filepath.Join(dir, "init.go")
-	if err := os.WriteFile(source, []byte(coverInitSource(name, scratch+string(filepath.Separator), unclaimed)), 0o600); err != nil {
+	source, err := writeStable(dir, ".go", []byte(coverInitSource(name)))
+	if err != nil {
 		return "", fail.Wrap(err, codeBuild, "write the coverage directory's test file")
 	}
 	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(pkgDir, coverInitFile): source}})
 	if err != nil {
 		return "", fail.Wrap(err, codeBuild, "write the overlay of the coverage directory's test file")
 	}
-	file := filepath.Join(dir, "overlay.json")
-	if err := os.WriteFile(file, overlay, 0o600); err != nil {
+	file, err := writeStable(dir, ".json", overlay)
+	if err != nil {
 		return "", fail.Wrap(err, codeBuild, "write the overlay of the coverage directory's test file")
 	}
 	return "-overlay=" + file, nil
 }
 
+// writeStable writes data into dir as a file named by its text, ending in
+// suffix, and returns the file. A file of that name holds that text: it is
+// left as it is, so that recordings side by side never write one file at
+// once; one is otherwise written beside it and renamed into place.
+func writeStable(dir, suffix string, data []byte) (string, error) {
+	sum := sha256.Sum256(data)
+	file := filepath.Join(dir, hex.EncodeToString(sum[:8])+suffix)
+	if had, err := os.ReadFile(file); err == nil && bytes.Equal(had, data) {
+		return file, nil
+	}
+	temp, err := os.CreateTemp(dir, ".write-*"+suffix)
+	if err != nil {
+		return "", err
+	}
+	_, err = temp.Write(data)
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(temp.Name(), file)
+	}
+	if err != nil {
+		_ = os.Remove(temp.Name())
+		return "", err
+	}
+	return file, nil
+}
+
 // coverInitSource is the test file of the package named name whose init
 // gives a process of its test binary whose environment names no GOCOVERDIR
-// one: that of the nearest process above it whose environment, as it was
-// started, names a directory under ours (one the recording made), and
-// unclaimed where none does. A process whose environment is empty, as the
-// process that started it asked, is left so. It declares nothing but init,
-// and imports under names no package's own code takes; a process of a
-// test, whose GOCOVERDIR the recording set, only reads its environment.
-func coverInitSource(name, ours, unclaimed string) string {
+// one: the directory coverDirVar names in its own environment or, nearest
+// first, in that of a process above it, as that process was started. A
+// process whose environment is empty, as the process that started it
+// asked, is left so, and so is one with no such process above it. It
+// declares nothing but init, imports under names no package's own code
+// takes, and names no path: the text is the same in every recording. A
+// process of a test, whose GOCOVERDIR the recording set, only reads its
+// environment.
+func coverInitSource(name string) string {
 	return fmt.Sprintf(`// Code generated by testimpact record for its own build; DO NOT EDIT.
 
 package %s
@@ -145,36 +198,37 @@ func init() {
 	if testimpactos.Getenv("GOCOVERDIR") != "" || len(testimpactos.Environ()) == 0 {
 		return
 	}
-	const ours = %q
-	dir := %q
+	const named = %q
+	if dir := testimpactos.Getenv(named); dir != "" {
+		_ = testimpactos.Setenv("GOCOVERDIR", dir)
+		return
+	}
 	pid := testimpactos.Getppid()
-walk:
 	for steps := 0; steps < 64 && pid > 1; steps++ {
 		if environ, err := testimpactos.ReadFile("/proc/" + testimpactstrconv.Itoa(pid) + "/environ"); err == nil {
 			for _, pair := range testimpactstrings.Split(string(environ), "\x00") {
-				if testimpactstrings.HasPrefix(pair, "GOCOVERDIR="+ours) {
-					dir = testimpactstrings.TrimPrefix(pair, "GOCOVERDIR=")
-					break walk
+				if dir, ok := testimpactstrings.CutPrefix(pair, named+"="); ok && dir != "" {
+					_ = testimpactos.Setenv("GOCOVERDIR", dir)
+					return
 				}
 			}
 		}
 		stat, err := testimpactos.ReadFile("/proc/" + testimpactstrconv.Itoa(pid) + "/stat")
 		if err != nil {
-			break
+			return
 		}
 		at := testimpactstrings.LastIndexByte(string(stat), ')')
 		if at < 0 {
-			break
+			return
 		}
 		fields := testimpactstrings.Fields(string(stat[at+1:]))
 		if len(fields) < 2 {
-			break
+			return
 		}
 		if pid, err = testimpactstrconv.Atoi(fields[1]); err != nil {
-			break
+			return
 		}
 	}
-	_ = testimpactos.Setenv("GOCOVERDIR", dir)
 }
-`, name, ours, unclaimed)
+`, name, coverDirVar)
 }

@@ -219,7 +219,15 @@ func recordChildCover(t *testing.T) {
 	err = command(t.Context(), []string{
 		"record", "-root", ws, "-config", filepath.Join(ws, "cover.testimpact.yaml"), "-module", "libs/m", "-jobs", "1", "-out", shard,
 	}, world{
-		getenv: os.Getenv, programs: programs, clock: started.clock, tests: started,
+		// The coverage test file goes to a cache directory of the test's
+		// own (coverInitHome), not the user's.
+		getenv: func(name string) string {
+			if name == "XDG_CACHE_HOME" {
+				return filepath.Join(dir, "cache")
+			}
+			return os.Getenv(name)
+		},
+		programs: programs, clock: started.clock, tests: started,
 		budget: func() budget { return newCgroupBudget(os.DirFS("/"), runtime.NumCPU()) },
 	}, &stdout, &stderr)
 	if err != nil {

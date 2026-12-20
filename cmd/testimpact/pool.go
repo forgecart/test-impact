@@ -128,6 +128,8 @@ type active struct {
 	// free while it ran so; measured says both were read.
 	freeAtStart, leastFree int64
 	measured               bool
+	// cover is its coverage directory, of its own (begin).
+	cover string
 }
 
 // ended is how a worker's test ended.
@@ -364,7 +366,7 @@ func (p *pool) start(t *waiting) {
 	r := p.r
 	lane, a := p.begin(t)
 	dir := p.lane(lane)
-	cover := filepath.Join(dir, coverDirName)
+	cover := a.cover
 	call := testCall{
 		dir: p.pkgDir, binary: p.binary,
 		args: []string{
@@ -376,8 +378,9 @@ func (p *pool) start(t *waiting) {
 		// the recorder's own environment (a recorder run under go test
 		// -cover, say) is no test's, would gather the counters of every
 		// test's children in one place, and leave them out of each test's
-		// profile.
-		env:     append(append(append(r.useEnv(dir), r.env...), p.env...), "GOCOVERDIR="+cover),
+		// profile. coverDirVar names it to the children the test starts
+		// with an environment of their own (childcover.go).
+		env:     append(append(append(r.useEnv(dir), r.env...), p.env...), "GOCOVERDIR="+cover, coverDirVar+"="+cover),
 		started: func(pid int) { a.pid.Store(int64(pid)) },
 		scratch: dir,
 	}
@@ -423,9 +426,14 @@ func (p *pool) begin(t *waiting) (int, *active) {
 	// The tests' kit writes what the test used of its databases to the
 	// file its process's environment names, anew for each test.
 	_ = os.Remove(used)
-	// The coverage directory is empty for each test: counters a test
-	// before it left there would be folded into this test's profile.
-	newCoverDir(filepath.Join(dir, coverDirName))
+	// The coverage directory is the test's own, and new: counters a test
+	// before it left in its directory, or a process of it writes there
+	// after it ended (one that outlived it, one in a session of its own
+	// that the end of the test's session did not reach), are folded into
+	// no other test's profile.
+	a.cover = filepath.Join(dir, coverDirName+"-"+strconv.Itoa(r.covers))
+	r.covers++
+	newCoverDir(a.cover)
 	// A test whose end was said meanwhile leaves before this one begins: a
 	// test that is over is beside no test. (One whose process ends in the
 	// moment after this is beside it for that moment, as any test that
@@ -528,8 +536,9 @@ func (p *pool) finish(e ended) (again *waiting) {
 	}
 	blocks, found, err := r.readProfile(filepath.Join(dir, profileFileName), !p.folded, &rec)
 	// The counters are in the profile: their files, as large as the
-	// workspace's coverage, are not kept until the lane's next test.
-	_ = os.RemoveAll(filepath.Join(dir, coverDirName))
+	// workspace's coverage, are not kept. A process that writes there
+	// later finds no directory, and its counters reach no test.
+	_ = os.RemoveAll(a.cover)
 	if err == nil && found && p.folded && blocks != p.whole {
 		err = fail.Newf(codeRead, "the coverage profile lists %d blocks, the binary's profile %d: it is not whole", blocks, p.whole)
 	}
