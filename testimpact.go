@@ -154,10 +154,10 @@
 //     builds, where the map holds what the holder of the test's package
 //     executed (Map.Holders), only a change the holder executed (held.go);
 //   - a changed function is one a test was seen to execute in one recording
-//     and not in another (Map.Sometimes): it reaches every test that
-//     executed its package; a changed Go file lies in a package of which
-//     the test executed a function the tree no longer has under that name
-//     (Test.Lost);
+//     and not in another, both of which passed (Map.Sometimes): it reaches
+//     every test that executed its package; a changed Go file lies in a
+//     package of which the test executed a function the tree no longer has
+//     under that name (Test.Lost);
 //   - the map does not hold it (a new test), or holds it as failed or as
 //     one that skipped itself.
 //
@@ -294,9 +294,9 @@ type Map struct {
 	Linked map[string][]int `json:"linked,omitempty"`
 	// Sometimes are the functions, by their place in Funcs, that one
 	// recording of a test showed executed and another of the same test did
-	// not (Carry): a background pass that fired or did not. A change to
-	// one reaches every test that executed its package, whichever
-	// recording happened to hold it.
+	// not, both of which passed (Carry): a background pass that fired or
+	// did not. A change to one reaches every test that executed its
+	// package, whichever recording happened to hold it.
 	Sometimes []int `json:"sometimes,omitempty"`
 	// CoverVersion is the version of what the recorder records of a test's
 	// coverage (CoverVersion) that the map's tests were recorded at: the
@@ -1040,6 +1040,12 @@ func joinPackage(a, b Package) Package {
 // test executed it, until the test is recorded again, and then the new
 // recording's blocks stand alone.
 //
+// Marks are made only where both recordings of the test passed: one that
+// failed, skipped itself, was stopped or ran out of time ended early, and
+// what it executed or did not then is not what the test does from run to
+// run. Its record grows all the same, and the selection picks the test
+// while its record says it did not pass.
+//
 // A function a test executed this time and not before is marked only where
 // it could have been seen before: the map before holds it (Map.Funcs), and
 // was recorded at the recording's coverage version (Map.CoverVersion). A
@@ -1181,13 +1187,20 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 			rec.Seen = append(rec.Seen, fresh.seen(t, i))
 		}
 		if was, ok := before[t.ID()]; ok {
+			// Only two recordings that ran the test to its end say what it
+			// does from run to run: one that failed, skipped itself, was
+			// stopped or ran out of time ended early, and what it did not
+			// reach, or reached on its way out, is of that end alone.
+			ran := t.Passed && !t.Skipped && was.Passed && !was.Skipped
 			keys, sets, lost := kept(was)
 			then := map[string]bool{}
 			for i, key := range keys {
 				then[key] = true
 				at, again := now[key]
 				if !again {
-					sometimes[key] = true
+					if ran {
+						sometimes[key] = true
+					}
 					rec.Funcs = append(rec.Funcs, key)
 					rec.Seen = append(rec.Seen, sets[i])
 					continue
@@ -1196,7 +1209,7 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 				// both say which. A record of the function's text before
 				// says nothing of the blocks it has now.
 				if rec.Seen[at] != "" && sets[i] != "" {
-					if apart := differing(rec.Seen[at], sets[i]); apart != "" {
+					if apart := differing(rec.Seen[at], sets[i]); ran && apart != "" {
 						if had, ok := varying[key]; ok {
 							apart = joinSets(had, apart)
 						}
@@ -1206,7 +1219,7 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 				}
 			}
 			for key := range now {
-				if !then[key] && could[key] {
+				if ran && !then[key] && could[key] {
 					sometimes[key] = true
 				}
 			}
