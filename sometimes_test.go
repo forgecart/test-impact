@@ -1,0 +1,161 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package testimpact_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/forgecart/test-impact"
+)
+
+// marked returns the functions a map marks as executed only sometimes.
+func marked(m *testimpact.Map) []string {
+	var out []string
+	for _, at := range m.Sometimes {
+		out = append(out, m.Funcs[at])
+	}
+	return out
+}
+
+// A test recorded again that executes a function it did not before marks
+// the function only where the recording before could have seen it: the
+// map before holds the function, and was recorded at the same coverage
+// version. A function the landing added, or more of the test that a newer
+// recorder sees, says nothing of what the test does from run to run. A
+// function the test no longer executes is marked whatever the versions.
+func TestOnlyAFunctionTheRecordingBeforeCouldHaveSeenIsMarkedWhenGained(t *testing.T) {
+	t.Parallel()
+	const (
+		always = "libs/p/p.go#Always"
+		late   = "libs/p/p.go#Late"
+		added  = "libs/p/p.go#Added"
+		pass   = "libs/p/p.go#Pass"
+	)
+	rec := func(funcs ...string) []testimpact.Recorded {
+		return []testimpact.Recorded{{Test: testimpact.Test{Package: "e2e/a", Name: "TestF", Passed: true}, Funcs: funcs}}
+	}
+	head := map[string][]string{"e2e/a": {"TestF"}}
+	never := func(string) bool { return false }
+	cases := []struct {
+		name          string
+		known         []string
+		before, after int
+		was, now      []string
+		want          []string
+	}{
+		{"a function the map before held, at the same version", []string{late}, testimpact.CoverVersion, testimpact.CoverVersion,
+			[]string{always}, []string{always, late}, []string{late}},
+		{"a function the landing added", nil, testimpact.CoverVersion, testimpact.CoverVersion,
+			[]string{always}, []string{always, added}, nil},
+		{"a function a recorder of a newer version saw", []string{late}, 0, testimpact.CoverVersion,
+			[]string{always}, []string{always, late}, nil},
+		{"a function a recorder of an older version did not see", []string{late}, testimpact.CoverVersion, 0,
+			[]string{always}, []string{always, late}, nil},
+		{"a function the test no longer executes, at the same version", nil, testimpact.CoverVersion, testimpact.CoverVersion,
+			[]string{always, pass}, []string{always}, []string{pass}},
+		{"a function the test no longer executes, at another version", nil, 0, testimpact.CoverVersion,
+			[]string{always, pass}, []string{always}, []string{pass}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			before := testimpact.Build("c0", "e2e", c.known, rec(c.was...), nil)
+			before.CoverVersion = c.before
+			fresh := testimpact.Build("c1", "e2e", nil, rec(c.now...), nil)
+			fresh.CoverVersion = c.after
+			m, err := testimpact.Carry(fixtureConfig(t), before, fresh, false, head, never, nil)
+			if err != nil {
+				t.Fatalf("Carry: %v", err)
+			}
+			if got := marked(m); !slices.Equal(got, c.want) {
+				t.Errorf("marked %q, want %q", got, c.want)
+			}
+			// What the test executed in either recording stays its own.
+			want := slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(c.was), c.now...))))
+			var got []string
+			for _, at := range m.Tests[0].Executed {
+				got = append(got, m.Funcs[at])
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("TestF executed %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A map's coverage version is that of its oldest test: a recording of
+// every test makes it the recording's, one of some tests the older of the
+// two, one of no test leaves it the map before's. Merge takes the oldest
+// of the shards'.
+func TestAMapsCoverVersionIsThatOfItsOldestTest(t *testing.T) {
+	t.Parallel()
+	rec := func(name string) testimpact.Recorded {
+		return testimpact.Recorded{Test: testimpact.Test{Package: "e2e/a", Name: name, Passed: true}, Funcs: []string{"libs/p/p.go#F"}}
+	}
+	head := map[string][]string{"e2e/a": {"TestF", "TestG"}}
+	never := func(string) bool { return false }
+	before := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{rec("TestF"), rec("TestG")}, nil)
+	for _, c := range []struct {
+		name  string
+		tests []testimpact.Recorded
+		all   bool
+		want  int
+	}{
+		{"every test recorded", []testimpact.Recorded{rec("TestF"), rec("TestG")}, true, testimpact.CoverVersion},
+		{"one test recorded, the other carried", []testimpact.Recorded{rec("TestF")}, false, 0},
+		{"no test recorded", nil, false, 0},
+	} {
+		fresh := testimpact.Build("c1", "e2e", nil, c.tests, nil)
+		fresh.CoverVersion = testimpact.CoverVersion
+		m, err := testimpact.Carry(fixtureConfig(t), before, fresh, c.all, head, never, nil)
+		if err != nil {
+			t.Fatalf("%s: Carry: %v", c.name, err)
+		}
+		if m.CoverVersion != c.want {
+			t.Errorf("%s: the map's version = %d, want %d", c.name, m.CoverVersion, c.want)
+		}
+	}
+	newer := testimpact.Build("c0", "e2e", nil, nil, nil)
+	newer.CoverVersion = testimpact.CoverVersion
+	idle := testimpact.Build("c1", "e2e", nil, nil, nil)
+	if m, err := testimpact.Carry(fixtureConfig(t), newer, idle, false, head, never, nil); err != nil || m.CoverVersion != testimpact.CoverVersion {
+		t.Errorf("a recording of no test: the map's version = %d (%v), want the map before's %d", m.CoverVersion, err, testimpact.CoverVersion)
+	}
+	a := testimpact.Build("c1", "e2e", nil, []testimpact.Recorded{rec("TestF")}, nil)
+	a.CoverVersion = testimpact.CoverVersion
+	b := testimpact.Build("c1", "e2e", nil, []testimpact.Recorded{rec("TestG")}, nil)
+	m, err := testimpact.Merge([]*testimpact.Map{a, b})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if m.CoverVersion != 0 {
+		t.Errorf("merged with a shard without a version: %d, want 0", m.CoverVersion)
+	}
+	b.CoverVersion = testimpact.CoverVersion
+	if m, err = testimpact.Merge([]*testimpact.Map{a, b}); err != nil || m.CoverVersion != testimpact.CoverVersion {
+		t.Errorf("merged shards of one version: %d (%v), want %d", m.CoverVersion, err, testimpact.CoverVersion)
+	}
+}
+
+// Marks a change of the recorder made can be dropped once: the listed
+// functions lose theirs, and every other mark stays.
+func TestForgetSometimesDropsTheListedMarksAlone(t *testing.T) {
+	t.Parallel()
+	funcs := []string{"libs/p/p.go#A", "libs/p/p.go#B", "libs/p/p.go#C"}
+	m := testimpact.Build("c0", "e2e", funcs, nil, nil)
+	m.Sometimes = []int{0, 1, 2}
+	if n := m.ForgetSometimes([]string{"libs/p/p.go#A", "libs/p/p.go#C", "libs/p/p.go#Absent"}); n != 2 {
+		t.Errorf("dropped %d marks, want 2", n)
+	}
+	if got, want := marked(m), []string{"libs/p/p.go#B"}; !slices.Equal(got, want) {
+		t.Errorf("marked %q, want %q", got, want)
+	}
+	if !slices.Equal(m.Funcs, funcs) {
+		t.Errorf("the functions = %q, want them as they were", m.Funcs)
+	}
+	if n := m.ForgetSometimes([]string{"libs/p/p.go#B"}); n != 1 || m.Sometimes != nil {
+		t.Errorf("dropped %d, left %v, want 1 and no mark", n, m.Sometimes)
+	}
+}

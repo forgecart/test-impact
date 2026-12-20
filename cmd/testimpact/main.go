@@ -1035,6 +1035,7 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	planFile := flags.String("plan", "", "the plan the shards were recorded by: a plan of every test carries no test, a plan of none needs no shard")
 	recordedFile := flags.String("recorded", "", "write which tests the shards hold, and which of them failed, to this file (testimpact backstop)")
 	testsFile := flags.String("tests", "", "with -previous: the tests of the tree, as plan -tests takes them, for tests that are no Go tests; default: the Go tests of the module's test files")
+	forgetFile := flags.String("forget-sometimes", "", "a file of functions, one <file>#<function> a line, whose marks as executed only sometimes the map drops: once, for marks a change of the recorder made")
 	out := flags.String("out", "", "write the map to this file")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
@@ -1128,6 +1129,14 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	// Every map merge writes says when: a recorded one and one carried to
 	// the landing's commit alike (plan -min-age reads it).
 	m.RecordedAt = now
+	if *forgetFile != "" {
+		keys, err := readForget(*forgetFile)
+		if err != nil {
+			return err
+		}
+		dropped := m.ForgetSometimes(keys)
+		_, _ = fmt.Fprintf(stdout, "testimpact: %s: %d of %d listed functions no longer marked as executed only sometimes\n", m.Module, dropped, len(keys))
+	}
 	if *recordedFile != "" {
 		done := recordedTests{Commit: fresh.Commit}
 		for _, t := range fresh.Tests {
@@ -1157,6 +1166,27 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 		m.Tests[i].SeedFailure = ""
 	}
 	return writeMap(m, *out, stdout)
+}
+
+// readForget reads the functions of merge -forget-sometimes: one key a
+// line, "<file>#<function>"; blank lines are left out.
+func readForget(file string) ([]string, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fail.Wrap(err, codeRead, "read the functions to forget "+file)
+	}
+	var keys []string
+	for line := range strings.Lines(string(data)) {
+		key := strings.TrimSpace(line)
+		if key == "" {
+			continue
+		}
+		if !strings.Contains(key, "#") {
+			return nil, fail.Newf(entry.CodeUsage, "%s: %q is no function: one <file>#<function> a line", file, key)
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
 }
 
 // recordedTests is what a recording's shards hold: merge writes it,
@@ -2345,6 +2375,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	m := testimpact.BuildBlocks(strings.TrimSpace(string(commit)), r.module, r.profiles.Known(), tests, packages, r.profiles.Layouts())
 	m.SetLinked(r.linked)
 	m.Variant = *variant
+	m.CoverVersion = testimpact.CoverVersion
 	// With the catalog the kit wrote for the first test that held a
 	// database, the map tells what each test used of its own; without one
 	// (no test of this shard held a database) it tells nothing of it. So
