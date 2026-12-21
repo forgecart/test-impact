@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/forgecart/test-impact"
+	"github.com/forgecart/test-impact/internal/clock"
 	"github.com/forgecart/test-impact/internal/fail"
 )
 
@@ -566,5 +568,208 @@ func TestFetchAsksAboutNoMoreThanTwentyRunsAndWritesNoMap(t *testing.T) {
 	}
 	if got := fake.requests(); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("asked %q, want %q", got, want)
+	}
+}
+
+// troubledAPI answers the first failures requests it gets with status, or,
+// where status is 0, with an answer whose body breaks off, and hands every
+// other request to api.
+type troubledAPI struct {
+	api      http.Handler
+	status   int
+	failures int
+
+	mu    sync.Mutex
+	asked int
+}
+
+func (h *troubledAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	h.asked++
+	trouble := h.asked <= h.failures
+	h.mu.Unlock()
+	switch {
+	case !trouble:
+		h.api.ServeHTTP(w, r)
+	case h.status == 0:
+		// Fewer bytes than the length promised: the server closes the
+		// connection, and the client's read of the body fails.
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, `{"artifacts": [`)
+	default:
+		w.WriteHeader(h.status)
+	}
+}
+
+func (h *troubledAPI) requests() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.asked
+}
+
+// fetchWaiting runs fetch against the API at api on a fake clock, which it
+// moves past each wait fetch makes, and returns the commit of the map it
+// wrote ("" for none), how long each of its waits was, in order, and its
+// error. With cancelAt above 0 it ends fetch's context at that wait instead
+// of moving the clock past it.
+func fetchWaiting(t *testing.T, api string, cancelAt int) (string, []time.Duration, error) {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "e2e.json.gz")
+	getenv := func(name string) string {
+		if name == tokenVariable {
+			return "token-of-the-test"
+		}
+		return ""
+	}
+	fake := clock.NewFake(theDay)
+	var waits []time.Duration
+	fake.OnMove(func(m clock.Move) {
+		for _, f := range m.Fires {
+			waits = append(waits, f.When.Sub(f.Armed))
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	running, ended := context.WithCancel(t.Context())
+	defer ended()
+	done := make(chan error, 1)
+	go func() {
+		err := command(ctx, withConfig([]string{"fetch", "-repo", "o/r", "-api", api, "-out", out}, fixtureConfigFile(t)),
+			world{getenv: getenv, transport: http.DefaultTransport, clock: fake}, io.Discard, io.Discard)
+		ended()
+		done <- err
+	}()
+	for n := 1; fake.WaitForWaiters(running, 1) == nil; n++ {
+		if n == cancelAt {
+			cancel()
+			break
+		}
+		fake.Advance(time.Hour)
+	}
+	err := <-done
+	data, readErr := os.ReadFile(out)
+	if errors.Is(readErr, fs.ErrNotExist) {
+		return "", waits, err
+	}
+	if readErr != nil {
+		t.Fatalf("read the fetched map: %v", readErr)
+	}
+	m, mapErr := testimpact.ReadBytes(data)
+	if mapErr != nil {
+		t.Fatalf("read the fetched map: %v", mapErr)
+	}
+	return m.Commit, waits, err
+}
+
+func TestFetchAsksAgainAfterAShortWaitWhenGitHubAnswersOfItsOwnTrouble(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		status int
+	}{
+		{"500", http.StatusInternalServerError},
+		{"502", http.StatusBadGateway},
+		{"a body that broke off", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			fake := &fakeArtifacts{listed: []fakeArtifact{trustedArtifact(t, 1, publishedAt(0), commitOfTheMap)}}
+			api := &troubledAPI{api: fake, status: c.status, failures: 1}
+			server := serve(t, api)
+
+			commit, waits, err := fetchWaiting(t, server.URL, 0)
+			if err != nil {
+				t.Fatalf("fetch: %v", err)
+			}
+			if commit != commitOfTheMap {
+				t.Errorf("fetched the map of %q, want %q", commit, commitOfTheMap)
+			}
+			if want := []time.Duration{fetchBackoff}; !slices.Equal(waits, want) {
+				t.Errorf("waited %v, want %v", waits, want)
+			}
+			// The list asked twice, the run and the archive once each.
+			if n := api.requests(); n != 4 {
+				t.Errorf("sent %d requests, want 4", n)
+			}
+		})
+	}
+}
+
+func TestFetchGivesUpAfterThreeTriesOfGitHubsOwnTroubleAndSaysSo(t *testing.T) {
+	t.Parallel()
+	fake := &fakeArtifacts{listed: []fakeArtifact{trustedArtifact(t, 1, publishedAt(0), commitOfTheMap)}}
+	api := &troubledAPI{api: fake, status: http.StatusInternalServerError, failures: 1000}
+	server := serve(t, api)
+
+	commit, waits, err := fetchWaiting(t, server.URL, 0)
+	if !fail.Has(err, codeFetch) {
+		t.Fatalf("fetch: %v, want %s", err, codeFetch)
+	}
+	for _, part := range []string{"asked GitHub 3 times", "GitHub answered 500"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("fetch: %v, want it to say %q", err, part)
+		}
+	}
+	if commit != "" {
+		t.Errorf("fetched the map of %q, want none", commit)
+	}
+	if want := []time.Duration{fetchBackoff, 2 * fetchBackoff}; !slices.Equal(waits, want) {
+		t.Errorf("waited %v, want %v", waits, want)
+	}
+	if n := api.requests(); n != 3 {
+		t.Errorf("sent %d requests, want 3", n)
+	}
+}
+
+func TestFetchDoesNotAskAgainWhenGitHubRefusesTheQuestion(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusNotFound, http.StatusUnauthorized, http.StatusUnprocessableEntity} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			t.Parallel()
+			fake := &fakeArtifacts{listed: []fakeArtifact{trustedArtifact(t, 1, publishedAt(0), commitOfTheMap)}}
+			api := &troubledAPI{api: fake, status: status, failures: 1}
+			server := serve(t, api)
+
+			commit, waits, err := fetchWaiting(t, server.URL, 0)
+			if !fail.Has(err, codeFetch) {
+				t.Fatalf("fetch: %v, want %s", err, codeFetch)
+			}
+			if want := "GitHub answered " + strconv.Itoa(status); !strings.HasSuffix(err.Error(), want) || strings.Contains(err.Error(), "times") {
+				t.Errorf("fetch: %v, want it to end in %q, of one try", err, want)
+			}
+			if commit != "" {
+				t.Errorf("fetched the map of %q, want none", commit)
+			}
+			if len(waits) != 0 {
+				t.Errorf("waited %v, want no wait", waits)
+			}
+			if n := api.requests(); n != 1 {
+				t.Errorf("sent %d requests, want 1", n)
+			}
+		})
+	}
+}
+
+func TestFetchStopsWaitingToAskAgainWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
+	fake := &fakeArtifacts{listed: []fakeArtifact{trustedArtifact(t, 1, publishedAt(0), commitOfTheMap)}}
+	api := &troubledAPI{api: fake, status: http.StatusInternalServerError, failures: 1000}
+	server := serve(t, api)
+
+	commit, waits, err := fetchWaiting(t, server.URL, 1)
+	if !errors.Is(err, context.Canceled) || !fail.Has(err, codeFetch) {
+		t.Fatalf("fetch: %v, want %s of %v", err, codeFetch, context.Canceled)
+	}
+	if !strings.Contains(err.Error(), "GitHub answered 500") {
+		t.Errorf("fetch: %v, want it to say what GitHub answered", err)
+	}
+	if commit != "" {
+		t.Errorf("fetched the map of %q, want none", commit)
+	}
+	if len(waits) != 0 {
+		t.Errorf("waits ran out: %v, want none", waits)
+	}
+	if n := api.requests(); n != 1 {
+		t.Errorf("sent %d requests, want 1", n)
 	}
 }
