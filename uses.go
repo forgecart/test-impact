@@ -121,7 +121,7 @@ func findUses(src []byte, importPath, pkg string, same bool, names, members map[
 		return found
 	}
 	conversions := nilConversions{isStruct: isStruct, bare: own, qualifiers: qualifiers}
-	scope := newInitScope(file, known, nilConversions{isStruct: known.structTypes(), bare: true})
+	scope := newInitScope(file.Imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:

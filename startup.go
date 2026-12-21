@@ -343,7 +343,7 @@ func fileStartWork(file string, parsed *ast.File, known *typeResolver) string {
 			}
 		}
 	}
-	scope := newInitScope(parsed, known, nilConversions{isStruct: known.structTypes(), bare: true})
+	scope := newInitScope(parsed.Imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
 	for _, decl := range parsed.Decls {
 		d, ok := decl.(*ast.GenDecl)
 		if !ok || d.Tok != token.VAR {
@@ -787,7 +787,7 @@ func (s *selection) registryOnly(c Change, change GoChange) (touched []Registry,
 		if err != nil {
 			return nil, "", false
 		}
-		scope := newInitScope(parsed, s.resolver(dir, old), nilConversions{})
+		scope := newInitScope(parsed.Imports, s.resolver(dir, old), nilConversions{})
 		for _, decl := range parsed.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Recv != nil || fn.Name.Name != "init" || fn.Body == nil {

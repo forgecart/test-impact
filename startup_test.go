@@ -889,8 +889,8 @@ func TestAnInitFunctionThatDoesMoreThanRegisterPicksEveryLinker(t *testing.T) {
 		},
 		{
 			"an initialiser that stops calling",
-			map[string]string{"libs/i/w.go": "package i\n\nvar n = compute()\n\nfunc compute() int { return 5 }\n"},
-			map[string]string{"libs/i/w.go": registering("", "var n = 5\n\nfunc compute() int { return 5 }\n\n", pass)},
+			map[string]string{"libs/i/w.go": "package i\n\nvar n = compute()\n\nfunc compute() int {\n\tprintln(\"computed\")\n\treturn 5\n}\n"},
+			map[string]string{"libs/i/w.go": registering("", "var n = 5\n\nfunc compute() int {\n\tprintln(\"computed\")\n\treturn 5\n}\n\n", pass)},
 			'M', true,
 			"its binary links the package libs/i, and the initialiser of n in libs/i/w.go changed or is new, and the old initialiser of n is not pure: it calls compute, which is not known to act on its arguments alone",
 		},
