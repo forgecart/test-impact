@@ -420,7 +420,7 @@ func TestATestFileChangedOutsideItsTestFunctionsRunsTheTestsItsDeclarationsReach
 			"a new test file",
 			"", shopTest, 'A',
 			every,
-			"TestFive: changed outside its test functions: it is new",
+			"TestFive: its test function is new in e2e/shop/shop_test.go",
 		},
 	}
 	for _, c := range cases {
@@ -429,6 +429,173 @@ func TestATestFileChangedOutsideItsTestFunctionsRunsTheTestsItsDeclarationsReach
 			got, reasons := selectShop(t, c.old, c.new, c.status)
 			if !slices.Equal(got, c.want) {
 				t.Errorf("picked %q, want %q", got, c.want)
+			}
+			name, part, _ := strings.Cut(c.wantReason, ": ")
+			if !strings.Contains(reasons[name], part) {
+				t.Errorf("the reason of %s = %q, want it to hold %q", name, reasons[name], part)
+			}
+		})
+	}
+}
+
+// selectExtra selects over the map of selectShop's five tests, their file
+// e2e/shop/shop_test.go the same in both trees, for a test file
+// e2e/shop/extra_test.go that came (status 'A', body its text in the tree
+// under test) or went ('D', body its text at the map's commit). tests are
+// the extra file's test functions where it came; the map holds none.
+func selectExtra(t *testing.T, body string, status byte, tests ...string) ([]string, map[string]string) {
+	t.Helper()
+	const file = "e2e/shop/extra_test.go"
+	shop := []string{"TestFive", "TestFour", "TestOne", "TestThree", "TestTwo"}
+	var recs []testimpact.Recorded
+	for _, name := range shop {
+		recs = append(recs, testimpact.Recorded{Test: testimpact.Test{Package: "e2e/shop", Name: name, Passed: true, Millis: 100}, Funcs: []string{"e2e/shop/shop.go#Store.Name"}})
+	}
+	m := testimpact.Build("c0", "e2e", nil, recs, map[string]testimpact.Package{"e2e/shop": {}})
+	before, after := shopPackage(shopTest, nil), shopPackage(shopTest, nil)
+	if status == 'A' {
+		after[file] = body
+	} else {
+		before[file] = body
+	}
+	plan := selectPlan(t, testimpact.Input{
+		Config:  fixtureConfig(t),
+		Map:     m,
+		Tests:   map[string][]string{"e2e/shop": append(shop, tests...)},
+		Source:  source{old: before, updated: after},
+		Changes: []testimpact.Change{{Path: file, Status: status}},
+	})
+	if plan.Mode == testimpact.ModeFull {
+		t.Fatalf("the plan runs every test: %q", plan.Full)
+	}
+	got, reasons := picked(plan)
+	slices.Sort(got)
+	return got, reasons
+}
+
+// A test file that came, or went, is judged as a change from, or to, a file
+// that holds its package clause alone: the tests of the package's other
+// files run where they name one of its declarations, and every test of the
+// package runs where what it declares runs as the process starts or may be
+// reached past its names.
+func TestATestFileThatCameOrWentRunsTheTestsItsDeclarationsReach(t *testing.T) {
+	t.Parallel()
+	every := []string{"TestFive", "TestFour", "TestOne", "TestThree", "TestTwo"}
+	const helpers = `package shop
+
+import "testing"
+
+type probe struct{ n int }
+
+func (p probe) Size() int { return p.n }
+
+const limit = 3
+
+var sizes = []int{1, 2, limit}
+
+func build() probe { return probe{n: limit} }
+
+func TestNewOne(t *testing.T) { _ = build().Size() + len(sizes) }
+`
+	cases := []struct {
+		name   string
+		body   string
+		status byte
+		// tests are the new file's test functions.
+		tests []string
+		want  []string
+		// wantReason is "<test>: <part of its reason>".
+		wantReason string
+	}{
+		{
+			"a new file of tests, helpers, a type, a constant and an inert variable",
+			helpers, 'A', []string{"TestNewOne"},
+			[]string{"TestNewOne"},
+			"TestNewOne: the map does not hold it",
+		},
+		{
+			"a new file of an external test package, of tests and helpers",
+			"package shop_test\n\nimport \"testing\"\n\nfunc ext() int { return 1 }\n\nfunc TestExt(t *testing.T) { _ = ext() }\n", 'A', []string{"TestExt"},
+			[]string{"TestExt"},
+			"TestExt: the map does not hold it",
+		},
+		{
+			"a new file with a method of a type another test file declares",
+			"package shop\n\nfunc (f *fake) String() string { return \"fake\" }\n", 'A', nil,
+			[]string{"TestFour"},
+			"TestFour: references fake.String of e2e/shop/extra_test.go, which is new",
+		},
+		{
+			"a new file with an init function",
+			helpers + "\nfunc init() {}\n", 'A', []string{"TestNewOne"},
+			append([]string{"TestNewOne"}, every...),
+			"TestOne: changed outside its test functions: it is new: an init function of it changed, which runs as every test's process starts",
+		},
+		{
+			"a new file with TestMain",
+			helpers + "\nfunc TestMain(m *testing.M) { m.Run() }\n", 'A', []string{"TestNewOne"},
+			append([]string{"TestNewOne"}, every...),
+			"TestTwo: changed outside its test functions: it is new: its TestMain changed, which runs every test",
+		},
+		{
+			"a new file with a variable whose initialiser calls",
+			edit(t, helpers, `import "testing"`, "import (\n\t\"flag\"\n\t\"testing\"\n)", "var sizes = []int{1, 2, limit}", "var sizes = []int{1, 2, limit}\n\nvar verbose = flag.Bool(\"shop.verbose\", false, \"\")"), 'A', []string{"TestNewOne"},
+			append([]string{"TestNewOne"}, every...),
+			"TestFive: it is new: the initialiser of verbose calls or receives, and runs as every test's process starts",
+		},
+		{
+			"a new file of an external test package with an init function",
+			"package shop_test\n\nimport \"testing\"\n\nfunc init() {}\n\nfunc TestExt(t *testing.T) {}\n", 'A', []string{"TestExt"},
+			append([]string{"TestExt"}, every...),
+			"TestFour: it is new: an init function of it changed",
+		},
+		{
+			"a new file with a method of a type the package's non-test code declares",
+			"package shop\n\nfunc (s *Store) String() string { return \"store\" }\n", 'A', nil,
+			every,
+			"TestOne: it is new: Store.String is a method of Store, which the package's non-test code declares",
+		},
+		{
+			"a new file with an import no other file of the package has",
+			edit(t, helpers, `import "testing"`, "import (\n\t\"testing\"\n\n\t_ \"example.com/repo/libs/driver\"\n)"), 'A', []string{"TestNewOne"},
+			append([]string{"TestNewOne"}, every...),
+			"TestOne: it is new: the import of example.com/repo/libs/driver came, and no other file of the package imports it",
+		},
+		{
+			"a new file with a declaration that takes a predeclared name",
+			"package shop\n\nfunc len(s string) int { return 0 }\n", 'A', nil,
+			every,
+			"TestThree: it is new: len takes a predeclared name",
+		},
+		{
+			"a gone file of tests and helpers",
+			helpers, 'D', nil,
+			nil,
+			"",
+		},
+		{
+			"a gone file that held TestMain",
+			helpers + "\nfunc TestMain(m *testing.M) { m.Run() }\n", 'D', nil,
+			every,
+			"TestFive: changed outside its test functions: it is gone: its TestMain changed, which runs every test",
+		},
+		{
+			"a gone file that held an init function",
+			helpers + "\nfunc init() {}\n", 'D', nil,
+			every,
+			"TestFive: it is gone: an init function of it changed",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got, reasons := selectExtra(t, c.body, c.status, c.tests...)
+			want := slices.Sorted(slices.Values(c.want))
+			if !slices.Equal(got, want) {
+				t.Errorf("picked %q, want %q (reasons %q)", got, want, reasons)
+			}
+			if c.wantReason == "" {
+				return
 			}
 			name, part, _ := strings.Cut(c.wantReason, ": ")
 			if !strings.Contains(reasons[name], part) {

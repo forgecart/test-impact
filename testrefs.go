@@ -41,20 +41,24 @@ import (
 //   - a test whose function the package's test files lack runs.
 //
 // Every test of the package runs, as before, where that cannot be told
-// (testRefs.why and changedTestDecls name the cause): the file came or
-// went; a version of it, or another test file of the package, does not
-// parse; its package clause or a //go: directive changed; a dot import came
-// or went; an import came or went whose path enters or leaves the test
-// binary (no other file of the package imports it, and the testing package
-// does not link it), or one that may take a name another went with; a new
-// declaration takes a predeclared name; init or TestMain changed; a
-// changed variable's initialiser calls or receives, which runs as every
-// test's process starts; a changed method belongs to a type the package's
-// non-test code declares, which that code may call through an interface;
-// what runs as the process starts (TestMain, an init function, an
-// initialiser that calls or receives) names a changed declaration, directly
-// or through others; a file of the package has a //go:linkname directive
-// or imports "C".
+// (testRefs.why and changedTestDecls name the cause): a version of it, or
+// another test file of the package, does not parse; its package clause or
+// a //go: directive changed; a dot import came or went; an import came or
+// went whose path enters or leaves the test binary (no other file of the
+// package imports it, and the testing package does not link it), or one
+// that may take a name another went with; a new declaration takes a
+// predeclared name; init or TestMain changed; a changed variable's
+// initialiser calls or receives, which runs as every test's process
+// starts; a changed method belongs to a type the package's non-test code
+// declares, which that code may call through an interface; what runs as
+// the process starts (TestMain, an init function, an initialiser that
+// calls or receives) names a changed declaration, directly or through
+// others; a file of the package has a //go:linkname directive or imports
+// "C".
+//
+// A test file that came or went is a change from, or to, a file of its
+// package clause alone (testFileDecls): every declaration of it came or
+// went, and is judged as above.
 
 // testDecl is one top-level declaration of a package's test files.
 type testDecl struct {
@@ -270,6 +274,21 @@ type changedDecl struct {
 	triggers []string
 	method   bool
 	receiver string
+	// came marks one only the updated version declares, went one only the
+	// old version does.
+	came, went bool
+}
+
+// state says what became of a changed declaration: "changed", "is new"
+// or "is gone".
+func (d changedDecl) state() string {
+	switch {
+	case d.came:
+		return "is new"
+	case d.went:
+		return "is gone"
+	}
+	return "changed"
 }
 
 // changedTestDecls returns the top-level declarations of a test file that
@@ -329,7 +348,11 @@ func changedTestDecls(file string, old, updated []byte, others map[string][]byte
 			// it, and it runs nothing.
 			continue
 		}
-		item := changedDecl{key: key}
+		_, funcBefore := before.funcs[key]
+		_, declBefore := before.decls[key]
+		_, funcAfter := after.funcs[key]
+		_, declAfter := after.decls[key]
+		item := changedDecl{key: key, came: !funcBefore && !declBefore, went: !funcAfter && !declAfter}
 		if receiver, method := before.receivers[key]; method {
 			item.method, item.receiver = true, receiver
 		}
@@ -602,21 +625,46 @@ func (r *testRefs) how(reach testReach, at int, file string) string {
 	for _, key := range via {
 		text += key + ", which references "
 	}
-	return text + reach.changed[at].key + " of " + file + ", which changed"
+	changed := reach.changed[at]
+	return text + changed.key + " of " + file + ", which " + changed.state()
 }
 
 // testFileDecls picks, for a test file whose change lies outside its test
 // functions, the tests that name a changed declaration of it, and the
 // tests whose function changed. It returns why it could not tell where it
 // could not, and picked nothing then.
+//
+// A file that came is judged as a change from a file that holds its package
+// clause alone, and one that went as a change to such a file: each of its
+// declarations came, or went. The test files that were there before it came
+// were compiled without its declarations, and those there after it went
+// compile without them, so what names one is either in it or names another
+// thing of that name, which the search by name finds too; and what may
+// reach past its names (an init function, TestMain, an initialiser that
+// calls or receives, a method of a type the non-test code declares, an
+// import new to the test binary, a //go: directive, a predeclared name)
+// reaches every test of the package, as for any change.
 func (s *selection) testFileDecls(c Change, dir string) (reached bool, why string) {
+	old, updated := s.in.Source.Old(c.Path), s.in.Source.New(c.Path)
+	var status string
 	switch c.Status {
 	case 'A':
-		return false, "it is new"
+		status = "it is new: "
+		if updated == nil {
+			return false, "it is new, and it cannot be read"
+		}
+		if old = clauseOf(updated); old == nil {
+			return false, "it is new, and it does not parse"
+		}
 	case 'D':
-		return false, "it is gone"
+		status = "it is gone: "
+		if old == nil {
+			return false, "it is gone, and its version at the map's commit cannot be read"
+		}
+		if updated = clauseOf(old); updated == nil {
+			return false, "it is gone, and its version at the map's commit does not parse"
+		}
 	}
-	old, updated := s.in.Source.Old(c.Path), s.in.Source.New(c.Path)
 	if old == nil || updated == nil {
 		return false, "a version of it cannot be read"
 	}
@@ -629,7 +677,7 @@ func (s *selection) testFileDecls(c Change, dir string) (reached bool, why strin
 	}
 	judged, why := judgeTestFile(s.testRefsOf(dir), c.Path, old, updated, files)
 	if why != "" {
-		return false, why
+		return false, status + why
 	}
 	// The tests the map holds of the package; one the map does not hold
 	// is picked already.
@@ -646,6 +694,17 @@ func (s *selection) testFileDecls(c Change, dir string) (reached bool, why strin
 		}
 	}
 	return reached, ""
+}
+
+// clauseOf returns a Go file of the package clause of src alone: the file
+// that came, or went, as it is where it is not. nil where src does not
+// parse.
+func clauseOf(src []byte) []byte {
+	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.PackageClauseOnly)
+	if err != nil {
+		return nil
+	}
+	return []byte("package " + file.Name.Name + "\n")
 }
 
 // fileReach is what a test file's change reaches of its package's test
@@ -706,6 +765,9 @@ func judgeTestFile(refs *testRefs, file string, old, updated []byte, files map[s
 	for _, d := range changed {
 		if !d.method && isTestName(d.key) && out.funcs[d.key] {
 			out.reasons[d.key] = "its test function changed in " + file
+			if d.came {
+				out.reasons[d.key] = "its test function is new in " + file
+			}
 		}
 	}
 	return out, ""
