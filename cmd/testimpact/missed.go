@@ -348,11 +348,6 @@ type gateReader struct {
 	pullRequests bool
 }
 
-// tries is how often one question is put to GitHub: an answer of its
-// servers' own trouble (500 and above) or none at all is asked for again,
-// at once, since such an answer is most often gone with the next request.
-const tries = 3
-
 func (r *gateReader) get(target string) ([]byte, error) {
 	var body []byte
 	var err error
@@ -365,33 +360,16 @@ func (r *gateReader) get(target string) ([]byte, error) {
 	return body, err
 }
 
-// ask puts one question once; again says that the answer was GitHub's own
-// trouble, which another try may not meet.
+// ask puts one question once (askGitHub); again says that the answer was
+// GitHub's own trouble, which another try may not meet.
 func (r *gateReader) ask(target string) (body []byte, again bool, err error) {
 	if r.left <= 0 {
 		r.capped = true
 		return nil, false, fail.New(codeFetch, "the limit of requests to GitHub was reached before this landing")
 	}
 	r.left--
-	req, err := http.NewRequestWithContext(r.ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return nil, false, fail.Wrap(err, codeFetch, "build the request")
-	}
-	req.Header.Set("Authorization", "Bearer "+string(r.token.Reveal()))
-	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := r.client.Do(req)
-	if err != nil {
-		return nil, true, fail.New(codeFetch, "GitHub did not answer")
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, resp.StatusCode >= http.StatusInternalServerError, fail.Newf(codeFetch, "GitHub answered %d", resp.StatusCode)
-	}
-	body, err = io.ReadAll(io.LimitReader(resp.Body, 256<<20))
-	if err != nil {
-		return nil, true, fail.New(codeFetch, "GitHub's answer broke off")
-	}
-	return body, false, nil
+	body, _, again, err = askGitHub(r.ctx, r.client, r.token, target)
+	return body, again, err
 }
 
 // read fills a landing with the plans the gate's merge-queue runs of its

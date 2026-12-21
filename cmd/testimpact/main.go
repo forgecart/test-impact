@@ -271,7 +271,7 @@ func command(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 	case "merge":
 		return merge(ctx, args[1:], w, stdout, stderr)
 	case "fetch":
-		return fetch(ctx, args[1:], w.getenv, w.transport, stdout, stderr)
+		return fetch(ctx, args[1:], w, stdout, stderr)
 	case "plan":
 		return plan(ctx, args[1:], w, stdout, stderr)
 	case "run":
@@ -1540,13 +1540,15 @@ const maxArtifactPages = 10
 // recordings run back to back, so the newest map trails the newest
 // artifacts by about one recording; twenty leaves room for the pushes of a
 // busy hour and a recording that published nothing. Past it fetch fails as
-// it does without a map: every test runs. A fetch so sends at most 31
-// requests (ten pages, twenty runs and the archive it takes); an archive
+// it does without a map: every test runs. A fetch so asks at most 31
+// questions (ten pages, twenty runs and the archive it takes); an archive
 // refused because its map names another commit or module than its run,
-// which only a run that passed every check can hold, adds one each.
+// which only a run that passed every check can hold, adds one each. A
+// question GitHub answers of its own trouble is put up to tries times
+// (askGitHubAgain), so the requests sent are at most three times that.
 const maxRunLookups = 20
 
-func fetch(ctx context.Context, args []string, getenv func(string) string, transport http.RoundTripper, stdout, stderr io.Writer) error {
+func fetch(ctx context.Context, args []string, w world, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("testimpact fetch", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	repo := flags.String("repo", "", "the repository, owner/name")
@@ -1582,34 +1584,18 @@ func fetch(ctx context.Context, args []string, getenv func(string) string, trans
 	case *workflow == "":
 		return fail.New(entry.CodeUsage, "fetch takes -workflow <file>, or the config's github.mapWorkflow: the workflow file whose runs publish the map")
 	}
-	token := secret.FromString(getenv(tokenVariable))
+	token := secret.FromString(w.getenv(tokenVariable))
 	defer token.Wipe()
 	if token.IsEmpty() {
 		return fail.New(entry.CodeUsage, "set "+tokenVariable+" to a token that may read the repository's artifacts; a token is never a flag")
 	}
-	client := &http.Client{Transport: transport, Timeout: requestTimeout}
+	client := &http.Client{Transport: w.transport, Timeout: requestTimeout}
 	// get returns GitHub's answer and the URL of the next page its Link
-	// header names, or "".
+	// header names, or "". An answer of GitHub's own trouble is asked for
+	// again after a short wait (askGitHubAgain): one 500 would otherwise
+	// leave the job without a map, running every test of the module.
 	get := func(target string) ([]byte, string, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-		if err != nil {
-			return nil, "", fail.Wrap(err, codeFetch, "build the request")
-		}
-		req.Header.Set("Authorization", "Bearer "+string(token.Reveal()))
-		req.Header.Set("Accept", "application/vnd.github+json")
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, "", fail.Wrap(err, codeFetch, "ask GitHub")
-		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != http.StatusOK {
-			return nil, "", fail.Newf(codeFetch, "GitHub answered %d", resp.StatusCode)
-		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
-		if err != nil {
-			return nil, "", fail.Wrap(err, codeFetch, "read GitHub's answer")
-		}
-		return body, nextLink(resp.Header.Get("Link")), nil
+		return askGitHubAgain(ctx, w.clock, client, token, target)
 	}
 	name := cfg.GitHub.MapArtifact + testimpact.Slug(path.Clean(filepath.ToSlash(*module)))
 	type artifact struct {
