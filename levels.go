@@ -40,7 +40,9 @@ const (
 	RuleSometimes RuleID = "sometimes"
 	// RuleStale is a record older than the code it runs: at its widest it
 	// is picked again for a changed migration, fixture or roles file, and
-	// for a file in a package that came after the map's commit.
+	// for a file in a package that came after the map's commit (one of
+	// which the repository held no Go file but test files at the map's
+	// commit).
 	RuleStale RuleID = "stale"
 	// RuleRegistration is an init function that only registers into a
 	// listed registry: at its widest it reaches the readers' tests and the
