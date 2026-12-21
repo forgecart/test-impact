@@ -649,6 +649,109 @@ func TestAnOlderRecordRunsOnlyForTheDatabaseOrAPackageThatCame(t *testing.T) {
 	}
 }
 
+// A package the map does not know came after the map's commit only where
+// the repository held no Go file of it there. The map's packages are those
+// its module's tests build with: a library module's map does not know an
+// application package beside it, however long it stood, and a file added
+// to that package since the map's commit leaves every record of the
+// library's tests trusted for a change to it, at the widest level of the
+// rule and at stale=came. A package that did come still picks them.
+func TestAPackageThatStoodAtTheMapsCommitDidNotComeAfterIt(t *testing.T) {
+	t.Parallel()
+	cfg := exampleConfig(t)
+	// TestLib executed F, which a landing since the map's commit changed;
+	// no test of the library builds with apps/web.
+	m := testimpact.Build("c0", "libs/core", nil, []testimpact.Recorded{
+		{Test: testimpact.Test{Package: "libs/core", Name: "TestLib", Passed: true}, Funcs: []string{"libs/core/core.go#F"}},
+	}, map[string]testimpact.Package{"libs/core": {}})
+	const (
+		landed = "executed libs/core/core.go F, which changed"
+		came   = "its record is older than the code it runs (" + landed + ", since the map's commit), and the change touches apps/web/web.go in apps/web, a package that came after the map's commit"
+	)
+	cases := []struct {
+		name string
+		// old are the files of apps/web at the map's commit; since the
+		// files that landed after it beside libs/core/core.go, each with its
+		// body: one added, or one removed where the body is empty.
+		old   map[string]string
+		since map[string]string
+		// status is that of apps/web/web.go, which the change touches.
+		status byte
+		want   []string
+	}{
+		{
+			name:   "a package that stood at the map's commit",
+			old:    map[string]string{"apps/web/web.go": "package web\n\nfunc Serve() int { return 1 }\n"},
+			since:  map[string]string{"apps/web/routes.go": "package web\n\nfunc Routes() {}\n"},
+			status: 'M',
+		},
+		{
+			name: "a package whose every file at the map's commit went since",
+			old:  map[string]string{"apps/web/main.go": "package web\n\nfunc Main() {}\n"},
+			since: map[string]string{
+				"apps/web/main.go":   "",
+				"apps/web/routes.go": "package web\n\nfunc Routes() {}\n",
+			},
+			status: 'A',
+		},
+		{
+			name: "a package that held only test files at the map's commit",
+			old:  map[string]string{"apps/web/web_test.go": "package web\n\nfunc TestWeb(t *testing.T) {}\n"},
+			since: map[string]string{
+				"apps/web/routes.go": "package web\n\nfunc Routes() {}\n",
+			},
+			status: 'A',
+			want:   []string{"TestLib: " + came},
+		},
+		{
+			name:   "a package that came after the map's commit",
+			since:  map[string]string{"apps/web/routes.go": "package web\n\nfunc Routes() {}\n"},
+			status: 'A',
+			want:   []string{"TestLib: " + came},
+		},
+	}
+	for _, c := range cases {
+		for _, levels := range []testimpact.Levels{{}, {Stale: "came"}} {
+			name := c.name + " at the widest level"
+			if levels.Stale != "" {
+				name = c.name + " at " + levels.String()
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				old := map[string]string{"libs/core/core.go": "package core\n\nfunc F() int { return 1 }\n"}
+				maps.Copy(old, c.old)
+				updated := maps.Clone(old)
+				updated["libs/core/core.go"] = "package core\n\nfunc F() int { return 2 }\n"
+				updated["apps/web/web.go"] = "package web\n\nfunc Serve() int { return 2 }\n"
+				in := testimpact.Input{Config: cfg, Levels: levels,
+					Map: m, Tests: map[string][]string{"libs/core": {"TestLib"}},
+					Changes: []testimpact.Change{{Path: "apps/web/web.go", Status: c.status}},
+					Since:   []testimpact.Change{{Path: "libs/core/core.go", Status: 'M'}},
+				}
+				for file, body := range c.since {
+					status := byte('A')
+					if body == "" {
+						status = 'D'
+						delete(updated, file)
+					} else {
+						updated[file] = body
+					}
+					in.Since = append(in.Since, testimpact.Change{Path: file, Status: status})
+				}
+				in.Source = source{old: old, updated: updated}
+				plan := selectPlan(t, in)
+				var got []string
+				for _, pick := range plan.Picks {
+					got = append(got, pick.Name+": "+pick.Reason)
+				}
+				if !slices.Equal(got, c.want) {
+					t.Errorf("picked %q, want %q", got, c.want)
+				}
+			})
+		}
+	}
+}
+
 // Without attribution a plan is written as it was before attribution came:
 // the first reason of each pick and the count of the others.
 func TestAPlanWithoutAttributionCarriesTheFirstReasonAlone(t *testing.T) {

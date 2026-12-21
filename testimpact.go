@@ -33,8 +33,11 @@
 // where a file of the change says what no record can answer: a migration,
 // a fixture or the roles, which reach a test by what its record says it
 // used of its database, or a file in or under a package that came between
-// M and B, which the map does not know (a file of the change in such a
-// package is reached through them). A test file of another package than
+// M and B, which the map does not know and of which M holds no Go file but
+// test files (a file of the change in such a package is reached through
+// them). That the map does not know a package is not enough: it knows the
+// packages its module's tests build with, and none of the repository's
+// others, however long they stood. A test file of another package than
 // the test's own is no such file: the go command compiles it into its own
 // package's test binary alone, so no code the test runs lies in it; a test
 // whose record opened a Go file or the file's directory reads sources as

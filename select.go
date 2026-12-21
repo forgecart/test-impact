@@ -831,13 +831,15 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // of the change says what no record can answer: a migration, a fixture or
 // the roles (dbKind), which reach a test by what its record says it used of
 // its database (but at the level stale=came), or a file in or under a
-// package that came after the map's commit, which no record knows; a file
-// of the change that picks one is reached. Which records are old is judged
-// at every rule's widest level. For any other file of the change an older
-// record is trusted as it stands: its test runs where the record reaches
-// the file by the rules of a change, as every test does, and that its
-// binary links the file's package picks it no more (in a large workspace an end-to-end binary
-// links nearly every package). What such a record misses is named after the
+// package that came after the map's commit, which no record knows: one the
+// map does not know and of which the repository held no Go file but test
+// files at the map's commit (heldGo); a file of the change that picks one
+// is reached. Which records are old is judged at every rule's widest
+// level. For any other file of the change an older record is trusted as it
+// stands: its test runs where the record reaches the file by the rules of a
+// change, as every test does, and that its binary links the file's package
+// picks it no more (in a large workspace an end-to-end binary links nearly
+// every package). What such a record misses is named after the
 // landing: a recording of every test after every push to the trunk, held
 // against what the gate selected (testimpact backstop -selections), names a
 // failed test the selection left out.
@@ -857,13 +859,19 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	old.in.Levels = Levels{}
 	since := append([]Change(nil), s.in.Since...)
 	sort.Slice(since, func(i, j int) bool { return since[i].Path < since[j].Path })
-	// came are the directories of Go packages the map does not know and
-	// that came after its commit.
+	// came are the directories of Go packages that came after the map's
+	// commit: a Go file was added to the directory since, the map does not
+	// know its package, and the repository held no Go file of it, test
+	// files left out, at the map's commit (heldGo). That the map does not know a package says
+	// nothing of when it came: the map's packages are those the module's
+	// tests build with, and a package of the repository that no test of
+	// the module builds with, as an application package beside a library
+	// module, is one the map does not know however long it stood.
 	came := map[string]bool{}
 	var scratch Plan
 	for _, c := range since {
-		if dir := path.Dir(c.Path); c.Status == 'A' && strings.HasSuffix(c.Path, ".go") && len(s.ix.linkers[dir]) == 0 {
-			if _, known := s.in.Map.Packages[dir]; !known {
+		if dir := path.Dir(c.Path); c.Status == 'A' && strings.HasSuffix(c.Path, ".go") && len(s.ix.linkers[dir]) == 0 && !came[dir] {
+			if _, known := s.in.Map.Packages[dir]; !known && !s.heldGo(dir) {
 				came[dir] = true
 			}
 		}
@@ -988,6 +996,36 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		}
 	}
 	plan.Unreached = unreached
+}
+
+// heldGo reports whether the map's commit has a Go file, test files left
+// out, directly in dir (Source.Old): one the tree under test still has, or
+// one a change since the map's commit (Input.Since, Input.Changes) removed.
+// A file either marks as added since the map's commit is not read, as the
+// map's commit has none such: for a package whose every file came, nothing
+// is. A directory that held only test files at the map's commit held no
+// package another could import, and held no Go file here.
+func (s *selection) heldGo(dir string) bool {
+	added := map[string]bool{}
+	files := slices.Clone(s.in.Source.GoFiles(dir))
+	for _, list := range [][]Change{s.in.Since, s.in.Changes} {
+		for _, c := range list {
+			if path.Dir(c.Path) != dir {
+				continue
+			}
+			if c.Status == 'A' {
+				added[c.Path] = true
+			}
+			files = append(files, c.Path)
+		}
+	}
+	slices.Sort(files)
+	for _, file := range slices.Compact(files) {
+		if strings.HasSuffix(file, ".go") && !strings.HasSuffix(file, "_test.go") && !added[file] && s.in.Source.Old(file) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // foreignTestFile reports whether file is a test file that the binary of
