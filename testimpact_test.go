@@ -147,6 +147,111 @@ func (r *Row) Gone() {}
 	}
 }
 
+// Go refuses a file that imports a package it does not use, and a use of a
+// package the file does not import. An import that went took every use of
+// it along, and one that came brings only new uses: the functions and
+// declarations that hold them changed, and nothing else of the file reads
+// otherwise. The file as a whole changes its meaning only where a name now
+// stands for something else: a path swapped under one name, a name of an
+// import that went still named in the file, a blank, dot or cgo import.
+func TestDiffGoCountsTheFileWholeOnlyWhereAnImportChangesWhatANameMeans(t *testing.T) {
+	t.Parallel()
+	const base = `package p
+
+import (
+	"errors"
+	"fmt"
+)
+
+const Code = 1
+
+func Open() error { return errors.New("x") }
+
+func Keep() int { return Code }
+`
+	// went is base without the errors import, Open using fmt instead.
+	went := strings.Replace(strings.Replace(base, "\t\"errors\"\n", "", 1), `errors.New("x")`, `fmt.Errorf("x")`, 1)
+	aliased := strings.Replace(strings.Replace(base, "\t\"errors\"\n", "\tstderrors \"errors\"\n", 1), "errors.New", "stderrors.New", 1)
+	type want = testimpact.GoChange
+	all, names := []string{"Keep", "Open"}, []string{"Code"}
+	cases := []struct {
+		name     string
+		old, new string
+		want     want
+	}{
+		{"an import that went with its uses", base, went, want{Funcs: []string{"Open"}}},
+		{"an aliased import that went with its uses", aliased, went, want{Funcs: []string{"Open"}}},
+		{"an import that came with its uses", went, base, want{Funcs: []string{"Open"}, Imports: []string{"errors"}}},
+		{"an aliased import that came with its uses", went, aliased, want{Funcs: []string{"Open"}, Imports: []string{"errors"}}},
+		{"an import spelled with its own name", base, strings.Replace(base, "\t\"errors\"\n", "\terrors \"errors\"\n", 1), want{}},
+		{
+			"an alias renamed with its uses", aliased, strings.Replace(aliased, "stderrors", "errs", 2),
+			want{Funcs: []string{"Open"}},
+		},
+		{
+			"an import path swapped under the same name", base, strings.Replace(base, "\t\"errors\"\n", "\terrors \"example.com/errors\"\n", 1),
+			want{File: true, Funcs: all, Names: names, Imports: []string{"example.com/errors"}},
+		},
+		{
+			"aliases swapped between two paths",
+			strings.Replace(strings.Replace(base, "\t\"errors\"\n\t\"fmt\"\n", "\te \"errors\"\n\tf \"fmt\"\n", 1), "errors.New", "e.New", 1),
+			strings.Replace(strings.Replace(base, "\t\"errors\"\n\t\"fmt\"\n", "\tf \"errors\"\n\te \"fmt\"\n", 1), "errors.New", "e.New", 1),
+			want{File: true, Funcs: all, Names: names},
+		},
+		{
+			// The name of the import that went is still named, and now
+			// stands for a declaration of the package, in this file or
+			// in another: Open reads otherwise with no change of its own.
+			"an import that went whose name the file still names", base, strings.Replace(base, "\t\"errors\"\n", "", 1),
+			want{File: true, Funcs: all, Names: names},
+		},
+		{
+			"an import that went while a declaration took its name", base,
+			strings.Replace(base, "\t\"errors\"\n", "", 1) + "\ntype errs struct{}\n\nfunc (errs) New(string) error { return nil }\n\nvar errors errs\n",
+			want{File: true, Funcs: all, Names: []string{"Code", "errors", "errs"}, Added: []string{"errs.New"}, Vars: []string{"errors"}},
+		},
+		{
+			// A path whose last element is a major version names its
+			// package by the element before.
+			"an import of a major version that went whose name the file still names",
+			strings.Replace(base, "\t\"errors\"\n", "\t\"example.com/errors/v2\"\n", 1),
+			strings.Replace(base, "\t\"errors\"\n", "", 1),
+			want{File: true, Funcs: all, Names: names},
+		},
+		{
+			"a blank import that went", strings.Replace(base, "\t\"fmt\"\n", "\t\"fmt\"\n\t_ \"example.com/driver\"\n", 1), base,
+			want{File: true, Funcs: all, Names: names},
+		},
+		{
+			"a blank import that came, as before: its initialisation alone", base, strings.Replace(base, "\t\"fmt\"\n", "\t\"fmt\"\n\t_ \"example.com/driver\"\n", 1),
+			want{Imports: []string{"example.com/driver"}},
+		},
+		{
+			"a dot import that went", strings.Replace(strings.Replace(base, "\t\"fmt\"\n", "\t\"fmt\"\n\t. \"strings\"\n", 1), "return Code", "return Code + len(ToUpper(\"\"))", 1),
+			base,
+			want{File: true, Funcs: all, Names: names},
+		},
+		{
+			"a dot import that came", base, strings.Replace(strings.Replace(base, "\t\"fmt\"\n", "\t\"fmt\"\n\t. \"strings\"\n", 1), "return Code", "return Code + len(ToUpper(\"\"))", 1),
+			want{File: true, Funcs: all, Names: names, Imports: []string{"strings"}},
+		},
+		{
+			"a cgo import that went", strings.Replace(base, "import (", "// #include <stdio.h>\nimport \"C\"\n\nimport (", 1), base,
+			want{File: true, Funcs: all, Names: names},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got := testimpact.DiffGo([]byte(c.old), []byte(c.new))
+			c.want.Package = "p"
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("DiffGo = %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
 // A member that comes to a type that embeds another may take the name of a
 // member the embedded type promoted: code that read the promoted one now
 // reads the new one, with no change of its own.
