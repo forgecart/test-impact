@@ -75,11 +75,16 @@ type GoChange struct {
 	// process that links the package.
 	Imports []string
 	// File is true when the file as a whole changed its meaning: an import
-	// went or changed (a path may be swapped under one name), a //go:
+	// changed what a name of the file stands for (importRebinds), a //go:
 	// directive changed (a build constraint, an embed pattern), or a
 	// version does not parse. Every function and every declaration of the
-	// file then counts as changed. An import that only came changes no
-	// function that was there, unless it takes a predeclared name.
+	// file then counts as changed. Go refuses a file that imports a package
+	// it does not use, and a use of a package the file does not import: an
+	// import that went took its uses along, and one that came brings only
+	// new ones, all in functions and declarations that changed themselves.
+	// So an import that came changes no function that was there, unless it
+	// takes a predeclared name or is a dot import; and one that went none,
+	// unless importRebinds says it does.
 	File bool
 	// Directives is true when a //go: directive changed: the file may have
 	// joined or left the build, or embed other files.
@@ -117,6 +122,10 @@ type goFile struct {
 	// comment lines.
 	imports    []string
 	directives []string
+	// idents are the names the file's declarations hold, used or
+	// declared, but for those that follow a selector's dot and those of
+	// its imports: the names that may stand for an import.
+	idents map[string]bool
 	// blanks counts the blank variables read so far (blankKey).
 	blanks int
 }
@@ -156,7 +165,7 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 	out := &goFile{
 		pkg: file.Name.Name, funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{},
 		decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{},
-		impure: map[string]string{}, probe: map[string]bool{},
+		impure: map[string]string{}, probe: map[string]bool{}, idents: map[string]bool{},
 	}
 	for _, group := range file.Comments {
 		for _, comment := range group.List {
@@ -173,6 +182,22 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 		out.imports = append(out.imports, name+" "+spec.Path.Value)
 	}
 	sort.Strings(out.imports)
+	var names func(ast.Node) bool
+	names = func(n ast.Node) bool {
+		switch e := n.(type) {
+		case *ast.ImportSpec:
+			return false
+		case *ast.SelectorExpr:
+			ast.Inspect(e.X, names)
+			return false
+		case *ast.Ident:
+			out.idents[e.Name] = true
+		}
+		return true
+	}
+	for _, decl := range file.Decls {
+		ast.Inspect(decl, names)
+	}
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
@@ -708,8 +733,8 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 		}
 	}
 	for _, spec := range before.imports {
-		// An import that went or changed: a path swapped under one name.
-		if updated != nil && !slices.Contains(after.imports, spec) {
+		// An import that went, or is written otherwise.
+		if updated != nil && !slices.Contains(after.imports, spec) && importRebinds(spec, after, oldTypes, newTypes) {
 			change.File = true
 		}
 	}
@@ -800,6 +825,95 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 	change.Vars = sortedSet(change.Vars)
 	change.Impure = pure.first()
 	return change
+}
+
+// importRebinds reports whether an import of the old version of a file,
+// "name path", that the new version does not have as written changes what
+// code of the new version means beside the code that changed. Go refuses a
+// file that imports a package it does not use, and a use of a package the
+// file does not import: every use of the import went with it, in functions
+// and declarations that changed themselves (or the new version imports the
+// path under the same name). What does change: a blank import, whose
+// initialisation may no longer run in a process; a dot import, whose names
+// are used unqualified; cgo's; another path imported under one of its
+// names, which every use of the name now stands for; and one of its names
+// that the new version still holds, which now stands for something else: a
+// declaration of the package, in this file or another, or a predeclared
+// name. A name a local declaration holds counts as well, and so does an
+// import whose names cannot be told.
+func importRebinds(spec string, after *goFile, oldTypes, newTypes *typeResolver) bool {
+	local, quoted, _ := strings.Cut(spec, " ")
+	importPath := strings.Trim(quoted, `"`)
+	if local == "_" || local == "." || importPath == "C" {
+		return true
+	}
+	names := importNames(local, importPath, oldTypes)
+	if len(names) == 0 {
+		return true
+	}
+	for _, name := range names {
+		bound := false
+		for _, other := range after.imports {
+			otherLocal, otherQuoted, _ := strings.Cut(other, " ")
+			otherPath := strings.Trim(otherQuoted, `"`)
+			if !slices.Contains(importNames(otherLocal, otherPath, newTypes), name) {
+				continue
+			}
+			if otherPath != importPath {
+				// A path swapped under one name.
+				return true
+			}
+			bound = true
+		}
+		if !bound && after.idents[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// importNames returns the names an import may bind in its file: its own
+// name where it has one; else the name in the package clause of a
+// workspace package, and the names a package at the path likely declares:
+// the path's last element, or the one before where the last is a major
+// version ("v2"), as it is and with a ".vN" suffix, a "go-" prefix and a
+// "-go" or ".go" suffix taken off. Only identifiers count.
+func importNames(local, importPath string, known *typeResolver) []string {
+	if local != "" {
+		return []string{local}
+	}
+	var names []string
+	add := func(name string) {
+		if token.IsIdentifier(name) && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	if known != nil && known.clause != nil {
+		add(known.clause(importPath))
+	}
+	elems := strings.Split(importPath, "/")
+	last := []string{elems[len(elems)-1]}
+	if len(elems) > 1 && majorVersion(last[0]) {
+		last = append(last, elems[len(elems)-2])
+	}
+	for _, name := range last {
+		add(name)
+		if dot := strings.LastIndex(name, ".v"); dot > 0 && majorVersion(name[dot+1:]) {
+			name = name[:dot]
+			add(name)
+		}
+		add(strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(name, "go-"), "-go"), ".go"))
+	}
+	return names
+}
+
+// majorVersion reports whether a path element is a major version: "v2".
+func majorVersion(elem string) bool {
+	if len(elem) < 2 || elem[0] != 'v' {
+		return false
+	}
+	_, err := strconv.ParseUint(elem[1:], 10, 64)
+	return err == nil
 }
 
 // pureJudge gathers, over the changed variables of a file, what keeps a

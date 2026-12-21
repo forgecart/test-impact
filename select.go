@@ -1142,6 +1142,14 @@ func (s *selection) pickFuncs(funcs []int, reason func(key string) string) bool 
 // executes only sometimes reaches every test that executed its package;
 // at the level sometimes=function, only the tests that executed it.
 func (s *selection) pickKey(key, reason string) bool {
+	return s.pickKeyAs(key, reason, show(key)+" changed, which a test executes in one run and not in another")
+}
+
+// pickKeyAs is pickKey where what reaches the function is not that it
+// changed: spread words, after "executed the package <dir>, and ", why a
+// function executed only sometimes reaches its package. It picks what
+// pickKey picks.
+func (s *selection) pickKeyAs(key, reason, spread string) bool {
 	at, ok := s.ix.place[key]
 	if !ok {
 		return false
@@ -1152,7 +1160,7 @@ func (s *selection) pickKey(key, reason string) bool {
 		dir := path.Dir(file)
 		spread := func() bool {
 			return s.pickFuncs(s.ix.byDir[dir], func(string) string {
-				return "executed the package " + dir + ", and " + show(key) + " changed, which a test executes in one run and not in another"
+				return "executed the package " + dir + ", and " + spread
 			})
 		}
 		if s.narrowed(RuleSometimes, levelFunction) {
@@ -1674,6 +1682,10 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 				continue
 			}
 			why := ", which uses " + what + ", changed in " + b.origin
+			// A function that uses one did not change itself: the reason
+			// of its spread, where a test executes it only sometimes, says
+			// what it uses.
+			sometimes := ", which a test executes in one run and not in another, uses " + what + ", changed in " + b.origin
 			if strings.HasSuffix(file, "_test.go") {
 				decls, helper := len(uses.Decls) > 0, false
 				for _, fn := range uses.Funcs {
@@ -1698,7 +1710,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 				continue
 			}
 			for _, fn := range uses.Funcs {
-				reached = s.pickKey(FuncKey(file, fn), "executed "+file+" "+fn+why) || reached
+				reached = s.pickKeyAs(FuncKey(file, fn), "executed "+file+" "+fn+why, file+" "+fn+sometimes) || reached
 			}
 			if len(uses.Decls) == 0 {
 				continue
@@ -1716,7 +1728,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 			// runs at start: what those pick is withheld.
 			if uses.Vars {
 				vars := func() bool {
-					return s.pickKey(FuncKey(file, VarsFunc), "executed a function of a package-level variable of "+file+why)
+					return s.pickKeyAs(FuncKey(file, VarsFunc), "executed a function of a package-level variable of "+file+why, "a function of a package-level variable of "+file+sometimes)
 				}
 				if onlyDirect {
 					s.withhold(vars)

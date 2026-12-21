@@ -4,6 +4,7 @@
 package testimpact_test
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
@@ -262,5 +263,34 @@ func TestAFailedRecordingMarksNoBlocks(t *testing.T) {
 	}
 	if got := marked(m); got != nil {
 		t.Errorf("marked %q, want none", got)
+	}
+}
+
+// A function executed only sometimes that did not change but uses a
+// declaration that did reaches its package as one that changed would: the
+// reason of that spread says the function uses the declaration, and names
+// it, rather than that the function changed.
+func TestTheSpreadOfAFunctionThatUsesAChangedDeclarationSaysSo(t *testing.T) {
+	t.Parallel()
+	m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+		passedTest("e2e/d", "TestUse", 10, []string{"libs/d/u.go#UseLimit"}),
+		passedTest("e2e/d", "TestOther", 10, []string{"libs/d/o.go#Other"}),
+	}, map[string]testimpact.Package{"libs/d": {}, "e2e/d": {Imports: []string{"libs/d"}}})
+	m.Sometimes = []int{slices.Index(m.Funcs, "libs/d/u.go#UseLimit")}
+	old := map[string]string{
+		"libs/d/d.go": "package d\n\nconst Limit = 5\n",
+		"libs/d/u.go": "package d\n\nfunc UseLimit() int { return Limit }\n",
+		"libs/d/o.go": "package d\n\nfunc Other() {}\n",
+	}
+	updated := map[string]string{"libs/d/d.go": "package d\n\nconst Limit = 6\n", "libs/d/u.go": old["libs/d/u.go"], "libs/d/o.go": old["libs/d/o.go"]}
+	in := testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: map[string][]string{"e2e/d": {"TestOther", "TestUse"}},
+		Source: source{old: old, updated: updated}, Changes: []testimpact.Change{{Path: "libs/d/d.go", Status: 'M'}}}
+	const (
+		uses   = "executed libs/d/u.go UseLimit, which uses Limit, changed in libs/d/d.go"
+		spread = "executed the package libs/d, and libs/d/u.go UseLimit, which a test executes in one run and not in another, uses Limit, changed in libs/d/d.go"
+	)
+	want := map[string][]string{"e2e/d TestUse": {uses, spread}, "e2e/d TestOther": {spread}}
+	if got := reasonsByTest(selectPlan(t, in)); !reflect.DeepEqual(got, want) {
+		t.Errorf("reasons %q, want %q", got, want)
 	}
 }
