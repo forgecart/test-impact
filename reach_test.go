@@ -65,7 +65,7 @@ func reachFixture() (*testimpact.Map, map[string][]string, map[string]string) {
 	tests := map[string][]string{"e2e/host": {"TestHold"}, "e2e/team": {"TestOther", "TestTask"}}
 	tree := map[string]string{
 		"libs/p/a.go": "package p\n\nimport \"text/template\"\n\nconst (\n\tA = iota + 1\n\tB\n\tC\n)\n\nconst D = A + 1\n\nvar V = A * 2\n\n" +
-			"var W = double(A)\n\nfunc double(n int) int { return n * 2 }\n\n" +
+			"var W = double(A)\n\nvar doubled int\n\nfunc double(n int) int {\n\tdoubled++\n\treturn n * 2\n}\n\n" +
 			"func F() int { template.New(\"\"); return V }\n\nfunc UseB() int { return B + D }\n\nfunc Unused() {}\n",
 		"libs/p/t.go":           "package p\n\ntype Base struct{}\n\ntype T struct {\n\tBase\n\tField int\n\tOther int\n}\n\nfunc UseT() T { return T{} }\n",
 		"libs/p/t_windows.go":   "//go:build windows\n\npackage p\n\nimport _ \"example.com/driver\"\n",
@@ -124,7 +124,8 @@ func TestAReachedTestIsNotLeftOut(t *testing.T) {
 		{"B3 a constant built from a changed one", replace("libs/p/a.go", "\tC\n", "\tC = 9\n"), nil},
 		{"B3 a variable that only holds a value", replace("libs/p/a.go", "V = A * 2", "V = A * 3"), []string{hold}},
 		{"B3 a variable whose initialiser calls", replace("libs/p/a.go", "double(A)", "double(A + 1)"), []string{hold, other, task}},
-		{"B3 a new variable whose initialiser calls", replace("libs/p/t.go", "func UseT", "var made = UseT()\n\nfunc UseT"), []string{hold, other, task}},
+		{"B3 a new variable whose initialiser calls", replace("libs/p/t.go", "func UseT", "var made = double(1)\n\nfunc UseT"), []string{hold, other, task}},
+		{"B3 a new variable whose initialiser calls a function that only returns a value", replace("libs/p/t.go", "func UseT", "var made = UseT()\n\nfunc UseT"), nil},
 		{"B4 the first file of a new embedded directory", add("db/migrations/newctx/0001.sql", "CREATE TABLE t ();"), []string{hold}},
 		{"B4 a file in a new directory under one a test opened", add("schemas/sub/new.json", "{}"), []string{hold}},
 		{"S1 a field read on a value from a third package", replace("libs/p/t.go", "Field int", "Field int64"), []string{hold, task}},

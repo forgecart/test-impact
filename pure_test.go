@@ -4,6 +4,7 @@
 package testimpact_test
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -53,18 +54,32 @@ func pureFile(more, decls string) string {
 		"var _ = errors.New\n\nvar _ = g.Pattern\n\nconst digits = `[0-9]+`\n\n" + decls + "\n\nfunc Match(s string) bool { return pattern.MatchString(s) }\n"
 }
 
-// pureTree is the tree around libs/v/v.go, which is v.
+// pureTree is the tree around libs/v/v.go, which is v. libs/g/errors.go
+// holds functions of the workspace a pure initialiser may call (New,
+// Compile, Ping and pong) and others it may not.
 func pureTree(v string) map[string]string {
 	return map[string]string{
 		"libs/v/v.go": v,
 		"libs/g/g.go": "package g\n\nconst Pattern = `^[a-z]+$`\n\ntype Code string\n\nconst NotFound Code = \"not_found\"\n\nvar Bytes = []byte(\"ab\")\n\n" +
 			"type Member interface{ Hold() }\n\nvar Registry registry\n\ntype registry struct{}\n\nfunc (registry) Add(string) int { return 0 }\n\nfunc Register(func()) int { return 0 }\n\nvar Table = map[string]int{}\n",
-		"libs/c/c.go":         "package c\n\nfunc Find() {}\n",
-		"libs/z/z.go":         "package z\n\nfunc Z() {}\n",
-		"libs/regexp/re.go":   "package regexp\n\nfunc MustCompile(string) int { return 0 }\n",
-		"e2e/a/a_test.go":     "package a\n",
-		"e2e/b/b_test.go":     "package b\n",
-		"libs/v/other.go":     "package v\n\nfunc source() string { return digits }\n\nfunc compile(s string) *regexp.Regexp { return regexp.MustCompile(s) }\n",
+		"libs/g/errors.go": "package g\n\nimport \"regexp\"\n\ntype Error struct {\n\tcode Code\n\tmsg  string\n}\n\nfunc (e *Error) Error() string { return e.msg }\n\n" +
+			"func New(code Code, msg string) *Error { return &Error{code: code, msg: msg} }\n\n" +
+			"func Compile() *regexp.Regexp { return regexp.MustCompile(Pattern) }\n\n" +
+			"var Default Code = \"unknown\"\n\nfunc Wrap(msg string) *Error { return New(Default, msg) }\n\n" +
+			"func Made(code Code) *Error {\n\tTable[string(code)]++\n\treturn New(code, \"made\")\n}\n\n" +
+			"func Hooked(code Code, hook func()) *Error { return New(code, \"hooked\") }\n\n" +
+			"func Joined(msgs ...string) *Error { return New(NotFound, \"joined\") }\n\n" +
+			"func Same[T any](v T) T { return v }\n\n" +
+			"func First(msgs []string) *Error { return New(NotFound, msgs[0]) }\n\n" +
+			"func Named() (err *Error) { return New(NotFound, \"named\") }\n\n" +
+			"func Ping(s string) string { return pong(s + \"i\") }\n\nfunc pong(s string) string { return Ping(s + \"o\") }\n",
+		"libs/c/c.go":       "package c\n\nfunc Find() {}\n",
+		"libs/z/z.go":       "package z\n\nfunc Z() {}\n",
+		"libs/regexp/re.go": "package regexp\n\nvar compiled int\n\nfunc MustCompile(string) int {\n\tcompiled++\n\treturn compiled\n}\n",
+		"e2e/a/a_test.go":   "package a\n",
+		"e2e/b/b_test.go":   "package b\n",
+		"libs/v/other.go": "package v\n\nimport (\n\t\"regexp\"\n\n\t\"example.com/repo/libs/g\"\n)\n\nfunc source() string { return digits }\n\n" +
+			"func compile(s string) *regexp.Regexp { return regexp.MustCompile(s) }\n\nfunc newError(msg string) *g.Error { return g.New(g.NotFound, msg) }\n",
 		"libs/v/readers.go":   "package v\n\nfunc Fail() error { return errBad }\n",
 		"libs/v/variables.go": "package v\n\nvar from = source()\n",
 	}
@@ -149,6 +164,39 @@ func TestAPureInitialiserReachesItsReadersAndOneTestOfEachBinary(t *testing.T) {
 			new:  "var pattern = regexp.MustCompile(digits)\n\ntype level int\n\nfunc (level) Hold() {}\n\nvar _ g.Member = level(0)",
 			note: true,
 		},
+		{
+			name: "a new error an imported package's constructor makes, which cannot fail",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar errBound = g.New(g.NotFound, \"bound\")",
+			note: true,
+		},
+		{
+			name: "an error the package's own function makes through a constructor, which cannot fail",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar errBad = newError(\"bad\")",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar errBad = newError(\"worse\")",
+			note: true,
+		},
+		{
+			// from is a variable: the constructor only holds its value.
+			name: "an argument that is no constant, which cannot fail",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar errBad = g.New(g.NotFound, \"bad\")",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar errBad = g.New(g.Code(from), \"bad\")",
+			note: true,
+		},
+		{
+			name: "a pattern a function of an imported package compiles of its constant",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = g.Compile()",
+			want: []string{"e2e/a TestFast", "e2e/a TestRead", "e2e/b TestQuick"}, probes: []string{"e2e/a TestFast", "e2e/b TestQuick"},
+		},
+		{
+			name: "the names of types, which cannot fail",
+			more: "\t\"reflect\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new: "var pattern = regexp.MustCompile(digits)\n\nvar maker = reflect.TypeFor[g.Error]().PkgPath() + \".(*Error).Error\"\n\n" +
+				"var names = []string{reflect.TypeFor[*g.Error]().String(), (reflect.TypeFor[g.Code]()).Name()}",
+			note: true,
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -180,10 +228,11 @@ func TestAnInitialiserThatIsNotPureReachesEveryLinker(t *testing.T) {
 		why      string
 	}{
 		{
+			// A parameter is no constant, whatever the call passes.
 			name: "a call of the package's own function",
 			old:  "var pattern = compile(digits)",
 			new:  "var pattern = compile(`^` + digits)",
-			why:  "the initialiser of pattern is not pure: it calls compile, which is not known to act on its arguments alone",
+			why:  "the initialiser of pattern is not pure: it calls compile, whose result is not pure: it calls regexp.MustCompile with s, which is no constant",
 		},
 		{
 			name: "a pattern that is no constant",
@@ -195,7 +244,7 @@ func TestAnInitialiserThatIsNotPureReachesEveryLinker(t *testing.T) {
 			name: "an initialiser that was not pure",
 			old:  "var pattern = compile(digits)",
 			new:  "var pattern = regexp.MustCompile(digits)",
-			why:  "the old initialiser of pattern is not pure: it calls compile, which is not known to act on its arguments alone",
+			why:  "the old initialiser of pattern is not pure: it calls compile, whose result is not pure: it calls regexp.MustCompile with s, which is no constant",
 		},
 		{
 			name: "a registration that takes a function",
@@ -234,6 +283,70 @@ func TestAnInitialiserThatIsNotPureReachesEveryLinker(t *testing.T) {
 			new:  "var pattern = regexp.MustCompile(digits)\n\nvar _ = re.MustCompile(digits)",
 			why:  "the initialiser of _ is not pure: it calls re.MustCompile, which is not known to act on its arguments alone",
 		},
+		{
+			name: "a function of the workspace of two statements",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar errMade = g.Made(g.NotFound)",
+			why:  "the initialiser of errMade is not pure: it calls g.Made, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a function of the workspace that reads a variable of its package",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar errWrapped = g.Wrap(\"wrapped\")",
+			why:  "the initialiser of errWrapped is not pure: it calls g.Wrap, whose result is not pure: it reads Default, which is not known to be a parameter or a constant",
+		},
+		{
+			name: "a function of the workspace that takes a function",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar errHooked = g.Hooked(g.NotFound, func() {})",
+			why:  "the initialiser of errHooked is not pure: it calls g.Hooked, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a variadic function of the workspace",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar errJoined = g.Joined(\"a\", \"b\")",
+			why:  "the initialiser of errJoined is not pure: it calls g.Joined, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a generic function of the workspace",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar code = g.Same(g.NotFound)",
+			why:  "the initialiser of code is not pure: it calls g.Same, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a function of the workspace with a named result",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar errNamed = g.Named()",
+			why:  "the initialiser of errNamed is not pure: it calls g.Named, which is not known to act on its arguments alone",
+		},
+		{
+			// An index of a parameter may panic, as one of a variable may.
+			name: "a function of the workspace that indexes its parameter",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar errFirst = g.First(nil)",
+			why:  "the initialiser of errFirst is not pure: it calls g.First, whose result is not pure: it evaluates msgs[0], which may fail or act at run time",
+		},
+		{
+			name: "recursive functions of the workspace",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar greeting = g.Ping(\"p\")",
+			why:  "the initialiser of greeting is not pure: it calls g.Ping, whose result is not pure: it calls pong, whose result is not pure: it calls Ping, which is recursive",
+		},
+		{
+			name: "an argument of a constructor that may fail",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar errBad = g.New(g.NotFound, from[1:])",
+			why:  "the initialiser of errBad is not pure: it evaluates from[1:], which may fail or act at run time",
+		},
+		{
+			// Elem panics for a type that is no pointer, array, slice, map
+			// or channel.
+			name: "a method of a type other than one that reads its names",
+			more: "\t\"reflect\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar elem = reflect.TypeFor[g.Code]().Elem()",
+			why:  "the initialiser of elem is not pure: it calls reflect.TypeFor[g.Code]().Elem, which is not known to act on its arguments alone",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -261,6 +374,23 @@ func TestAnInitialiserOfAPackageThatDoesNotParseReachesEveryLinker(t *testing.T)
 		t.Errorf("picked %q, want every test (reasons %q)", got, reasons)
 	}
 	const why = "the initialiser of pattern is not pure: a file of its package does not parse, so what its names are cannot be told"
+	if reason := reasons["e2e/b TestSlow"]; !strings.HasSuffix(reason, why) {
+		t.Errorf("reason %q, want one that ends %q", reason, why)
+	}
+}
+
+// A function of an imported package whose files do not parse cannot be
+// read: a call of it is not known to act on its arguments alone.
+func TestACallOfAFunctionOfAPackageThatDoesNotParseReachesEveryLinker(t *testing.T) {
+	t.Parallel()
+	old := pureFile("", "var pattern = regexp.MustCompile(digits)\n\nvar errBad = g.New(g.NotFound, \"bad\")")
+	updated := pureFile("", "var pattern = regexp.MustCompile(digits)\n\nvar errBad = g.New(g.NotFound, \"worse\")")
+	plan := purePlan(t, old, map[string]string{"libs/g/broken.go": "package g\nfunc {"}, map[string][2]string{"libs/v/v.go": {old, updated}})
+	got, reasons := picksOf(t, plan)
+	if !slices.Equal(got, everyPureTest) {
+		t.Errorf("picked %q, want every test (reasons %q)", got, reasons)
+	}
+	const why = "the initialiser of errBad is not pure: it calls g.New, which is not known to act on its arguments alone"
 	if reason := reasons["e2e/b TestSlow"]; !strings.HasSuffix(reason, why) {
 		t.Errorf("reason %q, want one that ends %q", reason, why)
 	}
@@ -305,9 +435,14 @@ func TestAnInitialiserThatNamesAChangedDeclarationIsJudgedPure(t *testing.T) {
 		{
 			name:   "an assertion of a value a function makes",
 			g:      [2]string{member, grown},
-			c:      "package c\n\nimport \"example.com/repo/libs/g\"\n\n" + structure + "var _ g.Member = newMember()\n\nfunc newMember() *member { return nil }\n\nfunc Find() {}\n",
+			c:      "package c\n\nimport \"example.com/repo/libs/g\"\n\n" + structure + "var _ g.Member = newMember()\n\nfunc newMember() *member {\n\tprintln(\"made\")\n\treturn nil\n}\n\nfunc Find() {}\n",
 			want:   everyPureTest,
 			reason: "the initialiser of _ is not pure: it calls newMember, which is not known to act on its arguments alone",
+		},
+		{
+			name: "an assertion of a value a function of the package only returns",
+			g:    [2]string{member, grown},
+			c:    "package c\n\nimport \"example.com/repo/libs/g\"\n\n" + structure + "var _ g.Member = newMember()\n\nfunc newMember() *member { return nil }\n\nfunc Find() {}\n",
 		},
 		{
 			name: "a pattern of the changed constant",
@@ -329,6 +464,54 @@ func TestAnInitialiserThatNamesAChangedDeclarationIsJudgedPure(t *testing.T) {
 			}
 			if c.reason != "" && !strings.Contains(reasons["e2e/a TestFast"], c.reason) {
 				t.Errorf("reason %q, want one that says %q", reasons["e2e/a TestFast"], c.reason)
+			}
+		})
+	}
+}
+
+// A call of a function of the workspace within another's result is
+// followed eight calls deep (pureDepth), and no deeper: a ninth is not
+// known.
+func TestAChainOfFunctionsOfTheWorkspaceIsFollowedEightCallsDeep(t *testing.T) {
+	t.Parallel()
+	// chain is libs/v/chain.go: link0 returns what link1 returns, and so on
+	// to the last of n links, which returns its parameter.
+	chain := func(n int) string {
+		src := "package v\n"
+		for i := range n - 1 {
+			src += fmt.Sprintf("\nfunc link%d(s string) string { return link%d(s) }\n", i, i+1)
+		}
+		return src + fmt.Sprintf("\nfunc link%d(s string) string { return s }\n", n-1)
+	}
+	deep := "the initialiser of linked is not pure: "
+	for i := range 8 {
+		deep += fmt.Sprintf("it calls link%d, whose result is not pure: ", i)
+	}
+	deep += "it calls link8, which is not known to act on its arguments alone"
+	for _, c := range []struct {
+		links int
+		why   string
+	}{
+		{links: 8},
+		{links: 9, why: deep},
+	} {
+		t.Run(fmt.Sprint(c.links, " links"), func(t *testing.T) {
+			t.Parallel()
+			old := pureFile("", "var pattern = regexp.MustCompile(digits)\n\nvar linked = link0(\"x\")")
+			updated := pureFile("", "var pattern = regexp.MustCompile(digits)\n\nvar linked = link0(\"y\")")
+			plan := purePlan(t, old, map[string]string{"libs/v/chain.go": chain(c.links)}, map[string][2]string{"libs/v/v.go": {old, updated}})
+			got, reasons := picksOf(t, plan)
+			if c.why == "" {
+				if len(got) > 0 || !slices.ContainsFunc(plan.Notes, func(note string) bool { return strings.Contains(note, "it is pure and cannot fail") }) {
+					t.Errorf("picked %q (reasons %q), notes %q; want none picked, and a note that the initialiser cannot fail", got, reasons, plan.Notes)
+				}
+				return
+			}
+			if !slices.Equal(got, everyPureTest) {
+				t.Errorf("picked %q, want every test (reasons %q)", got, reasons)
+			}
+			if reason := reasons["e2e/b TestSlow"]; !strings.HasSuffix(reason, ", and "+c.why) {
+				t.Errorf("reason %q, want one that ends %q", reason, c.why)
 			}
 		})
 	}

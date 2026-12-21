@@ -71,7 +71,7 @@ func TestANameAnImportQualifiesIsNoUseOfTheChangedName(t *testing.T) {
 		},
 		{
 			"the package's own Lander named bare in an initialiser that calls",
-			"package g\n\ntype enqueuer interface{ Enqueue() }\n\nvar _ enqueuer = wrap(&Lander{})\n\nfunc wrap(w *Lander) enqueuer { return w }\n",
+			"package g\n\ntype enqueuer interface{ Enqueue() }\n\nvar _ enqueuer = wrap(&Lander{})\n\nfunc wrap(w *Lander) enqueuer {\n\tw.Enqueue()\n\treturn w\n}\n",
 			[]string{"e2e/x TestOther"},
 			"the initialiser of a variable of libs/g/behind.go",
 		},
@@ -145,16 +145,23 @@ func TestANilPointerToAStructTypeRunsNothingAtStart(t *testing.T) {
 		},
 		{
 			"an operand that calls",
-			guardFile(before, "\nvar _ Recorder = (*Adapter)(base())\n\nfunc base() *Adapter { return nil }\n"),
-			guardFile(grown, "\nvar _ Recorder = (*Adapter)(base())\n\nfunc base() *Adapter { return nil }\n"),
+			guardFile(before, "\nvar _ Recorder = (*Adapter)(base())\n\nvar last *Adapter\n\nfunc base() *Adapter { return last }\n"),
+			guardFile(grown, "\nvar _ Recorder = (*Adapter)(base())\n\nvar last *Adapter\n\nfunc base() *Adapter { return last }\n"),
 			nil,
 			[]string{"e2e/x TestOther"},
 		},
 		{
 			"an operand that calls in a package that imports it",
 			guardFile(before, ""), guardFile(grown, ""),
-			map[string]string{"libs/y/assert.go": "package y\n\nimport \"example.com/repo/libs/x\"\n\nvar _ I = (*x.Adapter)(base())\n\nfunc base() *x.Adapter { return nil }\n"},
+			map[string]string{"libs/y/assert.go": "package y\n\nimport \"example.com/repo/libs/x\"\n\nvar _ I = (*x.Adapter)(base())\n\nvar last *x.Adapter\n\nfunc base() *x.Adapter { return last }\n"},
 			[]string{"e2e/x TestOther"},
+		},
+		{
+			"an operand a function of the workspace only returns",
+			guardFile(before, "\nvar _ Recorder = (*Adapter)(base())\n\nfunc base() *Adapter { return nil }\n"),
+			guardFile(grown, "\nvar _ Recorder = (*Adapter)(base())\n\nfunc base() *Adapter { return nil }\n"),
+			nil,
+			nil,
 		},
 		{
 			// The predeclared nil: the package declares none of its own.
@@ -237,7 +244,8 @@ var initialiserCases = []initialiserCase{
 	{"a selector on a value that is no package", "", "func g() {}\n", "struct{ F func() }{F: g}.F", true},
 	{"a redeclared key type", "", "type string = any\n\nvar k string = []int{1}\n", "map[string]int{k: 1}", true},
 	{"a variable named like the base of an import path", "\"example.com/repo/libs/q/v2\"", "var v2 *q.T\n", "v2.F", true},
-	{"a call", "", "func g() int { return 1 }\n", "g()", true},
+	{"a call", "", "var n int\n\nfunc g() int {\n\tn++\n\treturn n\n}\n", "g()", true},
+	{"a call of a function that returns a constant", "", "func g() int { return 1 }\n", "g()", true},
 	{
 		"a map of enum values, as the questionnaire pack declares",
 		"remarkv1 \"example.com/repo/libs/lectures/api/gen/example/remark/v1\"", "",
@@ -281,8 +289,10 @@ func initialiserTree(c initialiserCase, declare bool) map[string]string {
 
 // The rule Live counts a new or changed initialiser as work, and picks
 // every test whose binary links its package, only when it calls or
-// receives (inert): of the cases of inertStrict, the conversion, the
-// receive and the call. The stricter judgement guards only the rules that
+// receives (inert) and is not pure (pure.go): of the cases of inertStrict,
+// the conversion, the receive and the call of a function that writes a
+// variable, not the call of one that only returns a constant. The
+// stricter judgement guards only the rules that
 // narrow (a first-time import, a registry-only init function), so that no
 // selection the rule Live made before is widened; the forms it lets through
 // that can fail at start are a gap of that rule, to be closed on its own.

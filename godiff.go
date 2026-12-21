@@ -209,7 +209,7 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 				out.signatures[name] = text(d.Type)
 			}
 		case *ast.GenDecl:
-			readGenDecl(out, d, text, newInitScope(file, known, nilConversions{isStruct: known.structTypes(), bare: true}))
+			readGenDecl(out, d, text, newInitScope(file.Imports, known, nilConversions{isStruct: known.structTypes(), bare: true}))
 		}
 	}
 	return out, true
@@ -322,6 +322,13 @@ type typeResolver struct {
 	// (pureNames). A pure initialiser asks them (pureInit).
 	constants, convertible, typeNames                         func(name string) bool
 	importedConstants, importedConvertible, importedTypeNames func(importPath, name string) bool
+	// funcs returns a function the package declares, and importedFuncs one
+	// the workspace package at an import path declares, each with the
+	// scope of its file in the same tree (pureFunc); false for a name the
+	// package does not declare once as a function, and for every name of a
+	// package whose files do not parse (pureNames).
+	funcs         func(name string) (pureFunc, bool)
+	importedFuncs func(importPath, name string) (pureFunc, bool)
 }
 
 // structTypes is the resolver's struct types of the package; nil for a nil
@@ -376,17 +383,24 @@ func interfaceMethods(files [][]byte) (map[string]bool, bool) {
 
 // initScope is what inertStrict reads beside an initialiser: the imports of
 // its file, whether one of them is a dot import, what the resolver knows of
-// its package, and the nil conversions that run nothing.
+// its package, and the nil conversions that run nothing. Within the result
+// of a function of the workspace that a pure initialiser calls
+// (workspaceCall), params are the function's parameters and calls the
+// functions the judgement is within, outermost first (pureFunc.key); both
+// are empty outside one.
 type initScope struct {
 	types       *typeResolver
 	imports     []*ast.ImportSpec
 	dot         bool
 	conversions nilConversions
+	params      map[string]bool
+	calls       []string
 }
 
-func newInitScope(file *ast.File, known *typeResolver, conversions nilConversions) initScope {
-	scope := initScope{types: known, imports: file.Imports, conversions: conversions}
-	for _, spec := range file.Imports {
+// newInitScope is the scope of a file with the imports given.
+func newInitScope(imports []*ast.ImportSpec, known *typeResolver, conversions nilConversions) initScope {
+	scope := initScope{types: known, imports: imports, conversions: conversions}
+	for _, spec := range imports {
 		scope.dot = scope.dot || (spec.Name != nil && spec.Name.Name == ".")
 	}
 	return scope
@@ -473,9 +487,11 @@ func (sc initScope) inert(e ast.Expr, elided ast.Expr) bool {
 // file, it is no predeclared name, and no dot import can have brought it
 // into the file (an exported name). In a file that compiles, a name at the
 // package level that is neither the package's nor predeclared is the
-// file's own: an import. A nil resolver knows none of the package's names.
+// file's own: an import. A nil resolver knows none of the package's names,
+// and a parameter of the function whose result is judged hides an import
+// of its name.
 func (sc initScope) packageName(name string) bool {
-	return sc.types != nil && !sc.types.declares(name) && types.Universe.Lookup(name) == nil && (!ast.IsExported(name) || !sc.dot)
+	return sc.types != nil && !sc.params[name] && !sc.types.declares(name) && types.Universe.Lookup(name) == nil && (!ast.IsExported(name) || !sc.dot)
 }
 
 // The ways a composite literal's keys are read.
@@ -564,8 +580,11 @@ func (sc initScope) literalKeys(typ ast.Expr) (keys int, elem ast.Expr) {
 
 // importOf returns the path of the file's import that a name stands for:
 // the import of that name, or a workspace package's whose package clause is
-// that name; "" when neither.
+// that name; "" when neither, or when a parameter hides the name.
 func (sc initScope) importOf(name string) string {
+	if sc.params[name] {
+		return ""
+	}
 	for _, spec := range sc.imports {
 		importPath, err := strconv.Unquote(spec.Path.Value)
 		if err != nil {

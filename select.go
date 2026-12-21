@@ -1827,7 +1827,31 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 			inner, ok := cfg.PackageDir(importPath)
 			return ok && s.pureIn(inner, old).typeNames[name]
 		},
+		funcs: func(name string) (pureFunc, bool) {
+			return s.pureFuncIn(dir, old, name)
+		},
+		importedFuncs: func(importPath, name string) (pureFunc, bool) {
+			inner, ok := cfg.PackageDir(importPath)
+			if !ok {
+				return pureFunc{}, false
+			}
+			return s.pureFuncIn(inner, old, name)
+		},
 	}
+}
+
+// pureFuncIn returns the function of that name the package in dir
+// declares once (pureNames), in the map's commit when old is true, else in
+// the tree under test, with the scope of its file in the same tree; false
+// for any other name.
+func (s *selection) pureFuncIn(dir string, old bool, name string) (pureFunc, bool) {
+	fn, ok := s.pureIn(dir, old).funcs[name]
+	if !ok {
+		return pureFunc{}, false
+	}
+	known := s.resolver(dir, old)
+	scope := newInitScope(fn.imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
+	return pureFunc{decl: fn.decl, scope: scope, key: dir + " " + name}, true
 }
 
 // pureIn returns what a pure initialiser asks of the names the package in
