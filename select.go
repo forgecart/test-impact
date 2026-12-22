@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"fmt"
 	"go/ast"
+	"go/doc"
 	"go/parser"
 	"go/token"
 	"io"
@@ -1414,8 +1415,51 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 // a declaration, an import, a directive) reaches the tests that name a
 // changed declaration, directly or through the package's other test-file
 // declarations, where the package's test files show them (testrefs.go),
-// and every test of its package where they do not.
+// and every test of its package where they do not. An example whose output
+// comment changed what go test checks of it runs too, though comments are
+// no code otherwise (changedChecks).
 func (s *selection) testFile(c Change) bool {
+	reached := s.testFileCode(c)
+	for _, name := range s.changedChecks(c) {
+		reached = s.pickTest(path.Dir(c.Path), name, "the output its example checks changed in "+c.Path) || reached
+	}
+	return reached
+}
+
+// changedChecks returns the examples of a changed test file whose output,
+// as go test checks it (exampleChecks), differs from the map's commit:
+// those go test runs in the tree under test and ran with another output or
+// did not run. One whose output comment went is no test any more, and has
+// nothing to run. Where a landing changed the file too, what the change did
+// to it counts, as for its code (goChange): an output the change left as
+// the base has it is the landing's alone.
+func (s *selection) changedChecks(c Change) []string {
+	before, updated := s.in.Source.Old(c.Path), s.in.Source.New(c.Path)
+	var base []byte
+	if l := s.landedOf(c.Path); l != nil {
+		if s.sinceBase {
+			updated = l.src
+		} else {
+			base = l.src
+		}
+	}
+	was, is, landed := exampleChecks(before), exampleChecks(updated), exampleChecks(base)
+	var names []string
+	for name, check := range is {
+		if old, ok := was[name]; ok && old == check {
+			continue
+		}
+		if at, ok := landed[name]; ok && at == check {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// testFileCode: the code of a changed test file (testFile).
+func (s *selection) testFileCode(c Change) bool {
 	dir := path.Dir(c.Path)
 	updated := s.in.Source.New(c.Path)
 	change := s.goChange(c, nil, nil)
@@ -2508,6 +2552,41 @@ func TestsOf(src []byte) []string {
 		names = append(names, fn.Name.Name)
 	}
 	return names
+}
+
+// exampleChecks returns, by function name, what go test checks of each
+// example of a test file that it runs: its output comment, as go test
+// compares it with what the example prints. go test reads the comment as
+// go/doc does (doc.Examples: the last comment of the body, when it starts
+// with "Output:" or "Unordered output:", its text as ast.CommentGroup.Text
+// gives it), and compares the two trimmed of the space around them, with
+// their lines sorted where the comment says the order does not count
+// (testing's InternalExample.processRunResult). So the space around the
+// output, the space at the end of its lines and the order of an unordered
+// one's lines change nothing go test checks; a space within a line, an
+// empty line between two, or whether the order counts do. nil where the
+// file is nil or does not parse.
+func exampleChecks(src []byte) map[string]string {
+	if src == nil {
+		return nil
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution|parser.ParseComments)
+	if err != nil {
+		return nil
+	}
+	checks := map[string]string{}
+	for _, example := range doc.Examples(file) {
+		if example.Output == "" && !example.EmptyOutput {
+			// go test compiles it and does not run it.
+			continue
+		}
+		want, kind := strings.TrimSpace(example.Output), "output"
+		if example.Unordered {
+			want, kind = strings.Join(slices.Sorted(strings.SplitSeq(want, "\n")), "\n"), "unordered output"
+		}
+		checks["Example"+example.Name] = kind + ":\n" + want
+	}
+	return checks
 }
 
 // printsOutput reports whether an example's body ends in a comment that
