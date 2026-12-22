@@ -403,6 +403,185 @@ func TestAChangedFuzzTargetIsPicked(t *testing.T) {
 	}
 }
 
+// go test runs an example's output comment as what the example checks:
+// the last comment of its body, when it starts with "Output:" or
+// "Unordered output:" (go/doc). Comments are no code otherwise, so a change
+// to that comment alone is the only one of the file that runs the example,
+// and it runs that example alone. What go test compares is the output
+// trimmed of the space around it, its lines sorted where their order does
+// not count: a change to neither runs nothing.
+func TestAnExamplesOutputCommentIsWhatItChecks(t *testing.T) {
+	t.Parallel()
+	const file = "libs/p/p_test.go"
+	const old = `package p
+
+import "fmt"
+
+func TestA(t *testing.T) {}
+
+// ExampleOrdered prints two lines.
+func ExampleOrdered() {
+	// Print both.
+	fmt.Println("one")
+	fmt.Println("two")
+	// Output:
+	// one
+	// two
+}
+
+func ExampleUnordered() {
+	fmt.Println("x")
+	fmt.Println("y")
+	// Unordered output:
+	// x
+	// y
+}
+
+func ExampleSilent() {
+	fmt.Println("go test compiles it and does not run it")
+}
+`
+	const checks = "the output its example checks changed in " + file
+	m := testimpact.Build("c0", "libs/p", nil, []testimpact.Recorded{
+		{Test: testimpact.Test{Package: "libs/p", Name: "TestA", Passed: true}},
+		{Test: testimpact.Test{Package: "libs/p", Name: "ExampleOrdered", Passed: true}},
+		{Test: testimpact.Test{Package: "libs/p", Name: "ExampleUnordered", Passed: true}},
+	}, nil)
+	edit := func(src string, pairs ...string) string {
+		t.Helper()
+		for i := 0; i < len(pairs); i += 2 {
+			if strings.Count(src, pairs[i]) != 1 {
+				t.Fatalf("%q is not once in the source", pairs[i])
+			}
+			src = strings.Replace(src, pairs[i], pairs[i+1], 1)
+		}
+		return src
+	}
+	cases := []struct {
+		name string
+		// base is the file at the change's base where a landing changed
+		// it too; "" where none did.
+		base, updated string
+		want          []string
+		wantReason    string
+	}{
+		{
+			name:       "the text of an output",
+			updated:    edit(old, "// one\n\t// two", "// one\n\t// three"),
+			want:       []string{"ExampleOrdered"},
+			wantReason: checks,
+		},
+		{
+			name:       "the order of an output whose order counts",
+			updated:    edit(old, "// one\n\t// two", "// two\n\t// one"),
+			want:       []string{"ExampleOrdered"},
+			wantReason: checks,
+		},
+		{
+			name:    "the order of an unordered output",
+			updated: edit(old, "// x\n\t// y", "// y\n\t// x"),
+		},
+		{
+			name:       "the text of an unordered output",
+			updated:    edit(old, "// x\n\t// y", "// x\n\t// z"),
+			want:       []string{"ExampleUnordered"},
+			wantReason: checks,
+		},
+		{
+			name:       "an output that stops counting its order",
+			updated:    edit(old, "// Output:", "// Unordered output:"),
+			want:       []string{"ExampleOrdered"},
+			wantReason: checks,
+		},
+		{
+			name:       "a space inside a line of an output",
+			updated:    edit(old, "// two\n", "//  two\n"),
+			want:       []string{"ExampleOrdered"},
+			wantReason: checks,
+		},
+		{
+			// The first line of the output starts where the space around
+			// it ends: go test trims it away.
+			name:    "the space around an output",
+			updated: edit(old, "// Output:\n\t// one", "// Output:\n\t//\n\t//  one", "// two\n", "// two   \n\t//\n"),
+		},
+		{
+			name:    "an output that moves to the line of its prefix",
+			updated: edit(old, "// Output:\n\t// one", "// Output: one"),
+		},
+		{
+			name:    "a comment of an example that is not its output",
+			updated: edit(old, "// Print both.", "// Print both lines."),
+		},
+		{
+			name:    "the doc comment of an example",
+			updated: edit(old, "// ExampleOrdered prints two lines.", "// ExampleOrdered prints one line, then another."),
+		},
+		{
+			// It is a test now: the map does not hold it.
+			name:       "an output added to an example that had none",
+			updated:    edit(old, "does not run it\")\n", "does not run it\")\n\t// Output: go test compiles it and does not run it\n"),
+			want:       []string{"ExampleSilent"},
+			wantReason: "the map does not hold it: new, or never recorded",
+		},
+		{
+			// It is no test any more: there is nothing to run.
+			name:    "the output of an example taken away",
+			updated: edit(old, "\t// Unordered output:\n\t// x\n\t// y\n", ""),
+		},
+		{
+			name:       "a new example with an output",
+			updated:    old + "\nfunc ExampleNew() {\n\tfmt.Println(1)\n\t// Output: 1\n}\n",
+			want:       []string{"ExampleNew"},
+			wantReason: "the map does not hold it: new, or never recorded",
+		},
+		{
+			name:       "the output and the code of an example",
+			updated:    edit(old, "\"one\")", "\"three\")", "// one\n\t// two", "// three\n\t// two"),
+			want:       []string{"ExampleOrdered"},
+			wantReason: "its test function changed in " + file,
+		},
+		{
+			// What the change did to the file counts: the landing before
+			// its base answered for the other output.
+			name:       "an output a landing changed, in a test file the change changes too",
+			base:       edit(old, "// one\n\t// two", "// one\n\t// three"),
+			updated:    edit(old, "// one\n\t// two", "// one\n\t// three", "// x\n\t// y", "// x\n\t// z"),
+			want:       []string{"ExampleUnordered"},
+			wantReason: checks,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			base := old
+			var since []testimpact.Change
+			if c.base != "" {
+				base = c.base
+				since = []testimpact.Change{{Path: file, Status: 'M'}}
+			}
+			plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
+				Map: m, Tests: map[string][]string{"libs/p": testimpact.TestsOf([]byte(c.updated))},
+				Since: since, Changes: []testimpact.Change{{Path: file, Status: 'M'}},
+				Source: baseSource{source: source{old: map[string]string{file: old}, updated: map[string]string{file: c.updated}}, base: map[string]string{file: base}},
+			})
+			var got []string
+			for _, pick := range plan.Picks {
+				got = append(got, pick.Name)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("picked %q, want %q (%+v)", got, c.want, plan.Picks)
+			}
+			if len(c.want) > 0 && plan.Picks[0].Reason != c.wantReason {
+				t.Errorf("reason = %q, want %q", plan.Picks[0].Reason, c.wantReason)
+			}
+			if len(c.want) == 0 && !slices.Equal(plan.Unreached, []string{file}) {
+				t.Errorf("unreached = %q, want [%s]", plan.Unreached, file)
+			}
+		})
+	}
+}
+
 // A module without a test has no selection to print: its job's log is not
 // told that all of no tests run.
 func TestAPlanOfAModuleWithoutTestsPrintsNothing(t *testing.T) {
