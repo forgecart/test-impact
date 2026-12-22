@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -135,9 +136,11 @@ type fullRun struct {
 	plan recordingPlan
 	done recordedTests
 	// landings are the gate's selections of each landing; levelsBefore
-	// the level file published with the map before, or nil for none.
-	landings     []landing
-	levelsBefore *testimpact.LevelFile
+	// the level file published with the map before, or nil for none;
+	// levelsBeforeText, where set, the bytes of that file instead.
+	landings         []landing
+	levelsBefore     *testimpact.LevelFile
+	levelsBeforeText string
 	// head and after, where set, are the selections' head and the landings
 	// after e2e's recording before: by default the recording's commit and
 	// every landing.
@@ -219,6 +222,12 @@ func (r *fullRun) levels(out string) (string, []byte, error) {
 	before := filepath.Join(r.dir, "no-levels-before.json")
 	if r.levelsBefore != nil {
 		before = r.write("levels-before.json", r.levelsBefore)
+	}
+	if r.levelsBeforeText != "" {
+		before = filepath.Join(r.dir, "levels-before.json")
+		if err := os.WriteFile(before, []byte(r.levelsBeforeText), 0o600); err != nil {
+			r.t.Fatalf("write the level file before: %v", err)
+		}
 	}
 	head, after := r.head, r.after
 	if head == "" {
@@ -467,6 +476,41 @@ func TestALevelFileBeforeOfAnotherMapStartsAtTheWidest(t *testing.T) {
 	}
 }
 
+// A level file before that this version cannot use (not JSON, or naming a
+// rule or a level it does not know, as a newer version's may) is set
+// aside, as fetch -levels-out sets it aside: every rule starts at its
+// widest, levels says why, and the next level file is written.
+func TestALevelFileBeforeThisVersionCannotUseStartsAtTheWidest(t *testing.T) {
+	t.Parallel()
+	ofTheMap := `{"format": 1, "module": "e2e", "mapCommit": "` + firstCommit + `", "levels": {"e2e": {"sometimes": {"level": "function"}}}}`
+	for _, c := range []struct{ name, text, why string }{
+		{"a rule it does not know", strings.Replace(ofTheMap, `"sometimes"`, `"flaky"`, 1),
+			`the level file %s names the rule "flaky" under "e2e": the rules are sometimes, stale, registration, startup, declUses` + "\n"},
+		{"a level it does not know", strings.Replace(ofTheMap, `"function"`, `"block"`, 1),
+			`the level file %s gives sometimes under "e2e" the level "block": its levels are package, function` + "\n"},
+		{"not JSON", `{"format": 1, "module": "e2e",`, "read the level file %s: "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newFullRun(t, shadowNarrows)
+			r.levelsBeforeText = c.text
+			r.landings = r.landings[:1]
+			printed, data, err := r.levels(filepath.Join(t.TempDir(), "e2e.levels.json"))
+			if err != nil {
+				t.Fatalf("levels: %v", err)
+			}
+			if got := readLevelFile(t, data).Levels["e2e"][testimpact.RuleSometimes]; got.Level != "package" || len(got.Exposures) != 1 {
+				t.Errorf("sometimes = %+v, want the widest with the one exposure of this run", got)
+			}
+			before := filepath.Join(r.dir, "levels-before.json")
+			want := "testimpact: e2e: levels: every rule starts at its widest: the level file before (" + before + ") is set aside: " + string(testimpact.CodeLevels) + ": " + fmt.Sprintf(c.why, before)
+			if !strings.Contains(printed, want) {
+				t.Errorf("levels printed\n%s\nwant it to say %q", printed, want)
+			}
+		})
+	}
+}
+
 // In mode off levels writes nothing and says so; inputs that do not fit
 // together are the caller's fault.
 func TestLevelsInModeOffWritesNothing(t *testing.T) {
@@ -526,6 +570,8 @@ func TestFetchHandsTheLevelFileOverWithTheMap(t *testing.T) {
 		{"a level file of another module", strings.Replace(ofTheMap, `"module": "e2e"`, `"module": "libs/other"`, 1), "", "is of libs/other at " + commitOfTheMap + ", its map of e2e at " + commitOfTheMap + ": refused"},
 		{"a level file of another format", `{"format": 2, "module": "e2e", "mapCommit": "` + commitOfTheMap + `"}`, "", "testimpact: fetched no level file of e2e: the artifact's e2e.levels.json is of format 2, and this version reads format 1"},
 		{"a level file this version cannot read", `{"format": 1, "module": "e2e", "mapCommit": "` + commitOfTheMap + `", "levels": {"e2e": {"nope": {"level": "x"}}}}`, "", "testimpact: fetched no level file of e2e: testimpact.levels: the level file e2e.levels.json names the rule \"nope\""},
+		{"a level file of a level this version does not know", strings.Replace(ofTheMap, `"function"`, `"block"`, 1), "", "testimpact: fetched no level file of e2e: testimpact.levels: the level file e2e.levels.json gives sometimes under \"e2e\" the level \"block\""},
+		{"a level file that is not JSON", `{"format": 1,`, "", "testimpact: fetched no level file of e2e: testimpact.levels: read the level file e2e.levels.json: "},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

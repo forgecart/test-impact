@@ -150,11 +150,12 @@ func sharedLevels(ctx context.Context, args []string, w world, stdout, stderr io
 }
 
 // readLevelsBefore reads the level file published with the map the
-// recording's plan was made from. Where there is no file, or one of
-// another format, module or map commit, it returns none, and why: every
-// rule then starts at its widest. A file that is not JSON, or
-// that names a rule or a level this version does not know, fails with
-// testimpact.CodeLevels.
+// recording's plan was made from. Where there is no file, one set aside,
+// or one of another format, module or map commit, it returns none, and
+// why: every rule then starts at its widest. A file that is not JSON, or
+// that names a rule or a level this version does not know (a newer
+// version's may), is set aside: fetch -levels-out would not have written
+// it.
 func readLevelsBefore(file, module, mapCommit string) (*testimpact.LevelFile, string, error) {
 	data, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -165,7 +166,7 @@ func readLevelsBefore(file, module, mapCommit string) (*testimpact.LevelFile, st
 	}
 	f, err := testimpact.ReadLevelFile(data, file)
 	if err != nil {
-		return nil, "", err
+		return nil, "the level file before (" + file + ") is set aside: " + err.Error(), nil
 	}
 	switch {
 	case f.Format != testimpact.LevelFormat:
