@@ -578,3 +578,174 @@ func TestDiffGoJudgesWhetherALiveInitialiserIsPure(t *testing.T) {
 		})
 	}
 }
+
+// descriptorImports are the imports of libs/v/v.go beside pureFile's: the
+// generated package of example.v1, and protobuf's descriptors.
+const descriptorImports = "\texamplev1 \"example.com/repo/libs/gen\"\n\t\"google.golang.org/protobuf/reflect/protoreflect\"\n"
+
+// descriptorFiles is libs/gen/example.pb.go, in the shape protoc-gen-go
+// generates for example.v1: a file's descriptor that the generated init
+// function sets, and one that no function sets; and Plain, a variable that
+// is no descriptor but has methods of the same names. more adds files.
+func descriptorFiles(more map[string]string) map[string]string {
+	files := map[string]string{
+		"libs/gen/example.pb.go": "package examplev1\n\nimport (\n\tprotoreflect \"google.golang.org/protobuf/reflect/protoreflect\"\n\tprotoimpl \"google.golang.org/protobuf/runtime/protoimpl\"\n)\n\n" +
+			"var File_example_v1_example_proto protoreflect.FileDescriptor\n\nvar File_unset_proto protoreflect.FileDescriptor\n\n" +
+			"func init() { file_example_v1_example_proto_init() }\n\n" +
+			"func file_example_v1_example_proto_init() {\n\tout := protoimpl.TypeBuilder{}.Build()\n\tFile_example_v1_example_proto = out.File\n}\n\n" +
+			"var Plain plain\n\ntype plain struct{}\n\nfunc (plain) Methods() plain { return plain{} }\n\nfunc (plain) ByName(string) plain { return plain{} }\n",
+	}
+	maps.Copy(files, more)
+	return files
+}
+
+// descriptorService is the declaration of a variable of libs/v that looks
+// GreeterService up in the descriptor of example.v1.
+const descriptorService = "var service = examplev1.File_example_v1_example_proto.Services().ByName(\"GreeterService\")\n\n"
+
+func TestALookupInAProtobufDescriptorIsPure(t *testing.T) {
+	t.Parallel()
+	const probe = "it is pure, so it registers nothing and acts alike in every test of the binary, where it may still fail at start: the cheapest test of its binary"
+	probes := []string{"e2e/a TestFast", "e2e/b TestQuick"}
+	cases := []struct {
+		name     string
+		old, new string
+		// probed is set where the read may fail: it dereferences a lookup
+		// that may return nil, or indexes a list.
+		probed bool
+	}{
+		{
+			name: "a file-descriptor service lookup",
+			old:  "var pattern = regexp.MustCompile(digits)\n\n" + descriptorService,
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar service = examplev1.File_example_v1_example_proto.Services().ByName(\"FarewellService\")",
+		},
+		{
+			name:   "a method lookup through a package variable that is a service lookup",
+			old:    "var pattern = regexp.MustCompile(digits)\n\n" + descriptorService + "var MethodSayHello = service.Methods().ByName(\"SayHello\")",
+			new:    "var pattern = regexp.MustCompile(digits)\n\n" + descriptorService + "var MethodSayHello = service.Methods().ByName(\"SayGoodbye\")",
+			probed: true,
+		},
+		{
+			name:   "a chained service and method lookup",
+			old:    "var pattern = regexp.MustCompile(digits)",
+			new:    "var pattern = regexp.MustCompile(digits)\n\nvar MethodSayHello = examplev1.File_example_v1_example_proto.Services().ByName(\"GreeterService\").Methods().ByName(\"SayHello\")",
+			probed: true,
+		},
+		{
+			name: "a lookup by a name converted to protoreflect's, through a variable of a descriptor's type",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar service protoreflect.ServiceDescriptor = examplev1.File_example_v1_example_proto.Services().ByName(\"GreeterService\")",
+			new: "var pattern = regexp.MustCompile(digits)\n\nvar service protoreflect.ServiceDescriptor = examplev1.File_example_v1_example_proto.Services().ByName(\"GreeterService\")\n\n" +
+				"var input = service.Methods().ByName(protoreflect.Name(\"SayHello\")).Input().FullName()",
+			probed: true,
+		},
+		{
+			name: "the number of a file's services",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar services = examplev1.File_example_v1_example_proto.Services().Len()",
+		},
+		{
+			name:   "a service by an index, which may be out of range",
+			old:    "var pattern = regexp.MustCompile(digits)",
+			new:    "var pattern = regexp.MustCompile(digits)\n\nvar first = examplev1.File_example_v1_example_proto.Services().Get(0)",
+			probed: true,
+		},
+		{
+			name:   "a lookup in a file's descriptor that no function of its file sets, which may be nil",
+			old:    "var pattern = regexp.MustCompile(digits)",
+			new:    "var pattern = regexp.MustCompile(digits)\n\nvar services = examplev1.File_unset_proto.Services()",
+			probed: true,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			old, updated := pureFile(descriptorImports, c.old), pureFile(descriptorImports, c.new)
+			plan := purePlan(t, old, descriptorFiles(nil), map[string][2]string{"libs/v/v.go": {old, updated}})
+			got, reasons := picksOf(t, plan)
+			var want []string
+			if c.probed {
+				want = probes
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("picked %q, want %q (reasons %q)", got, want, reasons)
+			}
+			for _, test := range got {
+				if !strings.HasSuffix(reasons[test], probe) {
+					t.Errorf("%s's reason %q, want the probe's", test, reasons[test])
+				}
+			}
+			noted := slices.ContainsFunc(plan.Notes, func(note string) bool { return strings.Contains(note, "it is pure and cannot fail") })
+			if noted == c.probed {
+				t.Errorf("a note that the initialiser cannot fail = %v, want %v (notes %q)", noted, !c.probed, plan.Notes)
+			}
+		})
+	}
+}
+
+func TestALookupInAProtobufDescriptorThatCannotBeToldIsNotPure(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		old, new string
+		more     map[string]string
+		why      string
+	}{
+		{
+			name: "a lookup by a name that is no constant",
+			old:  "var pattern = regexp.MustCompile(digits)\n\n" + descriptorService + "var MethodSayHello = service.Methods().ByName(\"SayHello\")",
+			new:  "var pattern = regexp.MustCompile(digits)\n\n" + descriptorService + "var MethodSayHello = service.Methods().ByName(protoreflect.Name(from))",
+			why:  "the initialiser of MethodSayHello is not pure: it calls service.Methods().ByName, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a descriptor's options, a method outside the list",
+			old:  "var pattern = regexp.MustCompile(digits)\n\n" + descriptorService,
+			new:  "var pattern = regexp.MustCompile(digits)\n\n" + descriptorService + "var options = service.Options()",
+			why:  "the initialiser of options is not pure: it calls service.Options, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a lookup after a method outside the list",
+			old:  "var pattern = regexp.MustCompile(digits)\n\n" + descriptorService,
+			new:  "var pattern = regexp.MustCompile(digits)\n\n" + descriptorService + "var others = service.ParentFile().Services().ByName(\"FarewellService\")",
+			why:  "the initialiser of others is not pure: it calls service.ParentFile().Services().ByName, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a root of another type with a Methods method",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar MethodSayHello = examplev1.Plain.Methods().ByName(\"SayHello\")",
+			why:  "the initialiser of MethodSayHello is not pure: it calls examplev1.Plain.Methods().ByName, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a package variable of another type with a Methods method",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar service = examplev1.Plain",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar service = examplev1.Plain\n\nvar MethodSayHello = service.Methods().ByName(\"SayHello\")",
+			why:  "the initialiser of MethodSayHello is not pure: it calls service.Methods().ByName, which is not known to act on its arguments alone",
+		},
+		{
+			name: "an initialiser that was not pure",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar MethodSayHello = examplev1.Plain.Methods().ByName(\"SayHello\")",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar MethodSayHello = examplev1.File_example_v1_example_proto.Services().ByName(\"GreeterService\").Methods().ByName(\"SayHello\")",
+			why:  "the old initialiser of MethodSayHello is not pure: it calls examplev1.Plain.Methods().ByName, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a generated package whose files do not parse",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\n" + descriptorService,
+			more: map[string]string{"libs/gen/broken.go": "package examplev1\nfunc {"},
+			why:  "the initialiser of service is not pure: it calls examplev1.File_example_v1_example_proto.Services().ByName, which is not known to act on its arguments alone",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			old, updated := pureFile(descriptorImports, c.old), pureFile(descriptorImports, c.new)
+			plan := purePlan(t, old, descriptorFiles(c.more), map[string][2]string{"libs/v/v.go": {old, updated}})
+			got, reasons := picksOf(t, plan)
+			if !slices.Equal(got, everyPureTest) {
+				t.Errorf("picked %q, want every test (reasons %q)", got, reasons)
+			}
+			if reason := reasons["e2e/b TestSlow"]; !strings.HasSuffix(reason, ", and "+c.why) {
+				t.Errorf("reason %q, want one that ends %q", reason, c.why)
+			}
+		})
+	}
+}

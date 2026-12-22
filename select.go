@@ -1949,7 +1949,31 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 			}
 			return s.pureFuncIn(inner, old, name)
 		},
+		vars: func(name string) (pureVar, bool) {
+			return s.pureVarIn(dir, old, name)
+		},
+		importedVars: func(importPath, name string) (pureVar, bool) {
+			inner, ok := cfg.PackageDir(importPath)
+			if !ok {
+				return pureVar{}, false
+			}
+			return s.pureVarIn(inner, old, name)
+		},
 	}
+}
+
+// pureVarIn returns the variable of that name the package in dir declares
+// once (pureNames), in the map's commit when old is true, else in the tree
+// under test, with the scope of its file in the same tree; false for any
+// other name.
+func (s *selection) pureVarIn(dir string, old bool, name string) (pureVar, bool) {
+	v, ok := s.pureIn(dir, old).vars[name]
+	if !ok {
+		return pureVar{}, false
+	}
+	known := s.resolver(dir, old)
+	scope := newInitScope(v.imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
+	return pureVar{packageVar: v, scope: scope, key: dir + " " + name}, true
 }
 
 // pureFuncIn returns the function of that name the package in dir
