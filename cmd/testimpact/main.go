@@ -102,7 +102,12 @@
 // which compare then holds against the run's failures (LEVELS). -own
 // names the pull request's own level file, which prlevels works out from
 // that pull request's earlier gate runs alone (prlevels.go): each rule is
-// then judged at the wider of its shared and its own level.
+// then judged at the wider of its shared and its own level. A level file
+// this version cannot use (not JSON, or naming a rule or a level it does
+// not know, as a newer version's may) is set aside, as fetch -levels-out
+// sets it aside, and the plan does not fail: without the shared file every
+// rule is at its widest, without the own file the own level is the shared
+// one (in mode on, every rule at its widest), and the plan says why.
 //
 // modules prints the Go modules of the workspace, each of which has a map
 // of its own, and matrix turns their recording plans into the jobs of the
@@ -327,7 +332,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	testsFile := flags.String("tests", "", "the tests of the tree under test, as JSON {\"<package>\": [\"<name>\", ...]}, for tests that are no Go tests (testimpact import); default: the Go tests of the module's test files")
 	out := flags.String("out", "", "write the plan to this file as JSON")
 	attribution := flags.Bool("attribution", false, "with -out: write with each pick every reason it was picked for and every reason the files since the map's commit gave it (All and Stale, places in pickReasons); a plan of many stale tests grows by megabytes")
-	levelsFile := flags.String("levels", "", "the shared level file, which the map's workflow publishes beside the map: read with -base where the config's trust.mode is shadow or on; without it every rule is at its widest")
+	levelsFile := flags.String("levels", "", "the shared level file, which the map's workflow publishes beside the map: read with -base where the config's trust.mode is shadow or on; without it, or with one this version cannot use (fetch -levels-out would not have written it), every rule is at its widest and the plan says why")
 	ownFile := flags.String("own", "", "the pull request's own level file (testimpact prlevels -out), read with -levels: each rule is judged at the wider of its shared and its own level")
 	variant := variantFlag(flags, "plan the tests")
 	if err := flags.Parse(args); err != nil {
@@ -444,14 +449,10 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		var own *testimpact.OwnLevels
 		problem := "no map: " + in.MapProblem
 		if m != nil {
-			if shared, problem, from, err = readLevels(*levelsFile, in.Module, result.MapCommit, cfg.Trust.Scope); err != nil {
-				return err
-			}
+			shared, problem, from = readLevels(*levelsFile, in.Module, result.MapCommit, cfg.Trust.Scope)
 			if *ownFile != "" {
 				var doubt string
-				if own, doubt, err = readOwn(*ownFile, in.Module, cfg.Trust, shared); err != nil {
-					return err
-				}
+				own, doubt = readOwn(*ownFile, in.Module, cfg.Trust, shared)
 				if cfg.Trust.Mode == testimpact.TrustOn && doubt != "" && problem == "" {
 					// The plan that runs is never narrower than the pull
 					// request's own level may be: where that is in doubt,
@@ -812,26 +813,29 @@ func readMap(file string) (*testimpact.Map, string) {
 
 // readLevels reads the shared level file for a plan of module from the map
 // of mapCommit: its levels by the scope's key, and where it gives none,
-// every rule at its widest and why (no file, one of another format, module
-// or map commit). A file that is not JSON, or names a rule or a level this
-// version does not know, fails with testimpact.CodeLevels.
-func readLevels(file, module, mapCommit string, scope testimpact.TrustScope) (testimpact.Levels, string, *testimpact.LevelFrom, error) {
+// every rule at its widest and why (no file, one that cannot be read, one
+// of another format, module or map commit). A file that is not JSON, or
+// names a rule or a level this version does not know (a newer version's
+// may), is set aside as fetch -levels-out sets it aside, by the same
+// testimpact.ReadLevelFile: every rule is at its widest, the plan says why,
+// and its levels name no file they were read from (PlanLevels.From).
+func readLevels(file, module, mapCommit string, scope testimpact.TrustScope) (testimpact.Levels, string, *testimpact.LevelFrom) {
 	if file == "" {
-		return testimpact.Levels{}, "no level file was given (-levels)", nil, nil
+		return testimpact.Levels{}, "no level file was given (-levels)", nil
 	}
 	data, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
-		return testimpact.Levels{}, "the level file " + file + " is not there (none published yet, or none fetched)", nil, nil
+		return testimpact.Levels{}, "the level file " + file + " is not there (none published yet, or none fetched)", nil
 	}
 	if err != nil {
-		return testimpact.Levels{}, "the level file " + file + " cannot be read: " + err.Error(), nil, nil
+		return testimpact.Levels{}, "the level file " + file + " cannot be read: " + err.Error(), nil
 	}
 	f, err := testimpact.ReadLevelFile(data, file)
 	if err != nil {
-		return testimpact.Levels{}, "", nil, err
+		return testimpact.Levels{}, "the level file " + file + " is set aside: " + err.Error(), nil
 	}
 	shared, problem := f.Shared(module, mapCommit, scope)
-	return shared, problem, &testimpact.LevelFrom{MapCommit: f.MapCommit, SHA256: f.Digest}, nil
+	return shared, problem, &testimpact.LevelFrom{MapCommit: f.MapCommit, SHA256: f.Digest}
 }
 
 // writeFile writes a file whole and renames it into place.

@@ -552,8 +552,10 @@ func TestPrLevelsFallsBackToTheSharedLevel(t *testing.T) {
 }
 
 // prlevels needs its flags, a token and the trust mode; without a shared
-// level file, or with one of another format, it writes none and plan -own
-// takes the shared level; one that does not read fails.
+// level file, with one of another format, or with one it sets aside as
+// fetch -levels-out does (not JSON, or naming a rule or a level this
+// version does not know), it writes none and plan -own takes the shared
+// level.
 func TestPrLevelsTakesItsInputs(t *testing.T) {
 	t.Parallel()
 	g := &gateGitHub{t: t}
@@ -565,7 +567,11 @@ func TestPrLevelsTakesItsInputs(t *testing.T) {
 	}{
 		{"no pull request", "", sharedAtFloor, []string{"-pr", "0"}, entry.CodeUsage, ""},
 		{"no limit", "", sharedAtFloor, []string{"-requests", "0"}, entry.CodeUsage, ""},
-		{"a shared file that is not JSON", "", "not json", nil, testimpact.CodeLevels, ""},
+		{"a shared file that is not JSON", "", "not json", nil, "", "e2e.levels.json is set aside: testimpact.levels: read the level file "},
+		{"a shared file of a rule this version does not know", "", strings.Replace(sharedAtFloor, `"stale"`, `"flaky"`, 1), nil, "",
+			`e2e.levels.json names the rule "flaky" under "e2e": the rules are sometimes, stale, registration, startup, declUses: no own level file is written`},
+		{"a shared file of a level this version does not know", "", strings.Replace(sharedAtFloor, `"came"`, `"block"`, 1), nil, "",
+			`e2e.levels.json gives stale under "e2e" the level "block": its levels are db+came, came: no own level file is written`},
 		{"no shared file", "", "", nil, "", "the shared level file "},
 		{"a shared file of another format", "", `{"format": 2}`, nil, "", "is of format 2"},
 		{"mode off", "{mode: off}", sharedAtFloor, nil, "", "trust.mode is off: no own level file is written"},
@@ -682,7 +688,8 @@ func TestPlanWithOwnJudgesEachRuleAtTheWiderOfSharedAndOwn(t *testing.T) {
 
 // An own file the plan cannot take leaves the own level at the shared one
 // and says why; one that fell back says why it did; one that is not JSON,
-// or names a level no rule has, fails the plan.
+// or that names a rule or a level this version does not know, is set aside
+// and says why.
 func TestPlanWithOwnTakesOnlyAnOwnFileOfItsModule(t *testing.T) {
 	t.Parallel()
 	shared := `{"format": 1, "module": "e2e", "mapCommit": "` + firstCommit + `", "levels": {"e2e": {"sometimes": {"level": "function"}}}}`
@@ -731,14 +738,24 @@ func TestPlanWithOwnTakesOnlyAnOwnFileOfItsModule(t *testing.T) {
 			}
 		})
 	}
-	for _, bad := range []string{"not json", `{"format": 1, "pr": 12, "module": "e2e", "levels": {"e2e": {"sometimes": "block"}}}`, `{"format": 1, "pr": 12, "module": "e2e", "levels": {"e2e": {"flaky": "all"}}}`} {
-		t.Run(bad, func(t *testing.T) {
+	for _, bad := range []struct{ text, why string }{
+		{"not json", "read the own level file %s: "},
+		{`{"format": 1, "pr": 12, "module": "e2e", "levels": {"e2e": {"sometimes": "block"}}}`, `the own level file %s gives sometimes under "e2e" the level "block": its levels are package, function`},
+		{`{"format": 1, "pr": 12, "module": "e2e", "levels": {"e2e": {"flaky": "all"}}}`, `the own level file %s names the rule "flaky" under "e2e"`},
+	} {
+		t.Run(bad.text, func(t *testing.T) {
 			t.Parallel()
 			cl, file := sometimesClone(t)
-			cl.config = shadowConfig(t, "{mode: shadow}")
-			err := cl.do(io.Discard, "plan", "-root", cl.root, "-module", "e2e", "-map", file, "-trunk", "trunk", "-base", secondCommit, "-levels", levelFile(t, shared), "-own", levelFile(t, bad))
-			if !fail.Has(err, testimpact.CodeLevels) || strings.Count(err.Error(), string(testimpact.CodeLevels)) != 1 {
-				t.Errorf("the own file %q: %v, want %s once", bad, err, testimpact.CodeLevels)
+			cl.config = shadowConfig(t, "{mode: shadow, ladders: {sometimes: [package, function]}}")
+			own := levelFile(t, bad.text)
+			p, _ := cl.plan("-module", "e2e", "-map", file, "-trunk", "trunk", "-base", secondCommit, "-levels", levelFile(t, shared), "-own", own)
+			l := p.Levels
+			want := "the own level file " + own + " is set aside: " + string(testimpact.CodeLevels) + ": " + fmt.Sprintf(bad.why, own)
+			if l == nil || l.OwnFrom == nil || !strings.HasPrefix(l.OwnFrom.Problem, want) || strings.Count(l.OwnFrom.Problem, string(testimpact.CodeLevels)) != 1 || l.OwnFrom.SHA256 != "" {
+				t.Fatalf("levels %+v, want the own problem %q, its code once, and no file read from", l, want)
+			}
+			if l.Problem != "" || l.Own[testimpact.RuleSometimes] != "function" || l.Effective[testimpact.RuleSometimes] != "function" {
+				t.Errorf("problem %q, own %v, effective %v; want sometimes at the shared level, function", l.Problem, l.Own, l.Effective)
 			}
 		})
 	}

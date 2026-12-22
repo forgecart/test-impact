@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -19,7 +18,6 @@ import (
 	"testing"
 
 	"github.com/forgecart/test-impact"
-	"github.com/forgecart/test-impact/internal/fail"
 )
 
 // shadowConfig is the fixtures' config with the trust section given.
@@ -211,8 +209,10 @@ func TestPlanInShadowWithoutALevelFileJudgesEveryNextLevel(t *testing.T) {
 }
 
 // A level file the plan cannot take leaves every rule at its widest and
-// says why; one that is not JSON, or names a level no rule has, fails the
-// plan. A level narrower than its floor is taken at the floor.
+// says why; so does one that is not JSON, or that names a rule or a level
+// this version does not know, which the plan sets aside as fetch
+// -levels-out does, and reads no levels from. A level narrower than its
+// floor is taken at the floor.
 func TestPlanInShadowTakesOnlyALevelFileOfItsMapCommit(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -246,14 +246,26 @@ func TestPlanInShadowTakesOnlyALevelFileOfItsMapCommit(t *testing.T) {
 			}
 		})
 	}
-	for _, bad := range []string{"not json", `{"format": 1, "module": "e2e", "mapCommit": "` + firstCommit + `", "levels": {"e2e": {"sometimes": {"level": "block"}}}}`} {
-		t.Run(bad, func(t *testing.T) {
+	for _, bad := range []struct{ text, why string }{
+		{"not json", "read the level file %s: "},
+		{strings.Replace(atFunction, `"function"`, `"block"`, 1), `the level file %s gives sometimes under "e2e" the level "block": its levels are package, function`},
+		{strings.Replace(atFunction, `"sometimes"`, `"flaky"`, 1), `the level file %s names the rule "flaky" under "e2e": the rules are sometimes, stale, registration, startup, declUses`},
+	} {
+		t.Run(bad.text, func(t *testing.T) {
 			t.Parallel()
 			cl, file := sometimesClone(t)
-			cl.config = shadowConfig(t, "{mode: shadow}")
-			err := cl.do(io.Discard, "plan", "-root", cl.root, "-module", "e2e", "-map", file, "-trunk", "trunk", "-base", secondCommit, "-levels", levelFile(t, bad))
-			if !fail.Has(err, testimpact.CodeLevels) || strings.Count(err.Error(), string(testimpact.CodeLevels)) != 1 {
-				t.Errorf("the level file %q: %v, want %s once", bad, err, testimpact.CodeLevels)
+			levels := levelFile(t, bad.text)
+			p, printed, _ := planIn(t, cl, "{mode: shadow}", fromBase(file, "-levels", levels)...)
+			l := p.Levels
+			want := "the level file " + levels + " is set aside: " + string(testimpact.CodeLevels) + ": " + fmt.Sprintf(bad.why, levels)
+			if l == nil || !strings.HasPrefix(l.Problem, want) || l.From != nil || strings.Count(l.Problem, string(testimpact.CodeLevels)) != 1 {
+				t.Fatalf("levels %+v, want the problem %q, its code once, and no file read from", l, want)
+			}
+			if l.Effective[testimpact.RuleSometimes] != "package" || len(l.Dropped) != 0 || l.Picked != 2 || !slices.Equal(names(p.Picks), []string{"TestF", "TestG"}) {
+				t.Errorf("effective %v, dropped %v, picked %d of %q; want the widest levels' picks, nothing dropped", l.Effective, l.Dropped, l.Picked, names(p.Picks))
+			}
+			if line := "testimpact: e2e: levels (shadow): every rule is at its widest: " + want; !strings.Contains(printed, line) {
+				t.Errorf("printed\n%s\nwant %q in it", printed, line)
 			}
 		})
 	}

@@ -43,7 +43,8 @@ Rules that hold in `on`:
 - **A full plan stays full.** Levels never turn a reason to run every test into picks.
 - **When in doubt, the plan is wide.** Every rule is then at its widest, and `levels.problem` says why:
   no `-levels` file, or one that is not there, of another map commit, module or format, or without the scope's key;
-  an own file (`-own`) that is not there, of another format or module, or without the scope's key;
+  a `-levels` file this version cannot use (not JSON, or naming a rule or a level it does not know, as a newer version's may), which `plan` sets aside as `fetch -levels-out` does, and does not fail;
+  an own file (`-own`) that is not there, that this version cannot use, of another format or module, or without the scope's key;
   an own file that fell back to the shared level, for any reason: an expired artifact, the request limit, or no run of the pull request read (a fork's runs look like that, since GitHub ties them to no pull request).
 - **A gate in `on` passes `-own`.** Without it the plan is judged at the shared level alone, and the pull request's own red widens nothing.
 - **At the widest levels, the plan is the shadow plan.** Only `levels.mode` and `levels.widest` differ.
@@ -290,5 +291,6 @@ jobs:
 Notes:
 
 - Without a level file, `prlevels` writes no own file and `plan` takes every rule at its widest: the plan is the widest one, and says why.
+  A level file carried beside the map by another route than `fetch -levels-out` (copied with it, say, where the trunk's `testimpact` is newer than the tree's) is held to the same rules: one `fetch` would not have written is set aside by `prlevels` and `plan` alike, and the plan says why.
 - `prlevels` asks GitHub at most `-requests` times (default 60). Each run costs a request for its artifacts and one for each job's archive: raise it for a gate of many jobs. Where it runs out, the own level is in doubt, and in `on` the plan is the widest one.
 - `selections` reads the merge-queue runs, so the gate's artifacts must be kept at least as long as the landings between two recordings of every test.

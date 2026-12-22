@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -306,6 +307,70 @@ func TestModeOnRunsTheWidestPlanWhenALevelFileIsInDoubt(t *testing.T) {
 	p, _, _ := planIn(t, cl, shadowSometimes, fromBase(file, "-levels", levelFile(t, atFunction), "-own", filepath.Join(t.TempDir(), "none.json"))...)
 	if l := p.Levels; l == nil || l.Problem != "" || l.Effective[testimpact.RuleSometimes] != "function" || l.OwnFrom == nil || !strings.Contains(l.OwnFrom.Problem, "is not there") || l.Widest != nil {
 		t.Errorf("shadow with no own file: levels %+v, want the shared level, the own file's problem and no widest", p.Levels)
+	}
+}
+
+// A level file this version cannot use, one fetch -levels-out would not
+// have written (not JSON, or naming a rule or a level it does not know, as
+// a newer version's may), is set aside by plan as fetch sets it aside: the
+// plan does not fail, every rule is at its widest in on, and one line says
+// why. An own level file of the same kind puts the own level in doubt, and
+// in on every rule is at its widest too.
+func TestModeOnSetsAsideALevelFileThisVersionCannotUse(t *testing.T) {
+	t.Parallel()
+	ownOf := func(levels string) string {
+		return `{"format": 1, "pr": 7, "module": "e2e", "mapCommit": "` + firstCommit + `", "levels": {"e2e": ` + levels + `}}`
+	}
+	for _, c := range []struct {
+		name string
+		// own is set where the file is the own level file, beside a shared
+		// one at sometimes=function.
+		own        bool
+		text, why  string
+		whyIsWhole bool
+	}{
+		{"a rule this version does not know", false, strings.Replace(atFunction, `"sometimes"`, `"flaky"`, 1),
+			`the level file %s names the rule "flaky" under "e2e": the rules are sometimes, stale, registration, startup, declUses`, true},
+		{"a level this version does not know", false, strings.Replace(atFunction, `"function"`, `"block"`, 1),
+			`the level file %s gives sometimes under "e2e" the level "block": its levels are package, function`, true},
+		{"not JSON", false, `{"format": 1, "module": "e2e", "mapCommit": "` + firstCommit + `", "levels": {`,
+			"read the level file %s: ", false},
+		{"an own file of a rule this version does not know", true, ownOf(`{"flaky": "all"}`),
+			`the own level file %s names the rule "flaky" under "e2e"`, true},
+		{"an own file of a level this version does not know", true, ownOf(`{"sometimes": "block"}`),
+			`the own level file %s gives sometimes under "e2e" the level "block": its levels are package, function`, true},
+		{"an own file that is not JSON", true, `{"format": 1, "pr": 7,`,
+			"read the own level file %s: ", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cl, file := sometimesClone(t)
+			bad := levelFile(t, c.text)
+			args, want := []string{"-levels", bad}, "the level file "+bad+" is set aside: "
+			if c.own {
+				args = []string{"-levels", levelFile(t, atFunction), "-own", bad}
+				want = "in mode on the pull request's own level is in doubt: the own level file " + bad + " is set aside: "
+			}
+			want += string(testimpact.CodeLevels) + ": " + fmt.Sprintf(c.why, bad)
+			p, printed, _ := planIn(t, cl, onSometimes, fromBase(file, args...)...)
+			l := p.Levels
+			if l == nil || !strings.HasPrefix(l.Problem, want) || (c.whyIsWhole && l.Problem != want) {
+				t.Fatalf("levels %+v, want the problem %q", l, want)
+			}
+			if !slices.Equal(names(p.Picks), []string{"TestF", "TestG"}) || l.Effective[testimpact.RuleSometimes] != "package" || l.Widest == nil || l.Widest.Picks != 2 || len(l.Dropped) != 0 {
+				t.Errorf("picked %q at %v, widest %+v, dropped %v; want the widest levels' picks, TestF and TestG", names(p.Picks), l.Effective, l.Widest, l.Dropped)
+			}
+			if (l.From != nil) != c.own {
+				t.Errorf("from %+v; want a file read from only where the shared file was taken", l.From)
+			}
+			line := "testimpact: e2e: levels (on): every rule is at its widest: " + want
+			if c.whyIsWhole {
+				line += "\n"
+			}
+			if !strings.Contains(printed, line) || strings.Count(printed, "every rule is at its widest") != 1 {
+				t.Errorf("printed\n%s\nwant the one line %q", printed, line)
+			}
+		})
 	}
 }
 
