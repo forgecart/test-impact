@@ -75,6 +75,33 @@ import (
 // body changed is a changed function, which reaches every test that
 // executed it, and every test of a binary whose initialiser calls it
 // executed it as the binary started.
+//
+// A read of a protobuf descriptor is pure too (descriptorRead): a chain of
+// methods of descriptorReads, each called with constant arguments, on a
+// descriptor of the package google.golang.org/protobuf/reflect/protoreflect
+// that the text shows to be one. That is a variable of a workspace package
+// the file imports, declared with the type protoreflect.FileDescriptor and
+// set by a function of its file, the shape of the File_<name>_proto that
+// protoc-gen-go generates: the generated init function sets it before any
+// package that imports it initialises a variable. Or it is a variable of
+// the package, or of a workspace package the file imports, whose own
+// initialiser is such a read, judged in the scope of its own file and
+// followed pureDepth variables deep; or one of the package that is
+// declared with a type of descriptorReads and has no initialiser, which
+// holds nil while the package's initialisers run. A descriptor is a
+// description of the .proto file the compiler made into the binary: its
+// methods read it, register nothing and write no state that a test reads
+// (the descriptor builds its lists lazily, once, inside itself), so the
+// read is the variable's value alone, as Services().ByName("GreeterService")
+// or Methods().ByName("SayHello") of an RPC's declaration. A lookup by a
+// name or a number that the descriptor does not hold returns nil, and a
+// method called on that nil panics, as Get of an index out of range does:
+// alike in every test of a binary, as the arguments are constants, so such
+// a read may fail and is probed (pickCheapest) as regexp.MustCompile is.
+// Anything else, a method descriptorReads does not list (Options,
+// ParentFile), an argument that is no constant, a root the text does not
+// show to be a descriptor, is not known, and keeps the reason of a call of
+// anything else.
 
 // pureCalls are the functions of the standard library, by import path and
 // name, that a pure initialiser may call with constant arguments, each with
@@ -97,9 +124,91 @@ var pureCalls = map[string]map[string]bool{
 // others go beyond the type's names.
 var pureTypeReads = map[string]bool{"PkgPath": true, "Name": true, "String": true}
 
+// protoreflectPath is the import path of the package of protobuf's
+// descriptors, which lies outside the workspace and is known by its path.
+const protoreflectPath = "google.golang.org/protobuf/reflect/protoreflect"
+
+// descriptorStep is a method of a descriptor or of a list of them that a
+// pure initialiser may call (descriptorReads): the type of protoreflect it
+// returns ("" for a name or a length, which no method of the list reads
+// further), how many constant arguments it takes, whether what it returns
+// may be nil (a lookup of a name or a number the list does not hold) and
+// whether it may panic itself (Get of an index out of range).
+type descriptorStep struct {
+	to       string
+	args     int
+	mayBeNil bool
+	panics   bool
+}
+
+// descriptorReads are the methods of protoreflect's descriptors and of
+// their lists that a pure initialiser may call, by the type that declares
+// them: each reads the immutable description of a .proto file, takes no
+// function and writes nothing a test reads. ExtensionDescriptor is an alias
+// of FieldDescriptor. No other method is listed: Options returns a message
+// of the descriptor's options, ParentFile and Parent climb out of what the
+// chain looked up, and the others take or return what no constant pins.
+var descriptorReads = descriptorTable(map[string]map[string]string{
+	"FileDescriptor":      {"Services": "ServiceDescriptors", "Messages": "MessageDescriptors", "Enums": "EnumDescriptors", "Extensions": "ExtensionDescriptors"},
+	"ServiceDescriptor":   {"Methods": "MethodDescriptors"},
+	"MethodDescriptor":    {"Input": "MessageDescriptor", "Output": "MessageDescriptor"},
+	"MessageDescriptor":   {"Fields": "FieldDescriptors", "Oneofs": "OneofDescriptors", "Messages": "MessageDescriptors", "Enums": "EnumDescriptors"},
+	"EnumDescriptor":      {"Values": "EnumValueDescriptors"},
+	"FieldDescriptor":     {},
+	"OneofDescriptor":     {},
+	"EnumValueDescriptor": {},
+})
+
+// descriptorTable makes descriptorReads of the methods of each descriptor
+// that return another without an argument: every descriptor has its Name
+// and FullName besides, and its list (the descriptor's type with an s,
+// ExtensionDescriptors for FieldDescriptor's extensions) Len, Get and
+// ByName, and those of fields and enum values ByNumber.
+func descriptorTable(descriptors map[string]map[string]string) map[string]map[string]descriptorStep {
+	reads := map[string]map[string]descriptorStep{}
+	lookups := map[string]descriptorStep{
+		"Len":    {},
+		"Get":    {args: 1, panics: true},
+		"ByName": {args: 1, mayBeNil: true},
+	}
+	for kind, methods := range descriptors {
+		steps := map[string]descriptorStep{"Name": {}, "FullName": {}}
+		for method, to := range methods {
+			steps[method] = descriptorStep{to: to}
+		}
+		reads[kind] = steps
+		list := map[string]descriptorStep{}
+		for method, step := range lookups {
+			if method != "Len" {
+				step.to = kind
+			}
+			list[method] = step
+		}
+		if kind == "FieldDescriptor" || kind == "EnumValueDescriptor" {
+			list["ByNumber"] = descriptorStep{to: kind, args: 1, mayBeNil: true}
+		}
+		reads[kind+"s"] = list
+	}
+	extensions := map[string]descriptorStep{}
+	for method, step := range lookups {
+		if method != "Len" {
+			step.to = "FieldDescriptor"
+		}
+		extensions[method] = step
+	}
+	reads["ExtensionDescriptors"] = extensions
+	return reads
+}
+
+// descriptorConstants are the types of protoreflect a constant argument of
+// a lookup may be converted to: names and numbers, of a predeclared string
+// or integer type each, so that the conversion of a constant is one.
+var descriptorConstants = map[string]bool{"Name": true, "FullName": true, "FieldNumber": true, "EnumNumber": true}
+
 // pureDepth is how many calls of functions of the workspace deep, one
 // within the result of another, the judgement follows; a call deeper is
-// not known.
+// not known. A read of a descriptor follows as many variables, one whose
+// initialiser reads another.
 const pureDepth = 8
 
 // pureFunc is a function of the workspace that a pure initialiser may call
@@ -108,6 +217,16 @@ const pureDepth = 8
 // within it already.
 type pureFunc struct {
 	decl  *ast.FuncDecl
+	scope initScope
+	key   string
+}
+
+// pureVar is a variable of the workspace whose value a read of a
+// descriptor may stand on (descriptorRead): its declaration, the scope of
+// its file, and its package's directory and its name, by which the
+// judgement knows it follows it already.
+type pureVar struct {
+	packageVar
 	scope initScope
 	key   string
 }
@@ -231,6 +350,9 @@ func (sc initScope) pureCall(call *ast.CallExpr) (why string, fails bool) {
 	if sc.typeRead(call) {
 		return "", false
 	}
+	if _, _, fails, ok := sc.descriptorRead(call, nil); ok {
+		return "", fails
+	}
 	name := types.ExprString(call.Fun)
 	switch fun := call.Fun.(type) {
 	case *ast.SelectorExpr:
@@ -349,6 +471,148 @@ func (sc initScope) typeRead(call *ast.CallExpr) bool {
 	}
 	q, ok := fun.X.(*ast.Ident)
 	return ok && sc.packageName(q.Name) && sc.stdImport(q.Name) == "reflect"
+}
+
+// descriptorRead judges e as a read of a protobuf descriptor: a variable
+// that holds one (descriptorVar), or a method of descriptorReads called on
+// such a read with constant arguments (descriptorArg). kind is the type of
+// protoreflect the read returns ("" for a name or a length); mayBeNil is
+// set when that may be nil, so that a method called on it may panic; fails
+// when the read itself may panic; ok is false when the text does not show
+// e to be such a read. seen are the variables the judgement follows
+// already, outermost first. Within the result of a function of the
+// workspace no variable is read (pureName), and so no descriptor either.
+func (sc initScope) descriptorRead(e ast.Expr, seen []string) (kind string, mayBeNil, fails, ok bool) {
+	if len(sc.calls) > 0 || sc.types == nil {
+		return "", false, false, false
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		if sc.params[x.Name] || sc.types.vars == nil {
+			break
+		}
+		if v, declared := sc.types.vars(x.Name); declared {
+			return v.descriptorVar(false, seen)
+		}
+	case *ast.SelectorExpr:
+		q, isName := x.X.(*ast.Ident)
+		if !isName || !sc.packageName(q.Name) || sc.types.importedVars == nil {
+			break
+		}
+		if importPath := sc.importOf(q.Name); importPath != "" {
+			if v, declared := sc.types.importedVars(importPath, x.Sel.Name); declared {
+				return v.descriptorVar(true, seen)
+			}
+		}
+	case *ast.CallExpr:
+		method, isMethod := x.Fun.(*ast.SelectorExpr)
+		if !isMethod || x.Ellipsis.IsValid() {
+			break
+		}
+		on, onNil, before, read := sc.descriptorRead(method.X, seen)
+		step, listed := descriptorReads[on][method.Sel.Name]
+		if !read || !listed || len(x.Args) != step.args {
+			break
+		}
+		for _, arg := range x.Args {
+			if !sc.descriptorArg(arg) {
+				return "", false, false, false
+			}
+		}
+		return step.to, step.mayBeNil, before || onNil || step.panics, true
+	}
+	return "", false, false, false
+}
+
+// descriptorVar judges a variable as the root of a read of a descriptor
+// (descriptorRead), imported when it is a workspace package's that the
+// file imports. One with an initialiser holds what that initialiser reads,
+// judged in the scope of its own file, and of the type it is declared
+// with, if any: Go initialises a variable after those its initialiser
+// reads. One without holds nil while its package's initialisers run, but
+// for a protoreflect.FileDescriptor of an imported package that a function
+// of its file sets: the generated init function of that package, which
+// runs before this one initialises a variable. A variable the judgement
+// follows already, and one more than pureDepth deep, is not known; and so
+// is one declared with others of one call's results.
+func (v pureVar) descriptorVar(imported bool, seen []string) (kind string, mayBeNil, fails, ok bool) {
+	if slices.Contains(seen, v.key) || len(seen) >= pureDepth {
+		return "", false, false, false
+	}
+	declared := v.scope.descriptorType(v.spec.Type)
+	switch {
+	case len(v.spec.Values) == 0:
+		set := imported && v.assigned && declared == "FileDescriptor"
+		return declared, !set, false, declared != ""
+	case len(v.spec.Values) != len(v.spec.Names):
+		return "", false, false, false
+	}
+	// What the variable's own initialiser may fail of fails there, not in
+	// the initialiser that reads the variable.
+	kind, mayBeNil, _, ok = v.scope.descriptorRead(v.spec.Values[v.index], append(slices.Clip(seen), v.key))
+	if !ok || kind == "" || declared != "" && declared != kind {
+		return "", false, false, false
+	}
+	return kind, mayBeNil, false, true
+}
+
+// descriptorType returns the type of descriptorReads that a variable is
+// declared with, a type of protoreflect the file imports; "" for any other
+// type, and for none.
+func (sc initScope) descriptorType(t ast.Expr) string {
+	sel, ok := t.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	q, ok := sel.X.(*ast.Ident)
+	if !ok || !sc.protoreflectName(q.Name) {
+		return ""
+	}
+	if sel.Sel.Name == "ExtensionDescriptor" {
+		return "FieldDescriptor"
+	}
+	if _, known := descriptorReads[sel.Sel.Name]; known {
+		return sel.Sel.Name
+	}
+	return ""
+}
+
+// descriptorArg reports whether an argument of a method of descriptorReads
+// is a constant: one as constant has it, or the conversion of one to a type
+// of descriptorConstants, which is a constant again.
+func (sc initScope) descriptorArg(arg ast.Expr) bool {
+	if sc.constant(arg) {
+		return true
+	}
+	call, ok := ast.Unparen(arg).(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 || call.Ellipsis.IsValid() {
+		return false
+	}
+	fun, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || !descriptorConstants[fun.Sel.Name] {
+		return false
+	}
+	q, ok := fun.X.(*ast.Ident)
+	return ok && sc.protoreflectName(q.Name) && sc.constant(call.Args[0])
+}
+
+// protoreflectName reports whether a name a selector stands on is the
+// file's import of protoreflect: under that name, or under its own where
+// the import names none.
+func (sc initScope) protoreflectName(name string) bool {
+	if !sc.packageName(name) {
+		return false
+	}
+	for _, spec := range sc.imports {
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil || importPath != protoreflectPath {
+			continue
+		}
+		if spec.Name != nil && spec.Name.Name == name || spec.Name == nil && name == path.Base(importPath) {
+			return true
+		}
+	}
+	return false
 }
 
 // nilPointer reports whether call converts the predeclared nil to a
@@ -479,8 +743,10 @@ type pureDecls struct {
 	// declares as a type of any kind.
 	constants, convertible, typeNames map[string]bool
 	// funcs are the functions, no methods, of the names one file of the
-	// package declares and no other file declares at all.
+	// package declares and no other file declares at all; vars the
+	// variables so.
 	funcs map[string]packageFunc
+	vars  map[string]packageVar
 }
 
 // packageFunc is a function of a package as pureNames reads it: its
@@ -490,19 +756,57 @@ type packageFunc struct {
 	imports []*ast.ImportSpec
 }
 
+// packageVar is a variable of a package as pureNames reads it: the
+// specification that declares it, its place among the names of that, the
+// imports of the file that declares it, and whether a function of that file
+// assigns it (assigned).
+type packageVar struct {
+	spec     *ast.ValueSpec
+	index    int
+	imports  []*ast.ImportSpec
+	assigned bool
+}
+
+// assigned returns the names that a function of a file, or a function
+// literal within one, assigns with =, each by its bare name: the variable
+// of the package of that name, or a local one that hides it. It seeks the
+// shape of the generated file, where the init function sets its
+// File_<name>_proto, and proves no more than that shape.
+func assigned(file *ast.File) map[string]bool {
+	names := map[string]bool{}
+	for _, decl := range file.Decls {
+		if _, ok := decl.(*ast.FuncDecl); !ok {
+			continue
+		}
+		ast.Inspect(decl, func(n ast.Node) bool {
+			if assign, ok := n.(*ast.AssignStmt); ok && assign.Tok == token.ASSIGN {
+				for _, lhs := range assign.Lhs {
+					if name, ok := lhs.(*ast.Ident); ok {
+						names[name.Name] = true
+					}
+				}
+			}
+			return true
+		})
+	}
+	return names
+}
+
 // pureNames reads the constants and the convertible types of one package:
 // a type, not generic, declared as a struct, slice, map, channel, function,
 // interface or pointer type literal, or as a predeclared type that the
 // package does not declare anew. A name some file declares as anything else
 // (another build of the package may) is neither, and a file that does not
-// parse leaves the package with none. It reads the functions of the
-// package too, of the names only one of its files declares: one of a name
-// two files declare (two builds of the package) is none.
+// parse leaves the package with none. It reads the functions and the
+// variables of the package too, of the names only one of its files
+// declares: one of a name two files declare (two builds of the package) is
+// none.
 func pureNames(files [][]byte) pureDecls {
 	constants, convertible, other := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	typeNames, values := map[string]bool{}, map[string]bool{}
 	declared := map[string]bool{}
 	funcs, times := map[string]packageFunc{}, map[string]int{}
+	vars := map[string]packageVar{}
 	// renamed are the types declared as a predeclared type's name, judged
 	// once every name of the package is known.
 	renamed := map[string][]string{}
@@ -518,6 +822,7 @@ func pureNames(files [][]byte) pureDecls {
 			declared[name] = true
 			times[name]++
 		}
+		set := assigned(file)
 		for _, decl := range file.Decls {
 			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
 				other[fn.Name.Name] = true
@@ -531,12 +836,13 @@ func pureNames(files [][]byte) pureDecls {
 			for _, spec := range d.Specs {
 				switch s := spec.(type) {
 				case *ast.ValueSpec:
-					for _, name := range s.Names {
+					for i, name := range s.Names {
 						values[name.Name] = true
 						if d.Tok == token.CONST {
 							constants[name.Name] = true
 						} else {
 							other[name.Name] = true
+							vars[name.Name] = packageVar{spec: s, index: i, imports: file.Imports, assigned: set[name.Name]}
 						}
 					}
 				case *ast.TypeSpec:
@@ -588,5 +894,10 @@ func pureNames(files [][]byte) pureDecls {
 			delete(funcs, name)
 		}
 	}
-	return pureDecls{constants: constants, convertible: convertible, typeNames: typeNames, funcs: funcs}
+	for name := range vars {
+		if times[name] != 1 {
+			delete(vars, name)
+		}
+	}
+	return pureDecls{constants: constants, convertible: convertible, typeNames: typeNames, funcs: funcs, vars: vars}
 }

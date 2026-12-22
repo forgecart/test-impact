@@ -330,6 +330,10 @@ type typeResolver struct {
 	// package whose files do not parse (pureNames).
 	funcs         func(name string) (pureFunc, bool)
 	importedFuncs func(importPath, name string) (pureFunc, bool)
+	// vars and importedVars return a variable so, of a package's name
+	// that only one of its files declares, as a variable (pureVar).
+	vars         func(name string) (pureVar, bool)
+	importedVars func(importPath, name string) (pureVar, bool)
 }
 
 // structTypes is the resolver's struct types of the package; nil for a nil
