@@ -60,7 +60,7 @@ func (s *selection) pickShared(share Share, c Change) bool {
 	if len(holders) == 0 {
 		return s.pickFuncs(places, func(string) string { return why })
 	}
-	change := DiffGo(s.in.Source.Old(c.Path), s.in.Source.New(c.Path))
+	change := s.goChange(c, nil, nil)
 	type verdict struct {
 		reached bool
 		why     string

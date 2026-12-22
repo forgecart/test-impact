@@ -733,6 +733,30 @@ func TestPlanJudgesOnlyTheChangeFromItsBase(t *testing.T) {
 	}
 }
 
+// A file that a landing changed before the base and the change changes
+// again is judged by what the change did to it, which the plan reads from
+// the base: G, which only the landing changed, is no part of the change.
+func TestPlanJudgesAFileALandingChangedByWhatTheChangeDidToIt(t *testing.T) {
+	t.Parallel()
+	c, m := twoTests(t)
+	file := c.writeMap("e2e.json.gz", m)
+	c.commits = append(c.commits, secondCommit)
+	c.history = []string{firstCommit, secondCommit}
+	landed := strings.Replace(libraryBefore, "return 2", "return 4", 1)
+	c.blobs[secondCommit+":libs/p/p.go"] = landed
+	c.blobs[secondCommit+":e2e/a/a_test.go"] = testsOfA
+	c.write("libs/p/p.go", strings.Replace(landed, "return 1", "return 5", 1))
+	c.diffs = map[string]string{
+		firstCommit:                      "M\x00libs/p/p.go\x00",
+		secondCommit:                     "M\x00libs/p/p.go\x00",
+		firstCommit + " " + secondCommit: "M\x00libs/p/p.go\x00",
+	}
+	p, _ := c.plan("-module", "e2e", "-map", file, "-trunk", "trunk", "-base", secondCommit)
+	if p.Mode != testimpact.ModePicked || !slices.Equal(names(p.Picks), []string{"TestF"}) {
+		t.Errorf("plan = %s %q (%q), want TestF alone picked: the change edits F, and G landed before the base", p.Mode, names(p.Picks), p.Full)
+	}
+}
+
 // The plan the gate reads carries each pick's first reason alone; with
 // -attribution it carries every reason too, by its place in pickReasons.
 func TestPlanWritesEveryReasonOfAPickOnlyWhenAskedTo(t *testing.T) {

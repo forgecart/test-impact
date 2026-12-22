@@ -53,6 +53,18 @@ type DirSource interface {
 	Files(dir string) []string
 }
 
+// BaseSource is a Source that also reads the change's base. A Go file of
+// the change that a landing changed too, between the map's commit and the
+// base (Input.Since), is then judged by what the change itself did to it
+// (landedOf). A Source without it has such a file judged from the map's
+// commit as a whole, what landed there counted with the change.
+type BaseSource interface {
+	Source
+	// Base returns the file as the change's base has it, nil when it has
+	// none or no base is known.
+	Base(file string) []byte
+}
+
 // Rule is a path whose change no map can follow: every test runs.
 type Rule struct {
 	// Pattern is a file, a directory with its closing slash, or "**/<name>"
@@ -221,8 +233,10 @@ type Plan struct {
 	Unreached []string `json:"unreached,omitempty"`
 	// Notes say, for a changed migration or fixture, what it was read to
 	// touch and why the tests it does not reach cannot be affected
-	// (dbuse.go), and for a function judged by its blocks how many of the
-	// tests that executed it the change reaches (blocks.go).
+	// (dbuse.go), for a function judged by its blocks how many of the
+	// tests that executed it the change reaches (blocks.go), and for a Go
+	// file a landing changed too before the change's base, what of it
+	// landed there and is no part of the change (landedOf).
 	Notes []string `json:"notes,omitempty"`
 	// Changed is the number of changed files.
 	Changed int `json:"changed"`
@@ -310,6 +324,8 @@ type Input struct {
 	// between its base and the tree under test, each with its Status as
 	// from the map's commit (Source.Old reads the map's commit). Without a
 	// base, every file that differs between the map's commit and the tree.
+	// A Go file of them that is in Since too is judged by what the change
+	// itself did to it, where Source reads the base (BaseSource).
 	Changes []Change
 	// Since are the files that differ between the map's commit and the
 	// change's base, Status as from the map's commit: what landed after the
@@ -489,6 +505,24 @@ type selection struct {
 	// sqlc is what the configs of sqlc say, read when a change first asks
 	// (typed).
 	sqlc *sqlcState
+	// twice are the files of the change that also differ between the map's
+	// commit and the change's base, where the source reads the base
+	// (BaseSource); landings is what a landing left in each of them, read
+	// when its Go code is first judged, nil where what the change did to it
+	// cannot be told (landedOf). The stale pass shares both, and is
+	// sinceBase: it judges such a file from the map's commit to the base,
+	// by what landed alone.
+	twice     map[string]bool
+	landings  map[string]*landing
+	sinceBase bool
+}
+
+// landing is a Go file of the change that a landing changed too, between
+// the map's commit and the change's base, as the base has it (landedOf).
+type landing struct {
+	// src is the file's text, and file the same read (readGo).
+	src  []byte
+	file *goFile
 }
 
 // seedCall is a call of Seed's rule for an object a migration reaches,
@@ -678,7 +712,18 @@ func selectReached(in Input) (Plan, map[string]bool) {
 	plan.Module, plan.MapCommit = in.Map.Module, in.Map.Commit
 	s := &selection{
 		in: in, ix: newIndex(in.Map, cfg), head: map[string]bool{}, picks: map[int]*Pick{}, place: map[string]int{}, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{}, start: newStartState(),
-		codeReached: map[int]bool{}, dropped: map[int]bool{},
+		codeReached: map[int]bool{}, dropped: map[int]bool{}, twice: map[string]bool{}, landings: map[string]*landing{},
+	}
+	if _, ok := in.Source.(BaseSource); ok {
+		since := map[string]bool{}
+		for _, c := range in.Since {
+			since[c.Path] = true
+		}
+		for _, c := range in.Changes {
+			if since[c.Path] {
+				s.twice[c.Path] = true
+			}
+		}
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {
@@ -827,7 +872,11 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // stale picks the tests whose record is older than the code they now run:
 // those the files of Input.Since reach by the rules of a change (FullRun,
 // Tooling and the module files left out: they decide how every test runs,
-// not what one executes). Such a test is picked for that only where a file
+// not what one executes). A file of the change among them is judged from
+// the map's commit already, what landed in it with the change, unless the
+// change was judged by what it did to the file alone (landedOf): then the
+// file reaches them by what landed in it, from the map's commit to the
+// change's base. Such a test is picked for that only where a file
 // of the change says what no record can answer: a migration, a fixture or
 // the roles (dbKind), which reach a test by what its record says it used of
 // its database (but at the level stale=came), or a file in or under a
@@ -850,7 +899,7 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	}
 	old := &selection{
 		in: s.in, ix: s.ix, head: s.head, picks: map[int]*Pick{}, place: s.place, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{}, start: s.start,
-		codeReached: map[int]bool{}, dropped: map[int]bool{},
+		codeReached: map[int]bool{}, dropped: map[int]bool{}, twice: s.twice, landings: s.landings, sinceBase: true,
 	}
 	// A record is older than its code by the function, as before: which
 	// tests the landings since the map reach is not narrowed by blocks, nor
@@ -875,8 +924,11 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 				came[dir] = true
 			}
 		}
-		if touched[c.Path] {
-			// The change's own file, judged from the map's commit already.
+		if touched[c.Path] && s.landings[c.Path] == nil {
+			// The change's own file, judged from the map's commit already,
+			// what landed in it with the change. One the change judged by
+			// what it did to it alone (landedOf) is judged here by what
+			// landed in it.
 			continue
 		}
 		if tool, ok := s.in.Config.toolOf(c.Path); ok {
@@ -1366,7 +1418,7 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 func (s *selection) testFile(c Change) bool {
 	dir := path.Dir(c.Path)
 	updated := s.in.Source.New(c.Path)
-	change := DiffGo(s.in.Source.Old(c.Path), updated)
+	change := s.goChange(c, nil, nil)
 	if change.Empty() {
 		return false
 	}
@@ -1477,10 +1529,70 @@ func contains(values []string, value string) bool {
 	return false
 }
 
+// goChange is what a changed Go file differs in (diffGo), from the map's
+// commit to the tree under test; for one a landing changed too, between
+// the map's commit and the change's base, what the change itself did to it
+// (landedOf), and in the stale pass what landed in it, from the map's
+// commit to the base.
+func (s *selection) goChange(c Change, oldTypes, newTypes *typeResolver) GoChange {
+	old := s.in.Source.Old(c.Path)
+	l := s.landedOf(c.Path)
+	switch {
+	case l == nil:
+		return diffGo(old, s.in.Source.New(c.Path), oldTypes, newTypes, nil)
+	case s.sinceBase:
+		return diffGo(old, l.src, oldTypes, newTypes, nil)
+	}
+	return diffGo(old, s.in.Source.New(c.Path), oldTypes, newTypes, l.file)
+}
+
+// landedOf returns a Go file of the change that a landing changed too,
+// between the map's commit and the change's base, as the base has it; nil
+// where what the change did to it cannot be told, and the file is judged
+// from the map's commit as a whole: the base does not hold it or holds one
+// that does not parse, or the change from the base counts the file whole
+// (GoChange.File: a //go: directive, or an import that may give a name of
+// it another meaning, whose names are judged by its package both at the
+// map's commit and in the tree under test). The records are of the map's
+// commit, and the change is judged from there, but only in what it
+// touched: a function or a declaration it left as the base has it is the
+// landing's alone (diffGo). That landing's gate judged it, and it marks
+// the records older than their code, as it does in a file only the
+// landings touched (stale). The plan notes what the change left so.
+func (s *selection) landedOf(file string) *landing {
+	l, read := s.landings[file]
+	if read || !s.twice[file] {
+		return l
+	}
+	s.landings[file] = nil
+	src := s.in.Source.(BaseSource).Base(file)
+	if src == nil {
+		return nil
+	}
+	parsed, ok := readGo(src, nil)
+	if !ok {
+		return nil
+	}
+	updated := s.in.Source.New(file)
+	dir := path.Dir(file)
+	newTypes := s.resolver(dir, false)
+	for _, names := range []*typeResolver{s.resolver(dir, true), newTypes} {
+		if diffGo(src, updated, names, newTypes, nil).File {
+			return nil
+		}
+	}
+	l = &landing{src: src, file: parsed}
+	s.landings[file] = l
+	if left := landedOnly(s.in.Source.Old(file), updated, parsed); len(left) > 0 {
+		s.notes = append(s.notes, file+" changed before the change's base too: what the change left as the base has it ("+strings.Join(left, ", ")+") landed there, and only marks the records older than their code")
+	}
+	return l
+}
+
 // goFile: a changed Go file that is no test file.
 func (s *selection) goFile(c Change) bool {
 	dir := path.Dir(c.Path)
-	change := diffGo(s.in.Source.Old(c.Path), s.in.Source.New(c.Path), s.resolver(dir, true), s.resolver(dir, false))
+	change := s.goChange(c, s.resolver(dir, true), s.resolver(dir, false))
 	if change.Empty() {
 		return false
 	}
@@ -1534,7 +1646,7 @@ func (s *selection) goFile(c Change) bool {
 // whose builders may reach the change (reachesChange), or of a package a
 // test lost a function of (Test.Lost).
 func (s *selection) sharedFile(c Change) bool {
-	change := DiffGo(s.in.Source.Old(c.Path), s.in.Source.New(c.Path))
+	change := s.goChange(c, nil, nil)
 	if change.Empty() {
 		return false
 	}

@@ -254,6 +254,7 @@ Notes:
 
 - `fetch` trusts a map only from a run of the recording workflow, for a push to the trunk, in this repository, and only when the map names that run's commit.
 - With `-base`, the plan judges only the files the pull request changed, each from the map's commit.
+  In a Go file that a landing changed too since the map's commit, it judges only the functions and declarations the pull request changed, read against the base: what only the landing changed there marks the records older than their code, as a file only landings changed does.
 - `record` fails when a test fails. The map of the last push that recorded cleanly then stays the newest, and the plans judge every change since it.
 - Commit `.testimpact.yaml` first: a change to it makes every plan full, and so does a change to a workflow file no rule lists.
 - A burn-in of the picked tests (`run -count 5` with `GOFLAGS='-shuffle=on -race'`, only for the packages the change touched, through `run -packages`) is sketched in [docs/nx.md](docs/nx.md#burn-in-of-the-picked-tests). Keep `-race` out of the recording job's `GOFLAGS`.
