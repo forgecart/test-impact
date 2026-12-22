@@ -9,6 +9,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -647,12 +648,22 @@ func members(src []byte, name string) []string {
 // Knowing nothing of the file's package, it counts every selector and
 // every key of a map in an initialiser as work for LiveStrict (inertStrict).
 func DiffGo(old, updated []byte) GoChange {
-	return diffGo(old, updated, nil, nil)
+	return diffGo(old, updated, nil, nil, nil)
 }
 
 // diffGo is DiffGo that also knows the file's package in each tree
 // (typeResolver), which inertStrict asks of the initialisers.
-func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
+//
+// base, where it is not nil, is the file as the change's base has it, for
+// a file a landing changed after the map's commit and the change changes
+// again (landedOf): only what the change itself did counts. A function or
+// a package-level declaration the change left as the base has it (the
+// same text, or none in either: same) landed before the change, whatever
+// differs from the map's commit there; so did an import the base holds as
+// written, and //go: directives the base holds as they are. One the change
+// touched is compared from the map's commit, as any is: what a landing did
+// to it too counts with the change's own.
+func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile) GoChange {
 	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}, impure: map[string]string{}, probe: map[string]bool{}}
 	before, after := empty, empty
 	if old != nil {
@@ -676,10 +687,16 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 	if old == nil && updated == nil {
 		return change
 	}
+	// landedFunc and landedDecl report whether the change left a function
+	// or a declaration as the base has it; landedImport whether the base
+	// holds an import spec as written.
+	landedFunc := func(name string) bool { return base != nil && same(base.funcs, after.funcs, name) }
+	landedDecl := func(name string) bool { return base != nil && same(base.decls, after.decls, name) }
+	landedImport := func(spec string) bool { return base != nil && slices.Contains(base.imports, spec) }
 	_, hadInit := before.funcs["init"]
 	_, hasInit := after.funcs["init"]
 	change.HasInit = hadInit || hasInit
-	change.InitChanged = before.funcs["init"] != after.funcs["init"]
+	change.InitChanged = before.funcs["init"] != after.funcs["init"] && !landedFunc("init")
 
 	names := map[string]bool{}
 	fields := map[string]bool{}
@@ -696,7 +713,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 		}
 	}
 	for name, body := range before.funcs {
-		if after.funcs[name] != body {
+		if after.funcs[name] != body && !landedFunc(name) {
 			change.Funcs = append(change.Funcs, name)
 			if receiver, isMethod := before.receivers[name]; isMethod {
 				if _, kept := after.funcs[name]; !kept || after.signatures[name] != before.signatures[name] {
@@ -706,7 +723,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 		}
 	}
 	for name := range after.funcs {
-		if _, had := before.funcs[name]; had {
+		if _, had := before.funcs[name]; had || landedFunc(name) {
 			continue
 		}
 		change.Added = append(change.Added, name)
@@ -734,12 +751,20 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 	for _, spec := range before.imports {
 		had[spec[strings.IndexByte(spec, ' ')+1:]] = true
 	}
+	// landedPath are the import paths the base holds: one new to the file
+	// since the map's commit came with a landing.
+	landedPath := map[string]bool{}
+	if base != nil {
+		for _, spec := range base.imports {
+			landedPath[spec[strings.IndexByte(spec, ' ')+1:]] = true
+		}
+	}
 	for _, spec := range after.imports {
 		local, importPath, _ := strings.Cut(spec, " ")
-		if !had[importPath] {
+		if !had[importPath] && !landedPath[importPath] {
 			change.Imports = append(change.Imports, strings.Trim(importPath, `"`))
 		}
-		if slices.Contains(before.imports, spec) || old == nil {
+		if slices.Contains(before.imports, spec) || old == nil || landedImport(spec) {
 			continue
 		}
 		// An import that came: no function that was there names it, unless
@@ -752,19 +777,20 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 		}
 	}
 	for _, spec := range before.imports {
-		// An import that went, or is written otherwise.
-		if updated != nil && !slices.Contains(after.imports, spec) && importRebinds(spec, after, oldTypes, newTypes) {
+		// An import that went, or is written otherwise: with a base, one
+		// the base still holds (a landing took the others away).
+		if updated != nil && !slices.Contains(after.imports, spec) && (base == nil || landedImport(spec)) && importRebinds(spec, after, oldTypes, newTypes) {
 			change.File = true
 		}
 	}
-	if old != nil && updated != nil && !slices.Equal(before.directives, after.directives) {
+	if old != nil && updated != nil && !slices.Equal(before.directives, after.directives) && (base == nil || !slices.Equal(base.directives, after.directives)) {
 		change.File, change.Directives = true, true
 	}
 
 	pure := pureJudge{change: &change}
 	for name, body := range before.decls {
 		now, kept := after.decls[name]
-		if kept && now == body {
+		if (kept && now == body) || landedDecl(name) {
 			continue
 		}
 		if !blank(name) {
@@ -797,7 +823,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 		}
 	}
 	for name := range after.decls {
-		if _, had := before.decls[name]; had {
+		if _, had := before.decls[name]; had || landedDecl(name) {
 			continue
 		}
 		// A new declaration reaches nothing a function that was there
@@ -844,6 +870,55 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver) GoChange {
 	change.Vars = sortedSet(change.Vars)
 	change.Impure = pure.first()
 	return change
+}
+
+// same reports whether two versions of a file hold a name alike in one of
+// their tables (goFile.funcs, goFile.decls): with the same text, or
+// neither.
+func same(a, b map[string]string, name string) bool {
+	was, had := a[name]
+	is, has := b[name]
+	return had == has && was == is
+}
+
+// landedOnly names what differs between two versions of a file, old and
+// updated, only as the change's base has it (base, see diffGo): the
+// functions, the package-level declarations (a blank variable as "_"),
+// the imports, each "import <spec>", and the //go: directives. It is what
+// landed before the base and is no part of the change. Sorted; nil where a
+// version does not parse.
+func landedOnly(old, updated []byte, base *goFile) []string {
+	versions := [2]*goFile{{}, {}}
+	for at, src := range [][]byte{old, updated} {
+		if src == nil {
+			continue
+		}
+		file, ok := readGo(src, nil)
+		if !ok {
+			return nil
+		}
+		versions[at] = file
+	}
+	before, after := versions[0], versions[1]
+	names := map[string]bool{}
+	for _, tables := range [][3]map[string]string{{before.funcs, after.funcs, base.funcs}, {before.decls, after.decls, base.decls}} {
+		for _, table := range tables[:2] {
+			for name := range table {
+				if !same(tables[0], tables[1], name) && same(tables[2], tables[1], name) {
+					names[varName(name)] = true
+				}
+			}
+		}
+	}
+	for _, spec := range slices.Concat(before.imports, after.imports) {
+		if has := slices.Contains(after.imports, spec); slices.Contains(before.imports, spec) != has && slices.Contains(base.imports, spec) == has {
+			names["import "+strings.TrimSpace(spec)] = true
+		}
+	}
+	if !slices.Equal(before.directives, after.directives) && slices.Equal(base.directives, after.directives) {
+		names["its //go: directives"] = true
+	}
+	return slices.Sorted(maps.Keys(names))
 }
 
 // importRebinds reports whether an import of the old version of a file,

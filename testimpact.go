@@ -23,8 +23,16 @@
 // file that another landing changed after the map's commit was judged by
 // that landing's own run and makes no later change run every test. Each of
 // those files is compared from M's version, not B's: the map's records are
-// of M, so code that came between M and B in a file the change touches is
-// new code to the selection and reaches what new code reaches. The files
+// of M. But in a Go file that a landing changed too, between M and B, only
+// what the change touched counts (landedOf): a function or a declaration
+// it left as B has it, an import B holds as written and //go: directives as
+// B has them came with the landing, which its own run judged, and mark the
+// records older than their code, as a file only the landings touched does;
+// one the change touched is compared from M, with what landed in it too.
+// Where that cannot be told (B does not hold the file or holds one that
+// does not parse, the change from B makes a name of the file mean
+// something else, or the Source does not read B: BaseSource), the file is
+// compared from M as a whole. The files
 // that differ between M and B and that the change does not touch
 // (Input.Since) keep the selection honest about the map's age, and pick
 // nothing by themselves: the tests they reach by the rules below (FullRun,

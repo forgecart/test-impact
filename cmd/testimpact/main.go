@@ -368,7 +368,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		m, problem = nil, "the change's base "+*base+" is not in this clone"
 	}
 	in.Map, in.MapProblem = m, problem
-	src := &trees{git: g, root: *root, base: from, head: *head, cfg: cfg}
+	src := &trees{git: g, root: *root, base: from, head: *head, changeBase: *base, cfg: cfg}
 	// The config's module prefix holds for the tree under test, or is
 	// derived from it. Where git did not hand over go.work or a go.mod,
 	// that is the failure.
@@ -1973,11 +1973,14 @@ func (g *git) show(rev, file string) []byte {
 
 // trees answers testimpact.Source: the map's commit from git, the tree
 // under test from the files under root, or from git when head names a
-// commit.
+// commit. With a change's base, it reads that from git too
+// (testimpact.BaseSource).
 type trees struct {
 	git        *git
 	root       string
 	base, head string
+	// changeBase is the change's base (plan -base); empty without one.
+	changeBase string
 	listed     map[string][]string
 	// every is every file of the tree under test, once listed (List).
 	every []string
@@ -1987,6 +1990,14 @@ type trees struct {
 }
 
 func (t *trees) Old(file string) []byte { return t.git.show(t.base, file) }
+
+// Base returns the file as the change's base has it, nil without a base.
+func (t *trees) Base(file string) []byte {
+	if t.changeBase == "" {
+		return nil
+	}
+	return t.git.show(t.changeBase, file)
+}
 
 func (t *trees) New(file string) []byte {
 	if t.head != "" {

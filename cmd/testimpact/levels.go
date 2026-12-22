@@ -418,7 +418,7 @@ func replan(ctx context.Context, w world, root string, cfg testimpact.Config, mo
 	if !g.isAncestor(before.Commit, base) {
 		return nil, "the landing's first parent does not descend from the map's commit in this clone"
 	}
-	src := &trees{git: g, root: root, base: before.Commit, head: commit, cfg: &cfg}
+	src := &trees{git: g, root: root, base: before.Commit, head: commit, changeBase: base, cfg: &cfg}
 	if err := config.Resolve(&cfg, src.New); err != nil {
 		return nil, "the landing's workspace cannot be read: " + err.Error()
 	}
