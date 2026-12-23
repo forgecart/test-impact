@@ -392,7 +392,7 @@ func TestATestThatSeesMoreOpensThanItMayBeHandedIsRecordedAgainAlone(t *testing.
 		"TestQuiet": {profile: profileOf("B"), with: []string{"TestWalks"}, until: []string{"TestWalks"}, prints: "PASS\n"},
 	}, []string{"TestFirst", "TestWalks", "TestQuiet"}, files)
 	r.budget = roomy()
-	plan := planOfEvery(t, map[string]testimpact.Cost{"e2e/host TestFirst": light(9000), "e2e/host TestWalks": light(900), "e2e/host TestQuiet": light(800)})
+	plan := planOfEvery(t, map[string]testimpact.Cost{"e2e/host TestFirst": light(10), "e2e/host TestWalks": light(900), "e2e/host TestQuiet": light(800)})
 	out := filepath.Join(t.TempDir(), "map.json.gz")
 	var stdout bytes.Buffer
 	if err := r.do(&stdout, "record", "-root", r.root, "-module", "e2e", "-plan", plan, "-out", out); err != nil {
@@ -428,7 +428,7 @@ func TestTheTestsOfABinaryRunOneAtATimeUntilAProfileIsFolded(t *testing.T) {
 	}, []string{"TestNoProfileOne", "TestNoProfileTwo", "TestProfile", "TestA", "TestB"}, nil)
 	r.budget = roomy()
 	plan := planOfEvery(t, map[string]testimpact.Cost{
-		"e2e/host TestNoProfileOne": light(9000), "e2e/host TestNoProfileTwo": light(8000), "e2e/host TestProfile": light(7000),
+		"e2e/host TestNoProfileOne": light(10), "e2e/host TestNoProfileTwo": light(20), "e2e/host TestProfile": light(30),
 		"e2e/host TestA": light(900), "e2e/host TestB": light(800),
 	})
 	out := filepath.Join(t.TempDir(), "map.json.gz")
@@ -448,6 +448,75 @@ func TestTheTestsOfABinaryRunOneAtATimeUntilAProfileIsFolded(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "0 Go files were read while tests ran side by side") {
 		t.Errorf("printed %q, want no Go file read while tests ran side by side", stdout.String())
+	}
+}
+
+// Every other test of a binary waits until its first one has ended, so that
+// one is the shortest by what the map before says, and not the longest.
+func TestTheTestsOfABinaryWaitForItsShortestOne(t *testing.T) {
+	t.Parallel()
+	costs := map[string]testimpact.Cost{"e2e/host TestLong": light(9000), "e2e/host TestMid": light(800), "e2e/host TestShort": light(20)}
+	binary := map[string]testRun{}
+	for id := range costs {
+		binary[strings.TrimPrefix(id, "e2e/host ")] = testRun{profile: profileOf("A"), prints: "PASS\n"}
+	}
+	r := onePackage(t, binary, slices.Sorted(maps.Keys(binary)), nil)
+	r.budget = roomy()
+	var stdout bytes.Buffer
+	if err := r.do(&stdout, "record", "-root", r.root, "-module", "e2e", "-plan", planOfEvery(t, costs), "-out", filepath.Join(t.TempDir(), "map.json.gz")); err != nil {
+		t.Fatalf("record: %v\n%s", err, stdout.String())
+	}
+	if len(r.runs) != 3 || r.runs[0].test != "TestShort" {
+		t.Errorf("the tests ran as %+v, want TestShort first and each once", r.runs)
+	}
+}
+
+// Which test starts where none runs. The order of the queue is that of
+// inOrder: the tests that run alone, the tests without a time, the others,
+// longest first.
+func TestTheTestThatStartsWhereNoneRuns(t *testing.T) {
+	t.Parallel()
+	alone, wide, failed, blank, briefer := light(700), light(600), light(500), light(5), light(3)
+	alone.Alone, wide.Reads, failed.Failed, blank.Blank, briefer.Blank = true, spillLimit+1, true, true, true
+	for _, c := range []struct {
+		name   string
+		queue  map[string]testimpact.Cost
+		folded bool
+		lanes  int
+		want   string
+	}{
+		{name: "the shortest", queue: map[string]testimpact.Cost{"TestA": light(900), "TestB": light(30), "TestC": light(20), "TestD": light(40)}, lanes: 2, want: "TestC"},
+		{name: "of two as short the first by name", queue: map[string]testimpact.Cost{"TestA": light(900), "TestC": light(20), "TestB": light(20)}, lanes: 2, want: "TestB"},
+		{name: "the longest once a profile is folded", queue: map[string]testimpact.Cost{"TestA": light(20), "TestB": light(900)}, folded: true, lanes: 2, want: "TestB"},
+		{name: "as listed in one lane", queue: map[string]testimpact.Cost{"TestA": light(900), "TestB": light(20)}, lanes: 1, want: "TestA"},
+		{name: "a test that runs alone waits for none", queue: map[string]testimpact.Cost{"TestA": light(20), "TestB": alone}, lanes: 2, want: "TestB"},
+		{name: "one that opens many files runs alone", queue: map[string]testimpact.Cost{"TestA": light(20), "TestB": wide}, lanes: 2, want: "TestB"},
+		{name: "one that failed runs alone", queue: map[string]testimpact.Cost{"TestA": light(20), "TestB": failed}, lanes: 2, want: "TestB"},
+		{name: "no test without a time while one has one", queue: map[string]testimpact.Cost{"TestA": {}, "TestB": light(900), "TestC": light(20)}, lanes: 2, want: "TestC"},
+		{name: "the first where none has a time", queue: map[string]testimpact.Cost{"TestB": {}, "TestA": {}}, lanes: 2, want: "TestA"},
+		{name: "one whose record shows a profile before one whose does not", queue: map[string]testimpact.Cost{"TestA": light(900), "TestB": blank, "TestC": light(20)}, lanes: 2, want: "TestC"},
+		{name: "in whichever order they come", queue: map[string]testimpact.Cost{"TestA": light(4), "TestB": blank, "TestC": briefer}, lanes: 2, want: "TestA"},
+		{name: "the shortest where no record shows one", queue: map[string]testimpact.Cost{"TestB": blank, "TestC": briefer}, lanes: 2, want: "TestC"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			budget := roomy()
+			rec := &recorder{config: fixtureConfig(t), clock: clock.NewFake(theDay), budget: budget, limits: budget.l, lanes: c.lanes, state: &poolState{lanes: c.lanes}, stderr: io.Discard, counts: counts{again: map[string]int{}, waited: map[string]int{}}}
+			p := &pool{r: rec, ledger: newLedger(), running: map[int]*active{}, folded: c.folded}
+			cost := func(name string) testimpact.Cost { return c.queue[name] }
+			var queue []*waiting
+			for _, name := range inOrder(slices.Sorted(maps.Keys(c.queue)), cost, budget.l, c.lanes) {
+				queue = append(queue, &waiting{name: name, cost: cost(name)})
+			}
+			if at, ok := p.next(queue); !ok || queue[at].name != c.want {
+				t.Errorf("the test at %d starts (%v), %s; want %s", at, ok, queue[at].name, c.want)
+			}
+			for _, w := range queue {
+				if w.passed != 0 {
+					t.Errorf("%s was passed %d times, want none: a test that waits for a profile waits for no lane", w.name, w.passed)
+				}
+			}
+		})
 	}
 }
 
@@ -719,7 +788,7 @@ func TestAProfileCutShortOpensThePoolForNoOtherTest(t *testing.T) {
 	r.budget = roomy()
 	r.budget.read = make(chan struct{}, 1)
 	plan := planOfEvery(t, map[string]testimpact.Cost{
-		"e2e/host TestCut": light(9000), "e2e/host TestNext": light(8000), "e2e/host TestA": light(900), "e2e/host TestB": light(800),
+		"e2e/host TestCut": light(10), "e2e/host TestNext": light(20), "e2e/host TestA": light(900), "e2e/host TestB": light(800),
 	})
 	out := filepath.Join(t.TempDir(), "map.json.gz")
 	var stdout bytes.Buffer
@@ -794,7 +863,7 @@ func TestTestsRecordedBesideEachOtherAreRecordedWithTheirSharesOfTheTime(t *test
 	}, []string{"TestFirst", "TestA", "TestB"}, nil)
 	r.budget = roomy()
 	plan := planOfEvery(t, map[string]testimpact.Cost{
-		"e2e/host TestFirst": light(9000), "e2e/host TestA": light(900), "e2e/host TestB": light(800),
+		"e2e/host TestFirst": light(10), "e2e/host TestA": light(900), "e2e/host TestB": light(800),
 	})
 	out := filepath.Join(t.TempDir(), "map.json.gz")
 	var stdout bytes.Buffer
@@ -943,15 +1012,12 @@ func TestARecordingIsCountedByTheTimeItsTestsTookTogether(t *testing.T) {
 		"e2e/host TestC": {Millis: 600_000, Share: 200_000},
 	}
 	every := testimpact.Plan{Mode: testimpact.ModeFull, Tests: 4, Millis: 2_200_000, Costs: costs}
-	if got := recordingSeconds(every); got != 1000 {
-		t.Errorf("a plan of every test counts %d s, want 1000: 400 alone and 600 together", got)
-	}
-	if got := len(recordingShards(every, 12)); got != 4 {
-		t.Errorf("a plan of every test is recorded in %d shards, want 4: one for each 300 s of 1000", got)
+	if got := recordingMillis(every); got != 1_000_080 {
+		t.Errorf("a plan of every test counts %d ms, want 1000080: 400 s alone, 600 s together, and 20 ms for each process", got)
 	}
 	every.Costs = nil
-	if got := recordingSeconds(every); got != 2200 {
-		t.Errorf("a plan that does not say what each test cost counts %d s, want the 2200 the map holds", got)
+	if got := recordingMillis(every); got != 2_200_000 {
+		t.Errorf("a plan that does not say what each test cost counts %d ms, want the 2200 s the map holds", got)
 	}
 	picked := testimpact.Plan{
 		Mode: testimpact.ModePicked, PickedMillis: 1_000_000, Costs: costs,
@@ -962,12 +1028,12 @@ func TestARecordingIsCountedByTheTimeItsTestsTookTogether(t *testing.T) {
 		},
 	}
 	// 400 alone, 200 as TestA's share, and 10 for the test never recorded.
-	if got := recordingSeconds(picked); got != 610 {
-		t.Errorf("a plan of three picks counts %d s, want 610", got)
+	if got := recordingMillis(picked); got != 610_040 {
+		t.Errorf("a plan of three picks counts %d ms, want 610040", got)
 	}
 	picked.Costs = nil
-	if got := recordingSeconds(picked); got != 1010 {
-		t.Errorf("the same plan without the tests' costs counts %d s, want 1010", got)
+	if got := recordingMillis(picked); got != 1_010_040 {
+		t.Errorf("the same plan without the tests' costs counts %d ms, want 1010040", got)
 	}
 }
 

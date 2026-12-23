@@ -159,17 +159,18 @@ jobs=2
 }
 
 // plan -shards says what each shard holds, in the time the map before
-// recorded: the one package of the two tests weighs three shards' share, so
-// it is cut, one test to each of the first two shards, the heavier to the
-// first, and the third holds nothing. The plan also says what each test
-// cost, for the recording to deal the same and to size its tests by.
+// recorded: the one package of the two tests weighs more than a shard's
+// share, so it is cut, one test to each of the two shards, the heavier to
+// the first. Their time fills three, but none is made for no test. The plan
+// also says what each test cost, for the recording to deal the same and to
+// size its tests by.
 func TestThePlanOfARecordingSaysWhatEachOfItsShardsHolds(t *testing.T) {
 	t.Parallel()
 	r, m := twoTests(t)
 	file := r.writeMap("map", m)
 	p, _ := r.plan("-module", "e2e", "-map", file, "-every", "-shards", "12")
-	if want := []testimpact.ShardLoad{{Tests: 1, Millis: 500_000}, {Tests: 1, Millis: 400_000}, {}}; !slices.Equal(p.ShardLoads, want) || !slices.Equal(p.Shards, []int{0, 1, 2}) {
-		t.Errorf("plan -every -shards 12 = shards %v holding %+v, want shards [0 1 2] holding %+v", p.Shards, p.ShardLoads, want)
+	if want := []testimpact.ShardLoad{{Tests: 1, Millis: 500_000}, {Tests: 1, Millis: 400_000}}; !slices.Equal(p.ShardLoads, want) || !slices.Equal(p.Shards, []int{0, 1}) {
+		t.Errorf("plan -every -shards 12 = shards %v holding %+v, want shards [0 1] holding %+v", p.Shards, p.ShardLoads, want)
 	}
 	if want := map[string]testimpact.Cost{"e2e/a TestF": {Millis: 400_000}, "e2e/a TestG": {Millis: 500_000}}; !maps.Equal(p.Costs, want) {
 		t.Errorf("plan -every -shards 12 says the tests cost %+v, want %+v", p.Costs, want)
@@ -177,7 +178,7 @@ func TestThePlanOfARecordingSaysWhatEachOfItsShardsHolds(t *testing.T) {
 	// A plan of the picked tests says it of its picks alone: TestF, the
 	// one test the change reaches, took 400 s.
 	p, _ = r.plan("-module", "e2e", "-map", file, "-shards", "12")
-	if want := []testimpact.ShardLoad{{Tests: 1, Millis: 400_000}, {}}; !slices.Equal(p.ShardLoads, want) || !slices.Equal(names(p.Picks), []string{"TestF"}) {
+	if want := []testimpact.ShardLoad{{Tests: 1, Millis: 400_000}}; !slices.Equal(p.ShardLoads, want) || !slices.Equal(names(p.Picks), []string{"TestF"}) {
 		t.Errorf("plan -shards 12 picked %q in shards holding %+v, want TestF in shards holding %+v", names(p.Picks), p.ShardLoads, want)
 	}
 	// Without -shards a plan names no shard and no load, as the gate reads

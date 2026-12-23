@@ -221,7 +221,7 @@ func TestAMapThatDoesNotSayWhenItWasRecordedCountsAsOld(t *testing.T) {
 			t.Errorf("recorded at %q: plan = %s, young %+v; want TestF picked and not young", at, p.Mode, p.Young)
 		}
 		writeModulePlan(t, dir, "libs-q", youngOther)
-		if outputs, _ := matrixOf(t, dir); outputs == nothing || !strings.Contains(outputs, `"items":"e2e:e2e:0:2"`) {
+		if outputs, _ := matrixOf(t, dir); outputs == nothing || !strings.Contains(outputs, `"items":"e2e:e2e:0:1"`) {
 			t.Errorf("recorded at %q: the outputs = %q, want e2e recorded", at, outputs)
 		}
 	}
