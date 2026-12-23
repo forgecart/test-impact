@@ -113,7 +113,9 @@
 //     or lost since the map's commit, or a file of it that came with a
 //     //go: directive other than an embed pattern or that is linked and is
 //     not Go (edgeRule); every such binary where the map does not list
-//     what it links;
+//     what it links; but where the code the initialisers run is the listed
+//     calls of a pure one, which act on nothing else, only the cheapest test
+//     of each binary, and none where they cannot fail (besideListed);
 //   - it executed generated code whose source changed: the query of a
 //     changed .sql file, the code of a changed .proto file (one under
 //     testdata, or outside Generated.Proto.Root where the config names

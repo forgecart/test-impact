@@ -30,7 +30,10 @@ import (
 // when the new package can make the packages that were there start in
 // another order (orderKept), or another edge out of the importer that
 // differs from the map's commit can (edgeRule). Multi-package closures stay
-// broad for now.
+// broad for now. Of the initialisers that run code, one that makes its value
+// by the listed calls of a pure one (besideListed) picks at most the
+// cheapest test of the binary: it acts on nothing else, and where it may
+// fail it fails alike in every test.
 //
 // An init function that only registers into a listed registry
 // (Registries, registryOnly) is seen only by the tests that executed the
@@ -78,6 +81,14 @@ type startFacts struct {
 	// and imports are then not all it imports.
 	imports  []string
 	readable bool
+	// bare is set when no file of it imports anything or gives a
+	// package-level variable a value: where it does nothing at start
+	// besides, it has no place in the order the packages start in
+	// (orderKept).
+	bare bool
+	// probe is set when an initialiser that why leaves out may fail when a
+	// process starts (besideListed).
+	probe bool
 	// why says why it may do something when a process starts, or why that
 	// cannot be told; "" when it does nothing.
 	why string
@@ -141,13 +152,17 @@ var countedBuilds = [][2]string{
 // link it already (another file of the package may import it, but only in
 // another build: that is no answer). Such a binary's tests run unless what
 // the import links anew does nothing at start and changes no package's
-// place in the order the packages start in (quiet).
+// place in the order the packages start in (quiet). Of a quiet binary the
+// cheapest test runs where what is linked anew makes a value by a call that
+// may fail at start (startFacts.probe).
 func (s *selection) newImport(file, imported string) bool {
 	dir := path.Dir(file)
 	reason := "its binary links the package " + dir + ", which imports " + imported + " for the first time in " + file
 	picked := false
-	binaries, quiet := map[string]bool{}, map[string]bool{}
+	// quiet are the places of the tests of each quiet binary.
+	binaries, quiet := map[string]bool{}, map[string][]int{}
 	keeper := ""
+	inner, inWorkspace := s.in.Config.PackageDir(imported)
 	for _, at := range s.ix.linkers[dir] {
 		binary := s.in.Map.Tests[at].Package
 		binaries[binary] = true
@@ -158,7 +173,6 @@ func (s *selection) newImport(file, imported string) bool {
 			continue
 		}
 		_, listed := s.ix.linked[binary]
-		inner, inWorkspace := s.in.Config.PackageDir(imported)
 		if !known || !listed || !inWorkspace {
 			picked = s.pick(at, reason) || picked
 			continue
@@ -168,14 +182,23 @@ func (s *selection) newImport(file, imported string) bool {
 			picked = s.pick(at, reason+": "+why) || picked
 			continue
 		}
-		quiet[binary], keeper = true, j
+		quiet[binary], keeper = append(quiet[binary], at), j
 	}
-	if len(quiet) > 0 {
-		order := "(" + imported + " starts before " + keeper + " in the linker's order, " + dir + " waits for " + keeper + ", and " + keeper + " waits for every import of " + imported + ")"
-		if keeper == dir {
-			order = "(" + imported + " starts before " + dir + " in the linker's order, and " + dir + " waits for every import of " + imported + ")"
+	if len(quiet) > 0 && s.startFacts(inner).probe {
+		for _, binary := range sortedKeys(mapKeys(quiet)) {
+			if at := s.cheapest(quiet[binary]); at >= 0 {
+				picked = s.pick(at, reason+": what that links anew makes its values at start by calls that act on nothing else, and that may fail there alike in every test of the binary: the cheapest test of its binary") || picked
+			}
 		}
-		s.notes = append(s.notes, file+" imports "+imported+" for the first time: what that links anew does nothing when a process starts (no init function, no initialiser that can run code or fail, no link directive, no cgo, no file but Go), and no package starts in another order "+order+": no test is picked for it in "+strconv.Itoa(len(quiet))+" of the "+strconv.Itoa(len(binaries))+" binaries that link "+dir)
+	} else if len(quiet) > 0 {
+		order := "(" + imported + " starts before " + keeper + " in the linker's order, " + dir + " waits for " + keeper + ", and " + keeper + " waits for every import of " + imported + ")"
+		switch keeper {
+		case dir:
+			order = "(" + imported + " starts before " + dir + " in the linker's order, and " + dir + " waits for every import of " + imported + ")"
+		case inner:
+			order = "(" + imported + " imports nothing and gives no variable a value, so it has no place in the linker's order)"
+		}
+		s.notes = append(s.notes, file+" imports "+imported+" for the first time: what that links anew does nothing when a process starts (no init function, no initialiser that can act or fail, no link directive, no cgo, no file but Go), and no package starts in another order "+order+": no test is picked for it in "+strconv.Itoa(len(quiet))+" of the "+strconv.Itoa(len(binaries))+" binaries that link "+dir)
 	}
 	return picked
 }
@@ -252,8 +275,8 @@ func (s *selection) newlyLinked(at int, imported string) closureJudgement {
 // startFacts reads the package in dir of the tree under test, every file
 // of every build: what it imports, and why it may do something when a
 // process starts, "" when it does nothing (no init function, no
-// initialiser that can run code or fail, no link directive, no cgo, no
-// linked file but Go).
+// initialiser that can run code or fail, but for one that besideListed
+// leaves out, no link directive, no cgo, no linked file but Go).
 func (s *selection) startFacts(dir string) *startFacts {
 	if facts, ok := s.start.facts[dir]; ok {
 		return facts
@@ -262,6 +285,7 @@ func (s *selection) startFacts(dir string) *startFacts {
 	facts := &startFacts{readable: len(files) > 0}
 	parsed := map[string]*ast.File{}
 	imports := map[string]bool{}
+	values := false
 	for _, file := range files {
 		src := s.in.Source.New(file)
 		tree, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution|parser.ParseComments)
@@ -270,6 +294,7 @@ func (s *selection) startFacts(dir string) *startFacts {
 			continue
 		}
 		parsed[file] = tree
+		values = values || len(valued(tree)) > 0
 		for _, spec := range tree.Imports {
 			if importPath, err := strconv.Unquote(spec.Path.Value); err == nil {
 				imports[importPath] = true
@@ -278,10 +303,67 @@ func (s *selection) startFacts(dir string) *startFacts {
 	}
 	if facts.readable {
 		facts.imports = sortedKeys(imports)
+		facts.bare = len(imports) == 0 && !values
 	}
 	facts.why = s.startWork(dir, files, parsed)
 	s.start.facts[dir] = facts
+	if facts.why != "" {
+		facts.why, facts.probe = s.besideListed(dir, files, parsed)
+	}
 	return facts
+}
+
+// valued returns the specifications of a file that give package-level
+// variables a value where they declare them. The compiler may make that
+// value in a function that runs at start.
+func valued(file *ast.File) []*ast.ValueSpec {
+	var specs []*ast.ValueSpec
+	for _, decl := range file.Decls {
+		d, ok := decl.(*ast.GenDecl)
+		if !ok || d.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range d.Specs {
+			if value, ok := spec.(*ast.ValueSpec); ok && len(value.Values) > 0 {
+				specs = append(specs, value)
+			}
+		}
+	}
+	return specs
+}
+
+// besideListed is startWork for a package linked anew that does something at
+// start, but that it leaves out an initialiser that makes its value by
+// listed calls: one that is pure (pure.go) and calls no function of the
+// workspace, so that its calls are those of pureCalls, pureTypeReads and
+// descriptorReads and conversions that cannot fail. probe is set when one of
+// those left out may panic.
+//
+// Such an initialiser writes nothing that another package or a test reads
+// but its variable. The binary did not link the package before, so in it no
+// code reads the variable but what the change calls anew, and the tests that
+// execute the calling code are picked for that. The arguments are constants,
+// so a call that panics does so in every test of the binary, and one of them
+// shows it.
+//
+// A call of a function of the workspace keeps every test, pure as it may be.
+// Each would execute the function as its binary starts, and the records of
+// those not picked, which the next map carries, would not say so: a later
+// change that makes the function act would not reach them.
+func (s *selection) besideListed(dir string, files []string, parsed map[string]*ast.File) (why string, probe bool) {
+	known := *s.resolver(dir, false)
+	known.funcs, known.importedFuncs = nil, nil
+	for _, tree := range parsed {
+		scope := newInitScope(tree.Imports, &known, nilConversions{isStruct: known.structTypes(), bare: true})
+		for _, value := range valued(tree) {
+			if impure, fails := pureInit(value, scope); impure == "" {
+				value.Values = nil
+				probe = probe || fails
+			}
+		}
+	}
+	why = s.startWork(dir, files, parsed)
+	return why, probe
 }
 
 // startWork says why the package in dir of the tree under test, its Go
@@ -375,6 +457,20 @@ func fileStartWork(file string, parsed *ast.File, known *typeResolver) string {
 // vouches for another (countedIn); the walks read only the files every
 // build compiles and never enter imported, so they are never more than the
 // real dependencies.
+//
+// An imported package that does nothing at start, imports nothing and gives
+// no variable a value (startFacts.bare) needs no such J and is named in its
+// place: it has no place in that order. The compiler gives a package an
+// inittask only for an import that has one or for a function to run at
+// start, one of its own or the one it makes for the values it cannot lay out
+// (cmd/compile/internal/pkginit, MakeTask), and notes the edge importer →
+// imported in importer's inittask only where imported has one. The linker
+// orders the inittasks by their names and those edges, and sees nothing else
+// of the packages (cmd/link/internal/ld, inittaskSym): with the import and
+// without it, it orders the same ones by the same edges. Two kinds of builds
+// are left out of this, for the compiler has a package run code of its own at
+// start there: one that measures the coverage of imported itself (-coverpkg),
+// and one with -asan.
 func (s *selection) orderKept(importer, imported string) (string, bool) {
 	key := importer + " " + imported
 	if keeper, ok := s.start.kept[key]; ok {
@@ -394,6 +490,9 @@ func (s *selection) keeper(importer, imported string) string {
 		// at start is no question here: a first-time import was judged
 		// quiet before, and a package linked already is started already.
 		return ""
+	}
+	if facts.bare && facts.why == "" {
+		return imported
 	}
 	waits := func(walk depWalk) bool {
 		for _, imp := range facts.imports {
@@ -965,7 +1064,20 @@ func (s *selection) pickCheapest(dir, reason string) bool {
 		binary := s.in.Map.Tests[at].Package
 		binaries[binary] = append(binaries[binary], at)
 	}
-	cheapest := func(tests []int, passed bool) int {
+	picked := false
+	for _, binary := range sortedKeys(mapKeys(binaries)) {
+		if probe := s.cheapest(binaries[binary]); probe >= 0 {
+			picked = s.pick(probe, reason) || picked
+		}
+	}
+	return picked
+}
+
+// cheapest returns, of the tests at the given places, the cheapest of the
+// tree under test that passed when recorded; where none did, the cheapest
+// of the tree under test; -1 where it holds none.
+func (s *selection) cheapest(tests []int) int {
+	for _, passed := range []bool{true, false} {
 		best := -1
 		for _, at := range tests {
 			t := s.in.Map.Tests[at]
@@ -976,19 +1088,11 @@ func (s *selection) pickCheapest(dir, reason string) bool {
 				best = at
 			}
 		}
-		return best
-	}
-	picked := false
-	for _, binary := range sortedKeys(mapKeys(binaries)) {
-		probe := cheapest(binaries[binary], true)
-		if probe < 0 {
-			probe = cheapest(binaries[binary], false)
-		}
-		if probe >= 0 {
-			picked = s.pick(probe, reason) || picked
+		if best >= 0 {
+			return best
 		}
 	}
-	return picked
+	return -1
 }
 
 // mapKeys returns the keys of a map as a set.
