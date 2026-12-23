@@ -25,9 +25,11 @@ type Uses struct {
 	Vars, Live bool
 	// Impure says why the initialiser of a Live one is not pure (pureInit),
 	// "" when each is; Probe is true when a pure one may still fail when
-	// the process starts.
-	Impure string
-	Probe  bool
+	// the process starts, and FromProto when a proto file showed one to be
+	// pure (protoVar).
+	Impure    string
+	Probe     bool
+	FromProto bool
 }
 
 // FindUses reads a Go file for the places that name a changed declaration
@@ -164,12 +166,14 @@ func findUses(src []byte, importPath, pkg string, same bool, names, members map[
 						continue
 					}
 					uses.Live = true
+					answered := known.answered()
 					why, probe := pureInit(s, scope)
 					switch {
 					case why != "" && uses.Impure == "":
 						uses.Impure = "the initialiser of " + s.Names[0].Name + " is not pure: " + why
 					case why == "":
 						uses.Probe = uses.Probe || probe
+						uses.FromProto = uses.FromProto || known.answered() > answered
 					}
 				}
 			}
