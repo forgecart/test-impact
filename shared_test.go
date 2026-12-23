@@ -273,6 +273,44 @@ func TestAChangeNoBuilderReachesIsJudgedByTheTestsThatExecutedIt(t *testing.T) {
 	}
 }
 
+// A file under the paths of two shares is judged by each: a change only
+// the second's builders reach picks the tests that stand on its state, and
+// not those that stand on the first's.
+func TestAFileOfTwoSharesIsJudgedByEach(t *testing.T) {
+	t.Parallel()
+	const (
+		template = builderFile + "#server.makeTemplate"
+		shared   = builderFile + "#server.makeShared"
+	)
+	rec := func(name string, funcs ...string) testimpact.Recorded {
+		return testimpact.Recorded{Test: testimpact.Test{Package: "e2e/a", Name: name, Passed: true}, Funcs: funcs}
+	}
+	m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+		rec("TestTemplate", template),
+		rec("TestShared", shared),
+		rec("TestGuard", template, guardsFile+"#guardText"),
+	}, nil)
+	tests := map[string][]string{"e2e/a": {"TestGuard", "TestShared", "TestTemplate"}}
+	tree := map[string]string{builderFile: builderSrc, guardsFile: guardsSrc, migrateFile: migrateSrc}
+	updated := map[string]string{builderFile: builderSrc, guardsFile: strings.Replace(guardsSrc, `"guard "`, `"guard: "`, 1), migrateFile: migrateSrc}
+	cfg := fixtureConfig(t)
+	cfg.Shared = []testimpact.Share{
+		{Paths: []string{"libs/pkg/dbtest/"}, Package: "libs/pkg/dbtest", Entry: template, Builders: []string{template}, Why: "the template"},
+		{Paths: []string{"libs/pkg/dbtest/"}, Package: "libs/pkg/dbtest", Entry: shared, Builders: []string{shared}, Why: "the shared database"},
+	}
+	plan := selectPlan(t, testimpact.Input{Config: cfg,
+		Map: m, Tests: tests, Changes: []testimpact.Change{{Path: guardsFile, Status: 'M'}},
+		Source: source{old: tree, updated: updated},
+	})
+	var got []string
+	for _, pick := range plan.Picks {
+		got = append(got, pick.Name)
+	}
+	if want := []string{"TestGuard", "TestShared"}; !slices.Equal(got, want) {
+		t.Errorf("picked %q, want %q", got, want)
+	}
+}
+
 // The builders' reach is read in both trees: the code of the map's commit built
 // what the recorded tests stood on. A call that the change takes out of a
 // package outside the share's paths still led a builder to what changed with
@@ -311,43 +349,5 @@ func TestWhatABuilderReachedAtTheMapsCommitCounts(t *testing.T) {
 	}))
 	if want := []string{"TestBuilder", "TestSecond"}; !slices.Equal(got, want) {
 		t.Errorf("picked %q (%q), want %q", got, reasons, want)
-	}
-}
-
-// A file under the paths of two shares is judged by each: a change only
-// the second's builders reach picks the tests that stand on its state, and
-// not those that stand on the first's.
-func TestAFileOfTwoSharesIsJudgedByEach(t *testing.T) {
-	t.Parallel()
-	const (
-		template = builderFile + "#server.makeTemplate"
-		shared   = builderFile + "#server.makeShared"
-	)
-	rec := func(name string, funcs ...string) testimpact.Recorded {
-		return testimpact.Recorded{Test: testimpact.Test{Package: "e2e/a", Name: name, Passed: true}, Funcs: funcs}
-	}
-	m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
-		rec("TestTemplate", template),
-		rec("TestShared", shared),
-		rec("TestGuard", template, guardsFile+"#guardText"),
-	}, nil)
-	tests := map[string][]string{"e2e/a": {"TestGuard", "TestShared", "TestTemplate"}}
-	tree := map[string]string{builderFile: builderSrc, guardsFile: guardsSrc, migrateFile: migrateSrc}
-	updated := map[string]string{builderFile: builderSrc, guardsFile: strings.Replace(guardsSrc, `"guard "`, `"guard: "`, 1), migrateFile: migrateSrc}
-	cfg := fixtureConfig(t)
-	cfg.Shared = []testimpact.Share{
-		{Paths: []string{"libs/pkg/dbtest/"}, Package: "libs/pkg/dbtest", Entry: template, Builders: []string{template}, Why: "the template"},
-		{Paths: []string{"libs/pkg/dbtest/"}, Package: "libs/pkg/dbtest", Entry: shared, Builders: []string{shared}, Why: "the shared database"},
-	}
-	plan := selectPlan(t, testimpact.Input{Config: cfg,
-		Map: m, Tests: tests, Changes: []testimpact.Change{{Path: guardsFile, Status: 'M'}},
-		Source: source{old: tree, updated: updated},
-	})
-	var got []string
-	for _, pick := range plan.Picks {
-		got = append(got, pick.Name)
-	}
-	if want := []string{"TestGuard", "TestShared"}; !slices.Equal(got, want) {
-		t.Errorf("picked %q, want %q", got, want)
 	}
 }
