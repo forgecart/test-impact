@@ -49,6 +49,9 @@ type attributeWorld struct {
 	// what each such run does in turn before atHead answers.
 	atHead   map[string]string
 	headRuns map[string][]string
+	// beside is what TestBroken does beside the tests it failed beside, by
+	// the commit cut to 12 (goTestBeside); it fails where it is not set.
+	beside besideRuns
 	// landings are the commits of the landings, oldest first, and redFrom
 	// the first of them each test is red at, by id: it passes before it,
 	// and at every one where it has none.
@@ -150,6 +153,9 @@ func (w *attributeWorld) record(ctx context.Context, dir string, args []string) 
 }
 
 func (w *attributeWorld) goTest(ctx context.Context, dir string, args []string) ([]byte, error) {
+	if len(args) > 3 && args[1] == "-json" {
+		return w.goTestBeside(dir, args)
+	}
 	at := slices.Index(args, "-run")
 	if len(args) < 3 || args[0] != "test" || args[1] != "-count=1" || args[2] != "-v" || at < 0 || at+2 != len(args)-1 || args[len(args)-1] != "." {
 		w.t.Errorf("attribute ran go %q, which is no run of one test in its package", args)

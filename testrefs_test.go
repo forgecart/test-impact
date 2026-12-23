@@ -807,6 +807,37 @@ func TestWhatHasAChangedNameInTheOtherTestPackageIsFollowed(t *testing.T) {
 	}
 }
 
+// Where a test comes to a changed declaration by two ways, its reason tells the
+// one of the helper that the test files declare first, and where it names two of
+// them, the first by name.
+func TestTheReasonOfAChangedDeclarationTellsTheFirstOfTwoWays(t *testing.T) {
+	t.Parallel()
+	const file = "e2e/shop/shop_test.go"
+	text := func(value string) string {
+		return shopTest + `
+func alpha() int { return ` + value + ` }
+
+func omega() int { return ` + value + ` }
+
+func callsOmega() int { return omega() }
+
+func callsAlpha() int { return alpha() }
+
+func TestSix(t *testing.T) { _ = callsAlpha() + callsOmega() }
+
+func TestSeven(t *testing.T) { _ = omega() + alpha() }
+`
+	}
+	reasons, why := testimpact.ReachOfTestFile(shopPackage(text("2"), nil), file, text("1"))
+	want := map[string]string{
+		"TestSix":   "references callsOmega, which references omega of " + file + ", which changed",
+		"TestSeven": "references alpha of " + file + ", which changed",
+	}
+	if why != "" || !maps.Equal(reasons, want) {
+		t.Errorf("reached %q, why %q, want %q", reasons, why, want)
+	}
+}
+
 func TestAChangedTestFileThatCannotBeToldApartReachesThePackage(t *testing.T) {
 	t.Parallel()
 	const file = "e2e/shop/shop_test.go"
@@ -923,6 +954,11 @@ func TestAChangedTestFileThatCannotBeToldApartReachesThePackage(t *testing.T) {
 			"a test file of the package has a //go:linkname directive",
 			shopTest, changedHelper, map[string]string{"link_test.go": "package shop\n\nimport _ \"unsafe\"\n\n//go:linkname now runtime.nanotime\nfunc now() int64\n"},
 			"e2e/shop/link_test.go of the package has a //go:linkname directive",
+		},
+		{
+			"a file of the package that does not parse has a //go:linkname directive",
+			shopTest, changedHelper, map[string]string{"link.go": "package shop\n\nimport _ \"unsafe\"\n\n//go:linkname now runtime.nanotime\nfunc now( int64\n"},
+			"e2e/shop/link.go of the package has a //go:linkname directive",
 		},
 		{
 			"a file of the package uses cgo",

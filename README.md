@@ -70,6 +70,9 @@ Each failed test gets one verdict:
 Before it counts a MISS, `backstop` runs the test again at the recording's commit.
 One that passes under `go test -run` twice and fails again under the recorder failed only when recorded: a warning, not a MISS.
 
+A recording takes several times what `go test` takes. `plan -rest` records only what the landing reaches and has every other test run with `go test`: every test still runs after every merge, for less, and a test that fails is judged the same way.
+See [docs/after-merge.md](docs/after-merge.md).
+
 **Impact levels.** These are optional, and off by default.
 A few rules are broad on purpose, and each has a ladder: its levels, from its widest to a narrower one.
 The widest level is the rule as it always was.
@@ -77,7 +80,7 @@ The widest level is the rule as it always was.
 | rule | ladder, widest first | what the narrower level does |
 |---|---|---|
 | `sometimes` | `package` → `function` | a function a test executes only in some runs picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came` → `came` | a record older than the code it runs (landings came after the map's commit) is picked again only for a change that takes back what landed, a file in a package that came after the map's commit, or a key of a keyed file that code newer than the map names, not for a migration, fixture or roles file, nor for every key that came or went |
+| `stale` | `db+came` → `came` | a record older than the code it runs (landings came after the map's commit) is picked again only for a change that takes back what landed, a file in a package that came after the map's commit, a data file that a test file of its package embeds, or a key of a keyed file that code newer than the map names, not for a migration, fixture or roles file, nor for every key that came or went |
 | `registration` | `readers+probe` → `readers` | an `init` function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker` → `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive` → `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |
@@ -124,7 +127,7 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | an import that a test file gained or lost | no more than the code that uses it does, where what it links anew into the test binary runs nothing at start (no `init` function, no initialiser that is not pure or that calls a function of the workspace), what it named is still linked, and no package starts in another order; and the cheapest test of the package, where a variable of its test files may fail at start by what an import brought (`var third = sizes.All[2]`); else every test of the package |
 | a file a test opened at run time | the tests that opened it (where tests were recorded side by side, every test running then is counted, see [Limitations](#limitations)); a file outside the planned module needs `otherFiles: reached` or a `quiet` entry, else every test runs |
 | a file added to or removed from a directory a test listed | the tests that listed the nearest such directory |
-| a file a `//go:embed` pattern takes | the tests that executed the embedding package, or only those that executed a reader of an unexported variable; for JSON the config lists as keyed, those whose code names a key that came, went or changed its value |
+| a file a `//go:embed` pattern takes | the tests that executed the embedding package, or only those that executed a reader of an unexported variable; for the variable of a test file, the tests of its package that name it, directly or through other declarations of the test files, or every test of that package where this cannot be told or the file is new; for JSON the config lists as keyed, those whose code names a key that came, went or changed its value |
 | a `.proto` file code is generated from | the tests that executed its generated code, or whose test files name its descriptor; under `testdata` it is a fixture, judged by the tests that opened it |
 | `go.mod` or `go.sum` | the tests whose binary links a module whose version moved |
 | a package's first import of another package | where no package starts in another order for it: no more than the code that uses it does, if what it links anew does nothing at start, and the cheapest test of each binary that links the package, if all that does is a call such as `regexp.MustCompile` of a constant, or if a variable of the importing package, or of one that imports that, may fail at start by what it brought (`var third = sizes.All[2]`); else every test whose binary links the package; and the tests that opened the package's directory, as one does that asks `go list` what the package imports |
@@ -138,7 +141,7 @@ Four cases are about the map rather than the change:
 
 - A test the map does not hold, new or never recorded, always runs.
 - A recording may carry from the map before every test it does not pick (`plan` without `-base`, `merge -previous -plan`). Its plan also picks the tests whose record would no longer say all they run at start: every test whose binary runs a pure initialiser that calls a function of the workspace, or an `init` function that registers into a listed registry, where one is new or changed. And it picks the cheapest test where a binary links a package for the first time and nothing else is recorded: what the binaries link is read with a recording.
-- Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, or a package that came after the map's commit, or a key of a keyed file that such a package, or a function a landing added, names, or, for the tests that read the file, any key that came or went (level `stale`); the backstop names what such a record misses.
+- Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, a data file that a test file of their package embeds, or a package that came after the map's commit, or a key of a keyed file that such a package, or a function a landing added, names, or, for the tests that read the file, any key that came or went (level `stale`); the backstop names what such a record misses.
 - A change may take back what landed since the map's commit: a revert, an edit that ends at the old text, a file that came and goes again. Held against the map's commit that is no change, yet a test that has come to rest on the landing fails. So where a function, a part of one, a declaration, a typed query, or a file that holds none of these is as at the map's commit again and was not at the change's base, every test whose record is older than the code it runs is picked, at every level. What a change takes back of a test file picks the tests that name it.
 
 ## Install
@@ -218,7 +221,9 @@ A plan has one of three modes: `picked`, `empty` (no test runs) or `full` (every
 | `merge -out <map> <shard>...` | folds shards into a map; with `-previous` and `-plan`, carries the tests that were not recorded again from the map before; a test recorded in more than one pass gets one record of all of them |
 | `fetch -repo <owner/name> -module <dir> -out <map>` | downloads the newest map that a push run of the recording workflow on the trunk published as an artifact; reads the token from `GH_TOKEN`; `-levels-out <file>` also writes the shared level file of the same artifact |
 | `plan -module <dir> -map <map> -out <plan>` | plans the tests a change reaches; `-base`, `-head` and `-trunk` say which change, and which maps to trust; with `-base`, `-levels <file>` and `-own <file>` name the shared and the pull request's own level files, and `-proven <commit>` an earlier commit of the change that was tested in full and was green ([`once`](docs/config.md#once-one-green-run-is-enough)), or `-full-later` says that a [later run](docs/config.md#leaving-the-full-run-to-a-later-run) will run every test; `-every` plans a recording of every test; `-variant <name>` plans one variant's pass |
+| `plan … -rest -full-after <time> -full-landings <n> -shards <n>` | plans the run after a merge: the tests the landing reaches are recorded, and the rest is dealt over the same shards to run with `go test`; every test is recorded when the last recording of every test is older than the time, or more than `n` landings back ([docs/after-merge.md](docs/after-merge.md)) |
 | `action -plan <plan> -mode on\|shadow` | prints what to do with a plan |
+| `run -rest -plan <plan> -shard k/n -out <file>` | runs what such a plan leaves out of the recording, one shard's part, with `go test`, and writes how each test ended; `merge` takes the file with the shards, and `backstop`, `attribute` and `levels` judge it |
 | `run -plan <plan>` | runs the picked tests; `-n` prints the `go test` calls only; `-count <n>` runs each that many times; `-packages <dir,...>` runs only the picks of those packages; `GOFLAGS` reaches `go test` as it is |
 | `compare -plan <plan> -log <file>` | holds a plan against the output of a run of every test: a `MISS` line for each failed test the plan left out, a `LEVELS` line for each one the levels left out; `-summary` appends Markdown, `-out` writes JSON |
 | `verdict -plan <plan> -log <file> -map <map> -out <file>` | runs each failed test of a gate job again and sorts it into `flake`, `inherited`, `own`, `nontest` or `unjudged`; exits 0 whatever it finds; stopped by a time limit, it keeps the answers it had, and a test without one is `unjudged` |
@@ -249,6 +254,7 @@ Commit the config before you record the first maps: a change to it makes every p
 
 - **On every push to the trunk**, record each module and merge its shards into a map, and publish the map as an artifact.
   Once the gate plans, the same job can record every test (`plan -every`) and hold it against the gate's selections (`selections`, `backstop`), and with impact levels run `attribute` and `levels`.
+  In a large workspace, record what the landing reaches and run the other tests with `go test` (`plan -rest`, `run -rest`): [docs/after-merge.md](docs/after-merge.md) has the complete workflow.
 - **On a pull request**, `fetch` the map, then `plan -base "$(git merge-base origin/main HEAD)" -head HEAD -trunk origin/main`: only the files the pull request changed are judged, and a changed function body by the blocks each test executed.
   The base, the map's commit and the trunk must be in the clone (`fetch-depth: 0`).
 - **Start with `action -mode shadow`**, and switch to `on` once shadow runs show no misses.
@@ -372,6 +378,7 @@ Notes:
 - A child process of the test's own binary that ends before the test does is recorded with the test.
   Functions that other programs execute, or a child process killed or still running when the test ends, are not recorded; the files they open are.
 - A test is judged by what it did when recorded: a path it takes only in some runs counts once a recording has seen it.
+- A file that a test file embeds picks the tests of the package that name its variable. A test that comes to it in a way no name shows, such as a child process of the test binary started without `-test.run`, is missed ([the ways](docs/config.md#embedded-files)).
 - A change of comments and blank lines alone picks no test for the code it moves: one that asserts a line number of that code (`runtime.Caller`, a stack trace, the `file:line` of a log) is missed.
 - A test that lists what a `.proto` file declares, such as every call of a service, is picked for a new declaration where a lookup in the file's descriptor comes or changes with it ([which tests, and which not](docs/config.md#generated)).
   Without one, only the tests that executed the generated code, or whose test files name the descriptor, are.
@@ -402,6 +409,7 @@ Where a merge queue runs every test for such a file in any case, `plan -full-lat
 ## Documentation
 
 - [docs/config.md](docs/config.md): every key of `.testimpact.yaml`, its default and what is refused.
+- [docs/after-merge.md](docs/after-merge.md): the run after a merge, which records what a landing reaches and runs every other test, with a complete workflow.
 - [docs/levels.md](docs/levels.md): impact levels, the evidence that moves them, and their CI wiring.
 - [docs/kit.md](docs/kit.md): the protocol a test kit speaks to report what each test used of its databases.
 - [docs/nx.md](docs/nx.md): testimpact in a workspace that Nx runs through `@nx-go/nx-go`.
