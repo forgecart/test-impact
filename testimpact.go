@@ -140,11 +140,11 @@
 //     initialiser that reads it, reflection, a test file that names it or
 //     embeds the file, code of the package that changed since the map's
 //     commit, a map without the package's functions). Of a JSON file the
-//     config lists as keyed (KeyedEmbeds), a changed value reaches only
-//     the readers' tests that may have asked for its key: those of the
-//     embedding package, those that executed a function that names the key
-//     or one that reads every key, and those of a package whose test files
-//     name it (keyed.go);
+//     config lists as keyed (KeyedEmbeds), a key that came, went or
+//     changed its value reaches only the readers' tests that may have
+//     asked for it: those of the embedding package, those that executed a
+//     function that names the key or one that reads every key, and those
+//     of a package whose test files name it (keyed.go);
 //   - it opened a changed file, or the nearest directory above a file that
 //     was added or removed, or the directory of a package a Go file of which,
 //     no test file, imports what it did not: asked what a package imports,
@@ -165,8 +165,10 @@
 //     file of its package that changed outside the test functions
 //     (testrefs.go has the rule, and every fallback to all of the
 //     package's tests: a file that came or went, TestMain, an init function
-//     or an initialiser that runs at start, an import that enters or leaves
-//     the binary, a directive, a build constraint, a method of a type of
+//     or an initialiser that runs at start, an import that leaves the
+//     binary, one that enters it with something to run at start, one that
+//     may change the order the packages start in (testImport, testLeft,
+//     startup.go), a directive, a build constraint, a method of a type of
 //     the package's own code, a //go:linkname directive or cgo); or a file
 //     under its package no test opened;
 //   - a changed Go file is part of what one test process builds for the

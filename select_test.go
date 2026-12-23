@@ -5,6 +5,7 @@ package testimpact_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -32,10 +33,12 @@ func content(tree map[string]string, file string) []byte {
 	return nil
 }
 
+// GoFiles lists the Go files of a directory, "" for the root as the
+// command's source has it.
 func (s source) GoFiles(dir string) []string {
 	var files []string
 	for file := range s.updated {
-		if filepath.ToSlash(filepath.Dir(file)) == dir && strings.HasSuffix(file, ".go") && !strings.HasSuffix(file, "_test.go") {
+		if filepath.ToSlash(filepath.Dir(file)) == cmp.Or(dir, ".") && strings.HasSuffix(file, ".go") && !strings.HasSuffix(file, "_test.go") {
 			files = append(files, file)
 		}
 	}

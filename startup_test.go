@@ -77,10 +77,11 @@ func importing(paths ...string) string {
 
 // startupPicks selects over startupMap(linked) for the change of the files
 // named in changes from old to updated (and of since, if any), and returns
-// the picks as "<package> <name>" and the plan.
+// the picks as "<package> <name>" and the plan, both without the test that
+// besideNew adds.
 func startupPicks(t *testing.T, cfg *testimpact.Config, src testimpact.Source, linked []string, changes []testimpact.Change, since ...testimpact.Change) ([]string, testimpact.Plan) {
 	t.Helper()
-	plan := selectPlan(t, testimpact.Input{Config: cfg,
+	plan := besideNew(t, testimpact.Input{Config: cfg,
 		Map: startupMap(linked), Tests: map[string][]string{"e2e/a": {"TestA", "TestB"}, "e2e/b": {"TestC"}},
 		Source: src, Changes: changes, Since: since,
 	})
@@ -92,6 +93,18 @@ func startupPicks(t *testing.T, cfg *testimpact.Config, src testimpact.Source, l
 		got = append(got, pick.Package+" "+pick.Name)
 	}
 	return got, plan
+}
+
+// besideNew plans in with one more test in the tree that the map does not
+// hold, and returns the plan without it. Every plan runs such a test: one
+// that runs no other has a rule of its own (relink, startup.go).
+func besideNew(t *testing.T, in testimpact.Input) testimpact.Plan {
+	t.Helper()
+	in.Tests = maps.Clone(in.Tests)
+	in.Tests["e2e/new"] = []string{"TestNew"}
+	plan := selectPlan(t, in)
+	plan.Picks = slices.DeleteFunc(plan.Picks, func(pick testimpact.Pick) bool { return pick.Package == "e2e/new" })
+	return plan
 }
 
 // firstImport is a change that makes libs/i/a.go import the given paths,
