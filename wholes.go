@@ -4,7 +4,6 @@
 package testimpact
 
 import (
-	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -30,6 +29,8 @@ import (
 //   - a comparison of interfaces, or a map with keys of an interface type,
 //     which fails where the value cannot be compared any more;
 //   - unsafe, and what measures memory;
+//   - tests that a test starts in a child process, for a recording may not
+//     hold what they execute there;
 //
 // or where the name of the field had a meaning before: the type, or one that
 // embeds it, has a field or a method of that name from a type that it embeds
@@ -147,7 +148,8 @@ func (s *selection) aside() *selection {
 
 // fieldReaders returns the tests that executed code which may tell that struct
 // types of the file origin gained or lost fields: which reads a value of one
-// whole, selects a name that means another thing now, or measures memory.
+// whole, selects a name that means another thing now, measures memory, or
+// starts tests in a child process.
 // fields holds the types by name, each with the names of these fields. open
 // says why the tests cannot be told, "" where they can.
 func (s *selection) fieldReaders(fields map[string][]string, origin string) (readers map[int]bool, open string) {
@@ -229,7 +231,7 @@ func (s *selection) fieldReaders(fields map[string][]string, origin string) (rea
 			executed(p.at)
 		}
 	}
-	for at := range facts.measures {
+	for at := range facts.wide {
 		executed(at)
 	}
 	return readers, ""
@@ -238,9 +240,9 @@ func (s *selection) fieldReaders(fields map[string][]string, origin string) (rea
 // testsNaming returns the recorded tests of the package in dir that come to a
 // function of its test files: the test it is, and those that come to it by
 // the names that their code holds, directly or through other declarations of
-// the test files (testRefs.reach). Where names do not tell, that is every test
-// of the package: of what is no test itself, and of any function where one
-// test may start another (typeFacts.untold).
+// the test files (testRefs.reach); every test of the package for a function
+// that is no test itself where names do not tell, as they do of none where
+// other files use what the test files declare (typeFacts.lent).
 func (s *selection) testsNaming(dir string, fn codeAt) []int {
 	var every, naming []int
 	for at, t := range s.in.Map.Tests {
@@ -248,7 +250,7 @@ func (s *selection) testsNaming(dir string, fn codeAt) []int {
 			every = append(every, at)
 		}
 	}
-	if s.wholes.untold[dir] {
+	if s.wholes.lent[dir] {
 		return every
 	}
 	if own, ok := s.place[dir+" "+fn.fn]; ok {
@@ -282,20 +284,19 @@ type typeFacts struct {
 	standFor []standsFor
 	handings map[handing]bool
 	promoted map[promoted]bool
-	// measures are the functions that measure memory: how much a value takes
-	// hangs on the fields of its type.
-	measures map[codeAt]bool
+	// wide are the functions that count for every type: those that measure
+	// memory, for how much a value takes hangs on the fields of its type, and
+	// those that hold the flag by which a test starts others in a child
+	// process, for a recording may not hold what these execute there.
+	wide map[codeAt]bool
 	// unseen holds a file of each package directory that the map knows and
 	// the tree does not hold: generated code. unread is why the source tells
 	// nothing at all.
 	unseen map[string]string
 	unread string
-	// untold are the directories of the packages where the names in the test
-	// files do not tell which tests run a function of these: a file holds the
-	// flag by which one test starts another, in a child process, and may pick
-	// it by a part of its name; or one that is no test file, and only builds
-	// with those, uses what they declare.
-	untold map[string]bool
+	// lent are the directories of the packages where a file that is no test
+	// file uses what the test files declare, and only builds with them.
+	lent map[string]bool
 }
 
 // codeAt is a function of a Go file, as a recording names it; fn is "" for
@@ -452,7 +453,7 @@ func (s *selection) typeFacts(dir string) *typeFacts {
 	r := s.wholes
 	if r.fset == nil {
 		*r = typeReader{
-			typeFacts: typeFacts{handings: map[handing]bool{}, promoted: map[promoted]bool{}, measures: map[codeAt]bool{}, unseen: map[string]string{}, untold: map[string]bool{}},
+			typeFacts: typeFacts{handings: map[handing]bool{}, promoted: map[promoted]bool{}, wide: map[codeAt]bool{}, unseen: map[string]string{}, lent: map[string]bool{}},
 			fset:      token.NewFileSet(), files: map[string]*ast.File{}, packages: map[string]*types.Package{}, tested: map[string]bool{},
 		}
 		for _, t := range s.in.Map.Tests {
@@ -540,9 +541,6 @@ func (r *typeReader) readTests(dir string) {
 			own = append(own, file)
 		}
 	}
-	for _, name := range slices.Concat(r.s.in.Source.GoFiles(dir), r.s.in.Source.TestFiles(dir)) {
-		r.untold[dir] = r.untold[dir] || bytes.Contains(r.s.in.Source.New(name), []byte(startFlag))
-	}
 	under := r.packages[importPath]
 	if len(own) > 0 {
 		var info *types.Info
@@ -550,7 +548,7 @@ func (r *typeReader) readTests(dir string) {
 		inTest := func(at token.Pos) bool { return strings.HasSuffix(r.fset.File(at).Name(), "_test.go") }
 		for id, used := range info.Uses {
 			if used.Parent() == under.Scope() && inTest(used.Pos()) && !inTest(id.Pos()) {
-				r.untold[dir] = true
+				r.lent[dir] = true
 			}
 		}
 	}
@@ -742,6 +740,10 @@ func (r *codeReader) code(node ast.Node) {
 			}
 		case *ast.Ident:
 			r.comparedOutside(e)
+		case *ast.BasicLit:
+			if strings.Contains(e.Value, startFlag) {
+				r.facts.wide[r.at] = true
+			}
 		case *ast.IndexExpr:
 			r.key(e.Index, of(e.X))
 			r.unknownOf(e, e.Index)
@@ -815,7 +817,7 @@ func (r *codeReader) code(node ast.Node) {
 				r.give(of(e.X), nil)
 			}
 			if r.measuresMemory(e) {
-				r.facts.measures[r.at] = true
+				r.facts.wide[r.at] = true
 			}
 		}
 		return true

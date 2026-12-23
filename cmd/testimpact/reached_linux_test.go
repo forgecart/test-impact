@@ -675,9 +675,10 @@ func TestAFieldThatATypeGainsPicksTheTestsThatSeeIt(t *testing.T) {
 		"libs/show/show.go":     "package show\n\nimport \"fmt\"\n\ntype Labeled interface{ Label() string }\n\nfunc Whole(l Labeled) string { return fmt.Sprint(l) }\n\nfunc Label(l Labeled) string { return l.Label() }\n\ntype Pair[E any] struct{ A, B E }\n\nfunc (p Pair[E]) Text() string { return fmt.Sprint(p.A) }\n",
 		"libs/named/named.go":   "package named\n\nimport (\n\t\"" + lib + "box\"\n\t\"" + lib + "show\"\n)\n\nfunc Label() string { return show.Label(box.New()) }\n",
 		"libs/named/at_test.go": "package named\n\nimport \"testing\"\n\nfunc TestNames(t *testing.T) {\n\tif Label() != \"b\" {\n\t\tt.Fatal()\n\t}\n}\n\nfunc TestApart(t *testing.T) {}\n",
-		"libs/child/child.go":   "package child\n",
-		"libs/child/at_test.go": "package child\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n\n\t\"" + lib + "box\"\n)\n\nfunc text(b box.Box) string { return fmt.Sprint(b) }\n\nfunc TestHelper(t *testing.T) {\n\tif os.Getenv(\"CHILD\") != \"\" && text(box.New()) != \"{b}\" {\n\t\tt.Fatal()\n\t}\n}\n\n" +
-			"func TestSees(t *testing.T) {\n\tc := exec.Command(os.Args[0], \"-test.run=Helper$\")\n\tc.Env = append(os.Environ(), \"CHILD=1\")\n\tif err := c.Run(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n\nfunc TestApart(t *testing.T) {}\n",
+		"libs/again/again.go":   "package again\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n)\n\nfunc Run(test string) error {\n\tc := exec.Command(os.Args[0], \"-test.run=\"+test+\"$\")\n\tc.Env = append(os.Environ(), \"CHILD=1\")\n\treturn c.Run()\n}\n",
+		"libs/child/child.go":   "package child\n\nimport (\n\t\"fmt\"\n\n\t\"" + lib + "box\"\n)\n\nfunc Sees() string { return fmt.Sprint(box.New()) }\n",
+		"libs/child/at_test.go": "package child\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t\"" + lib + "again\"\n\t\"" + lib + "box\"\n)\n\nfunc name(b box.Box) string { return b.Name }\n\nfunc TestHelper(t *testing.T) {\n\tif os.Getenv(\"CHILD\") != \"\" && Sees() != \"{\"+name(box.New())+\"}\" {\n\t\tt.Fatal()\n\t}\n}\n\n" +
+			"func TestSees(t *testing.T) {\n\tif err := again.Run(\"Helper\"); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n\nfunc TestApart(t *testing.T) {}\n",
 		"libs/lent/lent.go": "package lent\n\nfunc Text() string { return text() }\n",
 		"libs/lent/at_test.go": "package lent\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n\n\t\"" + lib + "box\"\n)\n\nfunc text() string { return fmt.Sprint(box.New()) }\n\nfunc TestSees(t *testing.T) {\n\tif Text() != \"{b}\" {\n\t\tt.Fatal()\n\t}\n}\n\n" +
 			"func TestNames(t *testing.T) {\n\tif box.New().Name != \"b\" {\n\t\tt.Fatal()\n\t}\n}\n\nfunc TestApart(t *testing.T) {}\n",
@@ -689,7 +690,7 @@ func TestAFieldThatATypeGainsPicksTheTestsThatSeeIt(t *testing.T) {
 	base := w.git("rev-parse", "HEAD")
 	recorded := w.record()
 	sees := []string{"libs/child TestSees", "libs/compared TestSees", "libs/early TestSees", "libs/generic TestSees", "libs/hidden TestSees", "libs/labeled TestSees", "libs/lent TestSees", "libs/printed TestSees", "libs/stored TestSees", "libs/tested TestSees"}
-	picks := slices.Sorted(slices.Values(append(slices.Clone(sees), "libs/child TestApart", "libs/child TestHelper", "libs/early TestNames", "libs/lent TestNames", "libs/named TestNames")))
+	picks := slices.Sorted(slices.Values(append(slices.Clone(sees), "libs/early TestNames", "libs/lent TestNames", "libs/named TestNames")))
 	w.holds("a field that comes", map[string]string{
 		"libs/box/box.go": strings.Replace(files["libs/box/box.go"], "\tName string\n", "\tName string\n\tSize []int\n", 1),
 	}, w.results(), recorded, base, sees, picks)

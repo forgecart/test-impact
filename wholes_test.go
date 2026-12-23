@@ -226,6 +226,7 @@ func TestAFieldReachesWhoReadsAValueWhole(t *testing.T) {
 		{"a type defined by it", "type held box.Box\n\nfunc See(b box.Box) string { return show.Text(held(b)) }\n", nil},
 		{"another name of it", "type held = box.Box\n\nfunc See(h held) string { return show.Text(h) }\n", nil},
 		{"a struct type in place", "func See(b box.Box) string { return show.Text(struct{ box box.Box }{b}) }\n", nil},
+		{"a type that holds one behind a type from outside", "type held struct{ last atomic.Pointer[box.Box] }\n\nfunc See(h *held) string { return show.Text(h) }\n", nil},
 		{"a type of a function's own", "func See(b box.Box) string {\n\ttype held struct{ box box.Box }\n\treturn show.Text(held{b})\n}\n", nil},
 		{"an instance of a generic type", "func See(b box.Box) string { return show.Text(show.Pair[box.Box]{A: b}) }\n", nil},
 		{"a type of a package between", "func See() string { return show.Text(crate) }\n\nvar crate = held{}\n\ntype held struct{ box box.Box }\n", nil},
@@ -330,6 +331,7 @@ func TestAFieldReachesWhoReadsAValueWhole(t *testing.T) {
 		{"a method that the field hides, by an assertion", "type inner struct{}\n\nfunc (inner) Size() int { return 1 }\n\ntype mix struct {\n\tbox.Box\n\tinner\n}\n\nfunc See() bool { return sized(mix{}) }\n\nfunc sized(l show.Labeled) bool {\n\t_, ok := l.(show.Sized)\n\treturn ok\n}\n", []string{"Whole", "Text", "Label", "Print", "Count", "Pair.First"}},
 
 		{"what its memory costs", "func See(b box.Box) float64 { return testing.AllocsPerRun(1, func() { _ = b.Label() }) }\n", nil},
+		{"tests in a child process", "func See(b box.Box) string { return \"-test.run=\" + b.Name }\n", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -533,8 +535,9 @@ func TestAFieldReachesTheTestsWhoseFilesReadAValueWhole(t *testing.T) {
 		{"a helper that an init function calls", "x", "func TestSee(t *testing.T) { _ = box.Box{} }\n\nfunc init() { _ = text(box.Box{}) }\n\nfunc text(b box.Box) string { return fmt.Sprint(b) }\n", every},
 		{"a helper that a variable calls", "x", "func TestSee(t *testing.T) { _ = box.Box{} }\n\nvar line = text(box.Box{})\n\nfunc text(b box.Box) string { return fmt.Sprint(b) }\n", every},
 		{"a helper of files that names do not tell of", "x", "func TestSee(t *testing.T) { _ = box.Box{} }\n\nfunc text(b box.Box) string { return fmt.Sprint(b) }\n\n//go:linkname run runtime.run\nfunc run()\n", every},
-		{"a test that another may start by a part of its name", "x", "func TestSee(t *testing.T) { _ = fmt.Sprint(box.Box{}) }\n\nfunc TestOther(t *testing.T) { _ = []any{\"-test.run=See$\", box.Box{}.Name} }\n", every},
-		{"one that a function of the package may start", "x", "func TestSee(t *testing.T) { _ = fmt.Sprint(box.Box{}) }\n\nfunc TestOther(t *testing.T) { _ = child(box.Box{}.Name) }\n" + other + "func child(name string) string { return \"-test.run=\" + name }\n", every},
+		{"a test that another may start by a part of its name", "x", "func TestSee(t *testing.T) { _ = fmt.Sprint(box.Box{}) }\n\nfunc TestOther(t *testing.T) { _ = child(box.Box{}.Name) }\n\nfunc child(name string) string { return \"-test.run=\" + name }\n", []string{"TestOther", "TestSee"}},
+		{"a test that any other may start", "x", "func TestSee(t *testing.T) { _ = box.Box{} }\n\nfunc TestOther(t *testing.T) { _ = box.Box{} }\n\nconst child = \"-test.run=See$\"\n", every},
+		{"a test that starts another in a child process, whose functions no record holds", "x", "func TestSee(t *testing.T) { _ = whole() }\n\nfunc TestOther(t *testing.T) { _ = \"-test.run=See$\" }\n\nfunc name(b box.Box) string { return b.Name }\n" + other + "func whole() any { return box.Box{} }\n", []string{"TestOther"}},
 		{"a helper that a file which is no test file calls", "x", "func TestSee(t *testing.T) { _ = box.Box{} }\n\nfunc TestOther(t *testing.T) { _ = Text(box.Box{}.Name) }\n\nfunc text() string { return fmt.Sprint(box.Box{}) }\n" + other + "func Text(name string) string { return name + text() }\n", every},
 		{"what the memory costs", "x", "func TestSee(t *testing.T) { _ = testing.AllocsPerRun(1, func() { _ = box.Box{} }) }\n", []string{"TestSee"}},
 		{"what the runtime says of the memory", "x", "func TestSee(t *testing.T) {\n\tmetrics.Read(nil)\n\t_ = box.Box{}\n}\n", []string{"TestSee"}},
