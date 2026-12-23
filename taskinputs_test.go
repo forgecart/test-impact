@@ -309,6 +309,7 @@ func TestAProjectFileUnderFullRunPassesWithInputsThatOnlyGrew(t *testing.T) {
 		checkTaskPlan(t, exampleConfig(t), file, source{old: taskTree(at, lists), updated: taskTree(at, lists, file, more)}, grew)
 	}
 	for name, updated := range map[string]string{
+		"a file more of the generator, and another command":      edit(t, protoText, `"{projectRoot}/**/*.proto"`, `"{projectRoot}/**/*.proto", "{workspaceRoot}/buf.yaml"`, `tools/codegen.sh`, `tools/gen.sh`),
 		"a set of its own that came":                             edit(t, protoText, `"targets"`, `"namedInputs": {"contracts": []}, "targets"`),
 		"a set of its own that takes less, over the workspace's": edit(t, protoText, `"targets"`, `"namedInputs": {"checks": ["{workspaceRoot}/tools/check.sh"]}, "targets"`),
 		"the first pattern beside files a set leaves out":        edit(t, protoText, `["quiet", "none"]`, `["quiet", "none", "{projectRoot}/go.mod"]`),
