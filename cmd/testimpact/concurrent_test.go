@@ -1015,7 +1015,12 @@ func TestARecordingIsCountedByTheTimeItsTestsTookTogether(t *testing.T) {
 	if got := recordingMillis(every); got != 1_000_080 {
 		t.Errorf("a plan of every test counts %d ms, want 1000080: 400 s alone, 600 s together, and 20 ms for each process", got)
 	}
-	every.Costs = nil
+	every.Costs = maps.Clone(costs)
+	every.Costs["e2e/host TestUntimed"], every.Tests = testimpact.Cost{Reads: 1}, 5
+	if got := recordingMillis(every); got != 1_010_080 {
+		t.Errorf("the same with a test the map holds no time of counts %d ms, want ten seconds more", got)
+	}
+	every.Costs, every.Tests = nil, 4
 	if got := recordingMillis(every); got != 2_200_000 {
 		t.Errorf("a plan that does not say what each test cost counts %d ms, want the 2200 s the map holds", got)
 	}

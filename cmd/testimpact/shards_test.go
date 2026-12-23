@@ -128,6 +128,22 @@ func TestNoShardHoldsMoreThanItIsGivenWhereOneMoreHelps(t *testing.T) {
 	if shards, loads := recordingShards(planOfAll(m, tests), m, tests, 12); len(shards) != 3 || loads[0] != (testimpact.ShardLoad{Tests: 1, Millis: 900_000}) {
 		t.Errorf("a test of 900 s and two of 100 s: %d shards of %+v, want one for each, though their time fills four", len(shards), loads)
 	}
+	seconds = map[string]float64{"m/a TestLong": 310}
+	addTests(seconds, "m/b", 5, 1)
+	m, tests = timed(seconds)
+	if shards, loads := recordingShards(planOfAll(m, tests), m, tests, 12); len(shards) != 2 || loads[0] != (testimpact.ShardLoad{Tests: 1, Millis: 310_000}) {
+		t.Errorf("a test of 310 s and five quick ones: %d shards of %+v, want two: no third makes the long one shorter", len(shards), loads)
+	}
+	// 280 s of tests in two packages of a thousand each, and 40 s for their
+	// processes.
+	seconds = map[string]float64{}
+	for _, dir := range []string{"m/a", "m/b", "m/c"} {
+		addTests(seconds, dir, 1000, 0.14)
+	}
+	m, tests = timed(seconds)
+	if shards, loads := recordingShards(planOfAll(m, tests), m, tests, 12); len(shards) != 3 {
+		t.Errorf("three packages of 140 s and 1000 processes each: %d shards of %+v, want three", len(shards), loads)
+	}
 }
 
 // The count of the shards was once ten seconds for each test at the least,
