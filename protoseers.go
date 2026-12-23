@@ -358,6 +358,12 @@ func (n newcomers) seenIn(decl ast.Decl, imports descriptorImports, names bindin
 			case runsGo(x.Elts, false):
 				how = "runs the go command, which reads generated code"
 			}
+		case *ast.AssignStmt:
+			for i, to := range x.Lhs {
+				if _, field := to.(*ast.SelectorExpr); field && n.came && i < len(x.Rhs) && names.descriptor(x.Rhs[i]) && imports.others[names.origin(to)] != "" {
+					how = "hands a descriptor to " + imports.others[names.origin(to)]
+				}
+			}
 		case *ast.SelectorExpr:
 			q, _ := x.X.(*ast.Ident)
 			switch {
@@ -553,17 +559,15 @@ type descriptorImports struct {
 // methods that takes a descriptor; such a method may hand it on to one of its
 // own name.
 func (d descriptorImports) taker(decl ast.Decl, to ast.Expr, names bindings) string {
+	q := names.origin(to)
 	method, ok := to.(*ast.SelectorExpr)
-	if !ok {
+	if !ok || q != "" && d.packages[q] == "" {
+		return d.others[q]
+	}
+	if _, ok := names.imported(method.X); ok {
 		return ""
 	}
 	name := method.Sel.Name
-	if q, ok := names.imported(method.X); ok {
-		return d.others[q]
-	}
-	if q := names.origin(method.X); q != "" && d.packages[q] == "" {
-		return d.others[q]
-	}
 	within, _ := decl.(*ast.FuncDecl)
 	if keepers[name] || !ast.IsExported(name) || d.code.takers[name] && (within == nil || within.Name.Name != name) {
 		return ""
@@ -680,13 +684,12 @@ func (s *selection) protoSeers() *protoSeen {
 		return seen
 	}
 	// A selection of its own, in which no proto file answers for a descriptor:
-	// what it cannot tell reaches every test. The code generated from one that
-	// a build left in the working tree is no user of what grew: that file's
-	// tests are picked for it (protoFile).
+	// what it cannot tell reaches every test. The code a build left in the
+	// working tree is asked for nothing, as where there is none.
 	o := &selection{
 		in: s.in, ix: s.ix, head: s.head, picks: map[int]*Pick{}, place: s.place, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{}, start: s.start,
 		codeReached: map[int]bool{}, dropped: map[int]bool{}, twice: s.twice, landings: s.landings, protos: &protoSources{read: true},
-		answeredFor: func(file string) bool { return !p.tree[file] && p.generates(file) },
+		left: func(file string) bool { return !p.tree[file] },
 	}
 	packages := slices.Sorted(maps.Keys(s.in.Map.Packages))
 	held := map[string]bool{}

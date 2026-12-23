@@ -469,11 +469,12 @@ type selection struct {
 	// declares, by the same keys (pureIn).
 	pure map[string]pureDecls
 	// protos is what the proto files code is generated from say
-	// (protoinit.go), shared with the selection of stale. answeredFor reports
-	// a Go file one of them answers for, which users passes by; nil where
-	// none does (protoSeers).
-	protos      *protoSources
-	answeredFor func(file string) bool
+	// (protoinit.go), shared with the selection of stale. left reports a Go
+	// file that is not in the tree under test, but was left in the working
+	// tree by a build, which users then passes by; nil where all are asked
+	// (protoSeers).
+	protos *protoSources
+	left   func(file string) bool
 	// start is what the startup rules read of the trees (startup.go),
 	// shared with the selection of stale.
 	start *startState
@@ -1850,7 +1851,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 		follow := batch{dir: user, names: map[string]bool{}, origin: b.origin, withheld: b.withheld || onlyDirect}
 		for _, file := range files {
 			src := s.in.Source.New(file)
-			if src == nil || s.answeredFor != nil && s.answeredFor(file) || !mentions(src, exported, members) {
+			if src == nil || s.left != nil && s.left(file) || !mentions(src, exported, members) {
 				continue
 			}
 			protos := &protoAnswers{}
