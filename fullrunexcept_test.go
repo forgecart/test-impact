@@ -4,7 +4,9 @@
 package testimpact_test
 
 import (
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/forgecart/test-impact"
@@ -197,6 +199,49 @@ func TestAChangeToTheCommentsOfAGoFileOfARuleOfEveryTestIsNoFullRun(t *testing.T
 			}
 			if c.wantMode == testimpact.ModeEmpty && !slices.Equal(plan.Unreached, []string{c.file}) {
 				t.Errorf("unreached = %q, want [%s]", plan.Unreached, c.file)
+			}
+		})
+	}
+}
+
+// What the change itself did counts beside what differs from the map's
+// commit: code that a landing changed and the change takes back stands as
+// the map knows it, and the rule takes the file all the same.
+func TestCodeTheChangeTakesBackIsNoChangeOfComments(t *testing.T) {
+	t.Parallel()
+	const file = "tools/steps/steps.go"
+	_, _, tree := stepsFixture()
+	cases := []struct {
+		name string
+		// base is the file as the landing left it, "" where it took the
+		// file away.
+		base, updated string
+		wantMode      string
+	}{
+		{"the code", strings.Replace(tree[file], "return 1", "return 2", 1), tree[file], testimpact.ModeFull},
+		{"the code, beside a comment", strings.Replace(tree[file], "return 1", "return 2", 1), "// Package steps runs the steps.\n" + tree[file], testimpact.ModeFull},
+		{"the file", "", tree[file], testimpact.ModeFull},
+		{"a comment", strings.Replace(tree[file], "runs the steps", "runs every step", 1), tree[file], testimpact.ModePicked},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			m, tests, mapped := stepsFixture()
+			base, updated := maps.Clone(mapped), maps.Clone(mapped)
+			base[file], updated[file] = c.base, c.updated
+			status := byte('M')
+			if c.base == "" {
+				delete(base, file)
+				status = 'D'
+			}
+			plan := selectPlan(t, testimpact.Input{Config: exampleConfig(t),
+				Map: m, Tests: tests, Blocks: true,
+				Source:  baseSource{source: source{old: mapped, updated: updated}, base: base},
+				Changes: []testimpact.Change{{Path: file, Status: 'M'}},
+				Since:   []testimpact.Change{{Path: file, Status: status}},
+			})
+			if plan.Mode != c.wantMode {
+				t.Errorf("mode %q (%v), want %q", plan.Mode, plan.Full, c.wantMode)
 			}
 		})
 	}
