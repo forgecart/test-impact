@@ -373,6 +373,13 @@ func TestWhole(t *testing.T) {
 		[]string{"libs/till TestSell"},
 		// Landed stands for every function of its package.
 		picks("libs/app TestBuild", "libs/app TestKept", "libs/app TestOwn", "libs/app TestSum", "libs/till TestSell"))
+
+	// The function that the landing has TestSell come to stood already: the
+	// map holds it, and holds of TestSell that it did not execute it.
+	w.git("reset", "-q", "--hard", base)
+	landed = w.commit(map[string]string{"libs/till/till.go": "package till\n\nimport \"" + lib + "app\"\n\nfunc Sell() string { return app.Own() }\n"})
+	w.holds("a key went that a function names to which a landing brought a test", map[string]string{"libs/text/data/app.json": strings.Replace(all, `"own.f": "F", `, "", 1)}, w.results(), recorded, landed,
+		[]string{"libs/app TestOwn", "libs/till TestSell"}, picks("libs/app TestOwn", "libs/till TestSell"))
 }
 
 // A test file's import that makes a package start in another order: each

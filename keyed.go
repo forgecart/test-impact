@@ -51,7 +51,8 @@ import (
 //   - the tests of a package whose test files name the key, the same way;
 //   - where code that came after the map's commit names the key, a package
 //     or a function that a landing brought, the tests whose record is older
-//     than the code they run (namedSince).
+//     than the code they run (namedSince); where a key came or went, those of
+//     them that executed a reader (keysSince).
 //
 // What named a key that went may have gone with it: the functions and the
 // test files are read for it at the map's commit too.
@@ -97,6 +98,10 @@ type keyReach struct {
 	// those that may ask for one only because a test executes the function
 	// that does in one run and not in another (RuleSometimes).
 	tests, spread map[int]string
+	// moved says that a key came or went; left are then the tests that
+	// executed a reader and that no changed key is seen to reach (keysSince).
+	moved bool
+	left  map[int]bool
 	// entry is the config's entry of the file, and names finds what names a
 	// changed key in the tree under test.
 	entry *KeyedEmbed
@@ -144,6 +149,14 @@ func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyRe
 	if problem != "" {
 		return &keyReach{problem: "it " + problem + " at the map's commit"}
 	}
+	// A landing may have changed the file since: what the change makes of its
+	// keys counts too, where that is what the map's commit has.
+	base := before
+	if s.twice[c.Path] {
+		if base, problem = objectKeys(s.before(c.Path)); problem != "" {
+			return &keyReach{problem: "it " + problem + " at the change's base"}
+		}
+	}
 	after, problem := objectKeys(s.in.Source.New(c.Path))
 	if problem != "" {
 		return &keyReach{problem: "it " + problem + " in the tree under test"}
@@ -157,24 +170,26 @@ func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyRe
 			return &keyReach{problem: "the map does not hold " + show(key) + ", which reads every key"}
 		}
 	}
-	changed, went := map[string]bool{}, map[string]bool{}
-	for k, v := range before {
-		now, kept := after[k]
-		if !kept {
-			went[k] = true
+	changed, went, came := map[string]bool{}, map[string]bool{}, false
+	for _, was := range []map[string][]byte{before, base} {
+		for k, v := range was {
+			now, kept := after[k]
+			if !kept {
+				went[k] = true
+			}
+			// One that went has no value now.
+			if !bytes.Equal(v, now) {
+				changed[k] = true
+			}
 		}
-		// One that went has no value now.
-		if !bytes.Equal(v, now) {
-			changed[k] = true
-		}
-	}
-	for k := range after {
-		if _, had := before[k]; !had {
-			changed[k] = true
+		for k := range after {
+			if _, had := was[k]; !had {
+				changed[k], came = true, true
+			}
 		}
 	}
 	now := s.namesOf(changed, false)
-	r := &keyReach{tests: map[int]string{}, spread: map[int]string{}, entry: entry, names: now}
+	r := &keyReach{tests: map[int]string{}, spread: map[int]string{}, left: map[int]bool{}, moved: came || len(went) > 0, entry: entry, names: now}
 	byPackage := map[string][]int{}
 	for at, t := range s.in.Map.Tests {
 		byPackage[t.Package] = append(byPackage[t.Package], at)
@@ -390,6 +405,21 @@ func (s *selection) namedSince(file string, came map[string]bool) string {
 		}
 	}
 	return asks
+}
+
+// keysSince returns the tests that executed a reader of a keyed file of which
+// a key came or went, and that the key is not seen to reach (keyReach.left).
+// That is read off the functions they executed: one whose code changed since
+// the map's commit may ask for the key through a function that stood already,
+// and that its record does not hold (stale).
+func (s *selection) keysSince(file string) map[int]bool {
+	left := map[int]bool{}
+	for of, r := range s.keyed {
+		if strings.HasSuffix(of, " "+file) {
+			maps.Copy(left, r.left)
+		}
+	}
+	return left
 }
 
 // askedSince is namedSince for one of the packages landed returns and for

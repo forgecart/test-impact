@@ -1151,7 +1151,6 @@ func TestAKeyNamedByAPackageThatCameAfterTheMapReachesTheTestsWithAnOlderRecord(
 	blank := edit(t, tree[app], "import _ ", "import _ \"example.com/repo/libs/refusal\"\nimport _ ")
 	landed := map[string]string{refusal: names, app: calls, data: withNew}
 	newer := edit(t, withNew, "New.", "Newer.")
-	own := []string{"TestKeys", "TestRules"}
 	older := []string{"TestEarly", "TestKeys", "TestRules"}
 	// everyTest are the tests whose binary the landing made start more.
 	everyTest := slices.Sorted(slices.Values(append([]string{"TestHelper"}, everyReader...)))
@@ -1204,8 +1203,8 @@ func TestAKeyNamedByAPackageThatCameAfterTheMapReachesTheTestsWithAnOlderRecord(
 		},
 		{
 			"the package names no changed key",
-			map[string]string{refusal: strings.ReplaceAll(names, "app.new", "app.other"), app: calls, data: withNew}, map[string]string{data: newer},
-			own, "",
+			map[string]string{refusal: strings.ReplaceAll(names, "app.new", "app.other"), app: calls}, map[string]string{data: edit(t, tree[data], "Too late.", "Later.")},
+			[]string{"TestKeys", "TestLate", "TestNamed", "TestRules", "TestShown", "TestTable"}, "",
 		},
 		{
 			"the change adds the package itself",
@@ -1361,9 +1360,9 @@ func TestAKeyNamedByAFunctionThatLandedReachesTheTestsWithAnOlderRecord(t *testi
 			append([]string{"TestTable"}, own...), "",
 		},
 		{
-			"that calls a package no test linked, and no key it names changed",
+			"that calls a package no test linked, and a key came that it does not name",
 			map[string]string{web: calls("words", "words.First()")}, map[string]string{data: edit(t, withNew, "\"app.new\": \"New.\"", "\"app.new\": \"New.\", \"app.other\": \"Other.\"")}, nil,
-			own, "",
+			older(own), record + "which it read and of which a key came or went",
 		},
 	}
 	for _, c := range cases {
@@ -1475,6 +1474,69 @@ func TestAKeyNamedInAProgramThatATestStartsReachesTheTest(t *testing.T) {
 	}
 }
 
+// Which test asks for a key is read off the functions its record holds. A
+// landing may have brought a test to a function that stood already, and a key
+// that the change takes from the file may have come with a landing: the map
+// knows of neither.
+func TestAKeyThatCameOrWentReachesTheReadersWithAnOlderRecord(t *testing.T) {
+	t.Parallel()
+	const data, app, web = "libs/text/data/app.json", "libs/app/app.go", "libs/web/web.go"
+	const older = "its record is older than the code it runs (executed libs/web/web.go Other, which changed, since the map's commit), and the change touches " + data + ", which it read and of which a key came or went: it may ask for that through a function its record does not hold"
+	// The test files of libs/web name no key, and TestNamed executed Other,
+	// which a landing has call Late.
+	tree := keyedTree(appGo)
+	tree["libs/web/web_test.go"] = "package web\n\nfunc TestNamed(t *testing.T) {}\n"
+	landed := map[string]string{web: edit(t, tree[web], "func Other() {}", "func Other() { app.Late() }")}
+	const withNew = "{\"app.early\": \"Too early.\", \"app.late\": \"Too late.\", \"app.new\": \"New.\"}\n"
+	own, late := []string{"TestKeys", "TestRules"}, []string{"TestKeys", "TestLate", "TestRules", "TestShown", "TestTable"}
+	with := func(picks []string, more ...string) []string {
+		return slices.Sorted(slices.Values(append(more, picks...)))
+	}
+	cases := []struct {
+		name            string
+		landed, changed map[string]string
+		// want is what the plan picks at the widest level of stale, and at
+		// the other where came is nil; reason is part of that of test.
+		want, came   []string
+		test, reason string
+	}{
+		{"the key went", landed, map[string]string{data: earlyAlone}, with(late, "TestNamed"), late, "TestNamed", older},
+		{"another key came", landed, map[string]string{data: withNew}, with(own, "TestNamed"), own, "TestNamed", older},
+		{"a value changed", landed, map[string]string{data: lateChanged}, late, nil, "", ""},
+		{"the key went, and no test's code changed since", map[string]string{"libs/web/more.go": "package web\n\nfunc More() {}\n"}, map[string]string{data: earlyAlone}, late, nil, "", ""},
+		{
+			"a key went that a landing had brought with the code that asks for it",
+			map[string]string{data: withNew, app: edit(t, appGo, "return \"app.early\"", "return \"app.new\"")}, map[string]string{data: tree[data]},
+			with(own, "TestEarly"), nil, "TestEarly", "executed libs/app/app.go Early, which names \"app.new\"",
+		},
+		{
+			"the file is as at the map's commit, and was no object at the base",
+			map[string]string{data: "[]\n"}, map[string]string{data: tree[data]},
+			everyReader, nil, "TestEarly", "(its keys cannot be followed: it is no JSON object at the change's base)",
+		},
+	}
+	for _, c := range cases {
+		base := maps.Clone(tree)
+		maps.Copy(base, c.landed)
+		updated := maps.Clone(base)
+		maps.Copy(updated, c.changed)
+		in := landedKeyed(t, keyedMap(nil), tree, base, updated)
+		for level, want := range map[string][]string{"": c.want, "came": c.came} {
+			if want == nil {
+				want = c.want
+			}
+			in.Levels = testimpact.Levels{Stale: level}
+			got, reasons := everyReason(selectPlan(t, in))
+			if !slices.Equal(got, want) {
+				t.Errorf("%s, stale=%q: picked %q, want %q", c.name, level, got, want)
+			}
+			if level == "" && !strings.Contains(reasons[c.test], c.reason) {
+				t.Errorf("%s: the reasons of %s = %q, want one that holds %q", c.name, c.test, reasons[c.test], c.reason)
+			}
+		}
+	}
+}
+
 // What a key that went was named by may lie in a file that is gone: with
 // the change, or with a landing before it.
 func TestAKeyThatWentIsReadInTheFilesThatAreGone(t *testing.T) {
@@ -1496,7 +1558,9 @@ func TestAKeyThatWentIsReadInTheFilesThatAreGone(t *testing.T) {
 	gone[data] = earlyAlone
 	want := []string{"TestKeys", "TestLate", "TestNamed", "TestRules", "TestShown", "TestTable"}
 	for name, base := range map[string]map[string]string{"with the change": landed, "with a landing": without} {
-		got, reasons := everyReason(selectPlan(t, landedKeyed(t, keyedMap(nil), old, base, gone)))
+		in := landedKeyed(t, keyedMap(nil), old, base, gone)
+		in.Levels = testimpact.Levels{Stale: "came"}
+		got, reasons := everyReason(selectPlan(t, in))
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: picked %q, want %q", name, got, want)
 		}

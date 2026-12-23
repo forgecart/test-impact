@@ -181,6 +181,9 @@ func (s *selection) pickReaders(keyed *keyReach, funcs []int, why string) bool {
 			}
 			more, ok := keyed.spread[at]
 			if !ok {
+				if keyed.moved {
+					keyed.left[at] = true
+				}
 				continue
 			}
 			spread := func() bool { return s.pick(at, why+", and "+more) }
