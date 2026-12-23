@@ -4,6 +4,7 @@
 package testimpact_test
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -112,26 +113,34 @@ func selectKeyed(t *testing.T, cfg *testimpact.Config, m *testimpact.Map, tree m
 // tests of the second.
 func planKeyed(t *testing.T, cfg *testimpact.Config, m *testimpact.Map, tests map[string][]string, old, updated map[string]string) testimpact.Plan {
 	t.Helper()
-	files := maps.Clone(old)
-	maps.Copy(files, updated)
-	var changes []testimpact.Change
-	for _, file := range slices.Sorted(maps.Keys(files)) {
-		was, had := old[file]
-		is, has := updated[file]
-		switch {
-		case !had:
-			changes = append(changes, testimpact.Change{Path: file, Status: 'A'})
-		case !has:
-			changes = append(changes, testimpact.Change{Path: file, Status: 'D'})
-		case was != is:
-			changes = append(changes, testimpact.Change{Path: file, Status: 'M'})
-		}
-	}
-	plan := selectPlan(t, testimpact.Input{Config: cfg, Map: m, Tests: tests, Source: source{old: old, updated: updated}, Changes: changes})
+	plan := selectPlan(t, testimpact.Input{Config: cfg, Map: m, Tests: tests, Source: source{old: old, updated: updated}, Changes: differing(old, updated, old)})
 	if plan.Mode == testimpact.ModeFull {
 		t.Fatalf("the plan runs every test: %q", plan.Full)
 	}
 	return plan
+}
+
+// differing are the files that differ between the trees from and to, each
+// with its status as from old, the tree of the map's commit.
+func differing(from, to, old map[string]string) []testimpact.Change {
+	files := maps.Clone(from)
+	maps.Copy(files, to)
+	var changes []testimpact.Change
+	for _, file := range slices.Sorted(maps.Keys(files)) {
+		was, had := from[file]
+		is, has := to[file]
+		if had == has && was == is {
+			continue
+		}
+		status := byte('M')
+		if _, held := old[file]; !held {
+			status = 'A'
+		} else if !has {
+			status = 'D'
+		}
+		changes = append(changes, testimpact.Change{Path: file, Status: status})
+	}
+	return changes
 }
 
 // everyReason returns the picks of a plan, sorted, with every reason of
@@ -268,6 +277,12 @@ func TestAKeyThatCameOrWentReachesTheReadersThatMayHaveAskedForIt(t *testing.T) 
 			map[string]string{"TestShown": reader + "executed libs/web/web.go Shown, which at the map's commit names libs/app.CodeLate"},
 		},
 		{
+			"a key went, and a file of a package that names it came",
+			nil, map[string]string{data: earlyAlone, "libs/app/more.go": "package app\n\nfunc More() {}\n"},
+			late,
+			nil,
+		},
+		{
 			"a key that moved to another file",
 			map[string]string{web: "{\"web.title\": \"Shop\"}\n"},
 			map[string]string{data: earlyAlone, web: "{\"web.title\": \"Shop\", \"app.late\": \"Too late.\"}\n"},
@@ -332,7 +347,7 @@ func TestAKeyWhoseValueIsAnObjectIsJudgedByItsName(t *testing.T) {
 		{"a member of its value came that has the name of a key", edit(t, declared, "\"values\"", "\"app.early\": 1, \"values\""), late},
 		{"a declaration came", edit(t, declared, "{\n", "{\n  \"app.new\": {\"class\": \"input\"},\n"), []string{"TestKeys", "TestRules"}},
 		{"a declaration went", "{\"app.early\": {\"class\": \"input\"}}\n", late},
-		{"only the space in it changed", strings.ReplaceAll(declared, ": ", ":"), []string{"TestRules"}},
+		{"only the space in it changed", strings.ReplaceAll(declared, ": ", ":"), []string{"TestKeys", "TestRules"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -410,6 +425,13 @@ func TestAKeyedFileReachesEveryReaderWhereItsKeysCannotBeFollowed(t *testing.T) 
 			lateChanged, func(in inputs) { in.cfg.KeyedEmbeds[0].Every = []string{"libs/text/text.go#All"} }, everyReader,
 			"the map does not hold libs/text/text.go All, which reads every key",
 		},
+		{
+			"one of two functions that read every key is none of the map",
+			lateChanged, func(in inputs) {
+				in.cfg.KeyedEmbeds[0].Every = append(in.cfg.KeyedEmbeds[0].Every, "libs/text/text.go#All")
+			}, everyReader,
+			"the map does not hold libs/text/text.go All, which reads every key",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -477,11 +499,368 @@ func TestAKeyedFileTheConfigDoesNotListReachesEveryReader(t *testing.T) {
 	}
 }
 
-func TestAKeyedFileWhoseValuesAreTheSameReachesTheTestsOfItsPackage(t *testing.T) {
+// Where no key changed, the order of the keys or the space between them did:
+// a function that hands on the file as it is hands on that too, and only the
+// config says which one does.
+func TestAKeyedFileWhoseValuesAreTheSameReachesTheTestsOfItsPackageAndOfEveryKey(t *testing.T) {
 	t.Parallel()
-	got, _ := selectKeyed(t, keyedConfig(t), keyedMap(nil), keyedTree(appGo), "{\"app.early\":\"Too early.\",\"app.late\":\"Too late.\"}")
-	if want := []string{"TestRules"}; !slices.Equal(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
+	for name, updated := range map[string]string{
+		"the space":             "{\"app.early\":\"Too early.\",\"app.late\":\"Too late.\"}",
+		"the order of the keys": "{\n  \"app.late\": \"Too late.\",\n  \"app.early\": \"Too early.\"\n}\n",
+	} {
+		got, reasons := selectKeyed(t, keyedConfig(t), keyedMap(nil), keyedTree(appGo), updated)
+		if want := []string{"TestKeys", "TestRules"}; !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", name, got, want)
+		}
+		if part := "executed libs/text/text.go Keys, which can read every key (the texts by key)"; !strings.Contains(reasons["TestKeys"], part) {
+			t.Errorf("%s: got reason %q, want it to hold %q", name, reasons["TestKeys"], part)
+		}
+	}
+}
+
+// A key is a text, and the code names it by any constant expression that
+// comes to it: a function that does may ask for the key. Every form stands
+// for the key both where its value changed and where it went.
+func TestAFunctionNamesAKeyByAnyFormOfAStringConstant(t *testing.T) {
+	t.Parallel()
+	const codes = "example.com/repo/libs/codes"
+	// imports gives libs/app the import of libs/codes, by a name or none.
+	imports := func(name string) string {
+		return edit(t, appGo, "package app\n", "package app\n\nimport "+name+"\""+codes+"\"\n")
+	}
+	cases := []struct {
+		name string
+		// app is app.go, appGo where it is "", and early the body of its
+		// function Early; files are the others that differ from keyedTree.
+		app, early string
+		files      map[string]string
+		// how is how the function names "app.late", "" where it does not.
+		how string
+	}{
+		{name: "a literal", early: "return \"app.late\"", how: "names \"app.late\""},
+		{name: "a raw literal", early: "return `app.late`", how: "names \"app.late\""},
+		{name: "a sum of literals", early: "return \"app.\" + \"late\"", how: "names \"app.late\""},
+		{name: "a sum with a constant", early: "return prefix + \"late\"", how: "names \"app.late\""},
+		{name: "a sum of three, one in parentheses", early: "return prefix + (\"la\" + \"te\")", how: "names \"app.late\""},
+		{name: "a sum with a character", early: "return prefix + \"lat\" + string('e')", how: "names \"app.late\""},
+		{name: "a sum with a converted constant", early: "return string(Code(prefix) + \"late\")", how: "names \"app.late\""},
+		{name: "a constant of its own", early: "const code = \"app.late\"\n\treturn code", how: "names \"app.late\""},
+		{name: "a constant of its own made of another of its own", early: "const own = \"app.\"\n\tconst code = own + \"late\"\n\treturn code", how: "names \"app.late\""},
+		{name: "a sum with a constant of its own", early: "const own = \"app.\"\n\treturn own + \"late\"", how: "names \"app.late\""},
+		{name: "a constant of its own that repeats the one before", early: "const (\n\t\town = \"app.\"\n\t\tagain\n\t)\n\treturn again + \"late\"", how: "names \"app.late\""},
+		{name: "a constant of its own under the name of the package's", early: "const prefix = prefix + \"la\"\n\treturn prefix + \"te\"", how: "names \"app.late\""},
+		{name: "a constant of the function a literal stands in", early: "const own = \"app.\"\n\treturn func() string { return own + \"late\" }()", how: "names \"app.late\""},
+		{name: "a constant of the function a literal of which holds another of its name", early: "const own = \"app.\"\n\t_ = func() string { const own = \"web.\"; return own }\n\treturn own + \"late\"", how: "names \"app.late\""},
+		{
+			name: "a constant that repeats the one before",
+			app:  edit(t, appGo, "\tCodeLate Code = prefix + \"late\"\n", "\tCodeLate Code = prefix + \"late\"\n\tCodeAgain\n"), early: "return string(CodeAgain)", how: "names CodeAgain, which holds \"app.late\"",
+		},
+		{
+			name: "a converted constant",
+			app:  appGo + "\nconst CodeMade = Code(prefix + \"late\")\n", early: "return string(CodeMade)", how: "names CodeMade, which holds \"app.late\"",
+		},
+		{
+			name: "the greater of two texts",
+			app:  appGo + "\nconst most = max(\"app.\", prefix+\"late\")\n", early: "return most", how: "names most, which holds \"app.late\"",
+		},
+		{name: "a sum with the lesser of two texts", early: "return min(prefix, \"b\") + \"late\"", how: "names \"app.late\""},
+		{
+			name:  "a constant that each build declares, one of them as the key",
+			early: "return perBuild",
+			files: map[string]string{
+				"libs/app/code_linux.go": "package app\n\nconst perBuild = \"app.late\"\n",
+				"libs/app/code_other.go": "//go:build !linux\n\npackage app\n\nconst perBuild = \"app.none\"\n",
+			},
+			how: "names perBuild, which holds \"app.late\"",
+		},
+		{
+			name:  "a constant that each build declares, the last of them as the key and the first as a part of it",
+			early: "return perBuild",
+			files: map[string]string{
+				"libs/app/code_linux.go": "package app\n\nconst perBuild = \"app.\"\n",
+				"libs/app/code_other.go": "//go:build !linux\n\npackage app\n\nconst perBuild = \"app.late\"\n",
+			},
+			how: "names perBuild, which holds \"app.late\"",
+		},
+		{
+			name:  "a part that each build declares",
+			early: "return perBuild + \"late\"",
+			files: map[string]string{
+				"libs/app/code_linux.go": "package app\n\nconst perBuild = \"app.\"\n",
+				"libs/app/code_other.go": "//go:build !linux\n\npackage app\n\nconst perBuild = \"web.\"\n",
+			},
+			how: "names \"app.late\"",
+		},
+		{
+			name:  "a sum with a part before it that each build declares, the last as the key's",
+			early: "return perBuild + \"ate\"",
+			files: map[string]string{
+				"libs/app/code_linux.go": "package app\n\nconst perBuild = \"app.\"\n",
+				"libs/app/code_other.go": "//go:build !linux\n\npackage app\n\nconst perBuild = \"app.l\"\n",
+			},
+			how: "names \"app.late\"",
+		},
+		{
+			name:  "a sum with a part after it that each build declares, the last as the key's",
+			early: "return \"app.\" + perBuild",
+			files: map[string]string{
+				"libs/app/code_linux.go": "package app\n\nconst perBuild = \"la\"\n",
+				"libs/app/code_other.go": "//go:build !linux\n\npackage app\n\nconst perBuild = \"late\"\n",
+			},
+			how: "names \"app.late\"",
+		},
+		{
+			name: "the second of two constants of one line",
+			app:  appGo + "\nconst none, both = \"\", prefix + \"late\"\n", early: "return both", how: "names both, which holds \"app.late\"",
+		},
+		{
+			name: "the first of two constants given one value, which no build takes",
+			app:  appGo + "\nconst one, two = \"app.late\"\n", early: "return one", how: "names one, which holds \"app.late\"",
+		},
+		{
+			name: "one of two constants that two builds make of each other, where a function before it names the other",
+			app:  edit(t, appGo, "func Late() Code { return CodeLate }", "func Late() Code { return two }"), early: "return one",
+			files: map[string]string{
+				"libs/app/code_linux.go": "package app\n\nconst (\n\tone = two\n\ttwo = prefix + \"late\"\n)\n",
+				"libs/app/code_other.go": "//go:build !linux\n\npackage app\n\nconst (\n\tone = \"app.none\"\n\ttwo = one\n)\n",
+			},
+			how: "names one, which holds \"app.late\"",
+		},
+		{
+			name: "a literal, beside a function without a body",
+			app:  appGo + "\nfunc now() int64\n", early: "return \"app.late\"", how: "names \"app.late\"",
+		},
+		{
+			name:  "two constants that two builds make of each other",
+			early: "return one",
+			files: map[string]string{
+				"libs/app/code_linux.go": "package app\n\nconst (\n\tone = two\n\ttwo = prefix + \"late\"\n)\n",
+				"libs/app/code_other.go": "//go:build !linux\n\npackage app\n\nconst (\n\tone = \"app.none\"\n\ttwo = one\n)\n",
+			},
+			how: "names one, which holds \"app.late\"",
+		},
+		{
+			name: "a constant of another package",
+			app:  imports(""), early: "return codes.Late",
+			files: map[string]string{"libs/codes/codes.go": "package codes\n\nconst Late = \"app.late\"\n"},
+			how:   "names libs/codes.Late, which holds \"app.late\"",
+		},
+		{
+			name: "a constant of another package under a name of the file's",
+			app:  imports("c "), early: "return c.Late",
+			files: map[string]string{"libs/codes/codes.go": "package codes\n\nconst Late = \"app.late\"\n"},
+			how:   "names libs/codes.Late, which holds \"app.late\"",
+		},
+		{
+			name: "a constant of another package that has another name than its directory",
+			app:  imports(""), early: "return refusal.Late",
+			files: map[string]string{"libs/codes/codes.go": "package refusal\n\nconst Late = \"app.late\"\n"},
+			how:   "names libs/codes.Late, which holds \"app.late\"",
+		},
+		{
+			name: "a constant of another package, the first file of which no build holds",
+			app:  imports(""), early: "return codes.Late",
+			files: map[string]string{
+				"libs/codes/a_gen.go": "//go:build ignore\n\npackage main\n\nfunc main() {}\n",
+				"libs/codes/codes.go": "package codes\n\nconst Late = \"app.late\"\n",
+			},
+			how: "names libs/codes.Late, which holds \"app.late\"",
+		},
+		{
+			name: "a constant of a package whose name a file of another has, which no build holds",
+			app:  edit(t, imports(""), "package app\n", "package app\n\nimport \"example.com/repo/libs/words\"\n"), early: "_ = words.First\n\treturn codes.Late",
+			files: map[string]string{
+				"libs/codes/codes.go": "package codes\n\nconst Late = \"app.late\"\n",
+				"libs/words/gen.go":   "//go:build ignore\n\npackage codes\n\nfunc main() {}\n",
+				"libs/words/words.go": "package words\n\nconst First = \"app.none\"\n",
+			},
+			how: "names libs/codes.Late, which holds \"app.late\"",
+		},
+		{
+			name: "a sum with a constant of a package whose name a file of another has, which no build holds",
+			app:  edit(t, imports(""), "package app\n", "package app\n\nimport \"example.com/repo/libs/words\"\n"), early: "_ = words.First\n\treturn codes.App + \"late\"",
+			files: map[string]string{
+				"libs/codes/codes.go": "package codes\n\nconst App = \"app.\"\n",
+				"libs/words/gen.go":   "//go:build ignore\n\npackage codes\n\nfunc main() {}\n",
+				"libs/words/words.go": "package words\n\nconst First = \"app.none\"\n",
+			},
+			how: "names \"app.late\"",
+		},
+		{
+			name: "a sum with a constant of another package",
+			app:  imports(""), early: "return codes.App + \"late\"",
+			files: map[string]string{"libs/codes/codes.go": "package codes\n\nconst App = \"app.\"\n"},
+			how:   "names \"app.late\"",
+		},
+		{
+			name: "a constant that a dot import brings",
+			app:  imports(". "), early: "return Late",
+			files: map[string]string{"libs/codes/codes.go": "package codes\n\nconst Late = \"app.late\"\n"},
+			how:   "names libs/codes.Late, which holds \"app.late\"",
+		},
+		{
+			name: "a sum with a constant that a dot import brings",
+			app:  imports(". "), early: "return App + \"late\"",
+			files: map[string]string{"libs/codes/codes.go": "package codes\n\nconst App = \"app.\"\n"},
+			how:   "names \"app.late\"",
+		},
+		{
+			name: "a variable that a dot import brings",
+			app:  imports(". "), early: "return All[0]",
+			files: map[string]string{"libs/codes/codes.go": "package codes\n\nvar All = []string{\"app.late\"}\n"},
+			how:   "names libs/codes.All, which holds \"app.late\"",
+		},
+		{
+			name: "a field of a variable",
+			app:  appGo + "\nvar codes = struct{ late string }{late: \"app.late\"}\n", early: "return codes.late",
+			how: "names codes, which holds \"app.late\"",
+		},
+		{
+			name: "a variable made of a sum",
+			app:  appGo + "\nvar made = prefix + \"late\"\n", early: "return made", how: "names made, which holds \"app.late\"",
+		},
+		{
+			name: "the last variable of the last line of a declaration",
+			app:  appGo + "\nvar (\n\tnone = \"\"\n\tfirst, second = \"\", \"app.late\"\n)\n", early: "return second", how: "names second, which holds \"app.late\"",
+		},
+		{
+			name: "a variable made of one declared after it, which is made of one of another package",
+			app:  imports("") + "\nvar first = second\n\nvar second = codes.All\n", early: "return first[0]",
+			files: map[string]string{"libs/codes/codes.go": "package codes\n\nvar All = []string{\"app.late\"}\n"},
+			how:   "names first, which holds \"app.late\"",
+		},
+		{
+			name: "a variable that two packages of two builds hand each other",
+			app:  imports(""), early: "return codes.Second",
+			files: map[string]string{
+				"libs/codes/codes_linux.go": "package codes\n\nimport \"example.com/repo/libs/words\"\n\nvar Second = words.First\n",
+				"libs/codes/codes_other.go": "//go:build !linux\n\npackage codes\n\nvar Late = \"app.late\"\n\nvar Second = Late\n",
+				"libs/words/words_linux.go": "package words\n\nvar First = \"app.none\"\n",
+				"libs/words/words_other.go": "//go:build !linux\n\npackage words\n\nimport \"example.com/repo/libs/codes\"\n\nvar First = codes.Late\n",
+			},
+			how: "names libs/codes.Second, which holds \"app.late\"",
+		},
+		{name: "a sum that comes to another text", early: "return prefix + \"lat\" + \"er\""},
+		{name: "a difference of no text", early: "n := 3 - 1\n\t_ = n\n\treturn prefix"},
+		{name: "a sum with a variable, which every is for", early: "late := \"late\"\n\treturn prefix + late"},
+		{name: "a sum with a variable of a declaration", early: "var late = \"late\"\n\treturn prefix + late"},
+		{name: "a blank variable, beside a blank assignment", app: appGo + "\nvar _ = []Code{CodeLate}\n", early: "_ = 1\n\treturn \"\""},
+		{
+			name: "a constant of another function",
+			app:  appGo + "\nfunc Other() string { const own = \"app.\"; return own }\n", early: "own := \"web.\"\n\treturn own + \"late\"",
+		},
+	}
+	went := keyedTree(appGo)["libs/text/data/app.json"]
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if c.app == "" {
+				c.app = appGo
+			}
+			tree := keyedTree(edit(t, c.app, "func Early() string { return \"app.early\" }", "func Early() string {\n\t"+c.early+"\n}"))
+			maps.Copy(tree, c.files)
+			for change, files := range map[string][2]string{"changed": {went, lateChanged}, "went": {went, earlyAlone}} {
+				tree["libs/text/data/app.json"] = files[0]
+				_, reasons := selectKeyed(t, keyedConfig(t), keyedMap(nil), tree, files[1])
+				reason, asks := reasons["TestEarly"]
+				if asks != (c.how != "") || !strings.HasSuffix(reason, "which "+c.how) && c.how != "" {
+					t.Errorf("the key %s: the reason of TestEarly = %q, want one that ends with %q", change, reason, c.how)
+				}
+			}
+		})
+	}
+}
+
+// The test files of a package and those of its external test package may each
+// declare a constant of one name, and so may the package itself and the
+// latter: each stands for the code it is declared beside.
+func TestATestFileNamesAKeyByWhatItsPackageDeclares(t *testing.T) {
+	t.Parallel()
+	const inside, outside = "libs/web/web_test.go", "libs/web/out_test.go"
+	const named = "func TestNamed(t *testing.T) { _ = prefix + \"late\" }\n"
+	cases := []struct {
+		name string
+		// web is what web.go holds beside its two functions, body what
+		// Other returns, and files are the test files.
+		web, body string
+		files     map[string]string
+		// why is part of the reasons of TestNamed, "" where no code of the
+		// package names the key.
+		why string
+	}{
+		{
+			"one that the package declares", "const prefix = \"app.\"\n", "",
+			map[string]string{inside: "package web\n\n" + named}, "a test file of its package, " + inside + ", names \"app.late\"",
+		},
+		{
+			"a variable that the package declares", "var codes = []string{\"app.late\"}\n", "",
+			map[string]string{inside: "package web\n\nfunc TestNamed(t *testing.T) { _ = codes[0] }\n"}, "a test file of its package, " + inside + ", names codes, which holds \"app.late\"",
+		},
+		{
+			"one that two test files declare, the first as the key's",
+			"", "",
+			map[string]string{outside: "package web_test\n\nconst prefix = \"app.\"\n\n" + named, inside: "package web\n\nconst prefix = \"web.\"\n"},
+			"a test file of its package, " + outside + ", names \"app.late\"",
+		},
+		{
+			"one that two test files declare, the last as the key's",
+			"", "",
+			map[string]string{outside: "package web_test\n\nconst prefix = \"web.\"\n", inside: "package web\n\nconst prefix = \"app.\"\n\n" + named},
+			"a test file of its package, " + inside + ", names \"app.late\"",
+		},
+		{
+			"one that the package declares, and the external test package another of its name",
+			"const prefix = \"app.\"\n", "",
+			map[string]string{outside: "package web_test\n\nconst prefix = \"web.\"\n", inside: "package web\n\n" + named},
+			"a test file of its package, " + inside + ", names \"app.late\"",
+		},
+		{
+			"a part of it that a test file of the package hands to the external test package",
+			"const prefix = \"app.\"\n", "",
+			map[string]string{
+				"libs/web/export_test.go": "package web\n\nconst Prefix = prefix\n",
+				outside:                   "package web_test\n\nimport \"example.com/repo/libs/web\"\n\nfunc TestNamed(t *testing.T) { _ = web.Prefix + \"late\" }\n",
+			},
+			"a test file of its package, " + outside + ", names \"app.late\"",
+		},
+		{
+			"a part of it that a test file hands to the external test package, of a package that holds test files alone",
+			"", "",
+			map[string]string{
+				"libs/web/web.go":         "",
+				"libs/web/export_test.go": "package web\n\nconst Prefix = \"app.\"\n",
+				outside:                   "package web_test\n\nimport \"example.com/repo/libs/web\"\n\nfunc TestNamed(t *testing.T) { _ = web.Prefix + \"late\" }\n",
+			},
+			"a test file of its package, " + outside + ", names \"app.late\"",
+		},
+		{
+			"one of another function's own",
+			"", "",
+			map[string]string{inside: "package web\n\nfunc other() string {\n\tconst own = \"app.\"\n\treturn own\n}\n\nfunc TestNamed(t *testing.T) {\n\town := other()\n\t_ = own + \"late\"\n}\n"}, "",
+		},
+		{
+			"one of the package's name, which a function of the package does not see",
+			"const prefix = \"web.\"\n", "prefix + \"late\"",
+			map[string]string{outside: "package web_test\n\nconst prefix = \"app.\"\n\nfunc TestNamed(t *testing.T) { _ = web.Other() + prefix }\n"}, "",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			tree := keyedTree(appGo)
+			delete(tree, inside)
+			tree["libs/web/web.go"] = "package web\n\n" + c.web + "\nfunc Shown() string { return \"\" }\n\nfunc Other() string { return " + cmp.Or(c.body, "\"\"") + " }\n"
+			maps.Copy(tree, c.files)
+			maps.DeleteFunc(tree, func(_, body string) bool { return body == "" })
+			_, reasons := selectKeyed(t, keyedConfig(t), keyedMap(nil), tree, lateChanged)
+			if reason, asks := reasons["TestNamed"]; asks != (c.why != "") || !strings.Contains(reason, c.why) {
+				t.Errorf("the reason of TestNamed = %q, want one that holds %q", reason, c.why)
+			}
+			// It executed a function of the package, whose tests it is none of.
+			if reason, asks := reasons["TestShown"]; asks {
+				t.Errorf("picked TestShown for %q", reason)
+			}
+		})
 	}
 }
 
@@ -504,6 +883,36 @@ func TestAKeyNamedWhereTheMapCannotFollowItReachesMore(t *testing.T) {
 			"\nfunc init() { _ = CodeLate }\n",
 			[]string{"TestEarly", "TestKeys", "TestLate", "TestNamed", "TestRules", "TestShown", "TestTable"},
 			"TestEarly: links libs/app, whose init function in libs/app/app.go names CodeLate",
+		},
+		{
+			"an initialiser that calls stands for every test that links the package",
+			"\nfunc register(c Code) bool { return c != \"\" }\n\nvar _ = register(CodeLate)\n",
+			[]string{"TestEarly", "TestKeys", "TestLate", "TestNamed", "TestRules", "TestShown", "TestTable"},
+			"TestEarly: links libs/app, whose initialiser in libs/app/app.go names CodeLate, which holds \"app.late\" when every process that links the package starts",
+		},
+		{
+			"an initialiser that calls, the last of several",
+			"\nfunc register(c Code) bool { return c != \"\" }\n\nvar (\n\tfirst       = 1\n\tsecond, third = 2, register(CodeLate)\n)\n",
+			[]string{"TestEarly", "TestKeys", "TestLate", "TestNamed", "TestRules", "TestShown", "TestTable"},
+			"TestEarly: links libs/app, whose initialiser in libs/app/app.go names CodeLate, which holds \"app.late\" when every process that links the package starts",
+		},
+		{
+			"an initialiser that calls, after one of its line that only names the key",
+			"\nfunc register(c Code) bool { return c != \"\" }\n\nvar code, known = CodeLate, register(CodeLate)\n",
+			[]string{"TestEarly", "TestKeys", "TestLate", "TestNamed", "TestRules", "TestShown", "TestTable"},
+			"TestEarly: links libs/app, whose initialiser in libs/app/app.go names CodeLate, which holds \"app.late\" when every process that links the package starts",
+		},
+		{
+			"an initialiser that calls, of a key that a variable holds",
+			"\nfunc register(c map[string]Code) bool { return c != nil }\n\nvar _ = register(table)\n",
+			[]string{"TestEarly", "TestKeys", "TestLate", "TestNamed", "TestRules", "TestShown", "TestTable"},
+			"TestEarly: links libs/app, whose initialiser in libs/app/app.go names table, which holds \"app.late\"",
+		},
+		{
+			"an initialiser that only makes a value stands for no test",
+			"\nvar codes = []Code{CodeLate}\n",
+			[]string{"TestKeys", "TestLate", "TestNamed", "TestRules", "TestShown", "TestTable"},
+			"TestLate: executed libs/app/app.go Late, which names CodeLate",
 		},
 	}
 	for _, c := range cases {
@@ -616,24 +1025,13 @@ func TestAFunctionThatATestMayExecuteNextTimeReachesTheTestsOfItsPackage(t *test
 }
 
 // landedKeyed is what a plan over m is made of for the change from base to
-// updated, where a landing made base of old, the tree of the map's commit;
-// each tree has every file of the one before it.
+// updated, where a landing made base of old, the tree of the map's commit.
 func landedKeyed(t *testing.T, m *testimpact.Map, old, base, updated map[string]string) testimpact.Input {
 	t.Helper()
-	in := testimpact.Input{Config: keyedConfig(t), Map: m, Tests: keyedTests(), Source: baseSource{source{old: old, updated: updated}, base}}
-	for _, file := range slices.Sorted(maps.Keys(updated)) {
-		status := byte('M')
-		if _, had := old[file]; !had {
-			status = 'A'
-		}
-		if updated[file] != base[file] {
-			in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: status})
-		}
-		if base[file] != old[file] {
-			in.Since = append(in.Since, testimpact.Change{Path: file, Status: status})
-		}
+	return testimpact.Input{
+		Config: keyedConfig(t), Map: m, Tests: keyedTests(), Source: baseSource{source{old: old, updated: updated}, base},
+		Changes: differing(base, updated, old), Since: differing(old, base, old),
 	}
-	return in
 }
 
 // A function that names a key and that the change itself adds stands for no
@@ -714,6 +1112,25 @@ func TestAFunctionTheChangeAddsThatNamesAKeyReachesNoOtherTestOfItsPackage(t *te
 	}
 }
 
+// One that stood at the map's commit and that the map does not hold is not
+// what the change adds, whatever else the change does to its file.
+func TestAFunctionThatStoodStandsForItsPackageWhereTheChangeEditsItsFile(t *testing.T) {
+	t.Parallel()
+	const stood = "libs/app/stood.go"
+	old := keyedTree(appGo)
+	old[stood] = "package app\n\nfunc Refuse() string { return \"app.new\" }\n"
+	updated := maps.Clone(old)
+	updated[stood] += "\nfunc More() {}\n"
+	updated["libs/text/data/app.json"] = "{\"app.early\": \"Too early.\", \"app.late\": \"Too late.\", \"app.new\": \"New.\"}\n"
+	got, reasons := everyReason(planKeyed(t, keyedConfig(t), keyedMap(nil), keyedTests(), old, updated))
+	if want := []string{"TestEarly", "TestKeys", "TestLate", "TestRules", "TestTable"}; !slices.Equal(got, want) {
+		t.Errorf("picked %q, want %q", got, want)
+	}
+	if part := "executed the package libs/app, whose " + stood + " Refuse, which the map does not hold, names \"app.new\""; !strings.Contains(reasons["TestLate"], part) {
+		t.Errorf("the reasons of TestLate = %q, want one that holds %q", reasons["TestLate"], part)
+	}
+}
+
 // A package that a landing added since the map's commit is code no record
 // knows. Where it names a changed key, a test whose code changed since may
 // ask for the key through it, as it may execute the package's own code when
@@ -729,6 +1146,7 @@ func TestAKeyNamedByAPackageThatCameAfterTheMapReachesTheTestsWithAnOlderRecord(
 	tree := keyedTree(edit(t, appGo, "package app\n", "package app\n\nimport _ \"example.com/repo/libs/text\"\n"))
 	tree["libs/text/text.go"] += "\nfunc init() { println() }\n"
 	tree[data], tree[web] = edit(t, withNew, ", \"app.new\": \"New.\"", ""), "{\"web.title\": \"Shop\"}\n"
+	tree["libs/text/data/an.json"] = "{\"an.title\": \"Shop\"}\n"
 	calls := edit(t, tree[app], "import _ ", "import \"example.com/repo/libs/refusal\"\nimport _ ", "return \"app.early\"", "return refusal.Text()")
 	blank := edit(t, tree[app], "import _ ", "import _ \"example.com/repo/libs/refusal\"\nimport _ ")
 	landed := map[string]string{refusal: names, app: calls, data: withNew}
@@ -749,6 +1167,11 @@ func TestAKeyNamedByAPackageThatCameAfterTheMapReachesTheTestsWithAnOlderRecord(
 			"the value of the key changed, and that of a key of another file",
 			landed, map[string]string{data: newer, web: "{\"web.title\": \"Store\"}\n"},
 			older, "its record is older than the code it runs (executed libs/app/app.go Early, which changed, since the map's commit), and the change touches " + data + ", of which libs/refusal/refusal.go Text, in a package that came after the map's commit, names Code, which holds \"app.new\"",
+		},
+		{
+			"the value of the key changed, and that of a key of a file before it",
+			landed, map[string]string{data: newer, "libs/text/data/an.json": "{\"an.title\": \"Store\"}\n"},
+			older, "and the change touches " + data + ", of which libs/refusal/refusal.go Text, in a package that came after the map's commit, names Code, which holds \"app.new\"",
 		},
 		{
 			"the key went",
@@ -821,6 +1244,273 @@ func TestAKeyNamedByAPackageThatCameAfterTheMapReachesTheTestsWithAnOlderRecord(
 	}
 }
 
+// A function that a landing added, to a package the map knows or to one it
+// does not, is no more in a record than a package that came. Where it names a
+// changed key, a test whose code changed since may ask for the key through
+// it; the package rule alone finds only those that executed its package.
+func TestAKeyNamedByAFunctionThatLandedReachesTheTestsWithAnOlderRecord(t *testing.T) {
+	t.Parallel()
+	const data, app, web = "libs/text/data/app.json", "libs/app/app.go", "libs/web/web.go"
+	const words, more = "libs/words/words.go", "libs/more/more.go"
+	const withNew = "{\"app.early\": \"Too early.\", \"app.late\": \"Too late.\", \"app.new\": \"New.\"}\n"
+	const names = "\nconst CodeNew = \"app.new\"\n\nfunc Refuse() string { return CodeNew }\n"
+	// The test files of libs/web name no key, and libs/words and libs/more
+	// are packages that no test binary linked. A file of libs/app names
+	// "app.late" as the binary starts, and in a function of another build.
+	tree := keyedTree(appGo)
+	tree["libs/app/stood.go"] = "package app\n\nfunc init() { println(CodeLate) }\n"
+	tree["libs/app/stood_windows.go"] = "package app\n\nfunc Stood() string { return string(CodeLate) }\n"
+	tree[data], tree["libs/web/web_test.go"] = withNew, "package web\n\nfunc TestNamed(t *testing.T) {}\n"
+	tree[words] = "package words\n\nimport \"example.com/repo/libs/more\"\n\nfunc First() string { return more.Second() }\n"
+	tree[more] = "package more\n\nfunc Second() string { return \"app.new\" }\n\nfunc All() {}\n"
+	// calls is web.go, whose Other calls what is given, of a package of libs
+	// that it imports beside libs/app.
+	calls := func(pkg, call string) string {
+		const imports = "import \"example.com/repo/libs/app\"\n"
+		return edit(t, tree[web], imports, imports+"import \"example.com/repo/libs/"+pkg+"\"\n", "func Other() {}", "func Other() { "+call+" }")
+	}
+	newer := edit(t, withNew, "New.", "Newer.")
+	reordered := edit(t, withNew, "\"app.early\": \"Too early.\", \"app.late\": \"Too late.\"", "\"app.late\": \"Too late.\", \"app.early\": \"Too early.\"")
+	own := []string{"TestKeys", "TestRules"}
+	inApp := []string{"TestEarly", "TestKeys", "TestLate", "TestRules", "TestTable"}
+	older := func(picks []string) []string {
+		return slices.Sorted(slices.Values(append([]string{"TestNamed"}, picks...)))
+	}
+	const record = "its record is older than the code it runs (executed libs/web/web.go Other, which changed, since the map's commit), and the change touches " + data + ", "
+	cases := []struct {
+		name string
+		// landed are the files of the change's base that differ from tree,
+		// that of the map's commit, and changed those the change edits.
+		landed, changed map[string]string
+		// every are the functions the config lists beside Keys.
+		every      []string
+		want       []string
+		wantReason string // part of the reasons of TestNamed
+	}{
+		{
+			"of a package the map knows",
+			map[string]string{app: appGo + names, web: calls("app", "app.Refuse()")}, map[string]string{data: newer}, nil,
+			older(inApp), record + "of which libs/app/app.go Refuse, which the map does not hold, names CodeNew, which holds \"app.new\"",
+		},
+		{
+			"of a new file of a package the map knows",
+			map[string]string{"libs/app/refuse.go": "package app\n" + names, web: calls("app", "app.Refuse()")}, map[string]string{data: newer}, nil,
+			older(inApp), record + "of which libs/app/refuse.go Refuse, which the map does not hold, names CodeNew",
+		},
+		{
+			"of a package the map knows, and no test's code changed",
+			map[string]string{app: appGo + names}, map[string]string{data: newer}, nil,
+			inApp, "",
+		},
+		{
+			"which the change adds",
+			map[string]string{app: appGo + "\nfunc Landed() {}\n", web: calls("app", "app.Landed()")},
+			map[string]string{app: appGo + "\nfunc Landed() {}\n" + names, data: newer}, nil,
+			own, "",
+		},
+		{
+			"which names it as the binary starts",
+			map[string]string{app: appGo + "\nfunc init() { println(\"app.new\") }\n", web: calls("app", "app.Late()")}, map[string]string{data: newer}, nil,
+			// Every binary that links libs/app starts otherwise since: the
+			// record of each of its tests is older than its code.
+			append([]string{"TestHelper"}, everyReader...), "of which the init function in libs/app/app.go, which the map does not hold, names \"app.new\"",
+		},
+		{
+			"that calls a package no test linked, which stood",
+			map[string]string{web: calls("more", "more.Second()")}, map[string]string{data: newer}, nil,
+			older(own), record + "of which libs/more/more.go Second, which the map does not hold, names \"app.new\"",
+		},
+		{
+			"that calls a package no test linked, beside another landed file",
+			map[string]string{app: appGo + "\nfunc Landed() {}\n", web: calls("more", "more.Second()")}, map[string]string{data: newer}, nil,
+			older(own), record + "of which libs/more/more.go Second, which the map does not hold, names \"app.new\"",
+		},
+		{
+			"a test alone, of a package no test linked, which names the key",
+			map[string]string{"libs/more/more_test.go": "package more\n\nfunc TestSecond(t *testing.T) {}\n", web: calls("app", "app.Late()")}, map[string]string{data: newer}, nil,
+			own, "",
+		},
+		{
+			"that calls a package no test linked, through another",
+			map[string]string{web: calls("words", "words.First()")}, map[string]string{data: newer}, nil,
+			older(own), record + "of which libs/more/more.go Second, which the map does not hold, names \"app.new\"",
+		},
+		{
+			"that calls a package no test linked, one function of which the config lists",
+			map[string]string{web: calls("more", "more.All()"), more: "package more\n\nfunc All() {}\n"}, map[string]string{data: newer}, []string{more + "#All"},
+			older(own), record + "of which libs/more/more.go All, which the map does not hold, can read every key (the texts by key)",
+		},
+		{
+			"that calls a function the config lists, and no key changed",
+			map[string]string{web: calls("more", "more.All()")}, map[string]string{data: reordered}, []string{more + "#All"},
+			older(own), record + "of which libs/more/more.go All, which the map does not hold, can read every key (the texts by key)",
+		},
+		{
+			"beside one the map holds, which names the key since",
+			map[string]string{app: edit(t, appGo, "return \"app.early\"", "return \"app.new\""), web: calls("app", "app.Early()")}, map[string]string{data: newer}, nil,
+			append([]string{"TestEarly"}, own...), "",
+		},
+		{
+			"beside code that stood in another file: what the map does not hold of it, and what runs as the binary starts",
+			map[string]string{app: appGo + "\nfunc Landed() {}\n", web: calls("app", "app.Landed()")}, map[string]string{data: edit(t, withNew, "Too late.", "Later.")}, nil,
+			slices.DeleteFunc(slices.Clone(everyReader), func(name string) bool { return name == "TestNamed" }), "",
+		},
+		{
+			"beside a function the config lists, which the map holds",
+			map[string]string{app: appGo + "\nfunc Landed() {}\n", web: calls("app", "app.Landed()")}, map[string]string{data: newer}, []string{app + "#Table"},
+			append([]string{"TestTable"}, own...), "",
+		},
+		{
+			"that calls a package no test linked, and no key it names changed",
+			map[string]string{web: calls("words", "words.First()")}, map[string]string{data: edit(t, withNew, "\"app.new\": \"New.\"", "\"app.new\": \"New.\", \"app.other\": \"Other.\"")}, nil,
+			own, "",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			base, updated := maps.Clone(tree), maps.Clone(tree)
+			maps.Copy(base, c.landed)
+			maps.Copy(updated, c.landed)
+			maps.Copy(updated, c.changed)
+			m := keyedMap(nil)
+			text := []string{mp + "libs/text", "embed", "testing"}
+			m.SetLinked(map[string][]string{"libs/text": text, "libs/app": append([]string{mp + "libs/app"}, text...), "libs/web": append([]string{mp + "libs/web"}, text...)})
+			in := landedKeyed(t, m, tree, base, updated)
+			in.Config.KeyedEmbeds[0].Every = append(in.Config.KeyedEmbeds[0].Every, c.every...)
+			got, reasons := everyReason(selectPlan(t, in))
+			if want := slices.Sorted(slices.Values(c.want)); !slices.Equal(got, want) {
+				t.Errorf("picked %q, want %q", got, want)
+			}
+			if !strings.Contains(reasons["TestNamed"], c.wantReason) {
+				t.Errorf("the reasons of TestNamed = %q, want one that holds %q", reasons["TestNamed"], c.wantReason)
+			}
+		})
+	}
+}
+
+// A package without a function is one the map holds nothing of but that the
+// test binaries link it: a registry's rows, each a variable whose initialiser
+// calls. Every process that links the package runs them.
+func TestAKeyNamedInAPackageOfWhichTheMapHoldsNoFunctionReachesTheBinariesThatLinkIt(t *testing.T) {
+	t.Parallel()
+	const data, decl = "libs/text/data/app.json", "libs/decl/decl.go"
+	const withNew = "{\"app.early\": \"Too early.\", \"app.late\": \"Too late.\", \"app.new\": \"New.\"}\n"
+	const row = "package decl\n\nimport \"example.com/repo/libs/reg\"\n\nvar _ = reg.Add(\"app.new\")\n"
+	own := []string{"TestKeys", "TestRules"}
+	// linked are the readers whose binary links libs/decl: TestHelper's does
+	// too, but it executed no reader.
+	linked := []string{"TestEarly", "TestKeys", "TestLate", "TestRules", "TestShown", "TestTable"}
+	const starts = "links libs/decl, whose initialiser in " + decl + " names \"app.new\" when every process that links the package starts"
+	cases := []struct {
+		name string
+		// old, base and updated are decl.go and the file of the texts, as
+		// the map's commit has them, as the landings left them and as the
+		// change does.
+		old, base, updated [2]string
+		want               []string
+		wantReason         string // part of the reasons of TestEarly
+	}{
+		{"a value changed", [2]string{row, withNew}, [2]string{row, withNew}, [2]string{row, edit(t, withNew, "New.", "Newer.")}, linked, starts},
+		{"the key went", [2]string{row, withNew}, [2]string{row, withNew}, [2]string{row, edit(t, withNew, ", \"app.new\": \"New.\"", "")}, linked, starts},
+		{
+			"the key went with what named it", [2]string{row, withNew}, [2]string{row, withNew},
+			[2]string{edit(t, row, "app.new", "app.other"), edit(t, withNew, ", \"app.new\": \"New.\"", "")},
+			linked, "links libs/decl, whose initialiser in " + decl + " at the map's commit names \"app.new\" when",
+		},
+		{
+			"a variable that calls nothing", [2]string{"package decl\n\nvar Codes = []string{\"app.new\"}\n", withNew}, [2]string{"package decl\n\nvar Codes = []string{\"app.new\"}\n", withNew},
+			[2]string{"package decl\n\nvar Codes = []string{\"app.new\"}\n", edit(t, withNew, "New.", "Newer.")}, own, "",
+		},
+		{
+			"a landing added a function that names it", [2]string{"package decl\n\nconst Code = \"app.new\"\n", withNew},
+			[2]string{"package decl\n\nconst Code = \"app.new\"\n\nfunc Text() string { return Code }\n", withNew},
+			[2]string{"package decl\n\nconst Code = \"app.new\"\n\nfunc Text() string { return Code }\n", edit(t, withNew, "New.", "Newer.")},
+			linked, "links libs/decl, whose " + decl + " Text, which the map does not hold, names Code, which holds \"app.new\"",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var trees [3]map[string]string
+			for i, files := range [][2]string{c.old, c.base, c.updated} {
+				trees[i] = keyedTree(appGo)
+				trees[i]["libs/reg/reg.go"] = "package reg\n\nvar names []string\n\nfunc Add(name string) bool { names = append(names, name); return true }\n"
+				trees[i][decl], trees[i][data] = files[0], files[1]
+			}
+			m := keyedMap(nil)
+			text := []string{mp + "libs/text", "embed", "testing"}
+			m.SetLinked(map[string][]string{"libs/text": text, "libs/app": append([]string{mp + "libs/app", mp + "libs/decl", mp + "libs/reg"}, text...), "libs/web": append([]string{mp + "libs/web"}, text...)})
+			got, reasons := everyReason(selectPlan(t, landedKeyed(t, m, trees[0], trees[1], trees[2])))
+			// The change of decl.go itself is another rule's.
+			if trees[2][decl] != trees[1][decl] {
+				got = slices.DeleteFunc(got, func(name string) bool { return name == "TestHelper" })
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("picked %q, want %q", got, c.want)
+			}
+			if !strings.Contains(reasons["TestEarly"], c.wantReason) {
+				t.Errorf("the reasons of TestEarly = %q, want one that holds %q", reasons["TestEarly"], c.wantReason)
+			}
+		})
+	}
+}
+
+// A program that a test starts is code of a package that no test binary
+// links: the map holds what the test executed of it.
+func TestAKeyNamedInAProgramThatATestStartsReachesTheTest(t *testing.T) {
+	t.Parallel()
+	const load, program = "libs/text/text.go#Load", "libs/app/cmd/main.go"
+	tree := keyedTree(edit(t, appGo, "return \"app.early\"", "return \"\""))
+	tree[program] = "package main\n\nfunc main() { println(\"app.early\") }\n"
+	m := keyedMap(map[string][]string{"TestEarly": {load, program + "#main"}, "TestHelper": {load}})
+	text := []string{mp + "libs/text", "embed", "testing"}
+	m.SetLinked(map[string][]string{"libs/text": text, "libs/app": append([]string{mp + "libs/app"}, text...), "libs/web": append([]string{mp + "libs/web"}, text...)})
+	got, reasons := selectKeyed(t, keyedConfig(t), m, tree, lateAlone)
+	if want := []string{"TestEarly", "TestKeys", "TestRules"}; !slices.Equal(got, want) {
+		t.Errorf("picked %q, want %q", got, want)
+	}
+	if part := "executed " + program + " main, which names \"app.early\""; !strings.Contains(reasons["TestEarly"], part) {
+		t.Errorf("the reason of TestEarly = %q, want one that holds %q", reasons["TestEarly"], part)
+	}
+}
+
+// What a key that went was named by may lie in a file that is gone: with
+// the change, or with a landing before it.
+func TestAKeyThatWentIsReadInTheFilesThatAreGone(t *testing.T) {
+	t.Parallel()
+	const data, codes = "libs/text/data/app.json", "libs/app/codes.go"
+	old := keyedTree(edit(t, appGo, "\t// CodeLate is late.\n\tCodeLate Code = prefix + \"late\"\n", ""))
+	old[codes] = "package app\n\n// CodeLate is late.\nconst CodeLate Code = prefix + \"late\"\n"
+	old["libs/web/web_test.go"] = "package web\n\nfunc TestNamed(t *testing.T) {}\n"
+	old["libs/web/late_test.go"] = "package web\n\nvar late = \"app.late\"\n"
+	// A landing took a file of the package away that is not Go.
+	landed := maps.Clone(old)
+	old["libs/app/codes.txt"] = "codes\n"
+	without := maps.Clone(landed)
+	without["libs/app/app.go"] = edit(t, old["libs/app/app.go"], "\"late\": CodeLate", "", "return CodeLate", "return \"\"")
+	without["libs/web/web.go"] = "package web\n\nfunc Shown() string { return \"\" }\n\nfunc Other() {}\n"
+	delete(without, codes)
+	delete(without, "libs/web/late_test.go")
+	gone := maps.Clone(without)
+	gone[data] = earlyAlone
+	want := []string{"TestKeys", "TestLate", "TestNamed", "TestRules", "TestShown", "TestTable"}
+	for name, base := range map[string]map[string]string{"with the change": landed, "with a landing": without} {
+		got, reasons := everyReason(selectPlan(t, landedKeyed(t, keyedMap(nil), old, base, gone)))
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: picked %q, want %q", name, got, want)
+		}
+		for test, part := range map[string]string{
+			"TestLate":  "executed libs/app/app.go Late, which at the map's commit names CodeLate, which holds \"app.late\"",
+			"TestNamed": "a test file of its package, libs/web/late_test.go, at the map's commit names \"app.late\"",
+		} {
+			if !strings.Contains(reasons[test], part) {
+				t.Errorf("%s: the reasons of %s = %q, want one that holds %q", name, test, reasons[test], part)
+			}
+		}
+	}
+}
+
 func TestAKeyedFileOfAFunctionLiteralOfAVariableReachesItsTests(t *testing.T) {
 	t.Parallel()
 	m := keyedMap(map[string][]string{"TestHelper": {"libs/text/text.go#Load", "libs/app/app.go#(vars)"}})
@@ -867,20 +1557,26 @@ func TestAKeyedFileOfAnotherModulesPackageIsJudgedByItsKeysWhereATestOfItNamesTh
 	}
 	names := []string{"TestEarly", "TestLate"}
 	text := keyedTree(appGo)["libs/text/text.go"]
+	const other = "package text_test\n\nfunc TestRules(t *testing.T) {}\n"
 	cases := []struct {
 		name string
-		// text is text.go, and test the package's test file, "" for none.
-		text, test string
-		narrow     bool
+		// text is text.go, test the package's test file, "" for none, and
+		// more another, which comes after it.
+		text, test, more string
+		narrow           bool
 	}{
-		{"a test that names the reader", text, "package text\n\nfunc TestRules(t *testing.T) { Load(\"app.json\") }\n", true},
-		{"a test of the external test package that names it", text, "package text_test\n\nfunc TestRules(t *testing.T) { text.Load(\"app.json\") }\n", true},
-		{"a test that names a helper that names it", text, "package text\n\nfunc all() { Load(\"app.json\") }\n\nfunc TestRules(t *testing.T) { all() }\n", true},
-		{"a test that names a function of the package that names it", text + "\nfunc Check() { Load(\"app.json\") }\n", "package text_test\n\nfunc TestRules(t *testing.T) { text.Check() }\n", true},
-		{"no test file", text, "", false},
-		{"a test that names another function", text, "package text\n\nfunc TestHelper(t *testing.T) { Helper() }\n", false},
-		{"a helper that names it, and no test that names the helper", text, "package text\n\nfunc all() { Load(\"app.json\") }\n\nfunc TestHelper(t *testing.T) { Helper() }\n", false},
-		{"a test of a build the gate leaves out", text, "//go:build integration\n\npackage text\n\nfunc TestRules(t *testing.T) { Load(\"app.json\") }\n", false},
+		{"a test that names the reader", text, "package text\n\nfunc TestRules(t *testing.T) { Load(\"app.json\") }\n", "", true},
+		{"a test of the external test package that names it", text, "package text_test\n\nfunc TestRules(t *testing.T) { text.Load(\"app.json\") }\n", "", true},
+		{"a test that names a helper that names it", text, "package text\n\nfunc all() { Load(\"app.json\") }\n\nfunc TestRules(t *testing.T) { all() }\n", "", true},
+		{"a test that names a function of the package that names it", text + "\nfunc Check() { Load(\"app.json\") }\n", "package text_test\n\nfunc TestRules(t *testing.T) { text.Check() }\n", "", true},
+		{"the second test of the file", text, "package text\n\nfunc TestHelper(t *testing.T) { Helper() }\n\nfunc TestRules(t *testing.T) { Load(\"app.json\") }\n", "", true},
+		{"a test of the second file", text, "package text\n\nfunc TestHelper(t *testing.T) { Helper() }\n", "package text\n\nfunc TestRules(t *testing.T) { Load(\"app.json\") }\n", true},
+		{"a test of the second file under the name of one of the first", text, other, "package text\n\nfunc TestRules(t *testing.T) { Load(\"app.json\") }\n", true},
+		{"no test file", text, "", "", false},
+		{"a test that names another function", text, "package text\n\nfunc TestHelper(t *testing.T) { Helper() }\n", "", false},
+		{"a helper that names it, and no test that names the helper", text, "package text\n\nfunc all() { Load(\"app.json\") }\n\nfunc TestHelper(t *testing.T) { Helper() }\n", "", false},
+		{"a method under the name of a test", text, other, "package text\n\ntype suite struct{}\n\nfunc (suite) TestRules() { Load(\"app.json\") }\n", false},
+		{"a test of a build the gate leaves out", text, "//go:build integration\n\npackage text\n\nfunc TestRules(t *testing.T) { Load(\"app.json\") }\n", "", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -893,10 +1589,8 @@ func TestAKeyedFileOfAnotherModulesPackageIsJudgedByItsKeysWhereATestOfItNamesTh
 				"libs/text": {Embeds: []string{"libs/text/data/app.json"}, Patterns: []string{"data"}},
 			})
 			old := keyedTree(appGo)
-			old["libs/text/text.go"], old["libs/text/text_test.go"] = c.text, c.test
-			if c.test == "" {
-				delete(old, "libs/text/text_test.go")
-			}
+			old["libs/text/text.go"], old["libs/text/text_test.go"], old["libs/text/xmore_test.go"] = c.text, c.test, c.more
+			maps.DeleteFunc(old, func(_, body string) bool { return body == "" })
 			updated := maps.Clone(old)
 			updated["libs/text/data/app.json"] = lateChanged
 			got, reasons := everyReason(planKeyed(t, keyedConfig(t), m, map[string][]string{"apps/shop": names}, old, updated))

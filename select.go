@@ -478,8 +478,10 @@ type selection struct {
 	// functions (testrefs.go).
 	testDecls map[string]*testRefs
 	// keyed is what each changed keyed file reaches, by the package that
-	// embeds it and the file (keyedOf).
-	keyed map[string]*keyReach
+	// embeds it and the file (keyedOf); landedIn are the packages that may
+	// hold code of a landing that names a key of one (landed).
+	keyed    map[string]*keyReach
+	landedIn []string
 	// builders is what the builders of each share reach, by the share's
 	// builders (builderReachOf); values the names each package directory
 	// names as values (valuesIn), nil for one whose file does not parse.
@@ -885,7 +887,8 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // package that came after the map's commit, which no record knows: one the
 // map does not know and of which the repository held no Go file but test
 // files at the map's commit (heldGo); and a keyed file of which such a
-// package names a changed key (namedSince). A file of the change that picks
+// package, or a function that a landing added to another, names a changed
+// key (namedSince). A file of the change that picks
 // one is reached. Which records are old is judged at every rule's widest
 // level. For any other file of the change an older record is trusted as it
 // stands: its test runs where the record reaches the file by the rules of a
@@ -1043,7 +1046,8 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 				break
 			}
 		}
-		// So may such a package ask for a changed key of a keyed file.
+		// So may such a package, or a function that landed since, ask for a
+		// changed key of a keyed file.
 		if asks := s.namedSince(c.Path, came); asks != "" {
 			for _, at := range stale {
 				reached[c.Path] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+c.Path+", "+asks) || reached[c.Path]
