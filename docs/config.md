@@ -249,7 +249,7 @@ The config decides what every other file picks.
 So once a run with a new config was green, the later plans of the change go by the new config alone: what it made `quiet`, say, runs no test in any of them.
 
 **What you give up.** What landed between the green run and the tree under test, code or another file that decides how the tests run, has not run with the changed file, except for the tests the plan picks.
-A landing that takes an earlier one back is one of these too.
+A landing that takes an earlier one back is one of these too, and so is an entry of the queue that went ahead of this one since.
 A workflow that gives the tests less memory, say, may be green with the code of its day and give too little for a test that landed since.
 Such a failure shows later: in a run that picks the test, or in the recording of every test after the landing (`backstop`) where that uses the file too.
 
