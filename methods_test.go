@@ -557,6 +557,27 @@ func TestWhatATestOpenedIsReadOnceAChangeReachesTheTest(t *testing.T) {
 	}
 }
 
+// A package that no test binary links reaches no test, whatever its types
+// gain: no other file is read for it.
+func TestNoOtherFileIsReadForAPackageThatNoBinaryLinks(t *testing.T) {
+	t.Parallel()
+	const file = "libs/lone/l.go"
+	m, tests, tree := gainFixture()
+	tree[file] = "package lone\n\ntype Lone struct{}\n\nfunc (Lone) Serve() {}\n"
+	updated := maps.Clone(tree)
+	updated[file] += "\nfunc (Lone) Half() {}\n"
+	from := countedSource{source: source{old: tree, updated: updated}, asked: map[string]int{}}
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests, Source: from, Changes: []testimpact.Change{{Path: file, Status: 'M'}}})
+	if len(plan.Picks) > 0 || !slices.Equal(plan.Unreached, []string{file}) {
+		t.Errorf("picked %v, unreached %q; want none and %q", plan.Picks, plan.Unreached, file)
+	}
+	for what := range from.asked {
+		if !strings.Contains(what, "libs/lone") {
+			t.Errorf("%s was asked for", what)
+		}
+	}
+}
+
 // beside is a copy of files with more beside them.
 func beside(files, more map[string]string) map[string]string {
 	files = maps.Clone(files)

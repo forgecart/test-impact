@@ -729,8 +729,12 @@ func (r *typeResolver) onlyGained(method string, pointer bool) bool {
 
 // methodGain says why an exported method that a type of the package in dir
 // gained is a change of the type; "" where it is none. pointer tells a
-// method of the type's pointer.
+// method of the type's pointer. Of a package that no test binary links it is
+// one, which reaches no test: nothing is read for it.
 func (s *selection) methodGain(dir, receiver, method string, pointer bool) string {
+	if len(s.ix.linkers[dir]) == 0 {
+		return "no test binary links the package"
+	}
 	st := s.standing()
 	key := fmt.Sprint(dir, " ", receiver, ".", method, " ", pointer)
 	why, known := st.whys[key]
@@ -738,7 +742,7 @@ func (s *selection) methodGain(dir, receiver, method string, pointer bool) strin
 		why = s.readGain(dir, receiver, method, pointer)
 		st.whys[key] = why
 	}
-	if _, linked := s.in.Map.Packages[dir]; linked && why != "" && s.in.Map.asked() != nil {
+	if why != "" && s.in.Map.asked() != nil {
 		s.note("the type " + receiver + " of " + dir + " gained the method " + method + ", which is a change of the type: " + why)
 	}
 	return why
