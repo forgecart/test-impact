@@ -653,6 +653,9 @@ Generated code and what it is generated from.
 - `dirs`: a package with one of these path elements, such as `gen`, is generated code that the tree under test does not hold.
   `plan` then assumes it may act when a process starts.
   Generated code must be in place before `record`.
+  The version of a generator decides what the code it writes imports.
+  So while the map is older than a landing that changed the `go.mod` or `go.sum` of a module the workspace is not built with, such as one that pins a tool, a test file's new import picks every test of its package where the test binary links generated code.
+  A pin that `fullRun` marks [`once`](#once-one-green-run-is-enough) does not count: it decides merely how the tests run, as the version of the selector does.
 - `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file code is generated from always counts.
   When a module version moves in the same change, such a file makes the plan full: code generated from it may link a module no recording has seen.
 - `proto.root`: the directory of the `.proto` files code is generated from. They import each other by their paths under it.

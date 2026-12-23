@@ -1538,6 +1538,157 @@ func TestATestFilesNewImportIsHeldAgainstTheBinaryOfTheChangesBase(t *testing.T)
 	}
 }
 
+// A landing may have changed a go.mod or go.sum that no package of the test
+// binary is built with, such as that of a module that pins a tool: what the map
+// says of the binary still holds. It may not hold any more where the workspace
+// is built with that module, at the map's commit or in the tree under test, for
+// go.work uses it or a replace names its directory; nor where the tool may have
+// generated code that the binary links.
+func TestALandedModuleFileCountsOnlyWhereItMayDecideWhatTheTestBinaryLinks(t *testing.T) {
+	t.Parallel()
+	type files = map[string]string
+	const (
+		pin    = "tools/pins/lint/go.mod"
+		module = "module example.com/m\n\ngo 1.27\n"
+		other  = module + "\nrequire example.com/driver v1.1.0\n"
+		work   = "go 1.27\n\nuse (\n\t./e2e\n\t./libs\n\t./tools\n)\n"
+		byPin  = "\nreplace example.com/lint => "
+		gen    = "libs/api/gen/v1"
+		view   = "libs/view/view_gen.go"
+	)
+	// alone is a repository without a workspace file.
+	alone := func(root string) files { return files{"go.work": "", "e2e/go.mod": root} }
+	generates := func(rules ...testimpact.Rule) func(*testimpact.Config) {
+		return func(cfg *testimpact.Config) { cfg.Generated.Dirs, cfg.FullRun = []string{"gen"}, rules }
+	}
+	once, always := testimpact.Rule{Pattern: "tools/pins/lint/", Why: "the linter", Once: true}, testimpact.Rule{Pattern: "tools/pins/", Why: "the pinned tools"}
+	cases := []struct {
+		name string
+		// mapped are the files of the map's commit beside those of the
+		// workspace, landed those a landing wrote since and changed those the
+		// change writes beside the import, "" for one that is not there. module
+		// is the one under test, by default e2e.
+		mapped, landed, changed files
+		module                  string
+		config                  func(*testimpact.Config)
+		// links is a package the binary links beside shopLinked, and generated
+		// a file of a function the map knows that is not in the repository.
+		links, generated string
+		// counts is the landed file for which every test of the package runs,
+		// "" where none does.
+		counts string
+	}{
+		{name: "the pin of a tool", landed: files{pin: other}},
+		{name: "the sums of a tool", landed: files{"tools/pins/lint/go.sum": "example.com/lint v1.1.0 h1:abc=\n"}},
+		{name: "a new tool", landed: files{"tools/pins/fmt/go.mod": module}},
+		{name: "a tool that is gone", landed: files{pin: ""}},
+		{name: "a file of a module that is no module file", landed: files{"libs/readme.md": "libs"}},
+
+		{name: "a module of the workspace", landed: files{"libs/go.mod": other}, counts: "libs/go.mod"},
+		{name: "the sums of a module of the workspace", landed: files{"libs/go.sum": "example.com/driver v1.1.0 h1:abc=\n"}, counts: "libs/go.sum"},
+		{name: "a module of the workspace that lies in another", mapped: files{"go.work": work + "\nuse ./tools/pins/lint\n"}, landed: files{pin: other}, counts: pin},
+		{name: "the workspace file", landed: files{"go.work": work + "\ntoolchain go1.27.3\n"}, counts: "go.work"},
+		{name: "the workspace's sums", landed: files{"go.work.sum": "example.com/driver v1.1.0 h1:abc=\n"}, counts: "go.work.sum"},
+
+		// go.work names the tool's module since the landing, or no longer does.
+		{name: "a landing took a module into the workspace", landed: files{"go.work": work + "\nuse ./tools/pins/lint\n", pin: other}, counts: "go.work"},
+		{name: "a landing took a module from the workspace", mapped: files{"go.work": work + "\nuse ./tools/pins/lint\n"}, landed: files{"go.work": work, pin: other}, counts: "go.work"},
+		{name: "the change takes a module into the workspace", landed: files{pin: other}, changed: files{"go.work": work + "\nuse ./tools/pins/lint\n"}, counts: pin},
+		{name: "the change takes a module from the workspace", mapped: files{"go.work": work + "\nuse ./tools/pins/lint\n"}, landed: files{pin: other}, changed: files{"go.work": work}, counts: pin},
+
+		// A replace takes the tool's module into the workspace.
+		{name: "a replace of the workspace file", mapped: files{"go.work": work + byPin + "./tools/pins/lint\n"}, landed: files{pin: other}, counts: pin},
+		{name: "a replace of a module of the workspace", mapped: files{"libs/go.mod": module + byPin + "../tools/pins/lint\n"}, landed: files{pin: other}, counts: pin},
+		{name: "a replace that the change makes", landed: files{pin: other}, changed: files{"libs/go.mod": module + byPin + "../tools/pins/lint\n"}, counts: pin},
+		{name: "a replace that the change takes away", mapped: files{"libs/go.mod": module + byPin + "../tools/pins/lint\n"}, landed: files{pin: other}, changed: files{"libs/go.mod": module}, counts: pin},
+		{name: "a replace by another directory", mapped: files{"libs/go.mod": module + byPin + "../tools/pins/fmt\n"}, landed: files{pin: other}},
+
+		// A pass with GOWORK=off builds a module with its own go.mod.
+		{name: "the module of a pass without the workspace", config: func(cfg *testimpact.Config) {
+			cfg.Variants = []testimpact.Variant{{Name: "alone", Env: []string{"GOWORK"}}}
+		}, mapped: files{"e2e/go.mod": module + byPin + "../tools/pins/lint\n"}, landed: files{pin: other}, counts: pin},
+
+		{name: "no workspace file, the module under test", mapped: alone(module), landed: files{"e2e/go.mod": other}, counts: "e2e/go.mod"},
+		{name: "no workspace file, a module that is built alone", mapped: alone(module), landed: files{"libs/go.mod": other, pin: other}},
+		{name: "no workspace file, a replace that the change gives the module under test", mapped: alone(module), landed: files{pin: other}, changed: files{"e2e/go.mod": module + byPin + "../tools/pins/lint\n"}, counts: pin},
+		{name: "no workspace file, a replace that the change takes from the module under test", mapped: alone(module + byPin + "../tools/pins/lint\n"), landed: files{pin: other}, changed: files{"e2e/go.mod": module}, counts: pin},
+		{name: "no workspace file, a replace of the module under test", mapped: alone(module + byPin + "../tools/pins/lint\n"), landed: files{pin: other}, counts: pin},
+		{name: "a module under test that the workspace file does not name", module: "e2e/shop", mapped: files{"e2e/shop/go.mod": module}, landed: files{"e2e/shop/go.mod": other}, counts: "e2e/shop/go.mod"},
+		{name: "a workspace file that does not parse", mapped: files{"go.work": "use (\n"}, landed: files{pin: other}, counts: pin},
+
+		// The tool may be what generates code the binary links.
+		{name: "a tool, and generated code", config: generates(), links: gen, landed: files{pin: other}, counts: pin},
+		{name: "a tool, and generated code the binary does not link", config: generates(), landed: files{pin: other}},
+		{name: "a tool of a rule marked once, and generated code", config: generates(once), links: gen, landed: files{pin: other}},
+		{name: "a tool of a second rule that is not, and generated code", config: generates(once, always), links: gen, landed: files{pin: other}, counts: pin},
+		{name: "a module of the workspace of a rule marked once", config: generates(testimpact.Rule{Pattern: "libs/", Why: "the libraries", Once: true}), landed: files{"libs/go.mod": other}, counts: "libs/go.mod"},
+		{name: "a tool, and a generated file beside others", links: "libs/view", generated: view, landed: files{pin: other}, counts: pin},
+		{name: "a tool, and a generated file the repository holds", links: "libs/view", generated: view, mapped: files{view: "package view\n\nfunc View() {}\n"}, landed: files{pin: other}},
+		{name: "a tool, and a generated file the binary does not link", generated: view, landed: files{pin: other}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			// tree is a tree with the files given over it.
+			tree := func(under, over files) files {
+				under = maps.Clone(under)
+				maps.Copy(under, over)
+				maps.DeleteFunc(under, func(_, text string) bool { return text == "" })
+				return under
+			}
+			old := shopTree()
+			maps.Copy(old, files{"go.work": work, "e2e/go.mod": module, "libs/go.mod": module, "tools/go.mod": module, pin: module, "libs/kit/kit.go": "package kit\n\nconst K = 1\n"})
+			old = tree(old, c.mapped)
+			base := tree(old, c.landed)
+			updated := tree(base, c.changed)
+			updated["e2e/shop/more_test.go"] = "package shop\n\nimport _ \"" + kit + "\"\n"
+			linked := slices.Clone(shopLinked)
+			if c.links != "" {
+				linked = append(linked, mp+c.links)
+			}
+			in := shopInput(t, linked, base, updated)
+			in.Since, in.Source = shopInput(t, linked, old, base).Changes, baseSource{source: source{old: old, updated: updated}, base: base}
+			// No version of the workspace moved with the change.
+			in.BuildList = &testimpact.BuildList{}
+			in.Map.Module = cmp.Or(c.module, in.Map.Module)
+			if c.generated != "" {
+				in.Map.Funcs = append(in.Map.Funcs, c.generated+"#View")
+			}
+			if c.config != nil {
+				c.config(in.Config)
+			}
+			plan := besideNew(t, in)
+			got, reasons := picked(plan)
+			if full := c.changed["go.work"] != ""; full {
+				// The change runs every test for the workspace file: what the
+				// other rules pick is beside that.
+				if plan.Mode != testimpact.ModeFull || len(plan.Full) != 1 || !strings.HasPrefix(plan.Full[0], "go.work changed: ") {
+					t.Fatalf("the plan is %s (%q), want every test for go.work", plan.Mode, plan.Full)
+				}
+				got, reasons = nil, nil
+				for _, test := range plan.Instead.Picks {
+					if name, ok := strings.CutPrefix(test, "e2e/shop "); ok {
+						got = append(got, name)
+					}
+				}
+			} else if plan.Mode == testimpact.ModeFull {
+				t.Fatalf("the plan runs every test: %q", plan.Full)
+			}
+			slices.Sort(got)
+			if c.counts == "" {
+				if len(got) > 0 {
+					t.Errorf("picked %q (%q), want none", got, reasons)
+				}
+				return
+			}
+			why := "the map does not say what the test binary of e2e/shop links since a landing after the map's commit changed " + c.counts + ")"
+			if !slices.Equal(got, everyShopTest) || reasons != nil && !strings.Contains(reasons["TestOne"], why) {
+				t.Errorf("picked %q (%q), want every test of e2e/shop for a reason that holds %q", got, reasons["TestOne"], why)
+			}
+		})
+	}
+}
+
 // Code that did not change names another package where an import that came has
 // the package clause of one that went, whatever the paths end in.
 func TestAnImportThatTakesThePackageClauseOfAnotherReachesThePackage(t *testing.T) {

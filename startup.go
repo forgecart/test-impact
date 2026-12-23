@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/forgecart/test-impact/internal/workspace"
 )
 
 // The startup rules: what runs, or may run in another order, when a
@@ -112,13 +114,19 @@ type startState struct {
 	// "<tree> <directory>" (joinedLinks).
 	walks  map[string]map[string]bool
 	joined map[string]string
+	// decides says of a directory whether the go.mod in it decides what the
+	// tests are built from in one of the two trees (decidesLinks), nil until it
+	// is asked for; generated says of a package, by directory, whether its test
+	// binary links code that a build generates (linksGenerated).
+	decides   func(dir string) bool
+	generated map[string]bool
 }
 
 func newStartState() *startState {
 	return &startState{
 		facts: map[string]*startFacts{}, counted: map[string][]countedFile{}, g0: map[string][]countedFile{},
 		closures: map[string]closureJudgement{}, deps: map[string]depWalk{}, kept: map[string]string{},
-		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{}, failing: map[string]map[string]string{},
+		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{}, failing: map[string]map[string]string{}, generated: map[string]bool{},
 	}
 }
 
@@ -552,12 +560,12 @@ func (s *selection) testLinks(dir string, external bool) (linked map[string]bool
 // between two others. Or it took an import from one, and the package of the
 // test file is not seen to wait for what that named any more (testWalk): it
 // may be gone from the binary, with what it ran at start. Of a module whose
-// version a landing may have moved, no import is read.
+// version a landing may have moved (decidesLinks), no import is read.
 func (s *selection) landedLinks(dir string, external bool, linked map[string]bool) string {
 	waits := s.testWalk(dir, external, true)
 	for _, c := range s.in.Since {
 		of, test := path.Dir(c.Path), strings.HasSuffix(c.Path, "_test.go")
-		if moduleFile(c.Path) || path.Base(c.Path) == "go.work" {
+		if s.decidesLinks(c.Path, dir) {
 			return "the map does not say what the test binary of " + dir + " links since a landing after the map's commit changed " + c.Path
 		}
 		if !strings.HasSuffix(c.Path, ".go") || test && of != dir || !test && !linked[s.in.Config.ImportPath(of)] {
@@ -573,6 +581,53 @@ func (s *selection) landedLinks(dir string, external bool, linked map[string]boo
 		}
 	}
 	return ""
+}
+
+// decidesLinks reports whether a file that is no Go file may decide which
+// packages the test binary of dir links, and at which versions: go.work and its
+// sums, and the go.mod and go.sum of a module that the workspace, or the module
+// under test alone, is built with (workspace.Decides), at the map's commit or
+// in the tree under test. Where a landing between the two changed which modules
+// those are, it changed one of these files too.
+//
+// The go command reads the files of no other module, such as one that pins a
+// tool. But a tool may generate code that the binary links and the repository
+// does not hold (linksGenerated), and its version decides what that code
+// imports. So the files of such a module count for a binary with such code,
+// unless the config says that they decide merely how the tests run (onlyOnce),
+// as the version of the selector does.
+func (s *selection) decidesLinks(file, dir string) bool {
+	if base := path.Base(file); base == "go.work" || base == "go.work.sum" {
+		return true
+	}
+	if !moduleFile(file) {
+		return false
+	}
+	if s.start.decides == nil {
+		old, updated := workspace.Decides(s.in.Source.Old, s.in.Map.Module), workspace.Decides(s.in.Source.New, s.in.Map.Module)
+		s.start.decides = func(dir string) bool { return old(dir) || updated(dir) }
+	}
+	return s.start.decides(path.Dir(file)) || !s.in.Config.onlyOnce(file) && s.linksGenerated(dir)
+}
+
+// linksGenerated reports whether the test binary of dir links code of the
+// workspace that a build generates and the map's commit does not hold: a
+// package that the config names (GeneratedDir), or a file of which the map
+// knows a function.
+func (s *selection) linksGenerated(dir string) bool {
+	generated, ok := s.start.generated[dir]
+	if !ok {
+		cfg, linked := s.in.Config, s.ix.linked[dir]
+		for importPath := range linked {
+			inner, _ := cfg.PackageDir(importPath)
+			generated = generated || cfg.GeneratedDir(inner)
+		}
+		for file := range s.ix.byFile {
+			generated = generated || linked[cfg.ImportPath(path.Dir(file))] && s.in.Source.Old(file) == nil
+		}
+		s.start.generated[dir] = generated
+	}
+	return generated
 }
 
 // before returns a Go file as the change comes to it: as the change's base

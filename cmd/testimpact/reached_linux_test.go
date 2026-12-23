@@ -508,6 +508,41 @@ func TestATestFilesImportAfterALandingPicksTheTestsItBreaks(t *testing.T) {
 		[]string{"libs/cart TestMore", "libs/cart TestOnce", "libs/desk TestOut", "libs/desk TestSeen", "libs/fair TestMore", "libs/fair TestWord"})
 }
 
+// A landing moved the pin of a tool, whose module is none of the workspace. The
+// tool generates code that the repository does not hold: at its new version that
+// code no longer brings a package into the binary of libs/cart, and an import of
+// a test file brings it back, with what it registers. The binary of libs/desk
+// links no generated code, and nothing of it hangs on the pin.
+func TestATestFilesImportAfterTheLandingOfAToolsPinPicksTheTestsItBreaks(t *testing.T) {
+	t.Parallel()
+	const lib = fixturePrefix + "libs/"
+	const pin, api = "tools/pins/api/go.mod", "libs/api/gen/api.go"
+	version := func(v string) string {
+		return "module example.com/pins/api\n\ngo 1.27\n\nrequire example.com/api " + v + "\n"
+	}
+	const registers = "\nfunc init() { reg.Add(\"kit\") }\n"
+	const cart = "package cart\n\nimport (\n\t\"testing\"\n\n\t\"" + lib + "reg\"\n)\n\nfunc TestOnce(t *testing.T) {\n\tif names := reg.Names(); len(names) != 1 {\n\t\tt.Fatal(names)\n\t}\n}\n"
+	const desk = "package desk\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) {}\n\nfunc TestSize(t *testing.T) {}\n"
+	files := reachedModule("generated: {dirs: [gen]}\n")
+	maps.Copy(files, map[string]string{
+		".gitignore": "gen/\n", pin: version("v1.0.0"),
+		"libs/kit/kit.go":        "package kit\n\nimport \"" + lib + "reg\"\n" + registers,
+		api:                      "package gen\n\nimport _ \"" + lib + "kit\"\n",
+		"libs/cart/cart.go":      "package cart\n\nimport _ \"" + lib + "api/gen\"\n",
+		"libs/cart/cart_test.go": cart, "libs/cart/more_test.go": "package cart\n",
+		"libs/size/size.go":      "package size\n\nconst Small = 4\n",
+		"libs/desk/desk.go":      "package desk\n",
+		"libs/desk/desk_test.go": desk,
+	})
+	w := newRealWorkspace(t, files)
+	recorded := w.record()
+	landed := w.commit(map[string]string{pin: version("v1.1.0"), api: "package gen\n\nimport \"" + lib + "reg\"\n" + registers})
+	w.holds("imports of test files after the pin moved", map[string]string{
+		"libs/cart/more_test.go": "package cart\n\nimport _ \"" + lib + "kit\"\n",
+		"libs/desk/desk_test.go": strings.NewReplacer("import \"testing\"", "import (\n\t\"testing\"\n\n\t\""+lib+"size\"\n)", "TestSize(t *testing.T) {}", "TestSize(t *testing.T) { _ = size.Small }").Replace(desk),
+	}, w.results(), recorded, landed, []string{"libs/cart TestOnce"}, []string{"libs/cart TestOnce", "libs/desk TestSize"})
+}
+
 // Two landings, one after the other. The first brings a package that does
 // nothing at start into test binaries, and its plan leaves their tests out:
 // the next map carries their records. The second has that package act as a
