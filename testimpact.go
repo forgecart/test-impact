@@ -90,7 +90,11 @@
 //     its parameters and constants) registers nothing: it reaches the
 //     tests that read its variable (the rule above), and the cheapest test
 //     of each binary that links the package only where it may still fail
-//     at start, as a pattern that does not compile does. An init function
+//     at start, as a pattern that does not compile does. One that looks a
+//     name up in the descriptor of a proto file whose generated code the
+//     tree does not hold is pure where the proto files only gained
+//     declarations, and reaches the tests that can see those too
+//     (protoinit.go). An init function
 //     that only calls, with arguments that cannot fail, the writers of a
 //     listed registry (Registries), in a file
 //     with no new or changed variable whose initialiser may run code or

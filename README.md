@@ -117,6 +117,7 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | a package-level initialiser or an `init` function | every test whose binary links the package: it runs at start |
 | a `//go:` directive or a build constraint, or what it acts on (a `//go:embed` that moved to another variable) | every test whose binary links the package |
 | a pure initialiser, such as a `regexp.MustCompile` of a constant or a lookup of a service or method by its constant name in a generated protobuf descriptor | the tests that read its variable, and the cheapest test of each binary that links the package, where the call may still panic |
+| such a lookup where the tree does not hold the generated code, for the build makes it | the same, and the tests that can see what the `.proto` files gained, where all they did is gain declarations; else every test whose binary links the package |
 | a test function | that test |
 | a test file outside its test functions (a helper, a variable) | the tests that name what changed, directly or through other declarations of the test files; else every test of the package |
 | an import that a test file gained or lost | no more than the code that uses it does, where what it links anew into the test binary runs nothing at start (no `init` function, no initialiser that is not pure or that calls a function of the workspace), what it named is still linked, and no package starts in another order; else every test of the package |
@@ -369,6 +370,8 @@ Notes:
   Functions that other programs execute, or a child process killed or still running when the test ends, are not recorded; the files they open are.
 - A test is judged by what it did when recorded: a path it takes only in some runs counts once a recording has seen it.
 - A change of comments and blank lines alone picks no test for the code it moves: one that asserts a line number of that code (`runtime.Caller`, a stack trace, the `file:line` of a log) is missed.
+- A test that lists what a `.proto` file declares, such as every call of a service, is picked for a new declaration where a lookup in the file's descriptor comes or changes with it ([which tests, and which not](docs/config.md#generated)).
+  Without one, only the tests that executed the generated code, or whose test files name the descriptor, are.
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.
 - A pass with other build tags or environment variables is seen only where the config declares it as a variant.
 - Generated code must be in place before `record`. `record` refuses `-race` and coverage flags in `GOFLAGS`, since it sets the coverage of the test binaries itself.

@@ -535,6 +535,7 @@ func judgeLevels(in Input, widest Plan, shared Levels, own *OwnLevels, problem s
 		return levels, widest, 0
 	}
 	plans := map[Levels]Plan{{}: widest}
+	in.protos = widest.protos
 	at := func(l Levels) Plan {
 		if p, ok := plans[l]; ok {
 			return p
