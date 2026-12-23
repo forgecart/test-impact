@@ -110,6 +110,10 @@ import (
 // ParentFile), an argument that is no constant, a root the text does not
 // show to be a descriptor, is not known, and keeps the reason of a call of
 // anything else.
+//
+// Where the tree does not hold the generated code, the proto file it is made
+// from answers for that variable, and a changed read may reach more tests
+// than those that read it (protoinit.go).
 
 // pureCalls are the functions of the standard library, by import path and
 // name, that a pure initialiser may call with constant arguments, each with
