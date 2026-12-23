@@ -2225,11 +2225,6 @@ func (t *trees) Base(file string) []byte {
 }
 
 func (t *trees) New(file string) []byte {
-	if t.head != "" && !strings.HasSuffix(file, ".go") {
-		// A file that a test opened may be large, and is asked for once or
-		// twice: it is not kept.
-		return t.git.show(t.head, file)
-	}
 	if t.head != "" {
 		text, read := t.texts[file]
 		if !read {
@@ -2324,6 +2319,11 @@ func (t *trees) files(dir string) []string {
 // Files lists the files directly in dir of the tree under test
 // (testimpact.DirSource).
 func (t *trees) Files(dir string) []string { return t.files(dir) }
+
+var _ testimpact.KeepingSource = (*trees)(nil)
+
+// Drop forgets what New read of a file (testimpact.KeepingSource).
+func (t *trees) Drop(file string) { delete(t.texts, file) }
 
 func (t *trees) GoFiles(dir string) []string {
 	var files []string

@@ -393,6 +393,15 @@ func (s *selection) renderers(method string) []int {
 	return st.naming[method]
 }
 
+// KeepingSource is a Source that keeps the files of the tree under test that
+// it read, as several rules ask for the same Go files. One that a test opened
+// may be large, and is asked for once: the selection has the source forget it.
+type KeepingSource interface {
+	Source
+	// Drop forgets what New read of a file.
+	Drop(file string)
+}
+
 // mayRender notes the tests as ones that may render a template of each of the
 // files, Go files left out, for the methods that its text names after a dot,
 // as the change found it.
@@ -416,6 +425,9 @@ func (s *selection) mayRender(tests []int, files ...string) {
 				})
 			}
 			st.named[file] = names
+			if source, keeps := s.in.Source.(KeepingSource); keeps {
+				source.Drop(file)
+			}
 		}
 		for _, name := range names {
 			st.naming[name] = append(st.naming[name], tests...)

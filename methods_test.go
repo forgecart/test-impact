@@ -518,9 +518,16 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 	}
 }
 
+// keepingSource is a countedSource that keeps what it read, and counts how
+// often it is told to forget a file, "drop <file>".
+type keepingSource struct{ countedSource }
+
+func (s keepingSource) Drop(file string) { s.asked["drop "+file]++ }
+
 // A test may open every file of a repository. Whether what it opened is a
 // template that names the method is read only of a test that the change
-// reaches, and once for all the types that gain one.
+// reaches, and once for all the types that gain one; and the source need not
+// keep it.
 func TestWhatATestOpenedIsReadOnceAChangeReachesTheTest(t *testing.T) {
 	t.Parallel()
 	const page, every = "libs/u/testdata/page.tmpl", "libs/u/testdata/every.tmpl"
@@ -562,14 +569,19 @@ func TestWhatATestOpenedIsReadOnceAChangeReachesTheTest(t *testing.T) {
 					changes = append(changes, testimpact.Change{Path: file, Status: 'M'})
 				}
 			}
-			from := countedSource{source: source{old: tree, updated: updated}, asked: map[string]int{}}
+			from := keepingSource{countedSource{source: source{old: tree, updated: updated}, asked: map[string]int{}}}
 			// With levels, selectPlan selects once.
 			plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests, Source: from, Changes: changes, Levels: widestByName})
 			if got := slices.Sorted(maps.Keys(pickedIDs(plan))); !slices.Equal(got, c.want) {
 				t.Errorf("picked %q, want %q; notes %q", got, c.want, plan.Notes)
 			}
-			if ofPage, ofEvery := from.asked["new "+page], from.asked["new "+every]; ofPage != c.page || ofEvery != c.every {
-				t.Errorf("the files that the tests opened were read %d and %d times, want %d and %d", ofPage, ofEvery, c.page, c.every)
+			for _, what := range []string{"new ", "drop "} {
+				if ofPage, ofEvery := from.asked[what+page], from.asked[what+every]; ofPage != c.page || ofEvery != c.every {
+					t.Errorf("%s: asked %d and %d times of the files that the tests opened, want %d and %d", what, ofPage, ofEvery, c.page, c.every)
+				}
+			}
+			if from.asked["drop libs/u/u.go"] > 0 {
+				t.Error("a Go file is to be forgotten, for which other rules may ask")
 			}
 		})
 	}
