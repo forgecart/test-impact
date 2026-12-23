@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"maps"
 	"math/rand/v2"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -1647,6 +1648,8 @@ func TestALandedModuleFileCountsOnlyWhereItMayDecideWhatTheTestBinaryLinks(t *te
 				linked = append(linked, mp+c.links)
 			}
 			in := shopInput(t, linked, base, updated)
+			// Another binary links all that a tool may have generated.
+			in.Map.SetLinked(map[string][]string{"e2e/shop": linked, "e2e/bare": append(slices.Clone(bareLinked), mp+gen, mp+path.Dir(view))})
 			in.Since, in.Source = shopInput(t, linked, old, base).Changes, baseSource{source: source{old: old, updated: updated}, base: base}
 			// No version of the workspace moved with the change.
 			in.BuildList = &testimpact.BuildList{}
