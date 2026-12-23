@@ -107,6 +107,22 @@ func TestPruneLeavesOutAModulesJobOnlyWhenTheChangeReachesNoneOfItsCode(t *testi
 		{"another module's project file", "M\x00libs/c/project.json\x00", &empty, nil, []string{leftA, leftP}},
 		{"the project file of a directory the module lies under", "A\x00libs/project.json\x00", &empty, nil, []string{leftP}},
 		{"the project file of the workspace's root", "A\x00project.json\x00", &empty, nil, nil},
+		{
+			"the inputs of a target of a directory the module lies under", "M\x00libs/project.json\x00", &empty,
+			func(c *clone) {
+				c.blobs[firstCommit+":libs/project.json"] = `{"targets": {"test": {"inputs": ["goModule"], "options": {"race": true}}}}`
+				c.blobs[secondCommit+":libs/project.json"] = `{"targets": {"test": {"inputs": ["goModule", "goWorkspace"], "options": {"race": true}}}}`
+			},
+			[]string{leftA, leftP},
+		},
+		{
+			"an option of a target of a directory the module lies under", "M\x00libs/project.json\x00", &empty,
+			func(c *clone) {
+				c.blobs[firstCommit+":libs/project.json"] = `{"targets": {"test": {"inputs": ["goModule"], "options": {"race": true}}}}`
+				c.blobs[secondCommit+":libs/project.json"] = `{"targets": {"test": {"inputs": ["goModule", "goWorkspace"], "options": {"race": false}}}}`
+			},
+			[]string{leftP},
+		},
 		{"the project file of the typed queries' code generation", "M\x00db/project.json\x00", &empty, nil, nil},
 		{"the project file of the proto code generation", "M\x00proto/project.json\x00", &empty, nil, nil},
 		{

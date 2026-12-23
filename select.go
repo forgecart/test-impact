@@ -792,8 +792,11 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			continue
 		}
 		if why := cfg.ProjectOf(c.Path, in.Map.Module); why != "" {
-			plan.Full = append(plan.Full, c.Path+" changed: "+why)
-			continue
+			if !s.sameRuns(c) {
+				plan.Full = append(plan.Full, c.Path+" changed: "+why)
+				continue
+			}
+			s.notes = append(s.notes, c.Path+" changed, but not how its targets run (its inputs or its comments alone): it is judged as any other file")
 		}
 		if s.unlisted(c.Path) {
 			plan.Full = append(plan.Full, c.Path+" changed: no rule of the config says what it reaches (otherFiles: full)")

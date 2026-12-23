@@ -689,7 +689,7 @@ The section is absent by default: a project file is then an ordinary file, and `
 | `nx.testsOnly` | list of `<project>:<target>` | `[]` | an entry without a project or a target |
 
 - `projectFile`: the base name of a project's file, usually `project.json`.
-  A changed project file runs every test of the planned module when it is the root's, the module's own, one of a directory the module lies under, or one inside the module.
+  A changed project file runs every test of the planned module when it is the root's, the module's own, one of a directory the module lies under, or one inside the module, unless only its targets' `inputs`, its `namedInputs` or its comments (keys that start with `//`) changed.
 - `jobInputs`: files that every Go job reads beside the code, such as Nx's named inputs. For `prune`, a change to one keeps every job.
 - `judgedInputs`: named inputs of `nx.json` whose files `prune` already judges, such as `goModule` or `goWorkspace`.
 - `implicitDependencies`: projects a module may name in its project file's `implicitDependencies` without keeping its job.
