@@ -178,14 +178,14 @@ func readTestRefs(tests, others map[string][]byte) *testRefs {
 func ownTypes(tests, others map[string][]byte) map[string]bool {
 	own := map[string]bool{}
 	for _, src := range tests {
-		pkg, types := declaredTypes(src)
+		pkg, types := packageTypes(src)
 		for name, defined := range types {
 			before, had := own[pkg+"."+name]
 			own[pkg+"."+name] = defined && (before || !had)
 		}
 	}
 	for _, src := range others {
-		pkg, types := declaredTypes(src)
+		pkg, types := packageTypes(src)
 		if types == nil {
 			return nil
 		}
@@ -327,6 +327,8 @@ type changedDecl struct {
 	triggers []string
 	method   bool
 	receiver string
+	// pkg is as testDecl's.
+	pkg string
 	// came marks one only the updated version declares, went one only the
 	// old version does.
 	came, went bool
@@ -408,7 +410,7 @@ func changedTestDecls(file string, old, updated []byte, others map[string][]byte
 		_, declBefore := before.decls[key]
 		_, funcAfter := after.funcs[key]
 		_, declAfter := after.decls[key]
-		item := changedDecl{key: key, came: !funcBefore && !declBefore, went: !funcAfter && !declAfter}
+		item := changedDecl{key: key, pkg: after.pkg, came: !funcBefore && !declBefore, went: !funcAfter && !declAfter}
 		if receiver, method := before.receivers[key]; method {
 			item.method, item.receiver = true, receiver
 		}
@@ -801,9 +803,9 @@ func judgeTestFile(refs *testRefs, file string, old, updated []byte, files map[s
 	}
 	// A method of a type no test file alone defines, in either tree: the
 	// package's own code may call it through an interface.
-	pkg, oldTypes := declaredTypes(old)
+	oldTypes := declaredTypes(old)
 	for _, d := range changed {
-		if d.method && !refs.types[pkg+"."+d.receiver] && !oldTypes[d.receiver] {
+		if d.method && !refs.types[d.pkg+"."+d.receiver] && !oldTypes[d.receiver] {
 			return fileReach{}, d.key + lentMethod(d.receiver)
 		}
 	}
@@ -854,11 +856,16 @@ func lentMethod(receiver string) string {
 	return " is a method of " + receiver + ", which the package's non-test code declares and may call through an interface"
 }
 
-// declaredTypes returns the name in a Go file's package clause and the names
-// the file declares as types at the package level: true for a type it
-// defines, false for an alias, whose methods are those of another type; nil
-// where the file does not parse.
-func declaredTypes(src []byte) (pkg string, names map[string]bool) {
+// declaredTypes returns the names a Go file declares as types at the
+// package level: true for a type it defines, false for an alias, whose
+// methods are those of another type; nil where the file does not parse.
+func declaredTypes(src []byte) map[string]bool {
+	_, names := packageTypes(src)
+	return names
+}
+
+// packageTypes is declaredTypes with the name in the file's package clause.
+func packageTypes(src []byte) (pkg string, names map[string]bool) {
 	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
 	if err != nil {
 		return "", nil

@@ -2163,10 +2163,7 @@ func (s *selection) wentFrom(dir string) func(string) bool {
 			return false
 		}
 		for _, c := range append(slices.Clone(s.in.Changes), s.in.Since...) {
-			if path.Dir(c.Path) != dir || !strings.HasSuffix(c.Path, ".go") || strings.HasSuffix(c.Path, "_test.go") {
-				continue
-			}
-			if _, types := declaredTypes(s.in.Source.Old(c.Path)); types[name] {
+			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !strings.HasSuffix(c.Path, "_test.go") && declaredTypes(s.in.Source.Old(c.Path))[name] {
 				return true
 			}
 		}
