@@ -44,6 +44,25 @@ var Spans = spans
 // "<package> <name>".
 var SelectReached = selectReached
 
+// Widened and Narrowed are widened and narrowed: the place on a ladder a
+// level moves to, for a ladder longer than any rule has yet.
+var (
+	Widened  = widened
+	Narrowed = narrowed
+)
+
+// MoveSharedOn is Trust.MoveShared on the ladders given, which may be
+// longer than any rule's is yet.
+func MoveSharedOn(t Trust, ladders []Ladder, before map[RuleID]RuleState, ev LevelEvidence, at time.Time) (map[RuleID]RuleState, []LevelMove) {
+	return t.moveShared(ladders, before, ev, at)
+}
+
+// MoveOwnOn is Trust.MoveOwn on the ladders given, which may be longer
+// than any rule's is yet.
+func MoveOwnOn(t Trust, ladders []Ladder, own, shared map[RuleID]string, outcome OwnOutcome) map[RuleID]string {
+	return t.moveOwn(ladders, own, shared, outcome)
+}
+
 // SelectAfter is Select with what the selection of plan read (reading.go), as
 // the plan of another level of the same input takes it (judgeLevels).
 func SelectAfter(plan Plan, in Input) Plan {
@@ -83,25 +102,6 @@ var (
 // Executors returns the places of the tests of m that executed a function of
 // the package in dir (index.testsOf).
 func Executors(cfg *Config, m *Map, dir string) []int { return newIndex(m, cfg).testsOf(dir) }
-
-// Widened and Narrowed are widened and narrowed: the place on a ladder a
-// level moves to, for a ladder longer than any rule has yet.
-var (
-	Widened  = widened
-	Narrowed = narrowed
-)
-
-// MoveSharedOn is Trust.MoveShared on the ladders given, which may be
-// longer than any rule's is yet.
-func MoveSharedOn(t Trust, ladders []Ladder, before map[RuleID]RuleState, ev LevelEvidence, at time.Time) (map[RuleID]RuleState, []LevelMove) {
-	return t.moveShared(ladders, before, ev, at)
-}
-
-// MoveOwnOn is Trust.MoveOwn on the ladders given, which may be longer
-// than any rule's is yet.
-func MoveOwnOn(t Trust, ladders []Ladder, own, shared map[RuleID]string, outcome OwnOutcome) map[RuleID]string {
-	return t.moveOwn(ladders, own, shared, outcome)
-}
 
 // DiffFromBase is diffGo of a file a landing changed too, base being the
 // file as the change's base has it, and landedOnly of the same.
