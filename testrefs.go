@@ -95,11 +95,9 @@ type testRefs struct {
 	decls []testDecl
 	// byName are the declarations by each of their names.
 	byName map[string][]int
-	// types are the names the test files declare as types; own holds true
-	// for each type, "<pkg>.<name>", that no other code can have defined
-	// (ownTypes).
-	types map[string]bool
-	own   map[string]bool
+	// own holds true for each type, "<pkg>.<name>", that the test files
+	// define and no other code can have defined (ownTypes).
+	own map[string]bool
 	// why says why the package's test files cannot be judged; "" when they
 	// can.
 	why string
@@ -131,7 +129,7 @@ func (s *selection) testRefsOf(dir string) *testRefs {
 // readTestRefs reads the declarations of a package's test files, and the
 // package's other Go files for a //go:linkname directive or cgo.
 func readTestRefs(tests, others map[string][]byte) *testRefs {
-	refs := &testRefs{byName: map[string][]int{}, types: map[string]bool{}}
+	refs := &testRefs{byName: map[string][]int{}}
 	for _, name := range sortedFiles(others) {
 		if why := linkedAside(name, others[name]); why != "" {
 			refs.why = why
@@ -259,7 +257,6 @@ func (r *testRefs) add(file, pkg string, decl ast.Decl) {
 		for _, spec := range d.Specs {
 			switch s := spec.(type) {
 			case *ast.TypeSpec:
-				r.types[s.Name.Name] = true
 				item := testDecl{key: s.Name.Name, file: file, pkg: pkg, names: []string{s.Name.Name}, refs: map[string]bool{}}
 				if s.TypeParams != nil {
 					namesIn(s.TypeParams, item.refs)
