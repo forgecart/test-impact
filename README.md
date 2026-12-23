@@ -133,7 +133,7 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 Three cases are about the map rather than the change:
 
 - A test the map does not hold, new or never recorded, always runs.
-- A recording may carry the tests it does not pick from the map before (`plan` without `-base`, `merge -previous -plan`). Its plan also picks the tests whose record would no longer say all they run at start: every test whose binary runs a pure initialiser that calls a function of the workspace, or an `init` function that registers into a listed registry, where one is new or changed. And it picks the cheapest test where a binary links a package for the first time and nothing else is recorded: what the binaries link is read with a recording.
+- A recording may carry from the map before every test it does not pick (`plan` without `-base`, `merge -previous -plan`). Its plan also picks the tests whose record would no longer say all they run at start: every test whose binary runs a pure initialiser that calls a function of the workspace, or an `init` function that registers into a listed registry, where one is new or changed. And it picks the cheapest test where a binary links a package for the first time and nothing else is recorded: what the binaries link is read with a recording.
 - Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, or a package that came after the map's commit (level `stale`); the backstop names what such a record misses.
 
 ## Install
