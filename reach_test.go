@@ -117,6 +117,8 @@ func TestAReachedTestIsNotLeftOut(t *testing.T) {
 		{"N2 a new Go file a package embeds", add("e2e/markers/new.go", "package markers\n"), []string{hold}},
 		{"B2 a changed build constraint", replace("libs/p/e.go", "//go:build linux", "//go:build !linux"), []string{hold, other, task}},
 		{"B2 a changed embed pattern", replace("libs/p/e.go", "//go:embed a/*.sql", "//go:embed b/*.sql"), []string{hold, other, task}},
+		{"B2 an embed directive moved to another variable", replace("libs/p/e.go", "//go:embed a/*.sql\nvar files embed.FS\n", "var files embed.FS\n\n//go:embed a/*.sql\nvar others embed.FS\n"), []string{hold, other, task}},
+		{"B2 an old build constraint that came", replace("libs/p/a.go", "package p\n", "// +build linux\n\npackage p\n"), []string{hold, other, task}},
 		{"B2 a new TestMain in a test file", replace("e2e/team/team_test.go", "package team\n", "package team\n\nfunc TestMain(m *testing.M) { m.Run() }\n"), []string{other, task}},
 		{"B2 a new TestMain in a new test file", add("e2e/team/main_test.go", "package team\n\nfunc TestMain(m *testing.M) { m.Run() }\n"), []string{other, task}},
 		{"B2 a new method on a type", replace("libs/p/t.go", "func UseT", "func (T) String() string { return \"x\" }\n\nfunc UseT"), []string{hold}},
