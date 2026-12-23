@@ -84,8 +84,8 @@ func TestDecidesNamesTheModulesThePackagesAreBuiltFrom(t *testing.T) {
 	every := []string{".", "deep", "e2e", "libs", "libs/example.com/pins/lint", "pins/lint", "tools"}
 	cases := []struct {
 		name string
-		// files are those of the tree beside a go.mod in e2e and libs, "" for
-		// one of these that is not there; modules are those given.
+		// files are those of the tree beside a go.mod in e2e, libs and pins/lint,
+		// "" for one of these that is not there; modules are those given.
 		files   map[string]string
 		modules []string
 		want    []string
@@ -97,7 +97,7 @@ func TestDecidesNamesTheModulesThePackagesAreBuiltFrom(t *testing.T) {
 		{"of one version alone", map[string]string{"go.work": work + "\nreplace example.com/lint v1.0.0 => ./pins/lint\n"}, nil, []string{"e2e", "libs", "pins/lint"}},
 		{"a replace of a module", map[string]string{"go.work": work, "libs/go.mod": mod + takes + "../pins/lint\n"}, nil, []string{"e2e", "libs", "pins/lint"}},
 		{"a replace of the module given", map[string]string{"go.work": work, "tools/go.mod": mod + takes + "../pins/lint\n"}, []string{"tools"}, []string{"e2e", "libs", "pins/lint", "tools"}},
-		{"a replace by the root", map[string]string{"go.work": work, "libs/go.mod": mod + takes + "..\n"}, nil, []string{".", "e2e", "libs"}},
+		{"a replace by the root", map[string]string{"go.work": work, "go.mod": mod, "libs/go.mod": mod + takes + "..\n"}, nil, []string{".", "e2e", "libs"}},
 		{"a replace by another module's version", map[string]string{"go.work": work, "libs/go.mod": mod + takes + "example.com/pins/lint v1.0.0\n"}, nil, []string{"e2e", "libs"}},
 		// The go command reads the replaces of the modules it builds alone.
 		{"a replace of a module that a replace takes in", map[string]string{"go.work": work + takes + "./pins/lint\n", "pins/lint/go.mod": mod + "\nreplace example.com/deep => ../../deep\n"}, nil, []string{"e2e", "libs", "pins/lint"}},
@@ -110,6 +110,12 @@ func TestDecidesNamesTheModulesThePackagesAreBuiltFrom(t *testing.T) {
 		{"a module that does not parse", map[string]string{"go.work": work, "libs/go.mod": mod + "\nreplace\n"}, nil, every},
 		{"a module that is not there", map[string]string{"go.work": work, "libs/go.mod": ""}, nil, every},
 		{"no workspace, and no module", map[string]string{"libs/go.mod": ""}, []string{"libs"}, every},
+		// A replace may lead to one of the tree by another path. The text of a
+		// symbolic link, as git holds it, is its target.
+		{"a replace by an absolute path", map[string]string{"go.work": work + takes + "/pins/lint\n"}, nil, every},
+		{"a replace by a path that leaves the tree", map[string]string{"go.work": work, "libs/go.mod": mod + takes + "../../repo/pins/lint\n"}, nil, every},
+		{"a replace by a symbolic link to a directory", map[string]string{"go.work": work + takes + "./link\n", "link": "pins/lint"}, nil, every},
+		{"a replace by a directory whose go.mod is a symbolic link", map[string]string{"go.work": work + takes + "./deep\n", "deep/go.mod": "../pins/lint/go.mod"}, nil, every},
 		{"a module outside the tree", map[string]string{"go.work": work + "\nuse ../other\n"}, nil, every},
 	}
 	for _, c := range cases {
@@ -120,7 +126,7 @@ func TestDecidesNamesTheModulesThePackagesAreBuiltFrom(t *testing.T) {
 					t.Errorf("asked for %s, a file outside the tree", file)
 				}
 				text, ok := c.files[file]
-				if !ok && (file == "e2e/go.mod" || file == "libs/go.mod") {
+				if !ok && (file == "e2e/go.mod" || file == "libs/go.mod" || file == "pins/lint/go.mod") {
 					text = mod
 				}
 				if text == "" {

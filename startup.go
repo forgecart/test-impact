@@ -592,10 +592,11 @@ func (s *selection) landedLinks(dir string, external bool, linked map[string]boo
 //
 // The go command reads the files of no other module, such as one that pins a
 // tool. But a tool may generate code that the binary links and the repository
-// does not hold (linksGenerated), and its version decides what that code
-// imports. So the files of such a module count for a binary with such code,
-// unless the config says that they decide merely how the tests run (onlyOnce),
-// as the version of the selector does.
+// does not hold, and its version decides what that code imports. So the files
+// of such a module count for a binary with such code (linksGenerated), and for
+// every binary where the module came since the map's commit: no map knows what
+// the tool has generated. They do not where the config says that they decide
+// merely how the tests run (onlyOnce), as the version of the selector does.
 func (s *selection) decidesLinks(file, dir string) bool {
 	if base := path.Base(file); base == "go.work" || base == "go.work.sum" {
 		return true
@@ -607,13 +608,21 @@ func (s *selection) decidesLinks(file, dir string) bool {
 		old, updated := workspace.Decides(s.in.Source.Old, s.in.Map.Module), workspace.Decides(s.in.Source.New, s.in.Map.Module)
 		s.start.decides = func(dir string) bool { return old(dir) || updated(dir) }
 	}
-	return s.start.decides(path.Dir(file)) || !s.in.Config.onlyOnce(file) && s.linksGenerated(dir)
+	switch module := path.Dir(file); {
+	case s.start.decides(module):
+		return true
+	case s.in.Config.onlyOnce(file):
+		return false
+	default:
+		return s.in.Source.Old(path.Join(module, "go.mod")) == nil || s.linksGenerated(dir)
+	}
 }
 
 // linksGenerated reports whether the test binary of dir links code of the
 // workspace that a build generates and the map's commit does not hold: a
-// package that the config names (GeneratedDir), or a file of which the map
-// knows a function.
+// package that the config names (GeneratedDir), a file of which the map knows a
+// function, or one that shows by what the binary links beside the files of that
+// commit (linksUnheld).
 func (s *selection) linksGenerated(dir string) bool {
 	generated, ok := s.start.generated[dir]
 	if !ok {
@@ -625,9 +634,51 @@ func (s *selection) linksGenerated(dir string) bool {
 		for file := range s.ix.byFile {
 			generated = generated || linked[cfg.ImportPath(path.Dir(file))] && s.in.Source.Old(file) == nil
 		}
+		generated = generated || s.linksUnheld(dir)
 		s.start.generated[dir] = generated
 	}
 	return generated
+}
+
+// linksUnheld reports whether the test binary of dir links a package of the
+// workspace of which the map's commit holds no file, or one that no file it
+// holds brings: then a file does that the commit does not hold, or a package
+// outside the workspace, whose files are not read. Only files count that the
+// tests are built with; what a variant alone builds is for joinedLinks to say.
+// The package in dir may be one of test files alone, and like its external test
+// package it is brought by no import.
+func (s *selection) linksUnheld(dir string) bool {
+	cfg, brought := s.in.Config, map[string]bool{}
+	// read notes what the files import that count, and says whether one does.
+	read := func(files []string) (held bool) {
+		for _, file := range files {
+			if src := s.in.Source.Old(file); src != nil && cfg.builds(file, src, cfg.Build.Tags) {
+				held = true
+				specs, _ := importSpecs(src)
+				for _, spec := range specs {
+					brought[spec.path] = true
+				}
+			}
+		}
+		return held
+	}
+	read(s.filesAtMap(dir, true))
+	var others []string
+	for importPath := range s.ix.linked[dir] {
+		inner, ok := cfg.PackageDir(importPath)
+		if !ok {
+			continue
+		}
+		held := read(s.filesAtMap(inner, false))
+		if inner == dir || inner == dir+"_test" {
+			continue
+		}
+		if !held {
+			return true
+		}
+		others = append(others, importPath)
+	}
+	return slices.ContainsFunc(others, func(importPath string) bool { return !brought[importPath] })
 }
 
 // before returns a Go file as the change comes to it: as the change's base

@@ -61,20 +61,39 @@ func readWork(root string) (*modfile.WorkFile, error) {
 // repository, such as one that pins a tool, decides nothing.
 //
 // read returns a file of the tree, nil for one it does not have, and is asked
-// for none outside it. Where go.work or the go.mod of a module that is built
-// itself does not parse, or the tree has no such go.mod, nothing says which
-// modules those are: the answer is true for every directory.
+// for none outside it. Where go.work does not parse, or the tree has no go.mod
+// that parses where one of those modules should lie, nothing says which modules
+// those are: the answer is true for every directory. So it is where a replace
+// names an absolute path, one that leaves the tree, or one over a symbolic
+// link, which may lead to a module of the tree all the same.
 func Decides(read func(file string) []byte, modules ...string) func(dir string) bool {
 	every := func(string) bool { return true }
 	work, err := modfile.ParseWork("go.work", read("go.work"), nil)
 	if err != nil {
 		return every
 	}
-	decides := map[string]bool{}
+	decides, known := map[string]bool{}, true
+	// module returns the go.mod of a module that decides, nil where it cannot
+	// be read.
+	module := func(dir string) *modfile.File {
+		if filepath.IsLocal(dir) {
+			file := path.Join(dir, "go.mod")
+			data := read(file)
+			if mod, err := modfile.Parse(file, data, nil); data != nil && err == nil {
+				decides[dir] = true
+				return mod
+			}
+		}
+		known = false
+		return nil
+	}
 	replaced := func(from string, replaces []*modfile.Replace) {
 		for _, r := range replaces {
-			if modfile.IsDirectoryPath(r.New.Path) {
-				decides[path.Join(from, filepath.ToSlash(r.New.Path))] = true
+			switch to := filepath.ToSlash(r.New.Path); {
+			case path.IsAbs(to):
+				known = false
+			case modfile.IsDirectoryPath(to):
+				module(path.Join(from, to))
 			}
 		}
 	}
@@ -82,19 +101,14 @@ func Decides(read func(file string) []byte, modules ...string) func(dir string) 
 	for _, use := range work.Use {
 		modules = append(modules, use.Path)
 	}
-	for _, module := range modules {
-		dir := path.Clean(filepath.ToSlash(module))
-		if !filepath.IsLocal(dir) {
-			return every
+	for _, dir := range modules {
+		dir = path.Clean(filepath.ToSlash(dir))
+		if mod := module(dir); mod != nil {
+			replaced(dir, mod.Replace)
 		}
-		file := path.Join(dir, "go.mod")
-		data := read(file)
-		mod, err := modfile.Parse(file, data, nil)
-		if data == nil || err != nil {
-			return every
-		}
-		decides[dir] = true
-		replaced(dir, mod.Replace)
+	}
+	if !known {
+		return every
 	}
 	return func(dir string) bool { return decides[dir] }
 }

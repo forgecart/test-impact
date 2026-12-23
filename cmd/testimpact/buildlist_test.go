@@ -344,6 +344,45 @@ func TestPlanJudgesModuleFilesByTheResolvedBuildList(t *testing.T) {
 	}
 }
 
+// Another run of the change may answer for a file marked once, such as the pin
+// of a tool. It does not where the workspace is built with that module: what it
+// requires decides the versions of every test binary.
+func TestAPinLeftToALaterRunCountsWhereTheWorkspaceIsBuiltWithTheModule(t *testing.T) {
+	t.Parallel()
+	const pin, takes = "tools/pins/sqlc/go.mod", "\nreplace example.com/sqlc => "
+	const ofItsOwn = pin + " changed: tools/pins/sqlc is no module of the workspace file: it is built with versions of its own"
+	for name, c := range map[string]struct {
+		// replace is what file says beside what every case has.
+		file, replace string
+		full          []string
+	}{
+		"nothing takes it in":            {"go.work", "", nil},
+		"the workspace file does":        {"go.work", takes + "./tools/pins/sqlc\n", []string{ofItsOwn}},
+		"a module of the workspace does": {"libs/m/go.mod", takes + "../../tools/pins/sqlc\n", []string{ofItsOwn}},
+		"an absolute path may":           {"libs/m/go.mod", takes + "/src/repo/tools/pins/sqlc\n", []string{ofItsOwn}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, file := buildClone(t)
+			r.config = filepath.Join(t.TempDir(), "once.testimpact.yaml")
+			if err := os.WriteFile(r.config, []byte(fixtureConfigText+"fullRun:\n  - {path: tools/pins/, why: \"a pinned tool\", once: true}\n"), 0o600); err != nil {
+				t.Fatalf("write the config: %v", err)
+			}
+			r.blobs[firstCommit+":"+c.file] += c.replace
+			r.write(c.file, r.blobs[firstCommit+":"+c.file])
+			r.write(pin, strings.Replace(r.blobs[firstCommit+":"+pin], "v1.30.0", "v1.31.0", 1))
+			r.changed = "M\x00" + pin + "\x00"
+			mode := testimpact.ModeEmpty
+			if c.full != nil {
+				mode = testimpact.ModeFull
+			}
+			if p, _ := r.plan("-module", "libs/n", "-map", file, "-trunk", "trunk", "-base", firstCommit, "-full-later"); p.Mode != mode || !slices.Equal(p.Full, c.full) {
+				t.Errorf("plan = %s %q, want %s %q", p.Mode, p.Full, mode, c.full)
+			}
+		})
+	}
+}
+
 // Without a change to a module file the versions are not asked for.
 func TestPlanResolvesNoVersionsForAChangeWithoutModuleFiles(t *testing.T) {
 	t.Parallel()
