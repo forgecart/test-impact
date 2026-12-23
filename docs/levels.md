@@ -132,10 +132,11 @@ In `shadow` the gate ran every test its levels would leave out, so a narrowing m
 `testimpact prlevels` replays the pull request's own gate runs, oldest first, from the shared level:
 
 - an attempt whose verdict holds an `own` failure of a picked test applies `trust.pr.onRed`;
-- an attempt that ended in `success` and planned the module applies `trust.pr.onGreen`;
+- an attempt that ended in `success` and planned the module applies `trust.pr.onGreen`, unless its verdict holds an `unjudged` picked test;
 - nothing else moves it, and after each step it is put back to the shared level wherever it is narrower.
 
-`testimpact verdict` sorts a gate job's failures into `flake`, `inherited`, `own` and `nontest` (see `trust.checks`).
+`testimpact verdict` runs a gate job's failed tests again and sorts them into `flake`, `inherited`, `own`, `nontest` and `unjudged` (see [`trust.checks`](config.md#trust)).
+On a busy machine these runs may take longer than the job has, and a time limit says nothing of the change: a test keeps the answer it had by then, and one without is `unjudged`, which neither widens the level nor counts as green.
 
 ## From shadow to on
 
@@ -275,7 +276,9 @@ jobs:
               ;;
           esac
           if [ "$status" != 0 ]; then
-            testimpact verdict -plan "$slug.plan.json" -log test.log -map map.json.gz -out "$slug.verdict.json"
+            # Stopped by the limit, the verdict file holds the answers it had.
+            timeout 300 testimpact verdict -plan "$slug.plan.json" -log test.log -map map.json.gz \
+              -out "$slug.verdict.json" || echo "the verdict of $MODULE is missing or not whole"
           fi
           exit "$status"
       - if: ${{ !cancelled() }}
@@ -292,5 +295,6 @@ Notes:
 
 - Without a level file, `prlevels` writes no own file and `plan` takes every rule at its widest: the plan is the widest one, and says why.
   A level file carried beside the map by another route than `fetch -levels-out` (copied with it, say, where the trunk's `testimpact` is newer than the tree's) is held to the same rules: one `fetch` would not have written is set aside by `prlevels` and `plan` alike, and the plan says why.
+- Where `timeout` stops `verdict` (status 124), the file is there all the same: keep it. Made again with `-rerun 0`, the verdict would run nothing, and call the tests that had just passed the pull request's `own`.
 - `prlevels` asks GitHub at most `-requests` times (default 60). Each run costs a request for its artifacts and one for each job's archive: raise it for a gate of many jobs. Where it runs out, the own level is in doubt, and in `on` the plan is the widest one.
 - `selections` reads the merge-queue runs, so the gate's artifacts must be kept at least as long as the landings between two recordings of every test.
