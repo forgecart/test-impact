@@ -174,6 +174,22 @@ func TestTheSelectionsAtTheLevelsReadNothingAgain(t *testing.T) {
 	}
 }
 
+// What a reading notes, each selection of the plan that takes it notes, once:
+// the plan of a level says the same whether its selection read or not.
+func TestASharedReadingIsNotedByEachSelection(t *testing.T) {
+	t.Parallel()
+	const note = "the type T of libs/p gained a method"
+	first, second, reads := testimpact.KeptNotes(note)
+	if reads != 1 {
+		t.Errorf("read %d times for two selections of a plan", reads)
+	}
+	for _, notes := range [][]string{first, second} {
+		if !slices.Equal(notes, []string{note}) {
+			t.Errorf("a selection notes %q, want %q once", notes, note)
+		}
+	}
+}
+
 // A reason of a whole package is given once to each test that executed the
 // package: the index names each of them once, however many functions of the
 // package it executed.

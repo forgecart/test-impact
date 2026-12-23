@@ -55,6 +55,18 @@ func SelectAfter(plan Plan, in Input) Plan {
 // selections of a plan share (readSince), for a test to see it is made once.
 func SinceRead(plan Plan) any { return plan.read.since }
 
+// KeptNotes lets two selections of one plan take a reading that makes a note
+// (keep), the second of them twice, and returns the notes of each and how
+// often it was read.
+func KeptNotes(note string) (first, second []string, reads int) {
+	table, r := map[string]kept[int]{}, &reading{}
+	by := []*selection{r.selection(Input{}), r.selection(Input{})}
+	for _, s := range append(by, by[1]) {
+		keep(s, table, "a file", func() int { reads++; s.note(note); return reads })
+	}
+	return by[0].notes, by[1].notes, reads
+}
+
 // KeptSyntaxes returns the parse of a store of parsed files (syntaxes), and
 // RoundBytes how much text a round of it holds.
 func KeptSyntaxes() func(src []byte) (*ast.File, error) { return (&syntaxes{}).parse }

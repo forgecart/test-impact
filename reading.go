@@ -6,6 +6,7 @@ package testimpact
 import (
 	"maps"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -51,12 +52,12 @@ type reading struct {
 	// users what the files of a package name of a batch of changed names
 	// (usersIn), and landings what a landing left in a file that the change
 	// changed too (landedOf).
-	changes  map[changeKey]changeRead
-	users    map[usersKey][]fileUses
-	landings map[string]landingRead
+	changes  map[changeKey]kept[changeRead]
+	users    map[usersKey]kept[[]fileUses]
+	landings map[string]kept[landingRead]
 	// answers are what else was asked of a changed file and does not depend
 	// on a level (once).
-	answers map[question]answer
+	answers map[question]kept[any]
 	// since is what the files since the map's commit reach (readSince), nil
 	// until a selection asked.
 	since *sinceRead
@@ -75,7 +76,7 @@ func newReading(in Input) *reading {
 		structs: map[string]map[string]bool{}, declared: map[string]map[string]bool{}, interfaces: map[string]map[string]bool{},
 		clauses: map[string]string{}, pure: map[string]pureDecls{}, embedded: map[string]*embedSource{}, testDecls: map[string]*testRefs{},
 		builders: map[string]*builderReach{}, values: map[string]map[string]bool{},
-		changes: map[changeKey]changeRead{}, users: map[usersKey][]fileUses{}, landings: map[string]landingRead{}, answers: map[question]answer{},
+		changes: map[changeKey]kept[changeRead]{}, users: map[usersKey]kept[[]fileUses]{}, landings: map[string]kept[landingRead]{}, answers: map[question]kept[any]{},
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {
@@ -120,8 +121,46 @@ func (r *reading) selection(in Input) *selection {
 func (r *reading) withoutProtos() *reading {
 	apart := *r
 	apart.protos = &protoSources{read: true}
-	apart.changes, apart.users, apart.answers = map[changeKey]changeRead{}, map[usersKey][]fileUses{}, map[question]answer{}
+	apart.changes, apart.users, apart.answers = map[changeKey]kept[changeRead]{}, map[usersKey]kept[[]fileUses]{}, map[question]kept[any]{}
 	return &apart
+}
+
+// kept is a reading that the selections of a plan share (keep): what it
+// noted, and the files it asked landedOf of, in order, beside its value.
+type kept[V any] struct {
+	value        V
+	notes, asked []string
+}
+
+// keep returns what read says of key. The first selection of the plan that
+// asks reads, and the others are told the same, from table: nobody may change
+// what it returns. What read noted, and the landings it came by, each
+// selection notes for itself, as if it had read. read may pick nothing, and
+// may not ask for a level.
+func keep[K comparable, V any](s *selection, table map[K]kept[V], key K, read func() V) V {
+	found, ok := table[key]
+	if !ok {
+		noted, outer := len(s.notes), s.asked
+		s.asked = &found.asked
+		found.value = read()
+		s.asked = outer
+		found.notes = slices.Clone(s.notes[noted:])
+		table[key] = found
+	}
+	for _, note := range found.notes {
+		s.note(note)
+	}
+	for _, file := range found.asked {
+		s.landedOf(file)
+	}
+	return found.value
+}
+
+// note adds a note to those of the plan, once.
+func (s *selection) note(text string) {
+	if !slices.Contains(s.notes, text) {
+		s.notes = append(s.notes, text)
+	}
 }
 
 // question is what a selection asks of a changed file, of or since the map's
@@ -131,36 +170,10 @@ type question struct {
 	since      bool
 }
 
-// answer is what was read for a question. asked are the files whose landing it
-// asked for on the way, in order (landedOf).
-type answer struct {
-	value any
-	asked []string
-}
-
-// once returns what read says of the changed file. The first selection of the
-// plan that asks reads, and the others are told the same; what names the
-// question. read may pick nothing and note nothing, and may not ask for a
-// level. The note of a landing it comes by is made by each selection, as if
-// it had read itself. Nobody may change what it returns.
+// once returns what read says of the changed file, for every selection of the
+// plan (keep); what names the question.
 func once[T any](s *selection, what, file string, read func() T) T {
-	q := question{what: what, file: file, since: s.sinceBase}
-	kept, ok := s.read.answers[q]
-	if ok {
-		for _, landed := range kept.asked {
-			s.landedOf(landed)
-		}
-		return kept.value.(T)
-	}
-	outer, asked := s.asked, []string(nil)
-	s.asked = &asked
-	value := read()
-	s.asked = outer
-	if outer != nil {
-		*outer = append(*outer, asked...)
-	}
-	s.read.answers[q] = answer{value: value, asked: asked}
-	return value
+	return keep(s, s.read.answers, question{what: what, file: file, since: s.sinceBase}, func() any { return read() }).(T)
 }
 
 // changeKey names one reading of a changed Go file: with what the types of
@@ -183,20 +196,16 @@ type changeRead struct {
 // set the types of its package and the proto files are asked about its
 // initialisers, and protos says what the proto files answered.
 func (s *selection) changeOf(c Change, typed bool) (change GoChange, protos *protoAnswers) {
-	// A landing's note is each selection's own.
 	key := changeKey{file: c.Path, typed: typed, landed: s.landedOf(c.Path) != nil && s.sinceBase}
-	if read, ok := s.read.changes[key]; ok {
-		return read.change, read.protos
-	}
-	protos = &protoAnswers{}
-	if typed {
+	read := keep(s, s.read.changes, key, func() changeRead {
+		answered := &protoAnswers{}
+		if !typed {
+			return changeRead{change: s.goChange(c, nil, nil), protos: answered}
+		}
 		dir := path.Dir(c.Path)
-		change = s.goChange(c, s.resolverWithProtos(dir, true, protos), s.resolverWithProtos(dir, false, protos))
-	} else {
-		change = s.goChange(c, nil, nil)
-	}
-	s.read.changes[key] = changeRead{change: change, protos: protos}
-	return change, protos
+		return changeRead{change: s.goChange(c, s.resolverWithProtos(dir, true, answered), s.resolverWithProtos(dir, false, answered)), protos: answered}
+	})
+	return read.change, read.protos
 }
 
 // fileUses is what a Go file of the tree under test names of a batch of
@@ -224,26 +233,23 @@ func (b batch) asks() string {
 // members at all, each with what of it names one. names and members are those
 // of the batch b that user can read, and asks is b's (batch.asks).
 func (s *selection) usersIn(user string, b batch, asks string, names, members map[string]bool) []fileUses {
-	key := usersKey{user: user, batch: asks}
-	if found, ok := s.read.users[key]; ok {
-		return found
-	}
-	files := s.in.Source.GoFiles(user)
-	if len(s.in.Tests[user]) > 0 {
-		files = append(files, s.in.Source.TestFiles(user)...)
-	}
-	var found []fileUses
-	for _, file := range files {
-		src := s.in.Source.New(file)
-		if src == nil || s.left != nil && s.left(file) || !mentions(src, names, members) {
-			continue
+	return keep(s, s.read.users, usersKey{user: user, batch: asks}, func() []fileUses {
+		files := s.in.Source.GoFiles(user)
+		if len(s.in.Tests[user]) > 0 {
+			files = append(files, s.in.Source.TestFiles(user)...)
 		}
-		in := fileUses{file: file, protos: &protoAnswers{}}
-		in.uses, in.ok = findUses(src, s.in.Config.ImportPath(b.dir), b.pkg, user == b.dir, names, members, s.structIn(b.dir, false), s.resolverWithProtos(user, false, in.protos))
-		found = append(found, in)
-	}
-	s.read.users[key] = found
-	return found
+		var found []fileUses
+		for _, file := range files {
+			src := s.in.Source.New(file)
+			if src == nil || s.left != nil && s.left(file) || !mentions(src, names, members) {
+				continue
+			}
+			in := fileUses{file: file, protos: &protoAnswers{}}
+			in.uses, in.ok = findUses(src, s.in.Config.ImportPath(b.dir), b.pkg, user == b.dir, names, members, s.structIn(b.dir, false), s.resolverWithProtos(user, false, in.protos))
+			found = append(found, in)
+		}
+		return found
+	})
 }
 
 // landingRead is what a landing left in a file of the change (landedOf), and

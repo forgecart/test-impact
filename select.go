@@ -569,8 +569,8 @@ type selection struct {
 	twice     map[string]bool
 	landings  map[string]*landing
 	sinceBase bool
-	// asked notes the files landedOf is asked for while a question is read
-	// that is answered once for a plan (once); nil while none is.
+	// asked notes the files landedOf is asked for while a reading is made
+	// that the selections of the plan share (keep); nil while none is.
 	asked *[]string
 	// gone are the members that went with their type (GoChange.Gone), and
 	// only, where it is not nil, the tests that alone may be picked: the
@@ -1792,14 +1792,10 @@ func (s *selection) landedOf(file string) *landing {
 	if l, read := s.landings[file]; read {
 		return l
 	}
-	found, known := s.read.landings[file]
-	if !known {
-		found = s.readLanding(file)
-		s.read.landings[file] = found
-	}
+	found := keep(s, s.read.landings, file, func() landingRead { return s.readLanding(file) })
 	s.landings[file] = found.landing
 	if len(found.left) > 0 {
-		s.notes = append(s.notes, file+" changed before the change's base too: what the change left as the base has it ("+strings.Join(found.left, ", ")+") landed there, and only marks the records older than their code")
+		s.note(file + " changed before the change's base too: what the change left as the base has it (" + strings.Join(found.left, ", ") + ") landed there, and only marks the records older than their code")
 	}
 	return found.landing
 }
