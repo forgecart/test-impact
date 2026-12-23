@@ -803,9 +803,7 @@ func recordingMillis(p testimpact.Plan) int64 {
 // A package that fits into a shard is dealt whole, so a shard may hold more
 // than its even part of the recording. Where that is more than shardSeconds,
 // the recording is dealt over one shard more, until none holds more but one
-// of a single test, or there are most. In a module no recording has a time
-// of, only the number of each shard's tests is known: none is held to the
-// seconds there.
+// of a single test, or there are most.
 func recordingShards(p testimpact.Plan, m *testimpact.Map, tests map[string][]string, most int) ([]int, []testimpact.ShardLoad) {
 	held := 0
 	for _, names := range tests {
@@ -817,7 +815,7 @@ func recordingShards(p testimpact.Plan, m *testimpact.Map, tests map[string][]st
 	}
 	const given = shardSeconds * 1000
 	over := func(load testimpact.ShardLoad) bool {
-		return load.Tests > 1 && load.Millis > 0 && load.Millis+int64(load.Tests)*processMillis > given
+		return load.Tests > 1 && load.Millis+int64(load.Tests)*processMillis > given
 	}
 	count := int(min(max((recordingMillis(p)+given-1)/given, 1), int64(most)))
 	loads := testimpact.ShardLoads(m, tests, count)
