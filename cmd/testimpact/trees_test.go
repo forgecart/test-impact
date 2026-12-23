@@ -6,7 +6,10 @@ package main
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/forgecart/test-impact/internal/clock"
 )
 
 // countedClone is a clone that counts how often each file of a commit is
@@ -69,5 +72,53 @@ func TestTheFilesOfACommitAreAskedForOnce(t *testing.T) {
 	c.brokenTree = secondCommit
 	if src := of(); src.GoFiles("libs/p") != nil || src.git.failed == nil {
 		t.Error("a commit whose files git does not list reads as one without files, and nothing says so")
+	}
+}
+
+// The one listing of a commit says of each directory what git ls-tree says of
+// it: the files in it and the directories beside them, in git's order. So a
+// directory named like a source file is among them, as is a submodule, and a
+// directory may be asked for by a path that is not clean.
+func TestADirectoryOfACommitHoldsWhatGitSaysOfIt(t *testing.T) {
+	t.Parallel()
+	root, programs := t.TempDir(), &system{clock: clock.System()}
+	t.Cleanup(programs.close)
+	ask := func(args ...string) string {
+		t.Helper()
+		out, err := programs.output(t.Context(), root, false, "git", args...)
+		if err != nil {
+			t.Fatalf("git %s: %v", args[0], err)
+		}
+		return string(out)
+	}
+	ask("init", "-q", "--object-format=sha1")
+	const some = "1111111111111111111111111111111111111111"
+	for _, file := range []string{
+		"root.go", "libs/p/p.go", "libs/p/a.go", "libs/p/a/z.go", "libs/p/a-b.go", "libs/p/a0.go", "libs/p/a\tb.go",
+		"libs/p/arch.s/readme.txt", "libs/p/chart.go/deep/values.yaml", "libs/p/chart_test.go/x.txt", "libs/q/deep/er/d.go",
+	} {
+		ask("update-index", "--add", "--cacheinfo", "100644,"+some+","+file)
+	}
+	ask("update-index", "--add", "--cacheinfo", "160000,"+some+",libs/p/sub.go")
+	tree := strings.TrimSpace(ask("write-tree", "--missing-ok"))
+	src := &trees{git: &git{ctx: t.Context(), root: root, programs: programs}, root: root, head: tree}
+	for _, dir := range []string{
+		".", "libs", "libs/p", "libs/p/a", "libs/p/arch.s", "libs/p/chart.go", "libs/p/chart.go/deep", "libs/q", "libs/q/deep", "libs/q/deep/er",
+		"libs/none", "libs/p/a.go", "./libs/p", "libs//p", "libs/p/", "libs/q/../p", "", "/libs", "../libs",
+	} {
+		// Where git refuses the path, there is nothing in it.
+		out, err := programs.output(t.Context(), root, false, "git", "ls-tree", "--name-only", "-z", tree, dir+"/")
+		if err != nil {
+			out = nil
+		}
+		if got, want := src.Files(dir), splitZero(out); !slices.Equal(got, want) {
+			t.Errorf("in %q stand %q, git says %q", dir, got, want)
+		}
+	}
+	if got, want := src.GoFiles("libs/p"), []string{"libs/p/a\tb.go", "libs/p/a-b.go", "libs/p/a.go", "libs/p/a0.go", "libs/p/chart.go", "libs/p/p.go", "libs/p/sub.go"}; !slices.Equal(got, want) {
+		t.Errorf("the Go files of libs/p are %q, want %q", got, want)
+	}
+	if src.git.failed != nil {
+		t.Errorf("git gave no answer: %v", src.git.failed)
 	}
 }
