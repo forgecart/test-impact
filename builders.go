@@ -33,9 +33,10 @@ import (
 // what no name leads to, as the migrations a migrator opens through an
 // fs.FS value), or one a package embeds; for a change beyond the bodies of
 // functions (a declaration, an import, an init function, a variable, a
-// //go: directive, a method that came, went or changed its signature, a
-// version that does not parse); and where the reach cannot be worked out (a
-// builder neither tree declares, a reached file that does not parse).
+// //go: directive, a build constraint, a method that came, went or changed
+// its signature, a version that does not parse); and where the reach cannot
+// be worked out (a builder neither tree declares, a reached file that does
+// not parse).
 //
 // The reach is by name, as a repository's guard that everything the
 // builders reach lies under the share's paths follows it, and wider:
