@@ -233,11 +233,12 @@ type Generated struct {
 
 // Proto is the layout of the proto files.
 type Proto struct {
-	// Root is the directory of the proto files whose imports prune reads;
-	// "" for none.
+	// Root is the directory of the proto files code is generated from, by
+	// their paths under which they import each other: prune reads their
+	// imports. With "", for none, a changed one keeps every job.
 	Root string
 	// ImportsEvery are the generated packages that import every package of
-	// proto code.
+	// proto code, or that hold code made from any proto file.
 	ImportsEvery []string
 }
 
@@ -773,10 +774,10 @@ func (c *Config) ProtoSource(file string) bool {
 	return root == "" || strings.HasPrefix(file, root+"/")
 }
 
-// generatedDir reports whether the package in dir is generated code the
+// GeneratedDir reports whether the package in dir is generated code the
 // tree under test does not hold: one of its path elements is one of
 // Generated.Dirs.
-func (c *Config) generatedDir(dir string) bool {
+func (c *Config) GeneratedDir(dir string) bool {
 	for _, part := range strings.Split(dir, "/") {
 		if slices.Contains(c.Generated.Dirs, part) {
 			return true
