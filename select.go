@@ -1269,7 +1269,7 @@ func (s *selection) pick(at int, reason string) bool {
 	if !s.head[s.in.Map.Tests[at].ID()] || s.only != nil && s.only[at] == nil {
 		return false
 	}
-	if s.within != nil && !s.within.tests[at] {
+	if s.within != nil && !s.reads(at) {
 		return false
 	}
 	if !s.inDB {
@@ -2015,7 +2015,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 	var next []batch
 	reached := false
 	for _, user := range scope {
-		if s.within != nil && !s.within.links[user] {
+		if s.within != nil && !s.readable(user) {
 			// None of the tests the picks are held to runs code of it.
 			continue
 		}

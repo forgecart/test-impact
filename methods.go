@@ -66,7 +66,8 @@ import (
 //
 // What the rule does not see: a template whose text the program puts
 // together, or reads from a database, from another machine or from a file
-// that git does not track; what the code generated from a file that the
+// that git does not track; reflect's Method or Methods that code takes as a
+// value in place of calling it; what the code generated from a file that the
 // config does not name as a source (Config.GeneratedFrom) asks for since that
 // file changed; a test that executes since a landing what its record does not
 // hold, as in every rule; and a package that no longer compiles though the
@@ -463,10 +464,10 @@ type sharer struct {
 // readMethodAsks reads a Go file for what it asks of the methods of a type.
 //
 // What finds methods without naming one is reflect's NumMethod, its Method at
-// a place, its Methods, its MethodByName with a name made as the program
-// runs, and its StructOf, which takes the methods of the types it embeds.
-// They are found by their names, on a value of whatever type, in a file that
-// may not import reflect at all. None of them is
+// a place and its Methods, where they are called, its MethodByName with a
+// name made as the program runs, and its StructOf, which takes the methods of
+// the types it embeds. They are found by their names, on a value of whatever
+// type, in a file that may not import reflect at all. None of them is
 //
 //   - a Method of a text: reflect's takes a number;
 //   - a Methods of whose result something is selected, at once or through the
@@ -1194,7 +1195,7 @@ func (s *selection) gained(dir, pkg string, methods []string, origin string) boo
 		s.notes = append(s.notes, origin+" adds the method "+method+": no code that was there can ask for it by its name, so what names the type is picked for it only where a test may list the type's methods")
 	}
 	reached := false
-	if readers := s.methodReaders(names); len(readers.tests) > 0 {
+	if readers := s.methodReaders(names); readers != nil {
 		spread, notes := s.spread, s.notes
 		s.spread, s.within = map[string]bool{}, readers
 		reached = s.users(dir, pkg, types, nil, origin+" (a new method, for a test that may list the methods of a type or render a template that names it)")
@@ -1230,47 +1231,47 @@ func (s *selection) testsIn(dir string) []int {
 	return tests
 }
 
-// readerSet is a set of tests to which picks are held (selection.within), and
-// the packages that the binary of one of them links.
+// readerSet is a set of tests to which picks are held (selection.within):
+// those that may see one of the methods. Others may turn out to be among them
+// (openers); links says of a package whether the binary of any such test
+// links it, once somebody asked (readable).
 type readerSet struct {
-	tests map[int]bool
-	links map[string]bool
+	methods []string
+	tests   map[int]bool
+	links   map[string]bool
 }
 
-// readerSet returns the tests with the packages that their binaries link.
-func (s *selection) readerSet(tests map[int]bool) *readerSet {
-	r := &readerSet{tests: tests, links: map[string]bool{}}
-	for dir, linkers := range s.ix.linkers {
-		r.links[dir] = slices.ContainsFunc(linkers, func(at int) bool { return tests[at] })
+// readable reports whether a test that the picks are held to, or may be, runs
+// code of the package in dir.
+func (s *selection) readable(dir string) bool {
+	links, asked := s.within.links[dir]
+	if !asked {
+		links = slices.ContainsFunc(s.ix.linkers[dir], func(at int) bool { return s.within.tests[at] || s.stood.openers[at] })
+		s.within.links[dir] = links
 	}
-	return r
+	return links
 }
 
 // methodReaders returns the tests that may see a method of one of the given
 // names that a type gains though nothing asks for one of that name: those
 // that may list the methods of any type (listers), and those that may render
-// a template with a text that names it after a dot (renderers).
+// a template with a text that names it after a dot (renderers). It is nil
+// where there is none, nor any that may turn out to be one.
 func (s *selection) methodReaders(methods []string) *readerSet {
 	st := s.standing()
 	if st.listers == nil {
-		st.listers = s.readerSet(s.listers())
+		st.listers = s.listers()
 	}
-	tests := st.listers.tests
-	for _, method := range slices.Compact(slices.Sorted(slices.Values(methods))) {
+	r := &readerSet{methods: methods, tests: maps.Clone(st.listers), links: map[string]bool{}}
+	for _, method := range methods {
 		for _, at := range s.renderers(method) {
-			if tests[at] {
-				continue
-			}
-			if len(tests) == len(st.listers.tests) {
-				tests = maps.Clone(tests)
-			}
-			tests[at] = true
+			r.tests[at] = true
 		}
 	}
-	if len(tests) == len(st.listers.tests) {
-		return st.listers
+	if len(r.tests)+len(st.openers) == 0 {
+		return nil
 	}
-	return s.readerSet(tests)
+	return r
 }
 
 // linking returns the tests whose binary may link the package in dir: every
@@ -1309,8 +1310,15 @@ func (s *selection) listers() map[int]bool {
 	}
 	files := map[*standingFile]bool{}
 	for _, name := range listingNames {
+		how := inCode
+		if name == "Method" || name == "Methods" {
+			// Many a file has a field of the name.
+			how = asCall
+		}
 		for _, w := range s.writersOf(name) {
-			files[w.standingFile] = true
+			if w.how&how != 0 {
+				files[w.standingFile] = true
+			}
 		}
 	}
 	for f := range files {

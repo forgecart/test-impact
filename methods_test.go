@@ -501,6 +501,68 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 	}
 }
 
+// askedSource counts how often a file of the tree under test is read.
+type askedSource struct {
+	source
+	asked map[string]int
+}
+
+func (s askedSource) New(file string) []byte {
+	s.asked[file]++
+	return s.source.New(file)
+}
+
+// A test may open every file of a repository. Whether what it opened is a
+// template that names the method is read only of a test that the change
+// reaches, and once for all the types that gain one.
+func TestWhatATestOpenedIsReadOnceAChangeReachesTheTest(t *testing.T) {
+	t.Parallel()
+	const page, every = "libs/u/testdata/page.tmpl", "libs/u/testdata/every.tmpl"
+	for _, c := range []struct {
+		name string
+		// zone is what the type Zone, which both tests of libs/u use, gains.
+		zone        string
+		page, every int
+		want        []string
+	}{
+		{"one reaches one of the tests", "", 1, 0, []string{"libs/h TestIdle", "libs/u TestUse"}},
+		{"another reaches both", "Whole", 1, 1, []string{"libs/h TestIdle", "libs/u TestNone", "libs/u TestUse"}},
+		{"another that only the first file names", "Quarter", 1, 1, []string{"libs/h TestIdle", "libs/u TestUse"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			m, tests, tree := gainFixture()
+			for at := range m.Tests {
+				switch m.Tests[at].Name {
+				case "TestUse":
+					m.Tests[at].Read = []string{page}
+				case "TestNone":
+					m.Tests[at].Read = []string{every}
+				}
+			}
+			tree[page], tree[every] = "{{.Half}} {{.Quarter}}", "{{.Half}} {{.Whole}}"
+			tree["libs/h/zone.go"] = "package h\n\ntype Zone struct{}\n\nfunc (Zone) Serve() {}\n"
+			tree["libs/u/list.go"] = "package u\n\nimport \"example.com/repo/libs/h\"\n\nfunc List(z h.Zone) {}\n"
+			updated := maps.Clone(tree)
+			updated["libs/h/h.go"] += "\nfunc (x *Handler) Half() int { return x.n / 2 }\n"
+			changes := []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}}
+			if c.zone != "" {
+				updated["libs/h/zone.go"] += "\nfunc (Zone) " + c.zone + "() {}\n"
+				changes = append(changes, testimpact.Change{Path: "libs/h/zone.go", Status: 'M'})
+			}
+			from := askedSource{source{old: tree, updated: updated}, map[string]int{}}
+			// With levels, selectPlan selects once.
+			plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests, Source: from, Changes: changes, Levels: widestByName})
+			if got := slices.Sorted(maps.Keys(pickedIDs(plan))); !slices.Equal(got, c.want) {
+				t.Errorf("picked %q, want %q; notes %q", got, c.want, plan.Notes)
+			}
+			if from.asked[page] != c.page || from.asked[every] != c.every {
+				t.Errorf("the files that the tests opened were read %d and %d times, want %d and %d", from.asked[page], from.asked[every], c.page, c.every)
+			}
+		})
+	}
+}
+
 // beside is a copy of files with more beside them.
 func beside(files, more map[string]string) map[string]string {
 	files = maps.Clone(files)

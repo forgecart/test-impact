@@ -38,18 +38,22 @@ type standing struct {
 	why   string
 	// writers are the files that write a name, by the names looked for.
 	writers map[string][]writer
-	// texts are the files beside the Go ones that a template may be read
-	// from, once collected; naming are the tests that may render one which
-	// names a method after a dot, by the methods looked for.
-	texts  []templateText
-	naming map[string][]int
+	// naming are the tests that may render a template which names a method
+	// after a dot, by the methods looked for, which are wanted (renderers);
+	// openers those of which that hangs on a file that they opened, as long as
+	// none was read for it (reads); and named the methods that such a file
+	// names (mayRender).
+	naming  map[string][]int
+	wanted  wantedNames
+	openers map[int]bool
+	named   map[string][]string
 	// The rest is what the functions say that fill it: askedOutside,
-	// gainerOf, kinOf, lookedUp and methodReaders.
+	// gainerOf, kinOf, lookedUp and listers.
 	outside  *outsideAsks
 	gainers  map[string]*gainer
 	kin      map[string]*kin
 	lookedUp map[string]string
-	listers  *readerSet
+	listers  map[int]bool
 }
 
 // gain is a method that a file seems to have gained, of a type of the
@@ -226,10 +230,9 @@ func (s *selection) found(file string) (texts [][]byte, known bool) {
 	return slices.DeleteFunc(texts, func(src []byte) bool { return src == nil }), known
 }
 
-// seemGained returns the methods that the files of the change, and of the
-// landings since the map's commit, seem to have gained since that commit, by
-// the lines that start to declare one. They only say which names to look for
-// in one scan.
+// seemGained returns the methods that the change, or the landings where they
+// are judged themselves (before), seem to give to types, by the lines that
+// start to declare one. They only say which names to look for in one scan.
 func (s *selection) seemGained() []gain {
 	methods := func(src []byte) map[[2]string]bool {
 		out := map[[2]string]bool{}
@@ -250,7 +253,7 @@ func (s *selection) seemGained() []gain {
 		if !strings.HasSuffix(c.Path, ".go") {
 			continue
 		}
-		had := methods(s.in.Source.Old(c.Path))
+		had := methods(s.before(c.Path))
 		for method := range methods(s.in.Source.New(c.Path)) {
 			if !had[method] && ast.IsExported(method[1]) {
 				gains = append(gains, gain{path.Dir(c.Path), method[0], method[1]})
@@ -300,9 +303,8 @@ func (st *standing) look(names []string) {
 	if len(wanted.names) == 0 {
 		return
 	}
-	parts := wanted.parts()
 	for _, f := range st.files {
-		if parts != nil && !slices.ContainsFunc(parts, func(part []byte) bool { return bytes.Contains(f.src, part) }) {
+		if !wanted.mayStandIn(f.src) {
 			continue
 		}
 		goWords(f.src, &wanted, func(name string, how manner) {
@@ -329,74 +331,41 @@ func (s *selection) naming(dir, name string) []*standingFile {
 	return files
 }
 
-// templateText is a file beside the Go ones that a template may be read from,
-// as the change found it, and the tests that may render it.
-type templateText struct {
-	texts [][]byte
-	tests []int
-}
-
-// renderers returns the tests whose binary links the templates and may hold a
-// text that names a method after a dot, or that opened one.
+// renderers returns the tests that may render a template which names a method
+// after a dot: those whose binary links the templates, and a package whose
+// code or embedded files hold such a text; and every one that links the
+// templates where a file that landed since the map's commit holds one, since
+// no record says which test opens that now. A test that opened one is among
+// them once it is read (reads).
 func (s *selection) renderers(method string) []int {
 	st := s.standing()
-	if tests, read := st.naming[method]; read {
+	if tests, looked := st.naming[method]; looked {
 		return tests
 	}
-	if st.texts == nil {
-		st.texts = s.templateTexts()
-	}
-	var wanted wantedNames
-	names := []string{method}
+	// One pass over the files looks for every method that came, and for a
+	// further one another does.
+	st.openers, st.named = map[int]bool{}, map[string][]string{}
+	st.naming[method] = nil
 	for _, g := range st.gains {
-		names = append(names, g.method)
+		st.naming[g.method] = nil
 	}
-	for _, name := range names {
-		if _, read := st.naming[name]; !read {
-			wanted.add(name)
-			st.naming[name] = nil
-			for _, w := range s.writersOf(name) {
-				switch {
-				case w.how&inText == 0:
-				case strings.HasSuffix(w.path, "_test.go"):
-					st.naming[name] = append(st.naming[name], s.rendering(s.testsIn(w.dir))...)
-				default:
-					st.naming[name] = append(st.naming[name], s.rendering(s.linking(w.dir))...)
-				}
+	for name := range st.naming {
+		st.wanted.add(name)
+		var tests []int
+		for _, w := range s.writersOf(name) {
+			switch {
+			case w.how&inText == 0:
+			case strings.HasSuffix(w.path, "_test.go"):
+				tests = append(tests, s.testsIn(w.dir)...)
+			default:
+				tests = append(tests, s.linking(w.dir)...)
 			}
 		}
+		st.naming[name] = s.rendering(tests)
 	}
-	for _, t := range st.texts {
-		named := map[string]bool{}
-		for _, text := range t.texts {
-			wordsAfterDots(text, func(word []byte) {
-				if name, ok := wanted.find(word); ok {
-					named[name] = true
-				}
-			})
-		}
-		for name := range named {
-			st.naming[name] = append(st.naming[name], t.tests...)
-		}
-	}
-	return st.naming[method]
-}
-
-// rendering returns those of the tests whose binary links the templates.
-func (s *selection) rendering(tests []int) []int {
-	return slices.DeleteFunc(slices.Clone(tests), func(at int) bool {
-		return !s.ix.linked[s.in.Map.Tests[at].Package][templatePackage]
-	})
-}
-
-// templateTexts returns the files that a package embeds, that a test opened,
-// or that landed since the map's commit, of which no record says which test
-// opens them now; never nil.
-func (s *selection) templateTexts() []templateText {
-	tests := map[string][]int{}
 	for dir, pkg := range s.in.Map.Packages {
-		for _, file := range pkg.Embeds {
-			tests[file] = append(tests[file], s.rendering(s.linking(dir))...)
+		if len(pkg.Embeds) > 0 {
+			s.mayRender(s.rendering(s.linking(dir)), pkg.Embeds...)
 		}
 	}
 	all := make([]int, len(s.in.Map.Tests))
@@ -404,24 +373,70 @@ func (s *selection) templateTexts() []templateText {
 		all[at] = at
 	}
 	all = s.rendering(all)
+	for _, c := range s.in.Since {
+		s.mayRender(all, c.Path)
+	}
 	for _, at := range all {
-		for _, file := range s.in.Map.Tests[at].Read {
-			tests[file] = append(tests[file], at)
+		if len(s.in.Map.Tests[at].Read) > 0 {
+			st.openers[at] = true
 		}
 	}
-	for _, c := range s.in.Since {
-		tests[c.Path] = all
-	}
-	texts := []templateText{}
-	for file, by := range tests {
-		if len(by) == 0 || strings.HasSuffix(file, "/") || strings.HasSuffix(file, ".go") {
+	return st.naming[method]
+}
+
+// mayRender notes the tests as ones that may render a template of each of the
+// files, Go files left out, for the methods that its text names after a dot,
+// as the change found it.
+func (s *selection) mayRender(tests []int, files ...string) {
+	st := s.standing()
+	for _, file := range files {
+		if len(tests) == 0 || strings.HasSuffix(file, "/") || strings.HasSuffix(file, ".go") {
 			continue
 		}
-		if found, _ := s.found(file); len(found) > 0 {
-			texts = append(texts, templateText{found, by})
+		names, read := st.named[file]
+		if !read {
+			texts, _ := s.found(file)
+			for _, text := range texts {
+				if !st.wanted.mayStandIn(text) {
+					continue
+				}
+				wordsAfterDots(text, func(word []byte) {
+					if name, ok := st.wanted.find(word); ok && !slices.Contains(names, name) {
+						names = append(names, name)
+					}
+				})
+			}
+			st.named[file] = names
+		}
+		for _, name := range names {
+			st.naming[name] = append(st.naming[name], tests...)
 		}
 	}
-	return texts
+}
+
+// reads reports whether a test is one of those that the picks are held to
+// (within). For that it reads the files that the test opened, the first time
+// that a change reaches it: a test may open every file of a repository.
+func (s *selection) reads(at int) bool {
+	st := s.standing()
+	if st.openers[at] {
+		delete(st.openers, at)
+		s.mayRender([]int{at}, s.in.Map.Tests[at].Read...)
+		for _, method := range s.within.methods {
+			// Of the tests that may render one, this was noted last.
+			if tests := st.naming[method]; len(tests) > 0 && tests[len(tests)-1] == at {
+				s.within.tests[at] = true
+			}
+		}
+	}
+	return s.within.tests[at]
+}
+
+// rendering returns those of the tests whose binary links the templates.
+func (s *selection) rendering(tests []int) []int {
+	return slices.DeleteFunc(slices.Clone(tests), func(at int) bool {
+		return !s.ix.linked[s.in.Map.Tests[at].Package][templatePackage]
+	})
 }
 
 // ---- the words of a file
@@ -435,8 +450,11 @@ const (
 	// asHead is where a line or a statement starts, before a "(": so an
 	// interface type writes a method, and so may a call be written.
 	asHead
-	// asMember is after the dot of a selector.
+	// asMember is after the dot of a selector, and asCall there where the
+	// member is called, but not as nobody calls reflect's Method or Methods
+	// (called).
 	asMember
+	asCall
 	// inText is right after a dot in a string literal.
 	inText
 )
@@ -448,34 +466,37 @@ const (
 type wantedNames struct {
 	names   map[string]string
 	lengths [256]uint64
+	// parts are what mayStandIn looks for, once it was asked.
+	parts [][]byte
 }
 
 func (w *wantedNames) add(name string) {
 	if w.names == nil {
 		w.names = map[string]string{}
 	}
-	w.names[name] = name
+	w.names[name], w.parts = name, nil
 	w.lengths[name[0]] |= 1 << min(len(name), 63)
 }
 
-// parts returns texts of which a file that writes one of the names holds one:
-// the names, but for those that hold another of them. It is nil for many
-// names: to read the words of a file is quicker then than to look for each.
-func (w *wantedNames) parts() [][]byte {
+// mayStandIn reports whether a text may write one of the names. It looks for
+// each of a few, but for those that hold another of them; of many it knows
+// nothing, since the words of the text are read quicker than that.
+func (w *wantedNames) mayStandIn(text []byte) bool {
 	if len(w.names) > 16 {
-		return nil
+		return true
 	}
-	var parts [][]byte
-	for name := range w.names {
-		held := false
-		for other := range w.names {
-			held = held || other != name && strings.Contains(name, other)
-		}
-		if !held {
-			parts = append(parts, []byte(name))
+	if w.parts == nil {
+		for name := range w.names {
+			held := false
+			for other := range w.names {
+				held = held || other != name && strings.Contains(name, other)
+			}
+			if !held {
+				w.parts = append(w.parts, []byte(name))
+			}
 		}
 	}
-	return parts
+	return slices.ContainsFunc(w.parts, func(part []byte) bool { return bytes.Contains(text, part) })
 }
 
 // find returns the name that a word is.
@@ -542,9 +563,12 @@ func goWords(src []byte, names *wantedNames, see func(name string, how manner)) 
 			}
 			if name, ok := names.find(src[start:i]); ok {
 				how := inCode
-				if last == '.' {
+				switch {
+				case last == '.' && called(src[i:]):
+					how |= asMember | asCall
+				case last == '.':
 					how |= asMember
-				} else if next := afterBlanks(src[i:]); (fresh || last == '{' || last == ';') && (next == '(' || next == '/') {
+				case (fresh || last == '{' || last == ';') && takes(src[i:]):
 					how |= asHead
 				}
 				see(name, how)
@@ -606,14 +630,19 @@ func goWords(src []byte, names *wantedNames, see func(name string, how manner)) 
 	}
 }
 
-// afterBlanks returns the first byte of a text that is no space, 0 for none.
-func afterBlanks(src []byte) byte {
-	for _, c := range src {
-		if byteKinds[c] != blankByte {
-			return c
-		}
-	}
-	return 0
+// takes reports whether a text starts with what a function takes, behind
+// spaces or, it may be, a comment.
+func takes(src []byte) bool {
+	src = bytes.TrimLeft(src, " \t\r")
+	return bytes.HasPrefix(src, []byte("(")) || bytes.HasPrefix(src, []byte("/*"))
+}
+
+// called reports whether a text starts with the rest of a call, but for one
+// that takes nothing and has a dot behind it: reflect's Method takes a number,
+// and its Methods returns a function, which has no member and is of one type.
+func called(src []byte) bool {
+	rest, empty := bytes.CutPrefix(bytes.TrimLeft(src, " \t\r"), []byte("()"))
+	return !(empty && bytes.HasPrefix(rest, []byte("."))) && takes(src)
 }
 
 // wordsAfterDots calls see for each word that stands right after a dot in a

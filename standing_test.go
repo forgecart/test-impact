@@ -41,9 +41,13 @@ func TestHowAGoFileWritesAName(t *testing.T) {
 		{"a field", "Half int", []string{"code"}},
 		{"a key", "{Half: 1}", []string{"code"}},
 		{"a method", "func (x T) Half() {}", []string{"code"}},
-		{"a selector", "x.Half()", []string{"code", "member"}},
-		{"a selector over two lines", "x.\n\tHalf()", []string{"code", "member"}},
-		{"a selector with a comment in it", "x. /* the */ // half\n\tHalf()", []string{"code", "member"}},
+		{"a selector", "x.Half + 1", []string{"code", "member"}},
+		{"a call of one", "x.Half()", []string{"code", "member", "call"}},
+		{"a call of one over two lines", "x.\n\tHalf (1)", []string{"code", "member", "call"}},
+		{"a call of one with a comment in it", "x. /* the */ // half\n\tHalf /* of it */ ()", []string{"code", "member", "call"}},
+		{"a call of one with nothing, and a dot", "x.Half().Name", []string{"code", "member"}},
+		{"a call of one with something, and a dot", "x.Half(1).Name", []string{"code", "member", "call"}},
+		{"a selector that is divided", "x.Half / 2", []string{"code", "member"}},
 		{"the type of a parameter that takes many", "func f(x ...Half) {}", []string{"code"}},
 		{"a selector of what an index gives", "x[1:].Half", []string{"code", "member"}},
 		{"after a number", "x := 1.5 + Half", []string{"code"}},
@@ -65,7 +69,7 @@ func TestHowAGoFileWritesAName(t *testing.T) {
 		{"a division", "x / Half", []string{"code"}},
 		{"a longer name", "Halfway(HalfLife, _Half, x.Half2, \"{{.Half_}}{{.Halfé}}\", Halfé, éHalf)", nil},
 		{"a string with a letter that is none of the name's", "\"{{.Half—}}\"", []string{"text"}},
-		{"several", "{ Half() }\nx.Half(\".Half\")", []string{"code", "head", "member", "text"}},
+		{"several", "{ Half() }\nx.Half(\".Half\")", []string{"code", "head", "member", "call", "text"}},
 		{"a longer name than a length is noted for", "x." + long + "z(" + long + ")", nil},
 	} {
 		got := testimpact.WritersOf([]byte(c.src), "Half", "Quarter")
@@ -79,36 +83,47 @@ func TestHowAGoFileWritesAName(t *testing.T) {
 }
 
 // One scan of the code that was there finds who writes any of the methods
-// that the changed files, and those of a landing, gave to types, and one more
-// who writes the types: a plan of hundreds of them reads it as often as one
-// of a single method.
+// that the changed files gave to types, or those of a landing where that is
+// judged, and one more who writes the types: a plan of hundreds of them reads
+// it as often as one of a single method.
 func TestOneScanLooksForEveryMethodThatCame(t *testing.T) {
 	t.Parallel()
 	m, tests, old := gainFixture()
 	base := maps.Clone(old)
 	base["libs/w/land.go"] = "package w\n\ntype Land[K any] struct{}\n\nfunc (l *Land[K]) Landed() {}\n"
+	base["libs/h/h.go"] += "\nfunc (x *Handler) Came() {}\n"
 	updated := maps.Clone(base)
 	updated["libs/h/h.go"] += "\nfunc (x *Handler) Half() int { return x.n / 2 }\n\nfunc (Handler) Whole() {}\n\nfunc (x *Handler) third() {}\n\nfunc Idler() {}\n"
 	updated["libs/h/notes.txt"] = "func (x *Note) Taken() {}\n"
-	got := testimpact.LookedForAtOnce(testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests,
+	in := testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests,
 		Source:  baseSource{source: source{old: old, updated: updated}, base: base},
-		Since:   []testimpact.Change{{Path: "libs/w/land.go", Status: 'A'}},
+		Since:   []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}, {Path: "libs/w/land.go", Status: 'A'}},
 		Changes: []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}, {Path: "libs/h/notes.txt", Status: 'A'}},
-	}, "Whole", "Half", "MethodByName", "Handler", "Methods", "Other")
-	want := [][]string{
-		{"Half", "Landed", "Whole"}, nil,
-		{"Handler", "Land", "Method", "MethodByName", "Methods", "NumMethod", "StructOf"}, nil, nil,
-		{"Other"},
 	}
-	if !slices.EqualFunc(got, want, slices.Equal) {
-		t.Errorf("the scans look for %q, want %q", got, want)
+	for sinceBase, want := range map[bool][][]string{
+		false: {
+			{"Half", "Whole"}, nil,
+			{"Handler", "Method", "MethodByName", "Methods", "NumMethod", "StructOf"}, nil, nil,
+			{"Other"},
+		},
+		true: {
+			{"Came", "Half", "Landed", "Whole"}, nil,
+			{"Handler", "Land", "Method", "MethodByName", "Methods", "NumMethod", "StructOf"}, nil, nil,
+			{"Other"},
+		},
+	} {
+		got := testimpact.LookedForAtOnce(in, sinceBase, "Whole", "Half", "MethodByName", "Handler", "Methods", "Other")
+		if !slices.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("with the landings judged (%v), the scans look for %q, want %q", sinceBase, got, want)
+		}
 	}
 }
 
 // What is read off the bytes of a file is what a parse of it says, for every
-// word of this repository's own files: which names it selects, which its
-// strings name after a dot, which it writes at all. Of the interface types a
-// parse finds no method that was not seen where one may stand.
+// word of this repository's own files: which names it selects, which of them
+// it calls, but for a call with nothing and a dot behind it, which its strings
+// name after a dot, which it writes at all. Of the interface types a parse
+// finds no method that was not seen where one may stand.
 func TestHowAGoFileWritesItsNamesIsWhatAParseSays(t *testing.T) {
 	t.Parallel()
 	files, err := filepath.Glob("*.go")
@@ -138,14 +153,23 @@ func TestHowAGoFileWritesItsNamesIsWhatAParseSays(t *testing.T) {
 				words[word] = true
 			}
 		}
-		want := map[string]map[string]bool{"code": {}, "member": {}, "text": {}}
-		heads := map[string]bool{}
+		want := map[string]map[string]bool{"code": {}, "member": {}, "call": {}, "text": {}}
+		heads, dotted := map[string]bool{}, map[ast.Expr]bool{}
 		ast.Inspect(parsed, func(n ast.Node) bool {
 			switch e := n.(type) {
 			case *ast.Ident:
 				want["code"][e.Name] = true
 			case *ast.SelectorExpr:
-				want["member"][e.Sel.Name] = true
+				want["member"][e.Sel.Name], dotted[e.X] = true, true
+			case *ast.TypeAssertExpr:
+				dotted[e.X] = true
+			case *ast.CallExpr:
+				if e.Ellipsis.IsValid() {
+					dotted[e.Args[len(e.Args)-1]] = true
+				}
+				if fun, ok := e.Fun.(*ast.SelectorExpr); ok && !(dotted[e] && len(e.Args) == 0) {
+					want["call"][fun.Sel.Name] = true
+				}
 			case *ast.InterfaceType:
 				for _, field := range e.Methods.List {
 					for _, name := range field.Names {
@@ -165,7 +189,7 @@ func TestHowAGoFileWritesItsNamesIsWhatAParseSays(t *testing.T) {
 			}
 			return true
 		})
-		got := map[string]map[string]bool{"code": {}, "member": {}, "text": {}, "head": {}}
+		got := map[string]map[string]bool{"code": {}, "member": {}, "call": {}, "text": {}, "head": {}}
 		for name, how := range testimpact.WritersOf(src, slices.Collect(maps.Keys(words))...) {
 			for _, said := range how {
 				got[said][name] = true

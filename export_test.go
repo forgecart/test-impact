@@ -102,7 +102,8 @@ func ReachOfTestFile(files map[string]string, file, old string) (map[string]stri
 
 // WritersOf is goWords: how a Go file writes each of the names, by the name:
 // "code" somewhere in its code, "head" where an interface type may declare
-// it, "member" after the dot of a selector, "text" after a dot in a string.
+// it, "member" after the dot of a selector, "call" there where it is called
+// (called), "text" after a dot in a string.
 func WritersOf(src []byte, names ...string) map[string][]string {
 	var wanted wantedNames
 	for _, name := range names {
@@ -112,7 +113,7 @@ func WritersOf(src []byte, names ...string) map[string][]string {
 	goWords(slices.Clip(src), &wanted, func(name string, in manner) { how[name] |= in })
 	out := map[string][]string{}
 	for name, in := range how {
-		for at, said := range []string{"code", "head", "member", "text"} {
+		for at, said := range []string{"code", "head", "member", "call", "text"} {
 			if in&(1<<at) != 0 {
 				out[name] = append(out[name], said)
 			}
@@ -123,9 +124,13 @@ func WritersOf(src []byte, names ...string) map[string][]string {
 
 // LookedForAtOnce returns the names whose writers a plan looks for in one
 // scan of the code that was there, when it asks who writes one of them; and
-// so for each further name that it asks for after the first.
-func LookedForAtOnce(in Input, names ...string) (scans [][]string) {
-	s := &selection{in: in}
+// so for each further name that it asks for after the first. sinceBase says
+// that it judges the landings since the map's commit.
+func LookedForAtOnce(in Input, sinceBase bool, names ...string) (scans [][]string) {
+	s := &selection{in: in, sinceBase: sinceBase, twice: map[string]bool{}}
+	for _, c := range in.Changes {
+		s.twice[c.Path] = slices.ContainsFunc(in.Since, func(landed Change) bool { return landed.Path == c.Path })
+	}
 	before := map[string]bool{}
 	for _, name := range names {
 		s.writersOf(name)

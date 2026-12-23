@@ -379,6 +379,7 @@ Notes:
 - An exported method that a type gains picks only the tests that may see it, and these are not found:
   - a test that renders a template whose text the program puts together (`"{{." + name + "}}"`), or reads from a database, from another machine or from a file that git does not track; or, in a dependency, one whose signs (`Delims`) another package sets;
   - a test that meets the method in generated code whose source changed since the recording and is not named in the config ([`generated.from`](docs/config.md#generated));
+  - a test whose code takes reflect's `Method` or `Methods` as a value (`at := v.Method`) in place of calling it;
   - a test that only since a landing runs code that lists the methods of a type, as in every rule: its record is older than its code;
   - a package that no longer compiles though the type's own does, such as one whose tests import the type's package, where the file of the new method makes that import it in turn. `go vet ./...` compiles every package with its tests: let the gate run it.
 
