@@ -85,6 +85,18 @@ func KeptNotes(note string) (first, second []string, reads int) {
 	return by[0].notes, by[1].notes, reads
 }
 
+// KeptLanding lets two selections of in take a reading that asks what a
+// landing left in file (keep), and reports whether each of them knows it from
+// then on.
+func KeptLanding(in Input, file string) (first, second bool) {
+	table, r := map[string]kept[bool]{}, newReading(in)
+	by := []*selection{r.selection(in), r.selection(in)}
+	for _, s := range by {
+		keep(s, table, file, func() bool { return s.landedOf(file) != nil })
+	}
+	return by[0].landings[file] != nil, by[1].landings[file] != nil
+}
+
 // Executors returns the places of the tests of m that executed a function of
 // the package in dir (index.testsOf).
 func Executors(cfg *Config, m *Map, dir string) []int { return newIndex(m, cfg).testsOf(dir) }
