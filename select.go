@@ -1386,7 +1386,10 @@ func (s *selection) change(c Change, plan *Plan) bool {
 // the go command reads the output comment of an example as the test's
 // assertion; and so is a file the go command builds into no package (in
 // testdata, or named, or in a directory named, with a leading "." or
-// "_"), whose use only what reads it as text knows.
+// "_"), whose use only what reads it as text knows. A file a landing changed
+// too has to be only comments apart from the change's base as well: code
+// that the change takes back to the text of the map's commit is code it
+// changed, and a test the landing edited with it may now fail.
 func (s *selection) commentsOnly(c Change) bool {
 	if c.Status != 'M' || !strings.HasSuffix(c.Path, ".go") || strings.HasSuffix(c.Path, "_test.go") {
 		return false
@@ -1396,7 +1399,11 @@ func (s *selection) commentsOnly(c Change) bool {
 			return false
 		}
 	}
-	return CommentsOnly(s.in.Source.Old(c.Path), s.in.Source.New(c.Path))
+	updated := s.in.Source.New(c.Path)
+	if s.twice[c.Path] && !CommentsOnly(s.in.Source.(BaseSource).Base(c.Path), updated) {
+		return false
+	}
+	return CommentsOnly(s.in.Source.Old(c.Path), updated)
 }
 
 // testPackageOf returns the nearest directory at or above dir, inside the
