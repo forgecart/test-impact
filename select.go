@@ -989,7 +989,8 @@ func selectReached(in Input) (Plan, map[string]bool) {
 //
 // The members of a type that went with the change (GoChange.Gone) are
 // followed by name to these tests, and to no other: whether one can have
-// held a value of the type, an old record does not say.
+// held a value of the type, an old record does not say. So are the types that
+// gained or lost fields (GoChange.Fields), but at the level stale=came.
 func (s *selection) stale(changes []Change, plan *Plan) {
 	touched := map[string]bool{}
 	for _, c := range changes {
@@ -1172,8 +1173,14 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	// Which code can have held a value of a type that went, and calls
 	// another type's method now, a record says that is no older than that
 	// code (GoChange.Gone). A test with an old one is reached by the name.
+	// So is one that may read a value whole by code it did not execute then
+	// (GoChange.Fields), but at the level at which its record is trusted for
+	// a key too.
 	s.only = old.picks
 	for _, r := range s.recent {
+		if len(r.types) > 0 && s.narrowed(RuleStale, levelCame) {
+			continue
+		}
 		reached[r.file] = s.users(r.dir, r.pkg, r.types, r.members, r.file) || reached[r.file]
 	}
 	s.only = nil

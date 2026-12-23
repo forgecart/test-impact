@@ -477,7 +477,7 @@ func TestAMemberThatWentWithItsTypeIsFollowedWhereTheRecordIsOld(t *testing.T) {
 				updated := maps.Clone(base)
 				delete(updated, "libs/queue/fast.go")
 				updated["libs/queue/make.go"] = c.remade
-				plan := selectPlan(t, testimpact.Input{
+				in := testimpact.Input{
 					Config: fixtureConfig(t),
 					Map: testimpact.Build("c0", "e2e", []string{"libs/queue/make.go#Make"}, []testimpact.Recorded{
 						{Test: testimpact.Test{Package: "e2e/x", Name: "TestDesk", Passed: true}, Funcs: []string{"libs/desk/desk.go#Read"}},
@@ -487,7 +487,8 @@ func TestAMemberThatWentWithItsTypeIsFollowedWhereTheRecordIsOld(t *testing.T) {
 					Source:  baseSource{source: source{old: old, updated: updated}, base: base},
 					Changes: []testimpact.Change{{Path: "libs/queue/fast.go", Status: 'D'}, {Path: "libs/queue/make.go", Status: 'M'}},
 					Since:   []testimpact.Change{since},
-				})
+				}
+				plan := selectPlan(t, in)
 				got, reasons := picked(plan)
 				if !slices.Equal(got, want) {
 					t.Errorf("picked %q (%q), want %q", got, reasons, want)
@@ -497,6 +498,10 @@ func TestAMemberThatWentWithItsTypeIsFollowedWhereTheRecordIsOld(t *testing.T) {
 				}
 				if left := slices.Contains(plan.Unreached, "libs/queue/fast.go"); left != (len(want) == 0) {
 					t.Errorf("the change reaches no test by %q: want libs/queue/fast.go among them: %v", plan.Unreached, len(want) == 0)
+				}
+				in.Levels = testimpact.Levels{Stale: "came"}
+				if got, _ := picked(selectPlan(t, in)); !slices.Equal(got, want) {
+					t.Errorf("at the level that trusts an old record for a key picked %q, want %q", got, want)
 				}
 			})
 		}

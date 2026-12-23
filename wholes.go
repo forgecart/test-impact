@@ -398,6 +398,11 @@ func (h holders) hold(t types.Type) bool {
 // takes or returns one.
 func (h holders) hands(t types.Type) bool {
 	switch t := types.Unalias(orInvalid(t)).(type) {
+	case *types.Named:
+		// An iter.Seq is a function too.
+		if outside(t) && h.hands(t.Underlying()) {
+			return true
+		}
 	case *types.Signature:
 		return h.hands(t.Params()) || h.hands(t.Results())
 	case *types.Tuple:
@@ -1139,12 +1144,12 @@ func (r *codeReader) builtin(e *ast.CallExpr) {
 //
 // An int stands for a value that a function reads, or prints, without a
 // consequence for a test: two values that are deeply equal stay so when their
-// type gains a field, what a test logs decides nothing (but a testing.TB may
-// be one of the workspace's own, that keeps the text), and an error that
-// errors.As finds was given away as one before. A value that is kept for who
-// has its key comes back as an interface that has a name here, stored: who
-// reads one of these whole is seen. And the name of a type tells nothing of
-// its fields. What is not written down reads a value whole.
+// type gains a field, errors.As only sets its target, and what a test logs
+// decides nothing (but a testing.TB may be one of the workspace's own, that
+// keeps the text). A value that is kept for who has its key comes back as an
+// interface that has a name here, stored: who reads one of these whole is
+// seen. And the name of a type tells nothing of its fields. What is not
+// written down reads a value whole.
 var outsideTypes = map[string]string{
 	"cmp": `package cmp
 type Ordered interface { ~int | ~int8 | ~int16 | ~int32 | ~int64 | ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~uintptr | ~float32 | ~float64 | ~string }
@@ -1152,9 +1157,9 @@ func Compare[T Ordered](x, y T) int
 func Less[T Ordered](x, y T) bool
 func Or[T comparable](vals ...T) T`,
 	"errors": `package errors
-func As(err, target int) bool
-func AsType[E error](err int) (E, bool)
-func Is(err, target int) bool
+func As(err error, target int) bool
+func AsType[E error](err error) (E, bool)
+func Is(err, target error) bool
 func Join(errs ...error) error
 func New(text string) error
 func Unwrap(err error) error`,

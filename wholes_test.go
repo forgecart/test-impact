@@ -259,6 +259,10 @@ func TestAFieldReachesWhoReadsAValueWhole(t *testing.T) {
 		{"a function literal's result", "func See(b box.Box) any {\n\tf := func() any { return b }\n\treturn f()\n}\n", nil},
 		{"a value for a panic", "func See(b box.Box) { panic(b) }\n", nil},
 		{"an error", "func See(b box.Box) error { return b }\n", nil},
+		{"an iterator that code from outside runs", "func See(list []box.Box) { lru.Put(slices.Values(list)) }\n", nil},
+		{"an error that others are compared with", "func See(err error) bool { return errors.Is(err, " + boxed + ") }\n", nil},
+		{"an interface that is compared as an error", "type coded interface {\n\terror\n\tLabel() string\n}\n\nfunc See(b box.Box) bool { return same(b) }\n\nfunc same(c coded) bool { return errors.Is(c, errors.ErrUnsupported) }\n", nil},
+		{"an interface that is looked through as an error", "type coded interface {\n\terror\n\tLabel() string\n}\n\nfunc See(b box.Box) bool { return found(b) }\n\nfunc found(c coded) bool {\n\tvar sized show.Sized\n\treturn errors.As(c, &sized)\n}\n", nil},
 		{"a type that an interface type without a name takes", "func See(b box.Box) string { return text(b) }\n\nfunc text(l interface{ Label() string }) string { return fmt.Sprint(l) }\n", nil},
 
 		{"an interface that is read elsewhere", "func See() string { return show.Whole(" + boxed + ") }\n", []string{"Text", "Label", "Print", "Count", "Pair.First"}},
@@ -407,7 +411,7 @@ func TestAFieldReachesNobodyWhoOnlyNamesTheType(t *testing.T) {
 		{"a list that is copied", "func See(m map[string]box.Box) int { return len(slices.Clone(slices.Collect(maps.Values(m)))) }\n", nil},
 		{"a list of interfaces that is copied", "func See(list []show.Labeled) int {\n\tlist[0] = " + boxed + "\n\treturn len(slices.Clone(list)) + count(list)\n}\n\nfunc count[E comparable](list []E) int { return len(list) }\n", []string{"Pair.Text", "Whole", "Text", "Label", "Print", "Count", "Pair.First"}},
 		{"an atomic pointer", "var latest atomic.Pointer[box.Box]\n\nfunc See(b *box.Box) string {\n\tlatest.Store(b)\n\treturn latest.Load().Name\n}\n", nil},
-		{"an error that is looked for", "func See(err error) bool {\n\tvar b box.Box\n\treturn errors.As(err, &b) || errors.Is(err, b)\n}\n", nil},
+		{"an error that is looked for", "func See(err error) bool {\n\tvar b box.Box\n\treturn errors.As(err, &b)\n}\n", nil},
 		{"an error that is looked for by its type", "func See(err error) string {\n\tb, _ := errors.AsType[box.Box](err)\n\treturn b.Name\n}\n", nil},
 		{"what a map from outside holds", "func See(m *sync.Map, b *box.Box) string {\n\tm.Store(b, b)\n\tv, _ := m.LoadOrStore(b, b)\n\treturn v.(*box.Box).Name\n}\n", nil},
 		{"the name of the type", "func See() string { return reflect.TypeFor[box.Box]().PkgPath() }\n", nil},
@@ -764,7 +768,8 @@ func TestAFieldReachesWhoReadsAValueWholeInAnyBuild(t *testing.T) {
 // A test whose record is older than the code it runs may read a value whole
 // by code that its record does not hold: it is picked as for any change of
 // the type, and no other test is. A landing that only gave another type a field
-// makes no record old where nobody reads a value of that whole.
+// makes no record old where nobody reads a value of that whole. At the level
+// that trusts an old record for a key it is trusted here too.
 func TestAFieldReachesATestWhoseRecordIsOld(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -788,6 +793,10 @@ func TestAFieldReachesATestWhoseRecordIsOld(t *testing.T) {
 		in.Since = []testimpact.Change{{Path: "libs/see/see.go", Status: 'M'}}
 		if got, plan := wholePicks(t, in); !slices.Equal(got, c.want) {
 			t.Errorf("%s: picked %q, want %q; the plan says %q", name, got, c.want, plan.Notes)
+		}
+		in.Levels = testimpact.Levels{Stale: "came"}
+		if got, _ := wholePicks(t, in); !slices.Equal(got, []string{"TestNames"}) {
+			t.Errorf("%s: at the level that trusts an old record picked %q, want TestNames", name, got)
 		}
 	}
 }
