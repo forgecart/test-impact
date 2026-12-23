@@ -60,12 +60,12 @@ func readWork(root string) (*modfile.WorkFile, error) {
 // go command reads the replaces of no other. A module that merely lies in the
 // repository, such as one that pins a tool, decides nothing.
 //
-// read returns a file of the tree, nil for one it does not have, and is asked
-// for none outside it. Where go.work does not parse, or the tree has no go.mod
-// that parses where one of those modules should lie, nothing says which modules
-// those are: the answer is true for every directory. So it is where a replace
-// names an absolute path, one that leaves the tree, or one over a symbolic
-// link, which may lead to a module of the tree all the same.
+// read returns a file of the tree as git holds it, nil for one it does not
+// have, and is asked for none outside it. Where go.work does not parse, or the
+// tree has no go.mod that parses where one of those modules should lie, nothing
+// says which modules those are: the answer is true for every directory. So it
+// is where a replace names an absolute path, one that leaves the tree, or one
+// over a symbolic link, which may lead to a module of the tree all the same.
 func Decides(read func(file string) []byte, modules ...string) func(dir string) bool {
 	every := func(string) bool { return true }
 	work, err := modfile.ParseWork("go.work", read("go.work"), nil)

@@ -61,7 +61,7 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 	// A module that decides nothing in the workspace is built on its own:
 	// another run of the change may answer for all its files decide
 	// (Config.Spared).
-	decides := workspace.Decides(src.New)
+	decides := workspace.Decides(src.held)
 	changed = slices.DeleteFunc(changed, func(c testimpact.Change) bool {
 		return src.cfg.Spared(src.proven, c.Path) && !decides(path.Dir(c.Path))
 	})
@@ -126,6 +126,18 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 	}
 	sort.Slice(build.Moved, func(i, j int) bool { return build.Moved[i].Path < build.Moved[j].Path })
 	return build
+}
+
+// held returns a file of the tree under test, but the target of a symbolic link
+// where one leads to the file, for the tree has that file by another path. So
+// does git; New reads the working tree through links.
+func (t *trees) held(file string) []byte {
+	for at := file; t.head == "" && at != "."; at = path.Dir(at) {
+		if target, err := os.Readlink(filepath.Join(t.root, filepath.FromSlash(at))); err == nil {
+			return []byte(target)
+		}
+	}
+	return t.New(file)
 }
 
 // firstLine is the first line of an error's text.

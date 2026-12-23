@@ -350,16 +350,20 @@ func TestPlanJudgesModuleFilesByTheResolvedBuildList(t *testing.T) {
 func TestAPinLeftToALaterRunCountsWhereTheWorkspaceIsBuiltWithTheModule(t *testing.T) {
 	t.Parallel()
 	const pin, takes = "tools/pins/sqlc/go.mod", "\nreplace example.com/sqlc => "
-	const ofItsOwn = pin + " changed: tools/pins/sqlc is no module of the workspace file: it is built with versions of its own"
 	for name, c := range map[string]struct {
-		// replace is what file says beside what every case has.
+		// replace is what file says beside what every case has, and link a
+		// symbolic link of the working tree to its target.
 		file, replace string
-		full          []string
+		link, target  string
+		counts        bool
 	}{
-		"nothing takes it in":            {"go.work", "", nil},
-		"the workspace file does":        {"go.work", takes + "./tools/pins/sqlc\n", []string{ofItsOwn}},
-		"a module of the workspace does": {"libs/m/go.mod", takes + "../../tools/pins/sqlc\n", []string{ofItsOwn}},
-		"an absolute path may":           {"libs/m/go.mod", takes + "/src/repo/tools/pins/sqlc\n", []string{ofItsOwn}},
+		"nothing takes it in":            {file: "go.work"},
+		"another module is taken in":     {file: "go.work", replace: takes + "./libs/m\n"},
+		"the workspace file takes it in": {file: "go.work", replace: takes + "./tools/pins/sqlc\n", counts: true},
+		"a module of the workspace does": {file: "libs/m/go.mod", replace: takes + "../../tools/pins/sqlc\n", counts: true},
+		"an absolute path may":           {file: "libs/m/go.mod", replace: takes + "/src/repo/tools/pins/sqlc\n", counts: true},
+		"a link to its directory does":   {file: "go.work", replace: takes + "./third/sqlc\n", link: "third", target: "tools/pins", counts: true},
+		"a link to its go.mod does":      {file: "go.work", replace: takes + "./third\n", link: "third/go.mod", target: "../tools/pins/sqlc/go.mod", counts: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -370,14 +374,26 @@ func TestAPinLeftToALaterRunCountsWhereTheWorkspaceIsBuiltWithTheModule(t *testi
 			}
 			r.blobs[firstCommit+":"+c.file] += c.replace
 			r.write(c.file, r.blobs[firstCommit+":"+c.file])
+			if c.link != "" {
+				at := filepath.Join(r.root, c.link)
+				if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
+					t.Fatalf("make the link's directory: %v", err)
+				}
+				if err := os.Symlink(c.target, at); err != nil {
+					t.Fatalf("make the link: %v", err)
+				}
+				if _, err := os.Stat(at); err != nil {
+					t.Fatalf("the link leads nowhere: %v", err)
+				}
+			}
 			r.write(pin, strings.Replace(r.blobs[firstCommit+":"+pin], "v1.30.0", "v1.31.0", 1))
 			r.changed = "M\x00" + pin + "\x00"
-			mode := testimpact.ModeEmpty
-			if c.full != nil {
-				mode = testimpact.ModeFull
+			mode, full := testimpact.ModeEmpty, []string(nil)
+			if c.counts {
+				mode, full = testimpact.ModeFull, []string{pin + " changed: tools/pins/sqlc is no module of the workspace file: it is built with versions of its own"}
 			}
-			if p, _ := r.plan("-module", "libs/n", "-map", file, "-trunk", "trunk", "-base", firstCommit, "-full-later"); p.Mode != mode || !slices.Equal(p.Full, c.full) {
-				t.Errorf("plan = %s %q, want %s %q", p.Mode, p.Full, mode, c.full)
+			if p, _ := r.plan("-module", "libs/n", "-map", file, "-trunk", "trunk", "-base", firstCommit, "-full-later"); p.Mode != mode || !slices.Equal(p.Full, full) {
+				t.Errorf("plan = %s %q, want %s %q", p.Mode, p.Full, mode, full)
 			}
 		})
 	}

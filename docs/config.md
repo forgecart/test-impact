@@ -236,12 +236,21 @@ What the plan says of the other files stays as it is.
 Every test still runs for another file of a rule, and for a file that a rule without `once` takes too.
 A changed `go.mod` or `go.sum` of a module of `go.work` is judged by its versions all the same.
 One of a module that `go.work`, or a module of it, takes in by a `replace` with its directory runs every test.
+So does any marked one where such a `replace` names an absolute path, one outside the repository or one over a symbolic link: it may take in that module.
 In `prune`, a marked file that the commit answers for keeps no job, unless `nx.jobInputs` lists it.
 
 **Which files to mark.** Those that decide merely how the tests run: the gate's workflow, its script, the version of the selector.
 Do not mark what goes into the code or the data under test: a code generator, the version of a library or of a test server, a script that fills a database.
 What such a file does depends on the code it meets.
 Which rules are marked, the config of the tree under test says.
+
+**The pin of a tool.** For a `go.mod` or `go.sum` the mark also counts after the landing.
+What a test file's new import does at start is judged against what the test binary linked when the map was recorded.
+A landing since then that changed a `go.mod`, a `go.sum`, `go.work` or `go.work.sum` may have changed that, so the import picks every test of its package until a map knows the landing.
+That goes for the pin of a tool too, for the tool may generate code that the repository does not hold.
+A marked one does not count, except where the tests are built with its module: `go.work` uses it, or a `replace` takes it in, as above.
+For this, testimpact reads `go.work` and the `go.mod` files alone.
+So do not mark the `go.mod` of a module that the tests are built with in another way, or a test may be left out: because `GOWORK` names another workspace file, or because `GOWORK=off` goes with `-modfile=<dir>/go.mod`.
 
 **The config's own file** is not marked, and a change to it runs every test in every run.
 To mark it, list it by its own path; a directory or a `**/` pattern that covers it does not count:
@@ -692,9 +701,6 @@ Generated code and what it is generated from.
 - `dirs`: a package with one of these path elements, such as `gen`, is generated code that the tree under test does not hold.
   `plan` then assumes it may act when a process starts.
   Generated code must be in place before `record`.
-  The version of a generator decides what the code it writes imports.
-  So while the map is older than a landing that changed the `go.mod` or `go.sum` of a module the workspace is not built with, such as one that pins a tool, a test file's new import picks every test of its package where the test binary links generated code.
-  A pin that `fullRun` marks [`once`](#once-one-green-run-is-enough) does not count: it decides merely how the tests run, as the version of the selector does.
 - `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file code is generated from always counts.
   When a module version moves in the same change, such a file makes the plan full: code generated from it may link a module no recording has seen.
 - `proto.root`: the directory of the `.proto` files code is generated from. They import each other by their paths under it.

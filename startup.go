@@ -116,17 +116,15 @@ type startState struct {
 	joined map[string]string
 	// decides says of a directory whether the go.mod in it decides what the
 	// tests are built from in one of the two trees (decidesLinks), nil until it
-	// is asked for; generated says of a package, by directory, whether its test
-	// binary links code that a build generates (linksGenerated).
-	decides   func(dir string) bool
-	generated map[string]bool
+	// is asked for.
+	decides func(dir string) bool
 }
 
 func newStartState() *startState {
 	return &startState{
 		facts: map[string]*startFacts{}, counted: map[string][]countedFile{}, g0: map[string][]countedFile{},
 		closures: map[string]closureJudgement{}, deps: map[string]depWalk{}, kept: map[string]string{},
-		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{}, failing: map[string]map[string]string{}, generated: map[string]bool{},
+		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{}, failing: map[string]map[string]string{},
 	}
 }
 
@@ -565,7 +563,7 @@ func (s *selection) landedLinks(dir string, external bool, linked map[string]boo
 	waits := s.testWalk(dir, external, true)
 	for _, c := range s.in.Since {
 		of, test := path.Dir(c.Path), strings.HasSuffix(c.Path, "_test.go")
-		if s.decidesLinks(c.Path, dir) {
+		if s.decidesLinks(c.Path) {
 			return "the map does not say what the test binary of " + dir + " links since a landing after the map's commit changed " + c.Path
 		}
 		if !strings.HasSuffix(c.Path, ".go") || test && of != dir || !test && !linked[s.in.Config.ImportPath(of)] {
@@ -583,102 +581,36 @@ func (s *selection) landedLinks(dir string, external bool, linked map[string]boo
 	return ""
 }
 
-// decidesLinks reports whether a file that is no Go file may decide which
-// packages the test binary of dir links, and at which versions: go.work and its
-// sums, and the go.mod and go.sum of a module that the workspace, or the module
-// under test alone, is built with (workspace.Decides), at the map's commit or
-// in the tree under test. Where a landing between the two changed which modules
-// those are, it changed one of these files too.
+// decidesLinks reports whether a landing that changed a file, which is no Go
+// file, may have changed which packages a test binary links: go.work and its
+// sums, and the go.mod and go.sum of any module. The go command reads those of
+// no module but the ones the tests are built with. But another may pin a tool
+// that generates code, which the binaries link and the repository does not
+// hold: nothing shows what a new version of it writes, nor into which package.
 //
-// The go command reads the files of no other module, such as one that pins a
-// tool. But a tool may generate code that the binary links and the repository
-// does not hold, and its version decides what that code imports. So the files
-// of such a module count for a binary with such code (linksGenerated), and for
-// every binary where the module came since the map's commit: no map knows what
-// the tool has generated. They do not where the config says that they decide
-// merely how the tests run (onlyOnce), as the version of the selector does.
-func (s *selection) decidesLinks(file, dir string) bool {
+// So only a module counts for nothing of which the config says that its files
+// decide merely how the tests run (onlyOnce), as the version of the selector
+// does, and that the tests are not built with (workspace.Decides), neither at
+// the map's commit nor in the tree under test. Where a landing between the two
+// changed which modules they are built with, it changed a file that counts, and
+// where the change under test did, every test runs. Source.New may follow a
+// symbolic link to such a module; Source.Old does not, and then every module
+// counts.
+func (s *selection) decidesLinks(file string) bool {
 	if base := path.Base(file); base == "go.work" || base == "go.work.sum" {
 		return true
 	}
 	if !moduleFile(file) {
 		return false
 	}
+	if !s.in.Config.onlyOnce(file) {
+		return true
+	}
 	if s.start.decides == nil {
 		old, updated := workspace.Decides(s.in.Source.Old, s.in.Map.Module), workspace.Decides(s.in.Source.New, s.in.Map.Module)
 		s.start.decides = func(dir string) bool { return old(dir) || updated(dir) }
 	}
-	switch module := path.Dir(file); {
-	case s.start.decides(module):
-		return true
-	case s.in.Config.onlyOnce(file):
-		return false
-	default:
-		return s.in.Source.Old(path.Join(module, "go.mod")) == nil || s.linksGenerated(dir)
-	}
-}
-
-// linksGenerated reports whether the test binary of dir links code of the
-// workspace that a build generates and the map's commit does not hold: a
-// package that the config names (GeneratedDir), a file of which the map knows a
-// function, or one that shows by what the binary links beside the files of that
-// commit (linksUnheld).
-func (s *selection) linksGenerated(dir string) bool {
-	generated, ok := s.start.generated[dir]
-	if !ok {
-		cfg, linked := s.in.Config, s.ix.linked[dir]
-		for importPath := range linked {
-			inner, _ := cfg.PackageDir(importPath)
-			generated = generated || cfg.GeneratedDir(inner)
-		}
-		for file := range s.ix.byFile {
-			generated = generated || linked[cfg.ImportPath(path.Dir(file))] && s.in.Source.Old(file) == nil
-		}
-		generated = generated || s.linksUnheld(dir)
-		s.start.generated[dir] = generated
-	}
-	return generated
-}
-
-// linksUnheld reports whether the test binary of dir links a package of the
-// workspace of which the map's commit holds no file, or one that no file it
-// holds brings: then a file does that the commit does not hold, or a package
-// outside the workspace, whose files are not read. Only files count that the
-// tests are built with; what a variant alone builds is for joinedLinks to say.
-// The package in dir may be one of test files alone, and like its external test
-// package it is brought by no import.
-func (s *selection) linksUnheld(dir string) bool {
-	cfg, brought := s.in.Config, map[string]bool{}
-	// read notes what the files import that count, and says whether one does.
-	read := func(files []string) (held bool) {
-		for _, file := range files {
-			if src := s.in.Source.Old(file); src != nil && cfg.builds(file, src, cfg.Build.Tags) {
-				held = true
-				specs, _ := importSpecs(src)
-				for _, spec := range specs {
-					brought[spec.path] = true
-				}
-			}
-		}
-		return held
-	}
-	read(s.filesAtMap(dir, true))
-	var others []string
-	for importPath := range s.ix.linked[dir] {
-		inner, ok := cfg.PackageDir(importPath)
-		if !ok {
-			continue
-		}
-		held := read(s.filesAtMap(inner, false))
-		if inner == dir || inner == dir+"_test" {
-			continue
-		}
-		if !held {
-			return true
-		}
-		others = append(others, importPath)
-	}
-	return slices.ContainsFunc(others, func(importPath string) bool { return !brought[importPath] })
+	return s.start.decides(path.Dir(file))
 }
 
 // before returns a Go file as the change comes to it: as the change's base

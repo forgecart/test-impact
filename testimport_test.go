@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"maps"
 	"math/rand/v2"
-	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -1539,32 +1538,38 @@ func TestATestFilesNewImportIsHeldAgainstTheBinaryOfTheChangesBase(t *testing.T)
 	}
 }
 
-// A landing may have changed a go.mod or go.sum that no package of the test
-// binary is built with, such as that of a module that pins a tool: what the map
-// says of the binary still holds. It may not hold any more where the workspace
-// is built with that module, at the map's commit or in the tree under test, for
-// go.work uses it or a replace names its directory; nor where the tool may have
-// generated code that the binary links, or came with the landing.
+// A landing may have changed a go.mod or go.sum of which the config says that it
+// decides merely how the tests run, such as the one that pins the selector:
+// what the map says of the binary still holds. It may not hold any more where
+// the config does not say so, for the module may be of a tool that generates
+// code; nor where the tests are built with the module, at the map's commit or in
+// the tree under test, for go.work uses it or a replace names its directory.
 func TestALandedModuleFileCountsOnlyWhereItMayDecideWhatTheTestBinaryLinks(t *testing.T) {
 	t.Parallel()
 	type files = map[string]string
 	const (
 		pin    = "tools/pins/lint/go.mod"
+		sums   = "tools/pins/lint/go.sum"
+		fresh  = "tools/pins/fmt/go.mod"
 		module = "module example.com/m\n\ngo 1.27\n"
 		other  = module + "\nrequire example.com/driver v1.1.0\n"
+		sum    = "example.com/driver v1.1.0 h1:abc=\n"
 		work   = "go 1.27\n\nuse (\n\t./e2e\n\t./libs\n\t./tools\n)\n"
 		byPin  = "\nreplace example.com/lint => "
-		gen    = "libs/api/gen/v1"
-		view   = "libs/view/view_gen.go"
-		byTest = "e2e/shop/view_test.go"
-		brings = "package shop\n\nimport _ \"" + mp + "libs/view\"\n"
 	)
 	// alone is a repository without a workspace file.
 	alone := func(root string) files { return files{"go.work": "", "e2e/go.mod": root} }
-	generates := func(rules ...testimpact.Rule) func(*testimpact.Config) {
-		return func(cfg *testimpact.Config) { cfg.Generated.Dirs, cfg.FullRun = []string{"gen"}, rules }
+	// once marks the paths, and rules gives the config these alone.
+	once := func(paths ...string) []testimpact.Rule {
+		var marked []testimpact.Rule
+		for _, path := range paths {
+			marked = append(marked, testimpact.Rule{Pattern: path, Why: "it decides how the tests run", Once: true})
+		}
+		return marked
 	}
-	once, always := testimpact.Rule{Pattern: "tools/pins/lint/", Why: "the linter", Once: true}, testimpact.Rule{Pattern: "tools/pins/", Why: "the pinned tools"}
+	rules := func(of ...testimpact.Rule) func(*testimpact.Config) {
+		return func(cfg *testimpact.Config) { cfg.FullRun = of }
+	}
 	cases := []struct {
 		name string
 		// mapped are the files of the map's commit beside those of the
@@ -1573,72 +1578,59 @@ func TestALandedModuleFileCountsOnlyWhereItMayDecideWhatTheTestBinaryLinks(t *te
 		// is the one under test, by default e2e.
 		mapped, landed, changed files
 		module                  string
-		config                  func(*testimpact.Config)
-		// links is a package the binary links beside shopLinked, and generated
-		// a file of a function the map knows that is not in the repository.
-		links, generated string
+		// config is by default one that marks tools/pins/ once.
+		config func(*testimpact.Config)
 		// counts is the landed file for which every test of the package runs,
 		// "" where none does.
 		counts string
 	}{
-		{name: "the pin of a tool", landed: files{pin: other}},
-		{name: "the sums of a tool", landed: files{"tools/pins/lint/go.sum": "example.com/lint v1.1.0 h1:abc=\n"}},
-		{name: "a new tool, which may generate code that no map knows", landed: files{"tools/pins/fmt/go.mod": module}, counts: "tools/pins/fmt/go.mod"},
-		{name: "a new tool of a rule marked once", config: generates(testimpact.Rule{Pattern: "tools/pins/", Why: "the pinned tools", Once: true}), landed: files{"tools/pins/fmt/go.mod": module}},
-		{name: "a tool that is gone", landed: files{pin: ""}},
+		{name: "a pin", landed: files{pin: other}},
+		{name: "the sums of a pin", landed: files{sums: sum}},
+		{name: "a new pin", landed: files{fresh: module}},
+		{name: "a pin that is gone", landed: files{pin: ""}},
 		{name: "a file of a module that is no module file", landed: files{"libs/readme.md": "libs"}},
 
+		// Nothing says what the tool is for: it may generate code.
+		{name: "a pin that nothing marks", config: rules(), landed: files{pin: other}, counts: pin},
+		{name: "the sums of a pin that nothing marks", config: rules(), landed: files{sums: sum}, counts: sums},
+		{name: "a new pin that nothing marks", config: rules(), landed: files{fresh: module}, counts: fresh},
+		{name: "a pin that is gone, and that nothing marked", config: rules(), landed: files{pin: ""}, counts: pin},
+		{name: "a pin that a rule without the mark takes too", config: rules(append(once("tools/pins/lint/"), testimpact.Rule{Pattern: "tools/pins/", Why: "the pinned tools"})...), landed: files{pin: other}, counts: pin},
+
+		// The tests are built with a module of the workspace, marked or not.
 		{name: "a module of the workspace", landed: files{"libs/go.mod": other}, counts: "libs/go.mod"},
-		{name: "the sums of a module of the workspace", landed: files{"libs/go.sum": "example.com/driver v1.1.0 h1:abc=\n"}, counts: "libs/go.sum"},
+		{name: "a module of the workspace that is marked", config: rules(once("libs/")...), landed: files{"libs/go.mod": other}, counts: "libs/go.mod"},
+		{name: "the sums of a module of the workspace that is marked", config: rules(once("libs/")...), landed: files{"libs/go.sum": sum}, counts: "libs/go.sum"},
 		{name: "a module of the workspace that lies in another", mapped: files{"go.work": work + "\nuse ./tools/pins/lint\n"}, landed: files{pin: other}, counts: pin},
 		{name: "the workspace file", landed: files{"go.work": work + "\ntoolchain go1.27.3\n"}, counts: "go.work"},
-		{name: "the workspace's sums", landed: files{"go.work.sum": "example.com/driver v1.1.0 h1:abc=\n"}, counts: "go.work.sum"},
+		{name: "the workspace's sums", landed: files{"go.work.sum": sum}, counts: "go.work.sum"},
 
-		// go.work names the tool's module since the landing, or no longer does.
+		// go.work names the pin's module since the landing, or no longer does.
 		{name: "a landing took a module into the workspace", landed: files{"go.work": work + "\nuse ./tools/pins/lint\n", pin: other}, counts: "go.work"},
 		{name: "a landing took a module from the workspace", mapped: files{"go.work": work + "\nuse ./tools/pins/lint\n"}, landed: files{"go.work": work, pin: other}, counts: "go.work"},
 		{name: "the change takes a module into the workspace", landed: files{pin: other}, changed: files{"go.work": work + "\nuse ./tools/pins/lint\n"}, counts: pin},
 		{name: "the change takes a module from the workspace", mapped: files{"go.work": work + "\nuse ./tools/pins/lint\n"}, landed: files{pin: other}, changed: files{"go.work": work}, counts: pin},
 
-		// A replace takes the tool's module into the workspace.
+		// A replace takes the pin's module into the workspace.
 		{name: "a replace of the workspace file", mapped: files{"go.work": work + byPin + "./tools/pins/lint\n"}, landed: files{pin: other}, counts: pin},
 		{name: "a replace of a module of the workspace", mapped: files{"libs/go.mod": module + byPin + "../tools/pins/lint\n"}, landed: files{pin: other}, counts: pin},
 		{name: "a replace that the change makes", landed: files{pin: other}, changed: files{"libs/go.mod": module + byPin + "../tools/pins/lint\n"}, counts: pin},
 		{name: "a replace that the change takes away", mapped: files{"libs/go.mod": module + byPin + "../tools/pins/lint\n"}, landed: files{pin: other}, changed: files{"libs/go.mod": module}, counts: pin},
-		{name: "a replace by another directory", mapped: files{"tools/pins/fmt/go.mod": module, "libs/go.mod": module + byPin + "../tools/pins/fmt\n"}, landed: files{pin: other}},
+		{name: "a replace by another directory", mapped: files{fresh: module, "libs/go.mod": module + byPin + "../tools/pins/fmt\n"}, landed: files{pin: other}},
 		{name: "a replace by an absolute path", mapped: files{"libs/go.mod": module + byPin + "/src/repo/tools/pins/lint\n"}, landed: files{pin: other}, counts: pin},
 
 		// A pass with GOWORK=off builds a module with its own go.mod.
 		{name: "the module of a pass without the workspace", config: func(cfg *testimpact.Config) {
-			cfg.Variants = []testimpact.Variant{{Name: "alone", Env: []string{"GOWORK"}}}
+			cfg.FullRun, cfg.Variants = once("tools/pins/"), []testimpact.Variant{{Name: "alone", Env: []string{"GOWORK"}}}
 		}, mapped: files{"e2e/go.mod": module + byPin + "../tools/pins/lint\n"}, landed: files{pin: other}, counts: pin},
 
-		{name: "no workspace file, the module under test", mapped: alone(module), landed: files{"e2e/go.mod": other}, counts: "e2e/go.mod"},
-		{name: "no workspace file, a module that is built alone", mapped: alone(module), landed: files{"libs/go.mod": other, pin: other}},
+		{name: "no workspace file, the module under test", config: rules(once("e2e/go.mod")...), mapped: alone(module), landed: files{"e2e/go.mod": other}, counts: "e2e/go.mod"},
+		{name: "no workspace file, a module that is built alone", config: rules(once("libs/", "tools/")...), mapped: alone(module), landed: files{"libs/go.mod": other, pin: other}},
 		{name: "no workspace file, a replace that the change gives the module under test", mapped: alone(module), landed: files{pin: other}, changed: files{"e2e/go.mod": module + byPin + "../tools/pins/lint\n"}, counts: pin},
 		{name: "no workspace file, a replace that the change takes from the module under test", mapped: alone(module + byPin + "../tools/pins/lint\n"), landed: files{pin: other}, changed: files{"e2e/go.mod": module}, counts: pin},
 		{name: "no workspace file, a replace of the module under test", mapped: alone(module + byPin + "../tools/pins/lint\n"), landed: files{pin: other}, counts: pin},
-		{name: "a module under test that the workspace file does not name", module: "e2e/shop", mapped: files{"e2e/shop/go.mod": module}, landed: files{"e2e/shop/go.mod": other}, counts: "e2e/shop/go.mod"},
+		{name: "a module under test that the workspace file does not name", config: rules(once("e2e/shop/go.mod")...), module: "e2e/shop", mapped: files{"e2e/shop/go.mod": module}, landed: files{"e2e/shop/go.mod": other}, counts: "e2e/shop/go.mod"},
 		{name: "a workspace file that does not parse", mapped: files{"go.work": "use (\n"}, landed: files{pin: other}, counts: pin},
-
-		// The tool may be what generates code the binary links.
-		{name: "a tool, and generated code", config: generates(), links: gen, landed: files{pin: other}, counts: pin},
-		{name: "a tool, and generated code the binary does not link", config: generates(), landed: files{pin: other}},
-		{name: "a tool of a rule marked once, and generated code", config: generates(once), links: gen, landed: files{pin: other}},
-		{name: "a tool of a second rule that is not, and generated code", config: generates(once, always), links: gen, landed: files{pin: other}, counts: pin},
-		{name: "a module of the workspace of a rule marked once", config: generates(testimpact.Rule{Pattern: "libs/", Why: "the libraries", Once: true}), landed: files{"libs/go.mod": other}, counts: "libs/go.mod"},
-		{name: "a tool, and a generated file beside others", links: "libs/view", generated: view, landed: files{pin: other}, counts: pin},
-		{name: "a tool, and a generated file the repository holds", links: "libs/view", generated: view, mapped: files{view: "package view\n\nfunc View() {}\n", byTest: brings}, landed: files{pin: other}},
-		// A file without a function is in no map: the binary links more than the
-		// files of the repository bring.
-		{name: "a tool, and a package that no file of the repository brings", links: "libs/view", mapped: files{"libs/view/view.go": "package view\n"}, landed: files{pin: other}, counts: pin},
-		{name: "a tool, and a package that a file of another build brings", links: "libs/view", mapped: files{"libs/view/view.go": "package view\n", byTest: "//go:build viaproxy\n\n" + brings}, landed: files{pin: other}, counts: pin},
-		{name: "a tool, and a package that a file of the tests' build brings", config: func(cfg *testimpact.Config) {
-			cfg.Build.Tags = []string{"viaproxy"}
-		}, links: "libs/view", mapped: files{"libs/view/view.go": "package view\n", byTest: "//go:build viaproxy\n\n" + brings}, landed: files{pin: other}},
-		{name: "a tool, and a package of which the repository holds no file", links: "libs/view", mapped: files{byTest: brings}, landed: files{pin: other}, counts: pin},
-		{name: "a tool, and an external test package", links: "e2e/shop_test", mapped: files{"e2e/shop/out_test.go": "package shop_test\n\nimport _ \"" + mp + "e2e/shop\"\n"}, landed: files{pin: other}},
-		{name: "a tool, and a generated file the binary does not link", generated: view, landed: files{pin: other}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1656,23 +1648,15 @@ func TestALandedModuleFileCountsOnlyWhereItMayDecideWhatTheTestBinaryLinks(t *te
 			base := tree(old, c.landed)
 			updated := tree(base, c.changed)
 			updated["e2e/shop/more_test.go"] = "package shop\n\nimport _ \"" + kit + "\"\n"
-			linked := slices.Clone(shopLinked)
-			if c.links != "" {
-				linked = append(linked, mp+c.links)
-			}
-			in := shopInput(t, linked, base, updated)
-			// Another binary links all that a tool may have generated.
-			in.Map.SetLinked(map[string][]string{"e2e/shop": linked, "e2e/bare": append(slices.Clone(bareLinked), mp+gen, mp+path.Dir(view))})
-			in.Since, in.Source = shopInput(t, linked, old, base).Changes, baseSource{source: source{old: old, updated: updated}, base: base}
+			in := shopInput(t, shopLinked, base, updated)
+			in.Since, in.Source = shopInput(t, shopLinked, old, base).Changes, baseSource{source: source{old: old, updated: updated}, base: base}
 			// No version of the workspace moved with the change.
 			in.BuildList = &testimpact.BuildList{}
 			in.Map.Module = cmp.Or(c.module, in.Map.Module)
-			if c.generated != "" {
-				in.Map.Funcs = append(in.Map.Funcs, c.generated+"#View")
+			if c.config == nil {
+				c.config = rules(once("tools/pins/")...)
 			}
-			if c.config != nil {
-				c.config(in.Config)
-			}
+			c.config(in.Config)
 			plan := besideNew(t, in)
 			got, reasons := picked(plan)
 			if full := c.changed["go.work"] != ""; full {
@@ -1700,44 +1684,6 @@ func TestALandedModuleFileCountsOnlyWhereItMayDecideWhatTheTestBinaryLinks(t *te
 			why := "the map does not say what the test binary of e2e/shop links since a landing after the map's commit changed " + c.counts + ")"
 			if !slices.Equal(got, everyShopTest) || reasons != nil && !strings.Contains(reasons["TestOne"], why) {
 				t.Errorf("picked %q (%q), want every test of e2e/shop for a reason that holds %q", got, reasons["TestOne"], why)
-			}
-		})
-	}
-}
-
-// The answer is each package's own: where two gain the import in one change, a
-// tool's pin that landed counts for the one whose binary links generated code,
-// and not for the other. e2e/bare holds test files alone.
-func TestALandedPinCountsForThePackageThatLinksGeneratedCodeAlone(t *testing.T) {
-	t.Parallel()
-	const pin, gen = "tools/pins/lint/go.mod", mp + "libs/api/gen/v1"
-	const module, more = "module example.com/m\n\ngo 1.27\n", "import _ \"" + kit + "\"\n"
-	for pkg, want := range map[string][]string{"e2e/bare": {"TestBare"}, "e2e/shop": everyShopTest} {
-		t.Run(pkg, func(t *testing.T) {
-			t.Parallel()
-			old := shopTree()
-			maps.Copy(old, map[string]string{
-				"go.work": "go 1.27\n\nuse (\n\t./e2e\n\t./libs\n)\n", "e2e/go.mod": module, "libs/go.mod": module, pin: module,
-				"libs/kit/kit.go": "package kit\n\nconst K = 1\n", "e2e/bare/bare_test.go": "package bare\n\nimport \"testing\"\n\nfunc TestBare(t *testing.T) {}\n",
-			})
-			base := maps.Clone(old)
-			base[pin] = module + "\nrequire example.com/lint v1.1.0\n"
-			updated := maps.Clone(base)
-			updated["e2e/bare/more_test.go"], updated["e2e/shop/more_test.go"] = "package bare\n\n"+more, "package shop\n\n"+more
-			in := shopInput(t, shopLinked, base, updated)
-			in.Since, in.Source = shopInput(t, shopLinked, old, base).Changes, baseSource{source: source{old: old, updated: updated}, base: base}
-			in.Config.Generated.Dirs = []string{"gen"}
-			links := map[string][]string{"e2e/bare": bareLinked, "e2e/shop": shopLinked}
-			links[pkg] = append(slices.Clone(links[pkg]), gen)
-			in.Map.SetLinked(links)
-			plan := besideNew(t, in)
-			got := map[string][]string{}
-			for _, pick := range plan.Picks {
-				got[pick.Package] = append(got[pick.Package], pick.Name)
-			}
-			slices.Sort(got[pkg])
-			if len(got) != 1 || !slices.Equal(got[pkg], want) {
-				t.Errorf("%s: picked %q (%q), want %q of %s and no other", plan.Mode, got, plan.Full, want, pkg)
 			}
 		})
 	}

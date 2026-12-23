@@ -509,39 +509,37 @@ func TestATestFilesImportAfterALandingPicksTheTestsItBreaks(t *testing.T) {
 		[]string{"libs/cart TestMore", "libs/cart TestOnce", "libs/desk TestOut", "libs/desk TestSeen", "libs/fair TestMore", "libs/fair TestWord"})
 }
 
-// A landing moved the pin of a tool, whose module is none of the workspace. The
-// tool generates code that the repository does not hold: at its new version that
-// code no longer brings a package into the binary of libs/cart, and an import of
-// a test file brings it back, with what it registers. The binary of libs/desk
-// links no generated code, and nothing of it hangs on the pin.
-func TestATestFilesImportAfterTheLandingOfAToolsPinPicksTheTestsItBreaks(t *testing.T) {
+// Two landings, each of which moves the pin of a tool, whose module is none of
+// the workspace. The first tool is the selector, marked once: a test file's new
+// import after it picks no test, for what it brings does nothing at start. The
+// second generates code, and its new version writes its first file, into
+// libs/alfa: no map knows it, and the repository does not hold it. It brings
+// libs/late into the binary of libs/desk, and with the same import libs/desk
+// starts after libs/late, where it started before: that breaks TestSeen.
+func TestATestFilesImportAfterALandedPinPicksTheTestsItBreaks(t *testing.T) {
 	t.Parallel()
-	const lib = fixturePrefix + "libs/"
-	const pin, api = "tools/pins/api/go.mod", "libs/api/gen/api.go"
+	const lib, selector, plug = fixturePrefix + "libs/", "tools/pins/selector/go.mod", "tools/pins/plug/go.mod"
 	version := func(v string) string {
-		return "module example.com/pins/api\n\ngo 1.27\n\nrequire example.com/api " + v + "\n"
+		return "module example.com/pins/tool\n\ngo 1.27\n\nrequire example.com/tool " + v + "\n"
 	}
-	const registers = "\nfunc init() { reg.Add(\"kit\") }\n"
-	const cart = "package cart\n\nimport (\n\t\"testing\"\n\n\t\"" + lib + "reg\"\n)\n\nfunc TestOnce(t *testing.T) {\n\tif names := reg.Names(); len(names) != 1 {\n\t\tt.Fatal(names)\n\t}\n}\n"
-	const desk = "package desk\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) {}\n\nfunc TestSize(t *testing.T) {}\n"
-	files := reachedModule("generated: {dirs: [gen]}\n")
+	files := reachedModule("fullRun:\n  - {path: " + selector + ", why: \"it decides which tests run\", once: true}\n")
 	maps.Copy(files, map[string]string{
-		".gitignore": "gen/\n", pin: version("v1.0.0"),
-		"libs/kit/kit.go":        "package kit\n\nimport \"" + lib + "reg\"\n" + registers,
-		api:                      "package gen\n\nimport _ \"" + lib + "kit\"\n",
-		"libs/cart/cart.go":      "package cart\n\nimport _ \"" + lib + "api/gen\"\n",
-		"libs/cart/cart_test.go": cart, "libs/cart/more_test.go": "package cart\n",
-		"libs/size/size.go":      "package size\n\nconst Small = 4\n",
-		"libs/desk/desk.go":      "package desk\n",
-		"libs/desk/desk_test.go": desk,
+		".gitignore": "*_gen.go\n", selector: version("v1.0.0"), plug: version("v1.0.0"),
+		"libs/late/late.go":      "package late\n\nimport (\n\t\"testing\"\n\n\t\"" + lib + "reg\"\n)\n\nfunc init() { reg.Add(\"late\") }\n\nfunc Kit(testing.TB) {}\n",
+		"libs/zest/zest.go":      "package zest\n\nimport \"testing\"\n\nfunc Kit(testing.TB) {}\n",
+		"libs/alfa/alfa.go":      "package alfa\n\nfunc Alfa() int { return 1 }\n",
+		"libs/desk/desk.go":      "package desk\n\nimport \"" + lib + "reg\"\n\nvar seen int\n\nfunc init() { seen = len(reg.Names()) }\n\nfunc Seen() int { return seen }\n",
+		"libs/desk/desk_test.go": "package desk\n\nimport \"testing\"\n\nfunc TestSeen(t *testing.T) {\n\tif Seen() != 0 {\n\t\tt.Fatal(Seen())\n\t}\n}\n",
+		"libs/desk/help_test.go": "package desk\n",
+		"libs/desk/out_test.go":  "package desk_test\n\nimport (\n\t\"testing\"\n\n\t\"" + lib + "alfa\"\n\t\"" + lib + "desk\"\n)\n\nfunc TestOut(t *testing.T) { _, _ = desk.Seen(), alfa.Alfa() }\n",
 	})
 	w := newRealWorkspace(t, files)
 	recorded := w.record()
-	landed := w.commit(map[string]string{pin: version("v1.1.0"), api: "package gen\n\nimport \"" + lib + "reg\"\n" + registers})
-	w.holds("imports of test files after the pin moved", map[string]string{
-		"libs/cart/more_test.go": "package cart\n\nimport _ \"" + lib + "kit\"\n",
-		"libs/desk/desk_test.go": strings.NewReplacer("import \"testing\"", "import (\n\t\"testing\"\n\n\t\""+lib+"size\"\n)", "TestSize(t *testing.T) {}", "TestSize(t *testing.T) { _ = size.Small }").Replace(desk),
-	}, w.results(), recorded, landed, []string{"libs/cart TestOnce"}, []string{"libs/cart TestOnce", "libs/desk TestSize"})
+	gains := map[string]string{"libs/desk/help_test.go": "package desk\n\nimport _ \"" + lib + "zest\"\n"}
+	landed := w.commit(map[string]string{selector: version("v1.1.0")})
+	w.holds("an import after the selector's pin moved", gains, w.results(), recorded, landed, nil, nil)
+	landed = w.commit(map[string]string{plug: version("v1.1.0"), "libs/alfa/plug_gen.go": "package alfa\n\nimport _ \"" + lib + "late\"\n\nfunc Plugged() int { return 1 }\n"})
+	w.holds("an import after a generator's pin moved", gains, w.results(), recorded, landed, []string{"libs/desk TestSeen"}, []string{"libs/desk TestOut", "libs/desk TestSeen"})
 }
 
 // Two landings, one after the other. The first brings a package that does
