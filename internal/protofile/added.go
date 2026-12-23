@@ -141,8 +141,11 @@ func (a Addition) renames(body []Statement, inOneof bool) string {
 var fieldMethods = []string{"get", "set", "has", "clear", "which"}
 
 // plain is a name without its capitals and its "_": two names that are the
-// same in Go are the same in it.
+// same in Go are the same in it. A "_" that starts a name is an X in Go.
 func plain(name string) string {
+	if name[0] == '_' {
+		name = "x" + name
+	}
 	return strings.ToLower(strings.ReplaceAll(name, "_", ""))
 }
 

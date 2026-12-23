@@ -89,6 +89,8 @@ func TestWhatCameToAProtoFileIsToldFromEveryOtherChange(t *testing.T) {
 		{"a field one of whose methods is named as another", edit("reserved 9;", "reserved 9; int32 stock = 4;"), "the field stock came beside has_stock, which the generated code may name otherwise by now"},
 		{"a field with the Go name of a oneof", edit("reserved 9;", "reserved 9; string Price = 4;"), "the field Price came beside price, which the generated code may name otherwise by now"},
 		{"a message named as a field of a oneof", edit("reserved 9;", "reserved 9; message Code {}"), "the message Code came beside code, which the generated code may name otherwise by now"},
+		{"a field named as a method of another, in a message within one", edit("message Line { string sku = 1; }", "message Line { string sku = 1; string get_sku = 2; }"), "the field get_sku came beside sku, which the generated code may name otherwise by now"},
+		{"a message's name", edit("message CancelResponse {}", "message CancelAnswer {}"), `"message CancelResponse" went, moved or changed`},
 		{"a group", edit("reserved 9;", "reserved 9; optional group Part = 4 { string note = 5; }"), `"optional group Part =" came or changed`},
 		{"an option of a message", edit("reserved 9;", "reserved 9; option deprecated = true;"), `"option deprecated = true" came or changed`},
 		{"an option of a service", edit("option deprecated = false;", "option deprecated = false; option (x) = 1;"), `"option ( x )" came or changed`},
@@ -119,6 +121,12 @@ func TestWhatCameToAProtoFileIsToldFromEveryOtherChange(t *testing.T) {
 		}
 		if why != "" && added != nil {
 			t.Errorf("%s: additions %q beside a reason for more", c.name, names)
+		}
+	}
+	for _, name := range []string{"_sku", "get_x_sku"} {
+		const old = `syntax = "proto3"; message A { string x_sku = 1; }`
+		if added, why := protofile.Added(parse(t, old), parse(t, strings.Replace(old, "{ ", "{ string "+name+" = 2; ", 1))); added != nil || !strings.Contains(why, "the field "+name+" came beside x_sku") {
+			t.Errorf("a field %s beside x_sku: %v, %q", name, added, why)
 		}
 	}
 	const required = `edition = "2023"; option features.field_presence = LEGACY_REQUIRED; message A { string x = 1; }`
