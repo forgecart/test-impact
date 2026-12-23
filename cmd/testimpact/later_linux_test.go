@@ -25,9 +25,12 @@ func leftLater(file string) string {
 	return "-full-later: " + file + " changed: a later run of this change runs every test for it before it lands (once), so it is judged as any other file here"
 }
 
-// later are the arguments that turn those of a history (args) into the ones
-// of a run that leaves every test for the files marked once to a later one.
-func later(more ...string) []string { return append([]string{"-proven", "", "-full-later"}, more...) }
+// laterArgs are the arguments that turn those of a history (args) into the
+// ones of a run that leaves every test for the files marked once to a later
+// one.
+func laterArgs(more ...string) []string {
+	return append([]string{"-proven", "", "-full-later"}, more...)
+}
 
 // pushed plans the change as a push to its pull request does, its earlier
 // head from the commit it was made on, and leaves the run of every test to a
@@ -36,7 +39,7 @@ func (h *provenHistory) pushed(more ...string) (testimpact.Plan, string) {
 	h.t.Helper()
 	h.git("checkout", "-q", h.earlier)
 	defer h.git("checkout", "-q", h.head)
-	return h.plan(append(later("-base", h.fork, "-head", h.earlier), more...)...)
+	return h.plan(append(laterArgs("-base", h.fork, "-head", h.earlier), more...)...)
 }
 
 // queued plans the change as a merge queue does after the pushes, on the
@@ -200,7 +203,7 @@ func TestAFileLeftToALaterRunNeedNotBeCommitted(t *testing.T) {
 		t.Fatalf("remove %s: %v", provenScript, err)
 	}
 	files := []string{provenWorkflow, untracked, provenScript}
-	plan, _ := h.plan(later("-head", "")...)
+	plan, _ := h.plan(laterArgs("-head", "")...)
 	if want := []string{leftLater(files[0]), leftLater(files[1]), leftLater(files[2])}; plan.Mode != testimpact.ModeEmpty || !slices.Equal(plan.Notes, want) {
 		t.Errorf("%s for %q, notes %q; want no test and %q", plan.Mode, plan.Full, plan.Notes, want)
 	}
@@ -215,22 +218,23 @@ func TestALaterRunIsForThePlanOfAChange(t *testing.T) {
 	t.Parallel()
 	h := newProvenHistory(t, nil, step{files: map[string]string{provenWorkflow: "jobs: two\n"}}, step{}, nil)
 	const unused = "-full-later is not used: it is read with -base alone, for the plan of a change"
-	plan, printed := h.plan(later("-base", "")...)
+	plan, printed := h.plan(laterArgs("-base", "")...)
 	if want := []string{runsEvery(provenWorkflow, "the workflows run the tests")}; plan.Mode != testimpact.ModeFull || !slices.Equal(plan.Full, want) || !slices.Equal(plan.Notes, []string{unused}) {
 		t.Errorf("%s for %q, notes %q; want every test for %q and %q", plan.Mode, plan.Full, plan.Notes, want, unused)
 	}
 	if strings.Count(printed, "testimpact: "+unused+"\n") != 1 {
 		t.Errorf("the log does not hold %q once:\n%s", unused, printed)
 	}
-	if plan, _ := h.plan(later("-map", "")...); plan.Mode != testimpact.ModeFull || len(plan.Notes) > 0 {
+	if plan, _ := h.plan(laterArgs("-map", "")...); plan.Mode != testimpact.ModeFull || len(plan.Notes) > 0 {
 		t.Errorf("without a map: %s, notes %q; want every test and no note", plan.Mode, plan.Notes)
 	}
 }
 
 // -full-later beside -proven is a wrong command line, for each command that
-// takes them. An empty -proven names no commit, and -full-later=false leaves
+// takes them, and so is an argument that is no flag: "-full-later false" would
+// set the flag. An empty -proven names no commit, and -full-later=false leaves
 // nothing to a later run.
-func TestALaterRunBesideAnEarlierOneIsRefused(t *testing.T) {
+func TestACommandLineThatCannotMeanItsLaterRunIsRefused(t *testing.T) {
 	t.Parallel()
 	h := newProvenHistory(t, nil, step{files: map[string]string{provenWorkflow: "jobs: two\n"}}, step{}, nil)
 	matrix := filepath.Join(h.dir, "matrix.json")
@@ -250,9 +254,17 @@ func TestALaterRunBesideAnEarlierOneIsRefused(t *testing.T) {
 			code = entry.Run(t.Context(), "testimpact", body, slices.Concat(args, h.args(), more), io.Discard, &log)
 			return code, log.String()
 		}
-		want := "testimpact: entry.usage: " + args[0] + " takes -proven <commit> or -full-later, not both: either an earlier run of every test is enough for the files of a rule marked once, or a later one is to come\n"
-		if code, stderr := ran("-full-later"); code != entry.ExitUsage || stderr != want {
-			t.Errorf("%s with both: exit %d and %q, want %d and %q", args[0], code, stderr, entry.ExitUsage, want)
+		for _, wrong := range []struct {
+			more []string
+			why  string
+		}{
+			{[]string{"-full-later"}, " takes -proven <commit> or -full-later, not both: either an earlier run of every test is enough for the files of a rule marked once, or a later one is to come"},
+			{[]string{"-proven", "", "-full-later", "false", "-mode", "on"}, " -full-later takes no argument that is no flag, and \"false\" is one: no flag after it was read, and a value needs an =, as in -full-later=false"},
+		} {
+			want := "testimpact: entry.usage: " + args[0] + wrong.why + "\n"
+			if code, stderr := ran(wrong.more...); code != entry.ExitUsage || stderr != want {
+				t.Errorf("%s with %q: exit %d and %q, want %d and %q", args[0], wrong.more, code, stderr, entry.ExitUsage, want)
+			}
 		}
 		for _, one := range [][]string{{"-full-later=false"}, {"-full-later", "-proven", ""}} {
 			if code, stderr := ran(one...); code != entry.ExitOK {
@@ -295,7 +307,7 @@ func TestAPlanAtALevelAndOfAVariantLeavesAFileToALaterRun(t *testing.T) {
 		t.Fatalf("write the levels: %v", err)
 	}
 	args := []string{"-map", recorded, "-levels", narrow, "-variant", "proxy"}
-	plan, printed := h.plan(later(args...)...)
+	plan, printed := h.plan(laterArgs(args...)...)
 	if plan.Mode != testimpact.ModePicked || len(plan.Picks) != 1 || plan.Picks[0].Name != "TestA" || plan.Variant != "proxy" || plan.Levels == nil || plan.Levels.Widest.Picks != 2 {
 		t.Errorf("%s, picks %+v of the variant %q; want TestA alone of proxy, and two tests at the widest levels", plan.Mode, plan.Picks, plan.Variant)
 	}
@@ -366,7 +378,7 @@ func TestPruneLeavesOutAJobWhoseFilesAreLeftToALaterRun(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			h := newProvenHistory(t, c.first, step{files: c.own}, step{files: map[string]string{"README.md": "a landing\n"}}, nil)
-			left, printed := h.prune(later()...)
+			left, printed := h.prune(laterArgs()...)
 			if !slices.Equal(left, c.left) {
 				t.Errorf("left out %q, want %q\n%s", left, c.left, printed)
 			}
@@ -384,7 +396,7 @@ func TestPruneLeavesOutAJobWhoseFilesAreLeftToALaterRun(t *testing.T) {
 			}
 			// The plan with the flag runs no test of a module whose job is out,
 			// and notes the same files.
-			plan, _ := h.plan(later()...)
+			plan, _ := h.plan(laterArgs()...)
 			if slices.Contains(left, "libs") && plan.Mode != testimpact.ModeEmpty {
 				t.Errorf("the job libs is left out, and its plan is %s for %q", plan.Mode, plan.Full)
 			}
@@ -399,7 +411,7 @@ func TestPruneLeavesOutAJobWhoseFilesAreLeftToALaterRun(t *testing.T) {
 	t.Run("a file git gives no answer about", func(t *testing.T) {
 		t.Parallel()
 		h := newProvenHistory(t, nil, step{files: map[string]string{gate: strings.Replace(provenFiles[gate], "return 1", "return 2", 1)}}, step{}, nil)
-		if left, _ := h.prune(later()...); !slices.Equal(left, both) {
+		if left, _ := h.prune(laterArgs()...); !slices.Equal(left, both) {
 			t.Errorf("left out %q, want %q", left, both)
 		}
 		matrix := filepath.Join(h.dir, "matrix.json")
@@ -408,7 +420,7 @@ func TestPruneLeavesOutAJobWhoseFilesAreLeftToALaterRun(t *testing.T) {
 		}
 		h.world.programs = deafPrograms{programs: h.world.programs, deaf: h.head + ":" + gate}
 		var stdout, stderr bytes.Buffer
-		args := slices.Concat([]string{"prune", "-candidates", "-matrix", matrix, "-mode", "on"}, h.args(), later())
+		args := slices.Concat([]string{"prune", "-candidates", "-matrix", matrix, "-mode", "on"}, h.args(), laterArgs())
 		if err := command(t.Context(), args, h.world, &stdout, &stderr); err == nil {
 			t.Errorf("prune -candidates printed %q, want a failure: git gave no answer about %s", stdout.String(), gate)
 		}
@@ -422,7 +434,7 @@ func TestPruneLeavesOutAJobWhoseFilesAreLeftToALaterRun(t *testing.T) {
 		}
 		candidates := func(more ...string) (stdout, stderr string) {
 			var out, log bytes.Buffer
-			args := slices.Concat([]string{"prune", "-candidates", "-matrix", matrix, "-mode", "on"}, h.args(), later(more...))
+			args := slices.Concat([]string{"prune", "-candidates", "-matrix", matrix, "-mode", "on"}, h.args(), laterArgs(more...))
 			if err := command(t.Context(), args, h.world, &out, &log); err != nil {
 				t.Fatalf("prune -candidates: %v\n%s", err, log.String())
 			}

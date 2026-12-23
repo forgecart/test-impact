@@ -27,13 +27,18 @@ func laterFlag(flags *flag.FlagSet) *bool {
 	return flags.Bool("full-later", false, "with -base: a later run of the same change, which cannot land without it, is planned without this flag and runs every test for the files of a fullRun rule marked once, as a merge queue does. Such a rule, and the built-in one of the config's own file, then does not count here, whatever its file holds. Not together with -proven")
 }
 
-// oneOtherRun refuses -proven and -full-later together: the first says that
-// every test ran for the change's files, the second that it is still to.
-func oneOtherRun(subcommand, proven string, later bool) error {
-	if proven == "" || !later {
-		return nil
+// checkLater refuses a command line that cannot mean its -full-later. With
+// -proven it says that every test has run for the change's files, and that it
+// is still to. With an argument that is no flag it may be "-full-later false",
+// which sets the flag and ends the reading of flags.
+func checkLater(subcommand, proven string, later bool, rest []string) error {
+	switch {
+	case later && proven != "":
+		return fail.Newf(entry.CodeUsage, "%s takes -proven <commit> or -full-later, not both: either an earlier run of every test is enough for the files of a rule marked once, or a later one is to come", subcommand)
+	case later && len(rest) > 0:
+		return fail.Newf(entry.CodeUsage, "%s -full-later takes no argument that is no flag, and %q is one: no flag after it was read, and a value needs an =, as in -full-later=false", subcommand, rest[0])
 	}
-	return fail.Newf(entry.CodeUsage, "%s takes -proven <commit> or -full-later, not both: either an earlier run of every test is enough for the files of a rule marked once, or a later one is to come", subcommand)
+	return nil
 }
 
 // baseAlone says why neither flag is used in a plan without -base.

@@ -16,9 +16,9 @@ type Proven struct {
 	// tree as in the tree under test, or in neither, its own change touched
 	// the file, and for that its own config ran every test (Config.EveryTest).
 	Files map[string]bool
-	// Later says that the run is to come. The change cannot land without it,
-	// and no other run answers for a file there: a rule marked Once runs every
-	// test. So it answers for every file here, whatever the file holds.
+	// Later says that the run is to come: the change cannot land without it,
+	// and a rule marked Once runs every test there. So it answers for every
+	// file, whatever the file holds.
 	Later bool
 	// Problem says why the run answers for no file; "" where it may.
 	Problem string

@@ -274,7 +274,7 @@ testimpact: -full-later: .github/workflows/tests.yml changed: a later run of thi
 ```
 
 Nothing else changes: every test still runs for a file that a rule without `once` takes too, for `go.work` and for the module's own project file, and a changed `go.mod` of a module of `go.work` is judged by its versions.
-A command line with both `-full-later` and `-proven` is refused.
+A command line with both `-full-later` and `-proven` is refused, and so is `-full-later false`: write `-full-later=false`.
 A plan without `-base` does not use the flag, and a note says so.
 
 **When to use it.** At the pushes to a pull request, and never in the queue:

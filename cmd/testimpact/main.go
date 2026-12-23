@@ -350,11 +350,11 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
+	if err := checkLater("plan", *proven, *later, flags.Args()); err != nil {
+		return err
+	}
 	if *module == "" {
 		return fail.New(entry.CodeUsage, "plan takes -module <dir>, the module's directory under the root")
-	}
-	if err := oneOtherRun("plan", *proven, *later); err != nil {
-		return err
 	}
 	cfg, err := readConfig(*configFile, *root)
 	if err != nil {
@@ -3405,11 +3405,11 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
+	if err := checkLater("prune", *proven, *later, flags.Args()); err != nil {
+		return err
+	}
 	if *matrixFile == "" || (*out == "" && !*candidates) {
 		return fail.New(entry.CodeUsage, "prune takes -matrix <file> and -out <file>")
-	}
-	if err := oneOtherRun("prune", *proven, *later); err != nil {
-		return err
 	}
 	cfg, err := readConfig(*configFile, *root)
 	if err != nil {
