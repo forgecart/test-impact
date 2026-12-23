@@ -190,6 +190,20 @@ func TestASharedReadingIsNotedByEachSelection(t *testing.T) {
 	}
 }
 
+// A selection judges a file of the change apart from what landed in it, and
+// has the stale pass judge the landing. So it knows of the landing where
+// another selection of the plan read what asked for it.
+func TestALandingAReadingCameByIsKnownToEachSelection(t *testing.T) {
+	t.Parallel()
+	in, _ := readingFixture(t)
+	if first, second := testimpact.KeptLanding(in, "libs/b/b.go"); !first || !second {
+		t.Errorf("the selection that read knows of the landing: %v, the one that takes the reading: %v, want both", first, second)
+	}
+	if first, second := testimpact.KeptLanding(in, "libs/a/a.go"); first || second {
+		t.Errorf("a landing is known in a file only the change touched: %v, %v", first, second)
+	}
+}
+
 // A reason of a whole package is given once to each test that executed the
 // package: the index names each of them once, however many functions of the
 // package it executed.
