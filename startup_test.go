@@ -412,6 +412,16 @@ func TestAListedCallThatAFirstTimeImportBringsKeepsTheOtherQuestions(t *testing.
 		t.Errorf("a binary that does not link regexp yet: picked %+v (%q), want TestB and TestC for %q", plan.Picks, got, want)
 	}
 
+	// The one test of a binary is its cheapest, wherever the map lists it.
+	m = startupMap(listedLinked)
+	m.Tests[0].Millis = 5
+	plan = selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
+		Map: m, Tests: map[string][]string{"e2e/a": {"TestA", "TestB"}, "e2e/b": {"TestC"}}, Source: src, Changes: changes,
+	})
+	if len(plan.Picks) != 2 || plan.Picks[0].Name != "TestA" || plan.Picks[1].Name != "TestC" {
+		t.Errorf("a binary whose first test is its cheapest: picked %+v, want TestA and TestC", plan.Picks)
+	}
+
 	// libs/p sorts after every package libs/i waits for.
 	src, changes = listedCall("libs/p", strings.Replace(f, "package f", "package p", 1), nil)
 	got, plan := startupPicks(t, fixtureConfig(t), src, listedLinked, changes)
@@ -558,8 +568,10 @@ func TestAFirstTimeImportOfAPackageWithoutAnInittaskMovesNoPackageWhereverItSort
 		{"the same in a file of one system", map[string]string{"libs/p/p.go": "package p\n", "libs/p/p_linux.go": p}, ""},
 		{"a value a function of the compiler makes", map[string]string{"libs/p/a.go": "package p\n" + started, "libs/p/p.go": p}, order},
 		{"a value the compiler may lay out itself", map[string]string{"libs/p/p.go": p + "\nvar one = 1\n"}, order},
+		{"a value of a variable without a name", map[string]string{"libs/p/p.go": p + "\nvar _ = last\n"}, order},
 		{"a value in a file of one system", map[string]string{"libs/p/p.go": p, "libs/p/p_linux.go": "package p\n" + started}, order},
 		{"an import", map[string]string{"libs/p/p.go": p, "libs/p/q.go": "package p\n\nimport _ \"example.com/repo/libs/q\"\n"}, order},
+		{"an import in the first of two files", map[string]string{"libs/p/a.go": "package p\n\nimport _ \"example.com/repo/libs/q\"\n", "libs/p/p.go": p}, order},
 		{"an import in a file of one system", map[string]string{"libs/p/p.go": p, "libs/p/p_linux.go": "package p\n\nimport _ \"example.com/repo/libs/q\"\n"}, order},
 		{"an init function", map[string]string{"libs/p/p.go": p + "\nfunc init() { println() }\n"}, "libs/p/p.go has an init function"},
 	}
