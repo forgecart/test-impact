@@ -66,6 +66,13 @@ import (
 // others; a file of the package has a //go:linkname directive or imports
 // "C".
 //
+// An initialiser that neither calls nor receives can fail all the same as the
+// process starts: var third = sizes.All[2] does where the list is shorter.
+// Where the file gained an import and such an initialiser of the package's test
+// files changed with it, or names a declaration that did, every test of the
+// binary fails alike, so one runs: the cheapest of the package, where the file
+// reaches none by name.
+//
 // A test file that came or went is a change from, or to, a file of its
 // package clause alone (testFileDecls): every declaration of it came or
 // went, and is judged as above.
@@ -86,8 +93,10 @@ type testDecl struct {
 	// string literals that read as a name.
 	refs map[string]bool
 	// start marks what runs as the test process starts: an init function,
-	// TestMain, a variable whose initialiser calls or receives.
-	start bool
+	// TestMain, a variable whose initialiser calls or receives. fails marks
+	// a variable whose initialiser may fail there, though it may do neither
+	// (inertStrict).
+	start, fails bool
 	// test marks a function that may be a test of the package.
 	test bool
 }
@@ -124,14 +133,15 @@ func (s *selection) testRefsOf(dir string) *testRefs {
 	for _, file := range s.in.Source.GoFiles(dir) {
 		others[file] = s.in.Source.New(file)
 	}
-	refs := readTestRefs(files, others)
+	refs := readTestRefs(files, others, s.resolver(dir, false))
 	s.testDecls[dir] = refs
 	return refs
 }
 
 // readTestRefs reads the declarations of a package's test files, and the
-// package's other Go files for a //go:linkname directive or cgo.
-func readTestRefs(tests, others map[string][]byte) *testRefs {
+// package's other Go files for a //go:linkname directive or cgo. known knows
+// the package, test files included; nil knows nothing of it.
+func readTestRefs(tests, others map[string][]byte, known *typeResolver) *testRefs {
 	refs := newTestRefs()
 	for _, name := range sortedFiles(others) {
 		if why := linkedAside(name, others[name]); why != "" {
@@ -155,8 +165,9 @@ func readTestRefs(tests, others map[string][]byte) *testRefs {
 			refs.why = why
 			return refs
 		}
+		scope := newInitScope(file.Imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
 		for _, decl := range file.Decls {
-			refs.add(name, decl)
+			refs.add(name, decl, scope)
 		}
 		for at := len(refs.decls) - 1; at >= 0 && refs.decls[at].file == name; at-- {
 			refs.decls[at].pkg = file.Name.Name
@@ -248,8 +259,9 @@ func linkedAsideIn(name string, file *ast.File) string {
 	return ""
 }
 
-// add reads one top-level declaration of a test file.
-func (r *testRefs) add(file string, decl ast.Decl) {
+// add reads one top-level declaration of a test file, whose initialisers
+// stand in scope.
+func (r *testRefs) add(file string, decl ast.Decl, scope initScope) {
 	switch d := decl.(type) {
 	case *ast.FuncDecl:
 		item := testDecl{key: funcName(d), file: file, refs: map[string]bool{}}
@@ -294,12 +306,14 @@ func (r *testRefs) add(file string, decl ast.Decl) {
 					namesIn(value, names)
 				}
 				start := d.Tok == token.VAR && !inert(s, nilConversions{})
+				fails := d.Tok == token.VAR && !inertStrict(s, scope)
 				for _, name := range s.Names {
 					// A blank variable is named by no code; one whose
-					// initialiser runs code still runs it at start.
-					item := testDecl{key: name.Name, file: file, names: []string{name.Name}, refs: names, start: start}
+					// initialiser runs code still runs it at start, and one
+					// that may fail does so there.
+					item := testDecl{key: name.Name, file: file, names: []string{name.Name}, refs: names, start: start, fails: fails}
 					if name.Name == "_" {
-						if !start {
+						if !start && !fails {
 							continue
 						}
 						item.names = nil
@@ -432,9 +446,9 @@ func changedTestDecls(c testChange) ([]changedDecl, string) {
 			return nil, "its TestMain changed, which runs every test"
 		case before.live[key] || after.live[key]:
 			return nil, "the initialiser of " + varName(key) + " calls or receives, and runs as every test's process starts"
-		case blank(key):
+		case blank(key) && !after.strict[key]:
 			// A blank variable that only makes a value: no code names
-			// it, and it runs nothing.
+			// it, and it runs nothing and cannot fail.
 			continue
 		}
 		_, funcBefore := before.funcs[key]
@@ -819,12 +833,14 @@ func (s *selection) testFileDecls(c Change, dir string) (reached bool, why strin
 	for _, file := range slices.Concat(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)) {
 		change.files[file] = s.in.Source.New(file)
 	}
-	anew := map[string]closureJudgement{}
+	// gained is an import that came and reaches no test by itself.
+	gained, anew := "", map[string]closureJudgement{}
 	change.came = func(importPath string) (string, bool) {
 		judged := s.testImport(dir, importPath, external)
 		if judged.why == "" && len(judged.members) > 0 {
 			anew[importPath] = judged
 		}
+		gained = importPath
 		return judged.why, judged.linked
 	}
 	change.left = func(importPath string) string { return s.testLeft(dir, importPath, external) }
@@ -841,16 +857,23 @@ func (s *selection) testFileDecls(c Change, dir string) (reached bool, why strin
 	}
 	// The tests the map holds of the package; one the map does not hold
 	// is picked already.
+	var tests []int
 	for at, t := range s.in.Map.Tests {
 		if t.Package != dir || !s.head[t.ID()] {
 			continue
 		}
+		tests = append(tests, at)
 		if reason, ok := judged.reasons[t.Name]; ok {
 			reached = s.pick(at, reason) || reached
 			continue
 		}
 		if !judged.funcs[t.Name] {
 			reached = s.pick(at, "the test file "+c.Path+" of its package changed outside its test functions, and its test function is in none of the package's test files") || reached
+		}
+	}
+	if gained != "" && judged.fails != "" && !reached {
+		if at := s.cheapest(tests); at >= 0 {
+			reached = s.pick(at, "the test file "+c.Path+" imports "+gained+", which it did not, and the initialiser of "+judged.fails+" may fail when the test binary starts, in every test of it alike: the cheapest test of its binary")
 		}
 	}
 	return reached, ""
@@ -892,10 +915,14 @@ func clauseOf(src []byte) []byte {
 
 // fileReach is what a test file's change reaches of its package's test
 // functions: reasons, by name, holds each one reached and why; funcs are
-// the names of every function of the package's test files.
+// the names of every function of the package's test files. fails is a
+// variable of them, "<name> in <file>", that changed or names a declaration
+// that did, and whose initialiser may fail as the test binary starts
+// (testDecl.fails); "" where there is none.
 type fileReach struct {
 	reasons map[string]string
 	funcs   map[string]bool
+	fails   string
 }
 
 // judgeTestFile holds a test file's change against the package's test
@@ -936,7 +963,14 @@ func judgeTestFile(refs *testRefs, c testChange) (fileReach, string) {
 		}
 	}
 	out := fileReach{reasons: map[string]string{}, funcs: map[string]bool{}}
+	differs := map[string]bool{}
+	for _, d := range changed {
+		differs[varName(d.key)] = true
+	}
 	for at, d := range refs.decls {
+		if _, ok := reach.next[at]; d.fails && out.fails == "" && (ok || d.file == c.file && differs[d.key]) {
+			out.fails = d.key + " in " + d.file
+		}
 		if !d.test {
 			continue
 		}

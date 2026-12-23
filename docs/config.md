@@ -278,6 +278,7 @@ Default: `[]`.
 `var` is the package-level variable that holds the state; it names the registry in the plans' reasons.
 `helpers` are the unexported functions the writers call to add an entry.
 When the map does not hold a reader, the narrower rule is not used.
+Nor is it for a recording that carries the tests it does not pick (`plan` without `-base`): each test runs the writers when its process starts, and its record must say so for a later change to a writer.
 
 ```yaml
 registries:

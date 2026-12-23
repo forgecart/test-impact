@@ -381,7 +381,8 @@ func TestATestFilesNewImportThatMayActAtStartReachesThePackage(t *testing.T) {
 // What the test binaries link is read with a recording: a landing that
 // records no test carries the lists of the map before, by which a binary
 // does not link what this import brings, and a later change of that would
-// not reach its tests. So where nothing else runs, one test does.
+// not reach its tests. So where a recording that carries tests
+// (Input.Carries) would run nothing else, it runs one.
 func TestAPlanOfNoTestRunsOneWhereABinaryLinksAPackageAnew(t *testing.T) {
 	t.Parallel()
 	const reason = " for the first time, and no other test runs: the next map learns what the test binaries link only from a recording, so one test runs"
@@ -410,6 +411,7 @@ func TestAPlanOfNoTestRunsOneWhereABinaryLinksAPackageAnew(t *testing.T) {
 		{"an import of a package the binary links already", shop(map[string]string{"e2e/shop/shop_test.go": gaining(t, shopTest, `_ "`+mp+`libs/store"`)}), "", ""},
 	}
 	for _, c := range cases {
+		c.in.Carries = true
 		plan := selectPlan(t, c.in)
 		var got []string
 		for _, pick := range plan.Picks {
@@ -423,13 +425,15 @@ func TestAPlanOfNoTestRunsOneWhereABinaryLinksAPackageAnew(t *testing.T) {
 	}
 }
 
-// An import of the package's own file is held to more: an initialiser that
-// may fail reaches every test whose binary links the package, pure as it is.
-func TestAPureInitialiserIsNoReasonForTheImportOfATestFileAlone(t *testing.T) {
+// An import of the package's own file is held to more: other packages may
+// wait for that one, and start later than they did for what it imports. Pure
+// as its initialiser is, it then reaches every test whose binary links the
+// package.
+func TestAPureInitialiserReachesEveryTestWhereAnImportOfThePackagesOwnFileMovesTheOrder(t *testing.T) {
 	t.Parallel()
 	src, changes := firstImport(map[string]string{"libs/f/f.go": "package f\n\nimport \"regexp\"\n\nvar shape = regexp.MustCompile(\"^a$\")\n"}, mp+"libs/f")
 	got, plan := startupPicks(t, fixtureConfig(t), src, append(slices.Clone(startupLinked), "regexp"), changes)
-	if why := ": the initialiser of shape in libs/f/f.go can run code or fail at start"; !slices.Equal(got, every) || !strings.HasSuffix(plan.Picks[0].Reason, why) {
+	if why := " starts after libs/f in the linker's order and waits for every import of it"; !slices.Equal(got, every) || !strings.HasSuffix(plan.Picks[0].Reason, why) {
 		t.Errorf("picked %q (%q), want %q for a reason that ends with %q", got, reasonsOf(plan), every, why)
 	}
 }

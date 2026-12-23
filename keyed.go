@@ -316,7 +316,7 @@ func (s *selection) testNames(dir, reader string) bool {
 	for _, file := range slices.Concat(src.GoFiles(dir), tests) {
 		if parsed, ok := parseForEmbeds(file, src.New(file)); ok {
 			for _, decl := range parsed.file.Decls {
-				refs.add(file, decl)
+				refs.add(file, decl, initScope{})
 			}
 		}
 	}
