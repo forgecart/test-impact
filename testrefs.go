@@ -39,9 +39,11 @@ import (
 //     value of the type, and a value comes from code that names the type,
 //     or a declaration that leads to it. The method's own name may be that
 //     of any other method, or of any function of a package. A value of a
-//     type of the package's non-test code may come from any code: where a
-//     method that a test file gives such a type reaches a changed
-//     declaration, every test of the package runs (lent);
+//     type of the package's non-test code may come from any code, and one of
+//     the type an alias stands for from code that does not name the alias:
+//     where a method that a test file declares on such a type, or on what is
+//     an alias in one of the trees, reaches a changed declaration, every test
+//     of the package runs (lent);
 //   - every declaration of a name counts, whichever package of the two
 //     declares it, so an external test package that reads a helper of the
 //     package through export_test.go, or through a dot import, finds it;
@@ -60,7 +62,8 @@ import (
 // declaration takes a predeclared name; init or TestMain changed; a changed
 // variable's initialiser calls or receives, which runs as every test's
 // process starts; a changed method belongs to a type the package's non-test
-// code declares, which that code may call through an interface; what runs
+// code declares, which that code may call through an interface, or to an
+// alias, whose methods are those of the type it stands for; what runs
 // as the process starts (TestMain, an init function, an initialiser that
 // calls or receives) names a changed declaration, directly or through
 // others; a file of the package has a //go:linkname directive or imports
@@ -108,8 +111,9 @@ type testRefs struct {
 	// byName are the declarations by each of their names.
 	byName map[string][]int
 	// own holds true for each type, "<pkg>.<name>", that the test files
-	// define and no other code can have defined (ownTypes).
-	own map[string]bool
+	// define and no other code can have defined, and aliases for each name
+	// that is an alias in one of the two trees (ownTypes).
+	own, aliases map[string]bool
 	// why says why the package's test files cannot be judged; "" when they
 	// can.
 	why string
@@ -133,15 +137,22 @@ func (s *selection) testRefsOf(dir string) *testRefs {
 	for _, file := range s.in.Source.GoFiles(dir) {
 		others[file] = s.in.Source.New(file)
 	}
-	refs := readTestRefs(files, others, s.resolver(dir, false))
+	was := map[string][]byte{}
+	for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
+		if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") {
+			was[c.Path] = s.in.Source.Old(c.Path)
+		}
+	}
+	refs := readTestRefs(files, others, was, s.resolver(dir, false))
 	s.testDecls[dir] = refs
 	return refs
 }
 
 // readTestRefs reads the declarations of a package's test files, and the
-// package's other Go files for a //go:linkname directive or cgo. known knows
+// package's other Go files for a //go:linkname directive or cgo. was are the
+// files of both kinds that differ, as the map's commit has them. known knows
 // the package, test files included; nil knows nothing of it.
-func readTestRefs(tests, others map[string][]byte, known *typeResolver) *testRefs {
+func readTestRefs(tests, others, was map[string][]byte, known *typeResolver) *testRefs {
 	refs := newTestRefs()
 	for _, name := range sortedFiles(others) {
 		if why := linkedAside(name, others[name]); why != "" {
@@ -149,7 +160,7 @@ func readTestRefs(tests, others map[string][]byte, known *typeResolver) *testRef
 			return refs
 		}
 	}
-	refs.own = ownTypes(tests, others)
+	refs.own, refs.aliases = ownTypes(tests, others, was)
 	for _, name := range sortedFiles(tests) {
 		src := tests[name]
 		if src == nil {
@@ -195,27 +206,46 @@ func (r *testRefs) index() {
 // declared on one is theirs. The test files are of two packages, and a type
 // one of them defines says nothing of the other's type of that name: that
 // may be of the directory's other Go files, though none is there to define
-// it, as with generated code no commit holds. An alias is none of these, and
-// neither is any type where one of those files does not parse.
-func ownTypes(tests, others map[string][]byte) map[string]bool {
-	own := map[string]bool{}
+// it, as with generated code no commit holds. No type is theirs where one of
+// those files does not parse.
+//
+// An alias is none of these, and is listed apart (aliases): a method declared
+// on it is one of the type it stands for, and code that holds a value of that
+// type need not name the alias. So is a name that was an alias at the map's
+// commit: that code had its methods then, and may have lost them. was are the
+// files of both kinds that differ, as the map's commit has them.
+func ownTypes(tests, others, was map[string][]byte) (own, aliases map[string]bool) {
+	own, aliases = map[string]bool{}, map[string]bool{}
 	for _, src := range tests {
 		pkg, types := packageTypes(src)
 		for name, defined := range types {
-			before, had := own[pkg+"."+name]
-			own[pkg+"."+name] = defined && (before || !had)
+			own[pkg+"."+name] = true
+			if !defined {
+				aliases[pkg+"."+name] = true
+			}
+		}
+	}
+	for _, src := range was {
+		pkg, types := packageTypes(src)
+		for name, defined := range types {
+			if !defined {
+				aliases[pkg+"."+name] = true
+			}
 		}
 	}
 	for _, src := range others {
 		pkg, types := packageTypes(src)
 		if types == nil {
-			return nil
+			return nil, aliases
 		}
 		for name := range types {
 			own[pkg+"."+name] = false
 		}
 	}
-	return own
+	for name := range aliases {
+		own[name] = false
+	}
+	return own, aliases
 }
 
 // uses reports whether code that holds the name reaches the declaration by
@@ -729,9 +759,11 @@ func (r *testRefs) reach(changed []changedDecl) testReach {
 	var queue []int
 	for at, d := range r.decls {
 		for _, c := range changed {
-			if d.key == c.key {
+			if d.key == c.key && d.pkg != c.pkg+"_test" {
 				// The changed declaration itself: what names it is
-				// found by its name below.
+				// found by its name below. One of the same name in the
+				// external test package is another, which may name it;
+				// the package's own can name none of that package.
 				continue
 			}
 			if slices.ContainsFunc(c.triggers, func(name string) bool { return d.refs[name] }) {
@@ -763,7 +795,7 @@ func (r *testRefs) lent(reach testReach) string {
 	for at, d := range r.decls {
 		receiver, _, method := strings.Cut(d.key, ".")
 		if _, ok := reach.next[at]; ok && method && !r.own[d.pkg+"."+receiver] {
-			return d.key + lentMethod(receiver) + ", and " + r.way(reach, at) + " of the changed file"
+			return d.key + r.lentMethod(d.pkg, receiver) + ", and " + r.way(reach, at) + " of the changed file"
 		}
 	}
 	return ""
@@ -937,11 +969,12 @@ func judgeTestFile(refs *testRefs, c testChange) (fileReach, string) {
 		return fileReach{}, why
 	}
 	// A method of a type no test file alone defines, in either tree: the
-	// package's own code may call it through an interface.
+	// package's own code may call it through an interface, and any code one
+	// declared on an alias.
 	oldTypes := declaredTypes(c.old)
 	for _, d := range changed {
 		if d.method && !refs.own[d.pkg+"."+d.receiver] && !oldTypes[d.receiver] {
-			return fileReach{}, d.key + lentMethod(d.receiver)
+			return fileReach{}, d.key + refs.lentMethod(d.pkg, d.receiver)
 		}
 	}
 	reach := refs.reach(changed)
@@ -992,15 +1025,19 @@ func judgeTestFile(refs *testRefs, c testChange) (fileReach, string) {
 	return out, ""
 }
 
-// lentMethod says of a method what makes it no business of the test files
-// alone.
-func lentMethod(receiver string) string {
+// lentMethod says of a method what makes it no business of the code that
+// names its receiver type alone.
+func (r *testRefs) lentMethod(pkg, receiver string) string {
+	if r.aliases[pkg+"."+receiver] {
+		return " is a method of " + receiver + ", which is or was an alias, and may be called on any value of the type it stands for"
+	}
 	return " is a method of " + receiver + ", which the package's non-test code declares and may call through an interface"
 }
 
 // declaredTypes returns the names a Go file declares as types at the
 // package level: true for a type it defines, false for an alias, whose
-// methods are those of another type; nil where the file does not parse.
+// methods are those of another type; nil where the file does not parse. An
+// alias that no method can be declared on is left out (carriesMethods).
 func declaredTypes(src []byte) map[string]bool {
 	_, names := packageTypes(src)
 	return names
@@ -1017,11 +1054,26 @@ func packageTypes(src []byte) (pkg string, names map[string]bool) {
 		if d, ok := decl.(*ast.GenDecl); ok && d.Tok == token.TYPE {
 			for _, spec := range d.Specs {
 				t := spec.(*ast.TypeSpec)
-				names[t.Name.Name] = !t.Assign.IsValid()
+				if !t.Assign.IsValid() || carriesMethods(t) {
+					names[t.Name.Name] = !t.Assign.IsValid()
+				}
 			}
 		}
 	}
 	return file.Name.Name, names
+}
+
+// carriesMethods reports whether a method may be declared on an alias: one
+// of a type of its package, or of a pointer to one. The compiler refuses a
+// method on an alias with type parameters, and on one of another package's
+// type, of an instantiated type or of a type literal.
+func carriesMethods(alias *ast.TypeSpec) bool {
+	of := ast.Unparen(alias.Type)
+	if star, ok := of.(*ast.StarExpr); ok {
+		of = ast.Unparen(star.X)
+	}
+	_, named := of.(*ast.Ident)
+	return named && alias.TypeParams == nil
 }
 
 // sortedFiles returns the paths of files read, in order.

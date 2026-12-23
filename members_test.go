@@ -341,6 +341,13 @@ func TestAMethodThatWentFromATypeThatMayStayIsFollowed(t *testing.T) {
 			old["libs/queue/quick.go"], updated["libs/queue/quick.go"] = "package queue\n\ntype Quick struct{}\n", "package queue\n\ntype Quick struct{}\n"
 			delete(updated, "libs/queue/fast.go")
 		}, "uses Fast, Jobs"},
+		{"the receiver was an alias on one system, whose type stays, and a type on the others", desk, func(old, updated map[string]string) {
+			old["libs/queue/fast.go"] = "package queue\n\nfunc (Fast) Jobs() int { return 1 }\n"
+			old["libs/queue/fast_linux.go"] = "package queue\n\ntype Fast = Quick\n"
+			old["libs/queue/fast_others.go"] = "//go:build !linux\n\npackage queue\n\ntype Fast struct{}\n"
+			old["libs/queue/quick.go"], updated["libs/queue/quick.go"] = "package queue\n\ntype Quick struct{}\n", "package queue\n\ntype Quick struct{}\n"
+			delete(updated, "libs/queue/fast.go")
+		}, "uses Fast, Jobs"},
 		{"the type has a predeclared name", desk, func(old, updated map[string]string) {
 			old["libs/queue/fast.go"] = "package queue\n\ntype error struct{}\n\nfunc (error) Jobs() int { return 1 }\n"
 			delete(updated, "libs/queue/fast.go")
