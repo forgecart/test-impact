@@ -948,18 +948,19 @@ The section is absent by default: a project file is then an ordinary file, and `
 - `implicitDependencies`: projects a module may name in its project file's `implicitDependencies` without keeping its job.
 - `testsOnly`: the jobs of the matrix, by their `project` field, whose only work is tests run by a plan. Only these can be left out when their plan picks no test.
 
-**Test files of other modules.** For `prune`, a changed `_test.go` file keeps the job of the module it lies in, and not those of the modules that build with its package.
-The go command compiles it into the test binary of its own directory and into no other, an `export_test.go` and a file of an external test package too.
-So the job of another module builds and lints the same code with it and without it, and that module's plan picks the tests that opened the file when they were recorded.
+**Test files of other modules.** For `prune`, a changed `_test.go` file keeps the job of the module it lies in, and not the jobs of the modules that build with its package.
+The go command compiles it into the test binary of its own directory and into no other. That holds for an `export_test.go` and for a file of an external test package too.
+So the job of another module builds and lints the same code with it and without it. And the plan of that module's tests picks those that opened the file when they were recorded.
 
-Such a file keeps the job of every module that builds with its package, or with one in a directory above it, as any other file there does, where it is more than a test file or that cannot be told:
+A changed test file does keep the job of every module that builds with its package, or with a package in a directory above it, where it is more than a test file or where that cannot be told:
 
-- `go list` names it as no test file of a package that loads. It may lie under `testdata` or in a directory whose name starts with `.` or `_`, or a build constraint may leave it out.
-  Or its package clause, its imports, its build constraint or its name is wrong, and then nothing that imports the package builds;
-- code is generated from it: [`generated.from`](#generated) or `generated.fromContaining` takes it, or a Go file has a `//go:generate` line in its directory or in one from there up to the package;
-- the package embeds it with `//go:embed`, or may, where some of the package's code is not in the tree or does not parse;
-- a symbolic link of the repository leads to it.
+- `go list` names it as no test file of a package that loads. It lies under `testdata` or in a directory whose name starts with `.` or `_`, or a build constraint leaves it out.
+  Or its name, its build constraint, its package clause or its imports are wrong, and then nothing that imports the package builds.
+- Code is generated from it. [`generated.from`](#generated) or `generated.fromContaining` takes it, or a Go file has a `//go:generate` line: one in its directory, in the package's, or in one between the two.
+- The package embeds it with `//go:embed`, or may, for some of the package's code is not in the tree or does not parse.
+- A symbolic link of the repository leads to it.
 
+A renamed file counts under both names: where one of them is no `_test.go` file, that one keeps these jobs.
 `prune` does not see a linter that opens the test files of the packages a module imports: list these files under `jobInputs`.
 
 ### `github`
