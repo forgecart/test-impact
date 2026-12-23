@@ -569,6 +569,9 @@ type selection struct {
 	twice     map[string]bool
 	landings  map[string]*landing
 	sinceBase bool
+	// asked notes the files landedOf is asked for while a question is read
+	// that is answered once for a plan (once); nil while none is.
+	asked *[]string
 	// gone are the members that went with their type (GoChange.Gone), and
 	// only, where it is not nil, the tests that alone may be picked: the
 	// stale pass follows the members to the tests whose record is old.
@@ -1129,7 +1132,7 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		}
 		// So may such a package, or a function that landed since, ask for a
 		// changed key of a keyed file.
-		if asks := s.namedSince(c.Path, came); asks != "" {
+		if asks := once(s, "asked for since", c.Path, func() string { return s.namedSince(c.Path, came) }); asks != "" {
 			for _, at := range stale {
 				reached[c.Path] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+c.Path+", "+asks) || reached[c.Path]
 			}
@@ -1551,7 +1554,7 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 // of it runs too, though comments are no code otherwise (changedChecks).
 func (s *selection) testFile(c Change) bool {
 	reached := s.testFileCode(c)
-	for _, name := range s.changedChecks(c) {
+	for _, name := range once(s, "checks", c.Path, func() []string { return s.changedChecks(c) }) {
 		reached = s.pickTest(path.Dir(c.Path), name, "the output its example checks changed in "+c.Path) || reached
 	}
 	return reached
@@ -1592,26 +1595,26 @@ func (s *selection) changedChecks(c Change) []string {
 // testFileCode: the code of a changed test file (testFile).
 func (s *selection) testFileCode(c Change) bool {
 	dir := path.Dir(c.Path)
-	updated := s.in.Source.New(c.Path)
 	change, _ := s.changeOf(c, false)
-	head := s.headChanged(c)
+	head := once(s, "head", c.Path, func() bool { return s.headChanged(c) })
 	if change.Empty() && !head {
 		return false
 	}
-	onlyTests := !head && !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0 && !s.startsTests(dir)
+	onlyTests := !head && !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0 && !once(s, "starts tests", dir, func() bool { return s.startsTests(dir) })
+	held := once(s, "functions", c.Path, func() []string { return ParseFuncs(s.in.Source.New(c.Path)).Names() })
 	var changed []string
 	for _, fn := range append(append([]string(nil), change.Funcs...), change.Added...) {
 		switch {
 		case !isTestName(fn):
 			onlyTests = false
-		case updated != nil && funcIn(updated, fn):
+		case contains(held, fn):
 			changed = append(changed, fn)
 		}
 		// A test function the new tree no longer has is gone, not changed.
 	}
 	if !onlyTests {
 		reached, why := s.testFileDecls(c, dir)
-		if why == "" && s.takesName(c, dir) {
+		if why == "" && once(s, "takes a name", c.Path, func() bool { return s.takesName(c, dir) }) {
 			why = "an import of it takes a name that the package declared, and what kept its text may read the import now"
 		}
 		if why == "" {
@@ -1740,10 +1743,6 @@ func isTestName(name string) bool {
 // by name.
 func IsTestName(name string) bool { return isTestName(name) && !strings.Contains(name, ".") }
 
-func funcIn(src []byte, name string) bool {
-	return contains(ParseFuncs(src).Names(), name)
-}
-
 func contains(values []string, value string) bool {
 	for _, v := range values {
 		if v == value {
@@ -1784,8 +1783,13 @@ func (s *selection) goChange(c Change, oldTypes, newTypes *typeResolver) GoChang
 // marks the records older than their code, as it does in a file only the
 // landings touched (stale). The plan notes what the change left so.
 func (s *selection) landedOf(file string) *landing {
-	l, read := s.landings[file]
-	if read || !s.twice[file] {
+	if !s.twice[file] {
+		return nil
+	}
+	if s.asked != nil {
+		*s.asked = append(*s.asked, file)
+	}
+	if l, read := s.landings[file]; read {
 		return l
 	}
 	found, known := s.read.landings[file]

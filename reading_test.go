@@ -48,15 +48,20 @@ func (s countedSource) TestFiles(dir string) []string {
 
 // readingFixture is a change behind many landings: libs/l0 to libs/l19 landed
 // since the map's commit, each a body and a constant that a package beside it
-// names; the change edits libs/a, whose constant twenty packages name, and
-// libs/b, which a landing changed too.
+// names; the change edits libs/a, whose constant twenty packages name,
+// libs/b, which a landing changed too, a helper of e2e/b's test file, a test
+// function of e2e/c's, and a key of an embedded file, which libs/w names and,
+// since the landing, libs/b.
 func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 	t.Helper()
 	old, base, updated := map[string]string{}, map[string]string{}, map[string]string{}
 	put := func(file, was, landed, is string) { old[file], base[file], updated[file] = was, landed, is }
-	packages := map[string]testimpact.Package{"libs/a": {}, "libs/b": {}, "e2e/a": {}}
+	packages := map[string]testimpact.Package{
+		"libs/a": {}, "libs/b": {}, "e2e/a": {}, "e2e/b": {}, "e2e/c": {},
+		"libs/text": {Embeds: []string{"libs/text/data/app.json"}, Patterns: []string{"data"}}, "libs/w": {Imports: []string{"libs/text"}},
+	}
 	var funcs []string
-	in := testimpact.Input{Config: fixtureConfig(t), Module: "e2e", Blocks: true}
+	in := testimpact.Input{Config: keyedConfig(t), Module: "e2e", Blocks: true}
 	for i := range 20 {
 		landed, user := fmt.Sprintf("libs/l%d", i), fmt.Sprintf("libs/u%d", i)
 		body := func(n int) string {
@@ -77,18 +82,36 @@ func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 	both := func(first, second int) string {
 		return fmt.Sprintf("package b\n\nfunc First() int { return %d }\n\nfunc Second() int { return %d }\n", first, second)
 	}
-	put("libs/b/b.go", both(1, 1), both(2, 1), both(2, 2))
+	const later = "\nfunc Later() string { return \"app.late\" }\n"
+	put("libs/b/b.go", both(1, 1), both(2, 1)+later, both(2, 2)+later)
 	in.Since = append(in.Since, testimpact.Change{Path: "libs/b/b.go", Status: 'M'})
-	in.Changes = []testimpact.Change{{Path: "libs/a/a.go", Status: 'M'}, {Path: "libs/b/b.go", Status: 'M'}}
+	helper := "package b\n\nfunc help() int { return %d }\n\nfunc TestHelps(t *testing.T) { help() }\n\nfunc TestAlone(t *testing.T) {}\n"
+	put("e2e/b/b_test.go", fmt.Sprintf(helper, 1), fmt.Sprintf(helper, 1), fmt.Sprintf(helper, 2))
+	own := "package c\n\nfunc TestOwn(t *testing.T) { _ = %d }\n\nfunc TestOther(t *testing.T) {}\n"
+	put("e2e/c/c_test.go", fmt.Sprintf(own, 1), fmt.Sprintf(own, 1), fmt.Sprintf(own, 2))
+	text, late := keyedTree("")["libs/text/text.go"], "package w\n\nfunc Late() string { return \"app.late\" }\n"
+	put("libs/text/text.go", text, text, text)
+	put("libs/w/w.go", late, late, late)
+	put("libs/text/data/app.json", `{"app.late": "Late."}`, `{"app.late": "Late."}`, `{"app.late": "Too late."}`)
+	for _, file := range []string{"libs/a/a.go", "libs/b/b.go", "e2e/b/b_test.go", "e2e/c/c_test.go", "libs/text/data/app.json"} {
+		in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: 'M'})
+	}
 	funcs = append(funcs, "libs/a/a.go#A", "libs/b/b.go#First", "libs/b/b.go#Second")
-	recorded := []testimpact.Recorded{passedTest("e2e/a", "TestEvery", 10, funcs)}
-	names := []string{"TestEvery"}
+	const load = "libs/text/text.go#Load"
+	recorded := []testimpact.Recorded{
+		passedTest("e2e/a", "TestEvery", 10, funcs), passedTest("e2e/a", "TestLate", 10, []string{load, "libs/w/w.go#Late"}),
+		passedTest("e2e/a", "TestLoads", 10, []string{load}), passedTest("libs/text", "TestRules", 10, []string{load}),
+		passedTest("e2e/b", "TestHelps", 10, nil), passedTest("e2e/b", "TestAlone", 10, nil),
+		passedTest("e2e/c", "TestOwn", 10, nil), passedTest("e2e/c", "TestOther", 10, nil),
+	}
+	names := []string{"TestEvery", "TestLate", "TestLoads"}
 	for i := range 20 {
 		name := fmt.Sprintf("TestUser%d", i)
 		names = append(names, name)
 		recorded = append(recorded, passedTest("e2e/a", name, 10, []string{fmt.Sprintf("libs/l%d/l.go#Landed", i), fmt.Sprintf("libs/u%d/u.go#User", i)}))
 	}
-	in.Map, in.Tests = testimpact.Build("c0", "e2e", nil, recorded, packages), map[string][]string{"e2e/a": names}
+	in.Map = testimpact.Build("c0", "e2e", []string{"libs/text/text.go#Keys"}, recorded, packages)
+	in.Tests = map[string][]string{"e2e/a": names, "e2e/b": {"TestAlone", "TestHelps"}, "e2e/c": {"TestOther", "TestOwn"}, "libs/text": {"TestRules"}}
 	in.Map.Sometimes = []int{slices.Index(in.Map.Funcs, "libs/a/a.go#A")}
 	asked := map[string]int{}
 	in.Source = countedSource{source: source{old: old, updated: updated}, base: base, asked: asked}
@@ -105,8 +128,14 @@ func TestTheSelectionsAtTheLevelsReadNothingAgain(t *testing.T) {
 	in, asked := readingFixture(t)
 	in = withTrust(in, map[testimpact.RuleID][]string{testimpact.RuleSometimes: {"package", "function"}})
 	plan := selectPlan(t, in)
-	if len(plan.Picks) != 21 {
-		t.Fatalf("the plan picks %d tests, want all 21", len(plan.Picks))
+	got, reasons := picked(plan)
+	for _, left := range []string{"TestAlone", "TestOther", "TestLoads"} {
+		if slices.Contains(got, left) {
+			t.Errorf("the plan picks %s: %s", left, reasons[left])
+		}
+	}
+	if len(got) != 25 {
+		t.Fatalf("the plan picks %q, want every test but three", got)
 	}
 	clear(asked)
 	one := testimpact.SelectAfter(testimpact.Plan{}, in)

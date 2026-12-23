@@ -54,6 +54,9 @@ type reading struct {
 	changes  map[changeKey]changeRead
 	users    map[usersKey][]fileUses
 	landings map[string]landingRead
+	// answers are what else was asked of a changed file and does not depend
+	// on a level (once).
+	answers map[question]answer
 	// since is what the files since the map's commit reach (readSince), nil
 	// until a selection asked.
 	since *sinceRead
@@ -72,7 +75,7 @@ func newReading(in Input) *reading {
 		structs: map[string]map[string]bool{}, declared: map[string]map[string]bool{}, interfaces: map[string]map[string]bool{},
 		clauses: map[string]string{}, pure: map[string]pureDecls{}, embedded: map[string]*embedSource{}, testDecls: map[string]*testRefs{},
 		builders: map[string]*builderReach{}, values: map[string]map[string]bool{},
-		changes: map[changeKey]changeRead{}, users: map[usersKey][]fileUses{}, landings: map[string]landingRead{},
+		changes: map[changeKey]changeRead{}, users: map[usersKey][]fileUses{}, landings: map[string]landingRead{}, answers: map[question]answer{},
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {
@@ -117,8 +120,47 @@ func (r *reading) selection(in Input) *selection {
 func (r *reading) withoutProtos() *reading {
 	apart := *r
 	apart.protos = &protoSources{read: true}
-	apart.changes, apart.users = map[changeKey]changeRead{}, map[usersKey][]fileUses{}
+	apart.changes, apart.users, apart.answers = map[changeKey]changeRead{}, map[usersKey][]fileUses{}, map[question]answer{}
 	return &apart
+}
+
+// question is what a selection asks of a changed file, of or since the map's
+// commit alone where the selection judges the landings (sinceBase).
+type question struct {
+	what, file string
+	since      bool
+}
+
+// answer is what was read for a question. asked are the files whose landing it
+// asked for on the way, in order (landedOf).
+type answer struct {
+	value any
+	asked []string
+}
+
+// once returns what read says of the changed file. The first selection of the
+// plan that asks reads, and the others are told the same; what names the
+// question. read may pick nothing and note nothing, and may not ask for a
+// level. The note of a landing it comes by is made by each selection, as if
+// it had read itself. Nobody may change what it returns.
+func once[T any](s *selection, what, file string, read func() T) T {
+	q := question{what: what, file: file, since: s.sinceBase}
+	kept, ok := s.read.answers[q]
+	if ok {
+		for _, landed := range kept.asked {
+			s.landedOf(landed)
+		}
+		return kept.value.(T)
+	}
+	outer, asked := s.asked, []string(nil)
+	s.asked = &asked
+	value := read()
+	s.asked = outer
+	if outer != nil {
+		*outer = append(*outer, asked...)
+	}
+	s.read.answers[q] = answer{value: value, asked: asked}
+	return value
 }
 
 // changeKey names one reading of a changed Go file: with what the types of
