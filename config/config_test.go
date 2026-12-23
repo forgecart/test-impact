@@ -167,6 +167,19 @@ nx:
 	}
 }
 
+// The proto files lie below the workspace: "." is no root of theirs, and
+// every one of them stays a file code is generated from, as without the key.
+func TestTheWorkspaceIsNoRootOfTheProtoFiles(t *testing.T) {
+	t.Parallel()
+	cfg, err := config.Parse([]byte("version: 1\ngenerated: {proto: {root: .}}\n"), "x.yaml")
+	if err != nil {
+		t.Fatalf("a root of the proto files that is the workspace: %v", err)
+	}
+	if root := cfg.Generated.Proto.Root; root != "" || !cfg.ProtoSource("services/orders/orders.proto") {
+		t.Errorf("the root of the proto files is %q, and services/orders/orders.proto counts as a source: %t; want none, and true", root, cfg.ProtoSource("services/orders/orders.proto"))
+	}
+}
+
 // A config is refused, as a usage error that names the key, for anything
 // it does not take.
 func TestAConfigIsRefusedNamingTheKey(t *testing.T) {

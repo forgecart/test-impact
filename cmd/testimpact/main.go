@@ -3357,7 +3357,7 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	configFile := configFlag(flags)
 	base := flags.String("base", "", "with -head: judge the job of each Go module's project by the change from this commit")
 	head := flags.String("head", "", "the commit under test, checked out in the working tree")
-	maps := flags.String("maps", "", "the directory of the modules' maps, for what a module was built with when recorded")
+	maps := flags.String("maps", "", "the directory of the modules' maps, for what a module was built with when recorded and how much of that the repository held")
 	candidates := flags.Bool("candidates", false, "print the directories of the Go modules whose job the change may leave out, one a line, and nothing else: the modules a plan is worth making for")
 	out := flags.String("out", "", "append the outputs to this file")
 	if err := flags.Parse(args); err != nil {
@@ -3383,22 +3383,32 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	if err := json.Unmarshal(data, &jobs); err != nil {
 		return fail.Wrap(err, codeRead, "read the matrix "+*matrixFile)
 	}
-	kept, names, left := []json.RawMessage{}, []string{}, []string{}
-	for _, job := range jobs {
-		var named struct {
-			Project string `json:"project"`
-			Dir     string `json:"dir"`
-		}
-		if err := json.Unmarshal(job, &named); err != nil || named.Project == "" {
+	type namedJob struct {
+		Project string `json:"project"`
+		Dir     string `json:"dir"`
+	}
+	// judged reports whether what the change reaches decides about a job: a
+	// project's own. A job of a target of its own (web:e2e) keeps its rules.
+	judged := func(job namedJob) bool {
+		return *base != "" && *head != "" && *mode == testimpact.ModeOn && job.Dir != "" && !strings.Contains(job.Project, ":")
+	}
+	all, dirs := make([]namedJob, len(jobs)), []string{}
+	for i, job := range jobs {
+		if err := json.Unmarshal(job, &all[i]); err != nil || all[i].Project == "" {
 			return fail.Newf(codeRead, "the matrix %s holds a job without a project: %s", *matrixFile, job)
 		}
+		if judged(all[i]) {
+			dirs = append(dirs, all[i].Dir)
+		}
+	}
+	kept, names, left := []json.RawMessage{}, []string{}, []string{}
+	for i, job := range jobs {
+		named := all[i]
 		if why := nothingToRun(cfg, named.Project, named.Dir, *plans, *mode); why != "" {
 			left = append(left, named.Project+": "+why)
 			continue
 		}
-		// A project's own job: no job of a target of its own (web:e2e),
-		// which keeps its rules.
-		if *base != "" && *head != "" && *mode == testimpact.ModeOn && named.Dir != "" && !strings.Contains(named.Project, ":") {
+		if judged(named) {
 			if reached == nil {
 				g := &git{ctx: ctx, root: *root, programs: w.programs}
 				// The config's module prefix holds for the tree under
@@ -3407,7 +3417,7 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 				if err := config.Resolve(cfg, (&trees{git: g, root: *root, head: *head, cfg: cfg}).New); err != nil && g.failed == nil {
 					return err
 				}
-				reached = newReach(cfg, g, *root, *base, *head, *maps)
+				reached = newReach(cfg, g, *root, *base, *head, *maps, dirs)
 			}
 			if *candidates {
 				if _, stays := reached.unreached(named.Dir, false); stays == "" {
@@ -3436,13 +3446,7 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 			_, _ = fmt.Fprintln(stdout, "testimpact: stays in the matrix: "+project+": git gave no answer about a file ("+firstLine(reached.git.failed)+"), so nothing is told and no job is left out")
 		}
 		kept, names, left = jobs, nil, []string{}
-		for _, job := range jobs {
-			var named struct {
-				Project string `json:"project"`
-			}
-			if err := json.Unmarshal(job, &named); err != nil {
-				return fail.Wrap(err, codeRead, "read the matrix "+*matrixFile)
-			}
+		for _, named := range all {
 			names = append(names, named.Project)
 		}
 	}

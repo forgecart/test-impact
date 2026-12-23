@@ -828,8 +828,11 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			continue
 		}
 		if why := cfg.ProjectOf(c.Path, in.Map.Module); why != "" {
-			plan.Full = append(plan.Full, c.Path+" changed: "+why)
-			continue
+			if !s.sameRuns(c) {
+				plan.Full = append(plan.Full, c.Path+" changed: "+why)
+				continue
+			}
+			s.notes = append(s.notes, c.Path+" changed, but not how its targets run (the inputs of test or lint, or a comment alone): it runs no test by itself")
 		}
 		if s.unlisted(c.Path) {
 			plan.Full = append(plan.Full, c.Path+" changed: no rule of the config says what it reaches (otherFiles: full)")
@@ -917,8 +920,10 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // change's base. Such a test is picked for that only where a file
 // of the change says what no record can answer: a migration, a fixture or
 // the roles (dbKind), which reach a test by what its record says it used of
-// its database (but at the level stale=came), or a file in or under a
-// package that came after the map's commit, which no record knows: one the
+// its database (but at the level stale=came), a project file of the module
+// whose targets run as before (sameRuns), which reaches a test by what its
+// record says it opened, or a file in or under a package that came after
+// the map's commit, which no record knows: one the
 // map does not know and of which the repository held no Go file but test
 // files at the map's commit (heldGo); and a keyed file of which such a
 // package, or a function that a landing added to another, names a changed
@@ -1059,13 +1064,24 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 			// lies in no package that came after the map's commit.
 			continue
 		}
-		if s.in.Config.dbKind(c.Path) != "" {
+		said := ""
+		switch {
+		case s.in.Config.dbKind(c.Path) != "":
 			// A migration or a fixture reaches a test by what its record
 			// says it used of its database (dbuse.go), and lies in no
 			// package: an older record says nothing of what the test uses
 			// now.
+			said = "used of its database"
+		case s.in.Config.ProjectOf(c.Path, s.in.Map.Module) != "" && s.sameRuns(c):
+			// A project file of the module that runs no test by itself, for
+			// its targets run as before, reaches the tests that opened it,
+			// and an older record does not say what the test opens now. At
+			// stale=came too: any other change of the file runs every test.
+			said = "opened"
+		}
+		if said != "" {
 			for _, at := range stale {
-				reached[c.Path] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+c.Path+", which reaches a test by what its record says it used of its database") || reached[c.Path]
+				reached[c.Path] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+c.Path+", which reaches a test by what its record says it "+said) || reached[c.Path]
 			}
 			relay(func(int) bool { return true })
 			continue
@@ -1436,7 +1452,11 @@ func (s *selection) change(c Change, plan *Plan) bool {
 			break
 		}
 	}
-	if !strings.HasSuffix(c.Path, ".go") && inModule && !reached && !s.in.Map.Imported && !moduleFile(c.Path) {
+	// A project file gets here only where its targets run as before
+	// (sameRuns). Outside testdata it is the task runner's and no test data:
+	// it reaches the tests that opened it alone.
+	projectFile := s.in.Config.IsProjectFile(c.Path) && !inTestdata(c.Path)
+	if !strings.HasSuffix(c.Path, ".go") && inModule && !reached && !s.in.Map.Imported && !moduleFile(c.Path) && !projectFile {
 		// A file under a test package that no recorded test opened: test
 		// data the recording could not attribute, or new. Not for an
 		// imported map (Map.Imported): its tests' own files are not Go's
