@@ -141,7 +141,10 @@
 //     or one that reads every key, and those of a package whose test files
 //     name it (keyed.go);
 //   - it opened a changed file, or the nearest directory above a file that
-//     was added or removed;
+//     was added or removed, or the directory of a package a Go file of which,
+//     no test file, imports what it did not: asked what a package imports,
+//     the go command lists the directory and may answer from its index,
+//     without opening a file;
 //   - a changed migration or fixture touches what it used of its database
 //     (dbuse.go): what its statements scanned, wrote or name, or what
 //     depends on that. Seed is a use of every test that seeds its database,

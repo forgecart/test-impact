@@ -1704,6 +1704,14 @@ func (s *selection) goFile(c Change) bool {
 	for _, imported := range change.Imports {
 		reached = s.newImport(c.Path, imported) || reached
 	}
+	if len(change.Imports) > 0 {
+		// A test may ask the go command what the package imports. That lists
+		// the package's directory and opens none of the files the go command
+		// has in its index: the test's record holds the directory alone.
+		for _, at := range s.ix.readers[dir+"/"] {
+			reached = s.pick(at, s.ix.opened(at, dir+"/")+", whose file "+c.Path+" imports "+strings.Join(change.Imports, ", ")+", which it did not") || reached
+		}
+	}
 	if len(change.Names)+len(change.Members) > 0 {
 		reached = s.users(dir, change.Package, change.Names, change.Members, c.Path) || reached
 	}
