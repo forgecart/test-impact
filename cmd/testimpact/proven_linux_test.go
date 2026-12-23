@@ -312,6 +312,11 @@ func TestAProvenFileRunsEveryTestOnce(t *testing.T) {
 			head: head(provenWorkflow, "jobs: two\n"), noted: []string{provenWorkflow},
 		},
 		{
+			// It answers for the workflow, which is no file of the change now.
+			name: "the file landed as it was there", own: on(provenWorkflow, "jobs: two\n", "libs/a/a.go", code), landed: on(provenWorkflow, "jobs: two\n"),
+			head: head("libs/a/a.go", code), unused: none, picked: true,
+		},
+		{
 			// A gate that judges a commit from its parent ran no test for the
 			// workflow there.
 			name: "an earlier head whose last commit left the file alone", own: on(provenWorkflow, "jobs: two\n"),
@@ -498,9 +503,14 @@ func TestAProvenFileRunsEveryTestOnce(t *testing.T) {
 			if plan.Mode != mode || c.picked && (len(plan.Picks) != 1 || plan.Picks[0].Name != "TestA") {
 				t.Errorf("mode %s, picks %+v; want %s, TestA picked: %t", plan.Mode, plan.Picks, mode, c.picked)
 			}
-			// Without the earlier run each file of a rule runs every test.
-			if without, _ := h.plan(append(more, "-proven", "")...); without.Mode != testimpact.ModeFull || len(without.Notes) > 0 {
+			// Without the earlier run each file of a rule runs every test, and a
+			// commit that is not used changes no plan.
+			without, _ := h.plan(append(more, "-proven", "")...)
+			if len(without.Notes) > 0 || c.unused == "" && without.Mode != testimpact.ModeFull {
 				t.Errorf("without -proven: %s, notes %q; want every test and no note", without.Mode, without.Notes)
+			}
+			if c.unused != "" && (without.Mode != plan.Mode || !slices.Equal(without.Full, plan.Full)) {
+				t.Errorf("a commit that is not used: %s for %q; want %s for %q, as without it", plan.Mode, plan.Full, without.Mode, without.Full)
 			}
 		})
 	}
