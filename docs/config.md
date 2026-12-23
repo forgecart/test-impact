@@ -558,13 +558,15 @@ The lookup then always picks the cheapest test of each binary, and also the test
 - lists or counts what a descriptor, the registry of them or a Go type holds, or hands a descriptor to a library that does;
 - has a name that came in a text;
 - names a message that gained a field, or the client or handler interface of a service that gained an rpc;
+- runs the go command on packages or loads them, or names a generated file or its package in a text;
 
+those that opened a directory the tree does not hold, or executed a package that embeds a file the tree does not hold, which may be generated too;
 and, for a message that gained a field, those that executed code generated from a `.proto` file that imports its file.
 
 Every test whose binary links the package is picked, as for an initialiser that may do anything, in any other case:
 
 - a `.proto` file changed in another way (a value of an enum, an import, an option, a field with options, a declaration that went, moved or changed), came, went or cannot be read;
-- what came has a name the files used before;
+- what came has a name the files used before, or one that clashes in Go with that of a field beside it (`get_name` and `name`);
 - a `buf.*` file, a `go.mod` or `go.sum`, a file under `proto.root` that is no `.proto` file, or a Go file of the generated package changed;
 - code that can see what came landed after the map's commit.
 

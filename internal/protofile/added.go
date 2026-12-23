@@ -29,8 +29,9 @@ type Addition struct {
 // why says what else changed, and "" where nothing did. Everything but those
 // additions is something else: a statement that went, moved or changed, an
 // import, an option, a reserved name or number, a value of an enum, a oneof
-// or a field of one, an extension, and a field that is required or has
-// options, which may ask something of a message that does not set it.
+// or a field of one, an extension, a field that is required or has options,
+// which may ask something of a message that does not set it, and a name that
+// may change the Go name of another (renames).
 func Added(old, updated File) (added []Addition, why string) {
 	added, why = addedIn("", nil, old.Statements, updated.Statements)
 	// An edition's file may make every field a required one.
@@ -71,6 +72,14 @@ func addedIn(kind string, within []string, old, updated []Statement) (added []Ad
 	if next < len(old) {
 		return nil, "\"" + old[next].head() + "\" went, moved or changed"
 	}
+	for _, a := range added {
+		if kind != "message" || len(a.In) > len(within) {
+			continue
+		}
+		if had := a.renames(old, false); had != "" {
+			return nil, "the " + a.Kind + " " + a.Name + " came beside " + had + ", which the generated code may name otherwise by now"
+		}
+	}
 	return added, ""
 }
 
@@ -94,6 +103,47 @@ func (s Statement) addition(kind string) (Addition, bool) {
 		return Addition{Kind: "field", Name: s.Tokens[at-1]}, true
 	}
 	return Addition{}, false
+}
+
+// renames returns a field or a oneof of a message, whose body before the
+// addition that is, which the generated Go code may name otherwise now that
+// the addition stands beside it; "" for none. Where two names clash in Go,
+// the generator writes a "_" or a number behind one of them, and that need
+// not be the one that came: of two fields (or a field and a oneof) with the
+// same name in Go, or of which one is named as a method of the other is, and
+// of a field of a oneof (inOneof) and a message or an enum of its name.
+func (a Addition) renames(body []Statement, inOneof bool) string {
+	came := plain(a.Name)
+	for _, s := range body {
+		name := ""
+		switch at := slices.Index(s.Tokens, "="); {
+		case s.Tokens[0] == "oneof" && len(s.Tokens) == 2:
+			if had := a.renames(s.Body, true); had != "" {
+				return had
+			}
+			name = s.Tokens[1]
+		case at > 1 && s.Tokens[0] != "option":
+			name = s.Tokens[at-1]
+		default:
+			continue
+		}
+		had := plain(name)
+		if a.Kind == "field" && (came == had || slices.ContainsFunc(fieldMethods, func(method string) bool { return came == method+had || had == method+came })) ||
+			a.Kind != "field" && inOneof && came == had {
+			return name
+		}
+	}
+	return ""
+}
+
+// fieldMethods are what the names of the methods a field has in Go start
+// with, before the field's own, without capitals.
+var fieldMethods = []string{"get", "set", "has", "clear", "which"}
+
+// plain is a name without its capitals and its "_": two names that are the
+// same in Go are the same in it.
+func plain(name string) string {
+	return strings.ToLower(strings.ReplaceAll(name, "_", ""))
 }
 
 // entryName is the name of the message the compiler makes for the entries of

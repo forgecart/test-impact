@@ -39,10 +39,11 @@ import (
 //
 //   - What was there is generated as before. Every proto file that changed
 //     since the map's commit has only gained declarations: each statement it
-//     had stands in it with the same words in the same order
-//     (protofile.Added). None of the names that came is a word of the old
-//     file, nor of a proto file that imports it, where a type of that name
-//     would take the place of the one the word meant before.
+//     had stands in it with the same words in the same order, and no field
+//     that came may take the Go name of one that was there (protofile.Added).
+//     None of the names that came is a word of the old file, nor of a proto
+//     file that imports it, where a type of that name would take the place
+//     of the one the word meant before.
 //   - What came is a declaration no code of the map's commit names: a
 //     message, an enum, a service, an rpc or a field. Code that is new or
 //     changed is judged as such. Code that was there can meet the newcomer
@@ -77,6 +78,9 @@ type protoSources struct {
 	// is one of them that is a Go file, no test file, by its directory.
 	changed map[string]bool
 	touched map[string]string
+	// tree holds the files of the tree under test, and each directory one
+	// lies under, with its closing slash.
+	tree map[string]bool
 	// gained are the changed proto files that gained something, and
 	// newcomers what it was, as Go code could meet it; sighted are the Go
 	// files that were asked whether they do, and tested the packages whose
@@ -175,7 +179,7 @@ func (s *selection) protoVar(dir string, old bool, name string, answers *protoAn
 // protoSources reads the proto files code is generated from, once.
 func (s *selection) protoSources() *protoSources {
 	if p := s.protos; !p.read {
-		*p = protoSources{read: true, declares: map[string]string{}, changed: map[string]bool{}, touched: map[string]string{}, sighted: map[string]sighted{}, tested: map[string]tested{}, seen: map[Levels]*protoSeen{}}
+		*p = protoSources{read: true, declares: map[string]string{}, changed: map[string]bool{}, touched: map[string]string{}, tree: map[string]bool{}, sighted: map[string]sighted{}, tested: map[string]tested{}, seen: map[Levels]*protoSeen{}}
 		p.problem = s.readProtos(p)
 	}
 	return s.protos
@@ -242,6 +246,12 @@ func (s *selection) readProtos(p *protoSources) (problem string) {
 		}
 	}
 	slices.SortFunc(p.gained, func(a, b gainedProto) int { return strings.Compare(a.file, b.file) })
+	for _, file := range files {
+		p.tree[file] = true
+		for dir := path.Dir(file); dir != "." && dir != "/" && !p.tree[dir+"/"]; dir = path.Dir(dir) {
+			p.tree[dir+"/"] = true
+		}
+	}
 	return ""
 }
 

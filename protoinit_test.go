@@ -167,6 +167,9 @@ type protoCase struct {
 	more            map[string]string
 	changed, landed map[string]fileEdit
 	levels          testimpact.Levels
+	// opened is what e2e/a TestOther opened when it was recorded, and
+	// embedded what the package libs/z embeds.
+	opened, embedded string
 	// unlisted takes away the listing of the tree's files; unsteady is set
 	// where a test executes libs/list/list.go See in one run and not in
 	// another.
@@ -215,6 +218,13 @@ func (c protoCase) plan(t *testing.T) (picked []string, reasons map[string]strin
 	}
 	if c.unsteady {
 		in.Map.Sometimes = []int{slices.Index(in.Map.Funcs, listFile+"#See")}
+	}
+	if c.opened != "" {
+		other := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestOther" })
+		in.Map.Tests[other].Read = []string{c.opened}
+	}
+	if c.embedded != "" {
+		in.Map.Packages["libs/z"] = testimpact.Package{Embeds: []string{c.embedded}}
 	}
 	in.Source = source{old: old, updated: updated}
 	if c.unlisted {
@@ -458,6 +468,13 @@ func TestALookupTheProtoFilesDoNotAnswerForReachesEveryTest(t *testing.T) {
 			why: ordersFile + " gained the field to of parcel, which the generated code names otherwise",
 		},
 		{
+			name: "a message gained a field that takes the Go name of one it had",
+			protoCase: protoCase{changed: change(map[string]fileEdit{
+				ordersFile: {ordersProto, edited(ordersProto, "string sku = 1;\n", "string get_sku = 3;\n  string sku = 1;\n")},
+			})},
+			why: ordersFile + " changed in more than what it gained: the field get_sku came beside sku, which the generated code may name otherwise by now",
+		},
+		{
 			name: "a message gained a field, and a file that imports it says not where its code goes",
 			protoCase: protoCase{
 				more:    map[string]string{billing: edited(billed, "example.com/repo/", "example.com/other/")},
@@ -538,7 +555,7 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		return imports + "func See(d protoreflect.FileDescriptor, x any) {\n\t" + body + "\n}\n"
 	}
 	const service = `d.Services().ByName("OrderService")`
-	cases := []struct {
+	type seeing struct {
 		name string
 		// gained is the proto file after the change, withRPC where it is "".
 		gained string
@@ -548,7 +565,8 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		// those that executed the package may.
 		how       string
 		all, near bool
-	}{
+	}
+	cases := []seeing{
 		{name: "it lists the methods of a service", list: see(service + ".Methods()"), how: "lists what a descriptor or a type holds (Methods)"},
 		{name: "it keeps the list, and more than looks in it", list: see("m := " + service + ".Methods()\n\tm.ByName(\"Place\")\n\t_ = m.Len()"), how: "(Methods)"},
 		{name: "it hands the list on", list: see("use(" + service + ".Methods())"), how: "(Methods)"},
@@ -571,6 +589,16 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{name: "it has the rpc's path in a text", list: "package list\n\nfunc See() string { return \"/orders.v1.OrderService/Track\" }\n", how: "holds the name Track in a text"},
 		{name: "it has the message's name in a raw text", list: "package list\n\nfunc See() string { return `a TrackRequest` }\n", how: "holds the name TrackRequest in a text"},
 		{name: "it hands the service's name to a library that serves all of it", list: "package list\n\nimport \"connectrpc.com/vanguard\"\n\nfunc See(h any) { vanguard.NewService(\"orders.v1.OrderService\", h) }\n", how: "hands descriptors to connectrpc.com/vanguard"},
+		{name: "it names a file of generated messages", list: "package list\n\nfunc See() string { return read(\"gen/orders\", \"orders.pb.go\") }\n", how: "holds the name .pb. in a text"},
+		{name: "it names a file of a generated service", list: "package list\n\nfunc See() string { return read(\"gen/orders\", `orders.connect.go`) }\n", how: "holds the name .connect.go in a text"},
+		{name: "it names the package of the generated code", list: "package list\n\nfunc See() string { return load(\"example.com/repo/gen/orders/v1\") }\n", how: "holds the name orders/v1 in a text"},
+		{name: "it keeps such a call in a list", list: "package list\n\nfunc See() []string { return []string{\"go\", \"build\", \"./cmd/shop\"} }\n", how: "runs the go command, which reads generated code"},
+		{name: "it runs the go command with arguments of its caller", list: "package list\n\nimport \"os/exec\"\n\nfunc See(args ...string) { exec.Command(\"go\", args...) }\n", how: "runs the go command, which reads generated code"},
+		{name: "it runs it under a context", list: "package list\n\nimport \"os/exec\"\n\nfunc See(args ...string) { exec.CommandContext(ctx, \"go\", args...) }\n", how: "runs the go command, which reads generated code"},
+		{name: "it looks the go command up", list: "package list\n\nimport \"os/exec\"\n\nfunc See() { exec.LookPath(\"go\") }\n", how: "runs the go command, which reads generated code"},
+		{name: "it loads Go packages", list: "package list\n\nimport \"golang.org/x/tools/go/packages\"\n\nfunc See(c any) { packages.Load(c, paths()...) }\n", how: "reads Go packages by golang.org/x/tools/go/packages"},
+		{name: "it follows the imports of Go packages", list: "package list\n\nimport \"go/build\"\n\nfunc See(p string) { build.Import(p, \".\", 0) }\n", how: "reads Go packages by go/build"},
+		{name: "it reads the types of Go packages", list: "package list\n\nimport \"go/importer\"\n\nfunc See() { importer.Default() }\n", how: "reads Go packages by go/importer"},
 		{name: "it asks whether a value serves the service that grew", list: see("_, _ = x.(ordersv1connect.OrderServiceHandler)"), how: "uses OrderServiceClient, OrderServiceHandler, OrderServiceServer"},
 		{name: "it asks so of the interface another generator makes", list: see("_, _ = x.(ordersv1.OrderServiceServer)"), how: "uses OrderServiceClient, OrderServiceHandler, OrderServiceServer"},
 		{name: "it asks so of the client", list: see("_, _ = x.(ordersv1connect.OrderServiceClient)"), how: "uses OrderServiceClient, OrderServiceHandler, OrderServiceServer"},
@@ -604,8 +632,12 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{name: "it lists what gained nothing", list: see("d.Enums()\n\td.Extensions()")},
 		{name: "it calls functions of the same names with arguments", list: "package list\n\nfunc See(s string) { strings.Index(s, \"a\"); x.Methods(1) }\n"},
 		{name: "it has a word in a text that only holds the name", list: "package list\n\nfunc See() string { return \"Tracks\" }\n"},
+		{name: "it has the word go for something else", list: "package list\n\nfunc See() any { return speak(\"go\", \"well\") }\n"},
 		{name: "it makes a descriptor of its own", list: "package list\n\nimport \"google.golang.org/protobuf/reflect/protodesc\"\n\nfunc See(d any) { protodesc.NewFile(d, nil) }\n"},
 		{name: "a message gained a field whose name stands in a sentence", gained: withField, list: "package list\n\nfunc See() string { return \"no gift_note here\" }\n"},
+	}
+	for _, command := range []string{"build", "doc", "fix", "generate", "get", "install", "list", "mod", "run", "test", "tool", "vet", "work"} {
+		cases = append(cases, seeing{name: "it runs go " + command, list: "package list\n\nfunc See() { start(ctx, \"go\", \"" + command + "\", \"./cmd/shop\") }\n", how: "runs the go command, which reads generated code"})
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -719,6 +751,48 @@ func TestATestFileThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 				t.Errorf("reason %q, want one that says %q", reason, c.how)
 			}
 		})
+	}
+}
+
+// What was generated can be read as files too, beside the code a test links.
+// The record shows a directory a test opened, and the map what a package
+// embeds.
+func TestATestThatReadsGeneratedFilesKeepsRunning(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		protoCase
+		want []string
+		how  string
+	}{
+		{
+			name:      "it opened a directory that generated files may stand in",
+			protoCase: protoCase{opened: "gen/"},
+			want:      []string{"e2e/a TestOther"}, how: "opened the directory gen/, which the tree does not hold: generated files may stand in it",
+		},
+		{
+			name:      "it opened the directory of the generated code, which the tree holds for another file",
+			protoCase: protoCase{opened: "gen/orders/v1/", more: map[string]string{"gen/orders/v1/more.go": "package ordersv1\n"}},
+			want:      []string{"e2e/a TestOther"}, how: "opened the directory gen/orders/v1/, where code generated from " + ordersFile + " stands",
+		},
+		{
+			name:      "it executed a package that embeds a file the tree does not hold",
+			protoCase: protoCase{embedded: "libs/z/api.json"},
+			want:      []string{"e2e/a TestOther", "e2e/b TestSlow"}, how: "executed the package libs/z, which embeds libs/z/api.json, a file the tree does not hold and that may be generated",
+		},
+		{name: "it opened a directory of the tree", protoCase: protoCase{opened: "libs/list/"}},
+		{name: "it opened a directory of fixtures the tree has no more", protoCase: protoCase{opened: "e2e/a/testdata/old/"}},
+		{name: "it executed a package that embeds a file of the tree", protoCase: protoCase{embedded: "libs/z/z.go"}},
+	} {
+		c.changed = map[string]fileEdit{vFile: {lookups(""), newLookup}, ordersFile: {ordersProto, withRPC}}
+		got, reasons, _ := c.plan(t)
+		want := slices.Sorted(slices.Values(append([]string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}, c.want...)))
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, want, reasons)
+		}
+		if reason := reasons["e2e/a TestOther"]; !strings.Contains(reason, c.how) {
+			t.Errorf("%s: reason %q, want one that says %q", c.name, reason, c.how)
+		}
 	}
 }
 

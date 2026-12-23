@@ -26,6 +26,7 @@ service Orders {
 message PlaceRequest {
   reserved 9;
   string sku = 1;
+  bool has_stock = 7;
   oneof price { money.v1.Money money = 2; string code = 3; }
   message Line { string sku = 1; }
   enum Way { WAY_UNSPECIFIED = 0; }
@@ -70,6 +71,7 @@ func TestWhatCameToAProtoFileIsToldFromEveryOtherChange(t *testing.T) {
 		},
 		{"a field of a message within one", edit("message Line { string sku = 1; }", "message Line { string sku = 1; int64 many = 2; }"), "field PlaceRequest.Line.many"},
 		{"a message and an enum within one", edit("reserved 9;", "message Part {} enum Kind { KIND_UNSPECIFIED = 0; } reserved 9;"), "message PlaceRequest.Part, enum PlaceRequest.Kind"},
+		{"an enum named as a field of no oneof", edit("reserved 9;", "enum Sku { SKU_UNSPECIFIED = 0; } reserved 9;"), "enum PlaceRequest.Sku"},
 
 		{"an rpc that went", edit("  rpc Place(PlaceRequest) returns (PlaceResponse);\n", ""), `"rpc Place ( PlaceRequest" went, moved or changed`},
 		{"an rpc whose request changed", edit("rpc Place(PlaceRequest)", "rpc Place(CancelRequest)"), `"rpc Place ( PlaceRequest" went, moved or changed`},
@@ -84,6 +86,9 @@ func TestWhatCameToAProtoFileIsToldFromEveryOtherChange(t *testing.T) {
 		{"a reserved number", edit("reserved 9;", "reserved 9; reserved 10;"), `"reserved 10" came or changed`},
 		{"a required field", edit("reserved 9;", "reserved 9; required string note = 4;"), `"required string note =" came or changed`},
 		{"a field with an option", edit("reserved 9;", "reserved 9; string note = 4 [(rules.v1.needed) = true];"), `"string note = 4" came or changed`},
+		{"a field one of whose methods is named as another", edit("reserved 9;", "reserved 9; int32 stock = 4;"), "the field stock came beside has_stock, which the generated code may name otherwise by now"},
+		{"a field with the Go name of a oneof", edit("reserved 9;", "reserved 9; string Price = 4;"), "the field Price came beside price, which the generated code may name otherwise by now"},
+		{"a message named as a field of a oneof", edit("reserved 9;", "reserved 9; message Code {}"), "the message Code came beside code, which the generated code may name otherwise by now"},
 		{"a group", edit("reserved 9;", "reserved 9; optional group Part = 4 { string note = 5; }"), `"optional group Part =" came or changed`},
 		{"an option of a message", edit("reserved 9;", "reserved 9; option deprecated = true;"), `"option deprecated = true" came or changed`},
 		{"an option of a service", edit("option deprecated = false;", "option deprecated = false; option (x) = 1;"), `"option ( x )" came or changed`},
@@ -95,6 +100,13 @@ func TestWhatCameToAProtoFileIsToldFromEveryOtherChange(t *testing.T) {
 		{"the package", edit("package orders.v1;", "package orders.v2;"), `"package orders . v2" came or changed`},
 		{"a message that went", edit("message CancelResponse {}\n", ""), `"message CancelResponse" went, moved or changed`},
 		{"a message that became an enum", edit("message PlaceResponse {}", "enum PlaceResponse { PLACE_RESPONSE_UNSPECIFIED = 0; }"), `"message PlaceResponse" went, moved or changed`},
+	}
+	for _, method := range []string{"get", "set", "has", "clear", "which"} {
+		cases = append(cases, struct{ name, updated, want string }{
+			"a field named as a method of another: " + method,
+			edit("reserved 9;", "reserved 9; string "+method+"_sku = 4;"),
+			"the field " + method + "_sku came beside sku, which the generated code may name otherwise by now",
+		})
 	}
 	for _, c := range cases {
 		added, why := protofile.Added(parse(t, ordersFile), parse(t, c.updated))
