@@ -4,6 +4,7 @@
 package testimpact_test
 
 import (
+	"cmp"
 	"maps"
 	"math/rand/v2"
 	"slices"
@@ -155,7 +156,7 @@ func TestATestFilesNewImportThatRunsNothingAtStartReachesTheTestsThatNameItAlone
 		{
 			"packages that link others anew, none of which runs anything",
 			map[string]string{
-				"libs/kit/kit.go":   "package kit\n\nimport \"example.com/repo/libs/money\"\n\nconst K = money.Cents\n",
+				"libs/kit/kit.go":   "package kit\n\nimport (\n\t\"example.com/repo/libs/money\"\n\t\"example.com/repo/libs/units\"\n)\n\nconst K = money.Cents + units.Hundred\n",
 				"libs/money/m.go":   "package money\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/repo/libs/units\"\n)\n\nconst Cents = units.Hundred\n\nfunc Text(n int) string { return fmt.Sprint(n) }\n",
 				"libs/units/u.go":   "package units\n\nconst Hundred = 100\n",
 				"libs/units/u_t.go": "package units\n\nvar all = []int{Hundred}\n",
@@ -250,9 +251,13 @@ func TestANewImportOfAnyTestFileOfAPackageIsJudgedByWhatItRunsAtStart(t *testing
 func TestATestFilesNewImportWhoseInitialiserMayFailPicksTheCheapestTest(t *testing.T) {
 	t.Parallel()
 	old, updated := shopTree(), shopTree()
-	updated["e2e/shop/shop_test.go"] = usingKit(t)
+	// The file gains a package that cannot fail too, and the one that may
+	// has initialisers and a file after it that cannot.
+	updated["e2e/shop/shop_test.go"] = edit(t, usingKit(t), "\t\""+kit+"\"\n", "\t_ \"example.com/repo/libs/ant\"\n\t\""+kit+"\"\n")
+	updated["libs/ant/ant.go"] = "package ant\n\nconst A = 1\n"
 	updated["libs/kit/kit.go"] = "package kit\n\nimport \"example.com/repo/libs/words\"\n\nconst K = words.W\n"
-	updated["libs/words/words.go"] = "package words\n\nimport \"regexp\"\n\nconst W = 1\n\nvar word = regexp.MustCompile(\"[a-z]+\")\n"
+	updated["libs/words/words.go"] = "package words\n\nimport (\n\t\"errors\"\n\t\"regexp\"\n)\n\nconst W = 1\n\nvar word = regexp.MustCompile(\"[a-z]+\")\n\nvar errNone = errors.New(\"no word\")\n"
+	updated["libs/words/zwords.go"] = "package words\n\nimport \"errors\"\n\nvar errMore = errors.New(\"more than a word\")\n"
 	for _, tree := range []map[string]string{old, updated} {
 		tree["e2e/shop/words.go"] = "package shop\n\nimport \"regexp\"\n\nfunc Word(s string) bool { return regexp.MustCompile(\"[a-z]\").MatchString(s) }\n"
 	}
@@ -264,8 +269,27 @@ func TestATestFilesNewImportWhoseInitialiserMayFailPicksTheCheapestTest(t *testi
 	if want := "the test file " + imports + ", and a pure initialiser of what that links anew may fail when the test binary starts, in every test of it alike: the cheapest test of its binary"; reasons["TestFour"] != want {
 		t.Errorf("the reason of TestFour = %q, want %q", reasons["TestFour"], want)
 	}
-	if notes := importNotes(plan); len(notes) != 1 || !strings.HasPrefix(notes[0], imports+": what that links anew (libs/kit, libs/words) only makes values") || !strings.HasSuffix(notes[0], ": the cheapest test of e2e/shop is picked for it, for an initialiser may still fail") {
+	if notes := importNotes(plan); len(notes) != 2 || !strings.HasPrefix(notes[1], imports+": what that links anew (libs/kit, libs/words) only makes values") || !strings.HasSuffix(notes[1], ": the cheapest test of e2e/shop is picked for it, for an initialiser may still fail") {
 		t.Errorf("notes = %q, want one that says why the cheapest test runs", notes)
+	}
+
+	// Where the tree has none of the recorded tests, those that took their
+	// place run as every new test.
+	in := shopInput(t, shopLinked, old, updated)
+	in.Tests["e2e/shop"] = []string{"TestSix"}
+	if got, reasons, _ := shopPicks(t, in); !slices.Equal(got, []string{"TestSix"}) {
+		t.Errorf("none of the recorded tests is left: picked %q (%q), want TestSix", got, reasons)
+	}
+
+	// The cheapest may be the first test of the map, here one that does not
+	// name the import.
+	updated["e2e/shop/shop_test.go"] = gaining(t, shopTest, `_ "`+kit+`"`)
+	in = shopInput(t, shopLinked, old, updated)
+	delete(in.Tests, "e2e/bare")
+	in.Map.Tests = in.Map.Tests[1:]
+	in.Map.Tests[0].Millis = 1
+	if got, reasons, _ := shopPicks(t, in); !slices.Equal(got, []string{"TestFive"}) {
+		t.Errorf("the map's first test is the cheapest: picked %q (%q), want TestFive", got, reasons)
 	}
 }
 
@@ -356,11 +380,28 @@ func TestATestFilesNewImportThatCannotBeJudgedReachesThePackage(t *testing.T) {
 	imported.Map.Imported = true
 	dotted := maps.Clone(updated)
 	dotted["e2e/shop/shop_test.go"] = gaining(t, shopTest, `. "`+kit+`"`)
+	// beside is a map without the links, and another test file of the
+	// package that has the import in both trees.
+	beside := func(clause string) testimpact.Input {
+		trees := [2]map[string]string{maps.Clone(old), maps.Clone(updated)}
+		for _, tree := range trees {
+			tree["libs/kit/kit.go"] = "package kit\n\nconst K = 1\n\nfunc init() { println() }\n"
+			tree["e2e/shop/more_test.go"] = "package " + clause + "\n\nimport _ \"" + kit + "\"\n"
+		}
+		return shopInput(t, nil, trees[0], trees[1])
+	}
+	if got, reasons, _ := shopPicks(t, beside("shop")); !slices.Equal(got, []string{"TestFive"}) {
+		t.Errorf("an import that another file of the test file's package has: picked %q (%q), want TestFive alone", got, reasons)
+	}
 	cases := []struct {
 		name string
 		in   testimpact.Input
 		why  string
 	}{
+		{
+			"a map without the binaries' links, and the external test package has the import",
+			beside("shop_test"), "the import of " + kit + " came, and the file's package did not have it: what it runs at start is new to every test (the map does not say what the test binary of e2e/shop links)",
+		},
 		{"a map without the binaries' links", unlisted, "what it runs at start is new to every test (the map does not say what the test binary of e2e/shop links)"},
 		{"an imported map, whose lists are of the program its tests ran against", imported, "what it runs at start is new to every test (the map does not say what the test binary of e2e/shop links)"},
 		{"a source without listings", noDirs, "what it runs at start is new to every test (the directory listing of libs/kit cannot be read)"},
@@ -377,30 +418,48 @@ func TestATestFilesNewImportThatCannotBeJudgedReachesThePackage(t *testing.T) {
 // The map joins what a test binary links in every pass of the tests, the
 // plain one and each variant's. What a file brings that one pass builds and
 // another does not may be new to the other: the list then answers for no
-// import.
+// import, whichever pass is planned.
 func TestAPackageThatOnePassAloneMayLinkIsNewToTheOthers(t *testing.T) {
 	t.Parallel()
 	const driver = "example.org/driver"
 	proxy := []testimpact.Variant{{Name: "proxy", Tags: []string{"viaproxy"}, Env: []string{"SHOP_PROXY_URL"}}}
-	file := func(constraint, clause, path string) string {
-		return "//go:build " + constraint + "\n\npackage " + clause + "\n\nimport _ \"" + path + "\"\n"
+	legacy := testimpact.Variant{Name: "legacy", Tags: []string{"legacy"}}
+	file := func(constraint, clause string, paths ...string) string {
+		text := "//go:build " + constraint + "\n\npackage " + clause + "\n"
+		for _, path := range paths {
+			text += "\nimport _ \"" + path + "\"\n"
+		}
+		return text
 	}
 	cases := []struct {
 		name string
 		// both are the files of both trees beside shopTree's.
 		both     map[string]string
 		variants []testimpact.Variant
+		// tags are those of every pass.
+		tags []string
 		// from is the file the reason names; "" where the import is quiet.
 		from string
+		// first is set where a first external test file brings the import,
+		// after that of testing, which is quiet; else shop_test.go does.
+		first bool
 	}{
-		{"a test file of a variant's build", map[string]string{"e2e/shop/proxy_test.go": file("viaproxy", "shop", driver)}, proxy, "e2e/shop/proxy_test.go"},
-		{"a test file every build but the variant's holds", map[string]string{"e2e/shop/direct_test.go": file("!viaproxy", "shop", driver)}, proxy, "e2e/shop/direct_test.go"},
-		{"a file of a package the binary links", map[string]string{"libs/store/proxy.go": file("viaproxy && linux", "store", driver)}, proxy, "libs/store/proxy.go"},
-		{"no file that the passes hold unlike", nil, proxy, ""},
-		{"a file of a variant's build whose imports every pass has", map[string]string{"e2e/shop/proxy_test.go": file("viaproxy", "shop", mp+"libs/store")}, proxy, ""},
-		{"a file of a build that is no pass", map[string]string{"e2e/shop/old_test.go": file("legacy", "shop", driver)}, proxy, ""},
-		{"no variant", map[string]string{"e2e/shop/proxy_test.go": file("viaproxy", "shop", driver)}, nil, ""},
-		{"a variant of environment variables alone", map[string]string{"e2e/shop/proxy_test.go": file("viaproxy", "shop", driver)}, []testimpact.Variant{{Name: "proxy", Env: []string{"SHOP_PROXY_URL"}}}, ""},
+		{"a test file of a variant's build", map[string]string{"e2e/shop/proxy_test.go": file("viaproxy", "shop", driver)}, proxy, nil, "e2e/shop/proxy_test.go", false},
+		{"a test file every build but the variant's holds", map[string]string{"e2e/shop/direct_test.go": file("!viaproxy", "shop", driver)}, proxy, nil, "e2e/shop/direct_test.go", false},
+		{"a file of a package the binary links", map[string]string{"libs/store/proxy.go": file("viaproxy && linux", "store", driver)}, proxy, nil, "libs/store/proxy.go", false},
+		{"a test file of a variant's build and of a tag of every pass", map[string]string{"e2e/shop/proxy_test.go": file("viaproxy && shared", "shop", driver)}, proxy, []string{"shared"}, "e2e/shop/proxy_test.go", false},
+		{"a test file of the build of the second of two variants, which the first's leaves out", map[string]string{"e2e/shop/old_test.go": file("legacy && !viaproxy", "shop", driver)}, append(proxy, legacy), nil, "e2e/shop/old_test.go", false},
+		{"a test file that a tag of every pass leaves out, and that of a variant too", map[string]string{"e2e/shop/old_test.go": file("!shared || legacy", "shop", driver)}, []testimpact.Variant{{Name: "proxy", Tags: []string{"shared", "legacy"}}}, []string{"shared"}, "e2e/shop/old_test.go", false},
+		{"the second of two files of a variant's build", map[string]string{"e2e/shop/a_test.go": file("viaproxy", "shop", mp+"libs/store"), "e2e/shop/proxy_test.go": file("viaproxy", "shop", driver)}, proxy, nil, "e2e/shop/proxy_test.go", false},
+		{"the second import of a file of a variant's build", map[string]string{"e2e/shop/proxy_test.go": file("viaproxy", "shop", mp+"libs/store", driver)}, proxy, nil, "e2e/shop/proxy_test.go", false},
+		{"a test file of a variant's build, beside the first of the external test package", map[string]string{"e2e/shop/proxy_test.go": file("viaproxy", "shop", driver)}, proxy, nil, "e2e/shop/proxy_test.go", true},
+		{"no file that the passes hold unlike", nil, proxy, nil, "", false},
+		{"a file of a variant's build of the external test package, whose imports every pass has", map[string]string{"e2e/shop/proxy_test.go": file("viaproxy", "shop_test", mp+"e2e/shop", mp+"libs/store")}, proxy, nil, "", false},
+		{"a file of a variant's build whose imports every pass has", map[string]string{"e2e/shop/proxy_test.go": file("viaproxy", "shop", mp+"libs/store")}, proxy, nil, "", false},
+		{"a file of a build that is no pass", map[string]string{"e2e/shop/old_test.go": file("legacy", "shop", driver)}, proxy, nil, "", false},
+		{"a file of a tag of every pass", map[string]string{"e2e/shop/proxy_test.go": file("shared", "shop", driver)}, proxy, []string{"shared"}, "", false},
+		{"no variant", map[string]string{"e2e/shop/proxy_test.go": file("viaproxy", "shop", driver)}, nil, nil, "", false},
+		{"a variant of environment variables alone", map[string]string{"e2e/shop/proxy_test.go": file("viaproxy", "shop", driver)}, []testimpact.Variant{{Name: "proxy", Env: []string{"SHOP_PROXY_URL"}}}, nil, "", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -408,20 +467,35 @@ func TestAPackageThatOnePassAloneMayLinkIsNewToTheOthers(t *testing.T) {
 			old, updated := shopTree(), shopTree()
 			maps.Copy(old, c.both)
 			maps.Copy(updated, c.both)
-			updated["e2e/shop/shop_test.go"] = gaining(t, shopTest, `_ "`+driver+`"`)
+			if c.first {
+				updated["e2e/shop/first_test.go"] = "package shop_test\n\nimport \"testing\"\n\nimport _ \"" + driver + "\"\n\nfunc help(*testing.T) {}\n"
+			} else {
+				updated["e2e/shop/shop_test.go"] = gaining(t, shopTest, `_ "`+driver+`"`)
+			}
 			in := shopInput(t, append(slices.Clone(shopLinked), driver), old, updated)
-			in.Config.Variants = c.variants
+			in.Config.Variants, in.Config.Build.Tags = c.variants, c.tags
 			var want []string
 			if c.from != "" {
 				want = everyShopTest
 			}
-			got, reasons, _ := shopPicks(t, in)
-			if !slices.Equal(got, want) {
-				t.Fatalf("picked %q (%q), want %q", got, reasons, want)
-			}
 			why := "what it runs at start is new to every test (the map joins what the test binary of e2e/shop links in every pass of the tests, and " + c.from + ", which not every pass builds, imports " + driver + ", which no file of every build is seen to bring)"
-			if c.from != "" && !strings.HasSuffix(reasons["TestOne"], why) {
-				t.Errorf("the reason of TestOne = %q, want it to end with %q", reasons["TestOne"], why)
+			passes := []*testimpact.Config{in.Config}
+			for _, v := range c.variants {
+				of, ok := in.Config.ForVariant(v.Name)
+				if !ok {
+					t.Fatalf("the config has no variant %s", v.Name)
+				}
+				passes = append(passes, of)
+			}
+			for _, pass := range passes {
+				in.Config = pass
+				got, reasons, _ := shopPicks(t, in)
+				if !slices.Equal(got, want) {
+					t.Fatalf("the pass %q: picked %q (%q), want %q", pass.VariantName(), got, reasons, want)
+				}
+				if c.from != "" && !strings.HasSuffix(reasons["TestOne"], why) {
+					t.Errorf("the pass %q: the reason of TestOne = %q, want it to end with %q", pass.VariantName(), reasons["TestOne"], why)
+				}
 			}
 		})
 	}
@@ -493,6 +567,13 @@ func TestATestFilesNewImportIsQuietOnlyWhereThePackagesStartInTheirOrder(t *test
 			order + mp + "libs/lot sorts between e2e/shop and libs/money in the linker's order, and neither e2e/shop is known to wait for it nor it for e2e/shop",
 		},
 		{
+			"a package between the importer and the new one, which links another that sorts before both",
+			map[string]string{"libs/app/app.go": starting("app"), "e2e/shop/more_test.go": outside(shop, app)},
+			map[string]string{"libs/kit/kit.go": "package kit\n\nimport \"example.com/repo/libs/ant\"\n\nconst K = ant.A\n", "libs/ant/ant.go": "package ant\n\nconst A = 1\n"},
+			[]string{external, app},
+			order + app + " sorts between e2e/shop and libs/kit in the linker's order, and neither e2e/shop is known to wait for it nor it for e2e/shop",
+		},
+		{
 			"an import of the new package that the external test package alone waits for",
 			map[string]string{"libs/zoo/z.go": starting("zoo"), "e2e/shop/more_test.go": outside(shop, zoo)}, kitOnly(zooed), []string{external, zoo},
 			order + "libs/kit waits for " + zoo + ", which e2e/shop is not known to wait for",
@@ -559,6 +640,338 @@ func TestATestFilesNewImportIsQuietOnlyWhereThePackagesStartInTheirOrder(t *test
 	}
 }
 
+// The import paths of a workspace's modules may lie far apart, so that a
+// package outside it sorts between two of it. Which package that waits for is
+// not read, whatever a package at the root of the workspace imports.
+func TestAPackageOutsideTheWorkspaceMayStartBetweenTwoOfIt(t *testing.T) {
+	t.Parallel()
+	const module, between = "example.net/sdk", "example.com/shelf"
+	old := shopTree()
+	old["root.go"] = "package repo\n\nimport _ \"" + mp + "e2e/shop\"\n"
+	old["e2e/shop/more_test.go"] = "package shop_test\n\nimport (\n\t_ \"" + between + "\"\n\t_ \"" + mp + "e2e/shop\"\n)\n"
+	old["sdk/kit/kit.go"] = "package kit\n\nconst K = 1\n"
+	updated := maps.Clone(old)
+	updated["e2e/shop/shop_test.go"] = gaining(t, shopTest, `_ "`+module+`/kit"`)
+	in := shopInput(t, append(slices.Clone(shopLinked), mp+"e2e/shop_test", between), old, updated)
+	in.Config.ModulePaths = map[string]string{"sdk": module}
+	got, reasons, _ := shopPicks(t, in)
+	if why := "the packages may start in another order: " + between + " sorts between e2e/shop and sdk/kit in the linker's order, and neither e2e/shop is known to wait for it nor it for e2e/shop)"; !slices.Equal(got, everyShopTest) || !strings.HasSuffix(reasons["TestOne"], why) {
+		t.Errorf("picked %q (%q), want every test of e2e/shop for a reason that ends with %q", got, reasons, why)
+	}
+}
+
+// A package that the binary links already runs nothing anew, but the test
+// file's package now starts after it: that is the order it started in only
+// where it waited for that package before. The same holds for an import that
+// went, of a package that the binary still links.
+func TestATestFilesImportOfALinkedPackageIsQuietOnlyWhereItsOwnPackageWaitsForItInBothTrees(t *testing.T) {
+	t.Parallel()
+	const (
+		test, external = "e2e/shop/shop_test.go", "e2e/shop/more_test.go"
+		shop, outside  = mp + "e2e/shop", mp + "e2e/shop_test"
+		hub            = mp + "libs/hub"
+		came           = "a package that the test binary links already: the packages may start in another order: e2e/shop is not known to have waited for it"
+		cameOutside    = "a package that the test binary links already: the packages may start in another order: e2e/shop_test is not known to have waited for it"
+		went           = "went: the packages may start in another order: e2e/shop is not known to wait for it any more"
+		wentOutside    = "went: the packages may start in another order: e2e/shop_test is not known to wait for it any more"
+		// gone is what is said of every import that no other file of every
+		// build has, whether the binary still links it or not.
+		gone = "went, and no other file of the package imports it: what it ran at start is gone from every test"
+	)
+	// importing is a file that imports the paths, and tests a test file that
+	// also imports testing.
+	importing := func(clause string, paths ...string) string {
+		body := "package " + clause + "\n"
+		for _, path := range paths {
+			body += "\nimport _ \"" + path + "\"\n"
+		}
+		return body
+	}
+	tests := func(clause string, paths ...string) string {
+		return importing(clause, append([]string{"testing"}, paths...)...) + "\nfunc help() {}\n\nfunc TestMore(t *testing.T) { help() }\n"
+	}
+	// all is shop_test.go as the external test package's: the package's own
+	// files then import no testing package.
+	all := strings.Replace(shopTest, "package shop\n", "package shop_test\n", 1)
+	cases := []struct {
+		name string
+		// with are files of both trees beside shopTree's, whose
+		// shop_test.go imports testing alone, and libs/kit, which runs
+		// something. The file more_test.go or the one the case names
+		// otherwise has the import in one tree alone.
+		with map[string]string
+		// file gains or loses the import: without and having are its texts
+		// in the tree that does not have it and in the one that does, "" for
+		// none.
+		file, without, having string
+		// also are files that differ between the two trees too, with their
+		// texts in the one and in the other, "" for none.
+		also map[string][2]string
+		// path is what it imports, "" for kit.
+		path string
+		// links are what the binary links beside shopLinked.
+		links []string
+		// came is why every test runs where the import came, and went where
+		// it went; "" where that is quiet.
+		came, went string
+	}{
+		{
+			name: "one the external test package alone waits for, through another",
+			with: map[string]string{external: tests("shop_test", shop, hub), "libs/hub/hub.go": importing("hub", kit)},
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", kit), links: []string{outside, hub, kit},
+			came: came, went: gone,
+		},
+		{
+			name: "one the external test package alone waits for, as a file of it imports it",
+			with: map[string]string{external: tests("shop_test", shop, kit)},
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", kit), links: []string{outside, kit},
+			came: came, went: went,
+		},
+		{
+			name: "one the test file's package waits for through another",
+			with: map[string]string{external: tests("shop_test", shop, kit), "libs/store/store.go": importing("store", kit) + "\nconst Name = \"store\"\n"},
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", kit), links: []string{outside, kit},
+		},
+		{
+			name: "one the test file's package waits for through two others, by the last import of the last file of each",
+			with: map[string]string{
+				external: tests("shop_test", shop, kit), "libs/store/a.go": importing("store", "errors"), "libs/store/store.go": importing("store", "strings", mp+"libs/mid") + "\nconst Name = \"store\"\n",
+				"libs/mid/a.go": importing("mid", "errors"), "libs/mid/mid.go": importing("mid", "strings", kit),
+			},
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", kit), links: []string{outside, mp + "libs/mid", kit},
+		},
+		{
+			name: "one the test file's package waits for through another too, but only in the tree that has the import",
+			with: map[string]string{external: tests("shop_test", shop, kit)},
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", kit), links: []string{outside, kit},
+			also: map[string][2]string{"libs/store/store.go": {shopTree()["libs/store/store.go"], edit(t, shopTree()["libs/store/store.go"], "package store\n", "package store\n\nimport \""+kit+"\"\n\nvar K = kit.K\n")}},
+			came: came, went: went,
+		},
+		{
+			name: "one that a package at the root of the workspace imports, which is none of the binary's",
+			with: map[string]string{external: tests("shop_test", shop, kit), "root.go": importing("root", kit), "libs/store/store.go": importing("store", "errors") + "\nconst Name = \"store\"\n"},
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", kit), links: []string{outside, kit},
+			came: came, went: went,
+		},
+		{
+			name: "one that another test file of the package imports in the tree in which this one does not",
+			with: map[string]string{external: tests("shop_test", shop, kit)},
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", kit), links: []string{outside, kit},
+			also: map[string][2]string{"e2e/shop/other_test.go": {importing("shop", kit), ""}},
+		},
+		{
+			name: "one a file of the package imports",
+			with: map[string]string{external: tests("shop_test", shop, kit), "e2e/shop/kit.go": importing("shop", kit)},
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", kit), links: []string{outside, kit},
+		},
+		{
+			name: "one a file of the package imports, where no other test file does",
+			with: map[string]string{"e2e/shop/kit.go": importing("shop", kit)},
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", kit), links: []string{kit},
+		},
+		{
+			name: "one the file has in both trees, under another name, as only one build does",
+			with: map[string]string{external: tests("shop_test", shop, kit)},
+			file: "e2e/shop/kit_linux_test.go", without: importing("shop", kit), having: "package shop\n\nimport k \"" + kit + "\"\n\nvar _ k.T\n", links: []string{outside, kit},
+		},
+		{
+			name: "one another test file of the package imports",
+			with: map[string]string{external: tests("shop_test", shop, kit), "e2e/shop/other_test.go": importing("shop", kit)},
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", kit), links: []string{outside, kit},
+		},
+		{
+			name: "one a file of the package imports in one build alone",
+			with: map[string]string{external: tests("shop_test", shop, kit), "e2e/shop/kit_linux.go": importing("shop", kit)},
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", kit), links: []string{outside, kit},
+			came: came, went: went,
+		},
+		{
+			name: "one a file of the package imports in one build alone, and another file of the package changed too",
+			with: map[string]string{external: tests("shop_test", shop, kit), "e2e/shop/kit_linux.go": importing("shop", kit)},
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", kit), links: []string{outside, kit},
+			also: map[string][2]string{"e2e/shop/more.go": {importing("shop") + "\nfunc more() int { return 1 }\n", importing("shop") + "\nfunc more() int { return 2 }\n"}},
+			came: came, went: went,
+		},
+		{
+			name: "one of a binary without an external test package, whose every package but the main program's the test file's waits for",
+			with: map[string]string{"e2e/shop/kit_linux.go": importing("shop", kit)},
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", kit), links: []string{kit},
+			went: gone,
+		},
+		{
+			name: "one that the main program of go test may have brought",
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", "go/ast"), path: "go/ast",
+			came: came, went: gone,
+		},
+		{
+			name: "one of the standard library that the external test package alone waits for",
+			with: map[string]string{external: tests("shop_test", shop, "text/template")},
+			file: "e2e/shop/kit_test.go", without: tests("shop"), having: tests("shop", "text/template"), path: "text/template", links: []string{outside, "text/template"},
+			came: came, went: went,
+		},
+		{
+			name: "one that the testing package waits for, as the test file's package does",
+			with: map[string]string{external: tests("shop_test", shop)},
+			file: "e2e/shop/kit_test.go", without: importing("shop"), having: importing("shop", "path/filepath"), path: "path/filepath", links: []string{outside, "path/filepath"},
+		},
+		{
+			name: "one of the external test package, which waits for the package and so for all that came with it",
+			with: map[string]string{"e2e/shop/kit.go": importing("shop", hub), "libs/hub/hub.go": importing("hub", kit)},
+			file: external, without: tests("shop_test", shop), having: tests("shop_test", shop, kit), links: []string{outside, hub, kit},
+			went: gone,
+		},
+		{
+			name: "one of the external test package that a test file of the package it waits for imports",
+			with: map[string]string{"e2e/shop/other_test.go": importing("shop", kit)},
+			file: external, without: tests("shop_test", shop), having: tests("shop_test", shop, kit), links: []string{outside, kit},
+		},
+		{
+			name: "one of the external test package, which does not wait for the package",
+			with: map[string]string{"e2e/shop/other_test.go": importing("shop", kit)},
+			file: external, without: tests("shop_test"), having: tests("shop_test", kit), links: []string{outside, kit},
+			came: cameOutside, went: wentOutside,
+		},
+		{
+			name: "one of an external test package that the binary holds in one of the trees alone",
+			with: map[string]string{"e2e/shop/other_test.go": importing("shop", kit)},
+			file: external, having: tests("shop_test", kit), links: []string{kit},
+		},
+		{
+			name: "one that every test binary links, of a package whose test files do not import the testing package",
+			with: map[string]string{test: all},
+			file: "e2e/shop/kit_test.go", without: importing("shop"), having: importing("shop", "path/filepath"), path: "path/filepath", links: []string{outside, "path/filepath"},
+			came: came, went: went,
+		},
+		{
+			name: "unsafe, which holds no code, of such a package",
+			with: map[string]string{test: all},
+			file: "e2e/shop/kit_test.go", without: importing("shop"), having: importing("shop", "unsafe"), path: "unsafe", links: []string{outside},
+		},
+		{
+			name: "one that changes place with another, which the test file's package waits for through a file of its own",
+			with: map[string]string{external: tests("shop_test", shop, kit, hub), "libs/hub/hub.go": importing("hub"), "e2e/shop/hub.go": importing("shop", hub)},
+			file: "e2e/shop/kit_test.go", without: tests("shop", hub), having: tests("shop", kit), links: []string{outside, hub, kit},
+			came: came, went: went,
+		},
+		{
+			name: "one of a package whose own name ends as that of an external test package",
+			with: map[string]string{"e2e/shop/shop.go": importing("shop_test", mp+"libs/store"), test: all, external: tests("shop_test_test", shop, kit)},
+			file: "e2e/shop/kit_test.go", without: tests("shop_test"), having: tests("shop_test", kit), links: []string{outside, kit},
+			came: came, went: went,
+		},
+		{
+			name: "the testing package itself, with the one test file of such a package",
+			with: map[string]string{test: all},
+			file: "e2e/shop/kit_test.go", having: tests("shop"), path: "testing", links: []string{outside},
+			came: came, went: went,
+		},
+	}
+	for _, c := range cases {
+		for _, leaves := range []bool{false, true} {
+			name, why := c.name+", came", c.came
+			if leaves {
+				name, why = c.name+", went", c.went
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				tree := shopTree()
+				tree["libs/kit/kit.go"] = "package kit\n\nfunc init() { println() }\n"
+				maps.Copy(tree, c.with)
+				trees := [2]map[string]string{maps.Clone(tree), maps.Clone(tree)}
+				texts := maps.Clone(c.also)
+				if texts == nil {
+					texts = map[string][2]string{}
+				}
+				texts[c.file] = [2]string{c.without, c.having}
+				for name, text := range texts {
+					trees[0][name], trees[1][name] = text[0], text[1]
+				}
+				if leaves {
+					trees[0], trees[1] = trees[1], trees[0]
+				}
+				for _, tree := range trees {
+					maps.DeleteFunc(tree, func(_, text string) bool { return text == "" })
+				}
+				links := c.links
+				if c.file == external && c.without == "" && leaves {
+					links = append(slices.Clone(links), outside)
+				}
+				got, reasons, _ := shopPicks(t, shopInput(t, append(slices.Clone(shopLinked), links...), trees[0], trees[1]))
+				var want []string
+				if why != "" {
+					want = everyShopTest
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("picked %q (%q), want %q", got, reasons, want)
+				}
+				if part := "the import of " + cmp.Or(c.path, kit) + " "; why != "" && (!strings.Contains(reasons["TestOne"], part) || !strings.HasSuffix(reasons["TestOne"], why)) {
+					t.Errorf("the reason of TestOne = %q, want it to hold %q and to end with %q", reasons["TestOne"], part, why)
+				}
+			})
+		}
+	}
+}
+
+// The first test file of a package brings its imports, testing among them,
+// to a package that did not wait for them. The binary of the external tests
+// holds the package where it has a file but tests, and that package then
+// starts later than it did; where it has none, the package is new to the
+// binary, and nothing waits for it. An external test package is new to the
+// binary with its first file, whatever the map says of the binary.
+func TestTheFirstTestFileOfAPackageMayMoveItInTheStartOrder(t *testing.T) {
+	t.Parallel()
+	const file, order = "e2e/shop/first_test.go", "the import of testing came, a package that the test binary links already: the packages may start in another order: e2e/shop is not known to have waited for it"
+	const oneBuild = "//go:build linux\n\n"
+	outside := strings.Replace(shopTest, "package shop\n", "package shop_test\n", 1)
+	first := func(clause string) string {
+		return "package " + clause + "\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) {}\n"
+	}
+	cases := []struct {
+		name string
+		// tests is shop_test.go in both trees, and first the new file; own
+		// says that the package has a file but tests.
+		tests, first string
+		own          bool
+		linked       []string
+		why          string
+	}{
+		{"beside external tests, of a package the binary holds", outside, first("shop"), true, append([]string{mp + "e2e/shop_test"}, shopLinked...), order},
+		{"beside external tests, of a package the map does not say the binary of", outside, first("shop"), true, nil, order},
+		{"beside a test file of one build, of a package the map does not say the binary of", oneBuild + shopTest, first("shop"), true, nil, order},
+		{"of an external test package that has a file of one build, of a binary the map does not say", oneBuild + outside, first("shop_test"), true, nil, strings.Replace(order, "e2e/shop is", "e2e/shop_test is", 1)},
+		{"beside external tests, of a package that has no file but tests", outside, first("shop"), false, append([]string{mp + "e2e/shop_test"}, bareLinked[1:]...), ""},
+		{"with a new package, beside external tests, of a package that has no file but tests", outside, strings.Replace(first("shop"), "\"testing\"\n", "\"testing\"\n\nimport _ \""+kit+"\"\n", 1), false, append([]string{mp + "e2e/shop_test", mp + "libs/app"}, bareLinked[1:]...), ""},
+		{"of an external test package", shopTest, first("shop_test"), true, shopLinked, ""},
+		{"of an external test package, of a binary the map does not say", shopTest, first("shop_test"), true, nil, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			old, updated := shopTree(), shopTree()
+			for _, tree := range []map[string]string{old, updated} {
+				tree["e2e/shop/shop_test.go"] = c.tests
+				if !c.own {
+					delete(tree, "e2e/shop/shop.go")
+				}
+			}
+			updated[file], updated["libs/kit/kit.go"] = c.first+"\nfunc help() {}\n", "package kit\n\nconst K = 1\n"
+			in := shopInput(t, c.linked, old, updated)
+			in.Tests["e2e/shop"] = append(slices.Clone(everyShopTest), "TestFirst")
+			got, reasons, _ := shopPicks(t, in)
+			want := []string{"TestFirst"}
+			if c.why != "" {
+				want = slices.Sorted(slices.Values(append(want, everyShopTest...)))
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("picked %q (%q), want %q", got, reasons, want)
+			}
+			if !strings.HasSuffix(reasons["TestOne"], c.why) {
+				t.Errorf("the reason of TestOne = %q, want it to end with %q", reasons["TestOne"], c.why)
+			}
+		})
+	}
+}
+
 // The external test package has a place of its own in the start order,
 // under its own key. Where it waits for the package under test it waits for
 // all the binary links but what go test's main program does; where it is new
@@ -573,12 +986,14 @@ func TestAnExternalTestFilesNewImportIsHeldToTheOrderOfItsOwnPackage(t *testing.
 		}
 		return body + ")\n\nfunc TestMore(t *testing.T) {}\n"
 	}
-	const shop, app = mp + "e2e/shop", mp + "libs/app"
-	// Every tree holds libs/app, which the package under test imports.
+	const shop, app, bay = mp + "e2e/shop", mp + "libs/app", mp + "libs/bay"
+	// Every tree holds libs/app, which the package under test imports, and
+	// libs/bay, which imports that.
 	tree := func() map[string]string {
 		files := shopTree()
 		files["libs/app/app.go"] = "package app\n\nfunc init() { println() }\n"
 		files["e2e/shop/app.go"] = "package shop\n\nimport _ \"" + app + "\"\n"
+		files["libs/bay/bay.go"] = "package bay\n\nimport _ \"" + shop + "\"\n\nfunc init() { println() }\n"
 		return files
 	}
 	cases := []struct {
@@ -599,6 +1014,11 @@ func TestAnExternalTestFilesNewImportIsHeldToTheOrderOfItsOwnPackage(t *testing.
 			"it does not import the package under test, whose imports it need not wait for",
 			outside(), outside(kit), "package kit\n\nconst K = 1\n", []string{external},
 			order + app + " sorts between e2e/shop_test and libs/kit in the linker's order, and neither e2e/shop_test is known to wait for it nor it for e2e/shop_test",
+		},
+		{
+			"it is not known to wait for the package under test, for which a package between them waits",
+			outside(app), outside(app, kit), "package kit\n\nconst K = 1\n", []string{external, bay},
+			order + bay + " sorts between e2e/shop_test and libs/kit in the linker's order, and neither e2e/shop_test is known to wait for it nor it for e2e/shop_test",
 		},
 		{"it is new to the binary", "", outside(kit), "package kit\n\nimport _ \"go/ast\"\n\nconst K = 1\n", nil, ""},
 	}
@@ -701,13 +1121,36 @@ func (g linkGraph) file(name, p string) string {
 	return body
 }
 
-// Whatever a test binary is made of, a test file's new import that the plan
-// lets pass leaves every package that runs something where it started. The
-// plan is held against the linker's own schedule, over binaries made at
-// random: of those whose schedule the import changes it lets none pass, and
-// of those it does not change a good part.
+// Whatever a test binary is made of, an import that a test file gains or
+// loses and that the plan lets pass leaves every package that runs something
+// where it started. The plan is held against the linker's own schedule, over
+// binaries made at random: of those whose schedule the import changes it lets
+// none pass, and of those it does not change a good part.
 func TestAQuietImportOfATestFileLeavesTheLinkersScheduleAsItWas(t *testing.T) {
 	t.Parallel()
+	for _, what := range []struct {
+		name string
+		// linked says that the binary links the package without the import,
+		// and gone that the file loses the import instead of gaining it.
+		linked, gone bool
+		// quiet is the least share, in percent, of the imports that change
+		// no schedule and that the plan lets pass.
+		quiet int
+	}{
+		{"of a package new to the binary came", false, false, 33},
+		{"of a package the binary links came", true, false, 33},
+		{"of a package the binary links went", true, true, 20},
+	} {
+		t.Run("an import "+what.name, func(t *testing.T) {
+			t.Parallel()
+			quietImports(t, what.linked, what.gone, what.quiet)
+		})
+	}
+}
+
+// quietImports holds the plan against the linker's schedule for imports of
+// one kind (TestAQuietImportOfATestFileLeavesTheLinkersScheduleAsItWas).
+func quietImports(t *testing.T, ofLinked, gone bool, share int) {
 	const shop, outside, enough = mp + "e2e/shop", mp + "e2e/shop_test", 150
 	moved, kept, quiet := 0, 0, 0
 	for seed := uint64(0); moved < enough || kept < enough; seed++ {
@@ -786,44 +1229,56 @@ func TestAQuietImportOfATestFileLeavesTheLinkersScheduleAsItWas(t *testing.T) {
 		}
 		linked := g.links("main")
 		delete(linked, "main")
-		before := g.order()
-
-		// The new import, and what it links anew.
-		var anew []string
-		after := linkGraph{maps.Clone(g.imports), g.starts}
-		// may be imported by a new package: of what the binary links, all
-		// that does not wait for the test file's own package.
-		may := slices.Concat(below, foreign, std)
-		if external {
-			may = append(may, above...)
-		}
-		may = slices.DeleteFunc(may, func(p string) bool { return !linked[p] })
-		for _, dir := range []string{"libs/q", "apps/q", "libs/kit"} {
-			if dir == "libs/kit" || chance(30) {
-				after.imports[mp+dir] = slices.Concat(some(anew, 60), some(may, 20))
-				anew = append(anew, mp+dir)
-			}
-		}
 		importer, file := shop, "e2e/shop/in_test.go"
 		if external {
 			importer, file = outside, "e2e/shop/out_test.go"
 		}
-		after.imports[importer] = append(slices.Clone(after.imports[importer]), kit)
-		if external && !hasOutside {
-			after.imports[importer] = []string{"testing", kit}
-			after.imports["main"] = append(slices.Clone(after.imports["main"]), outside)
+
+		// What the file imports, and what that links anew.
+		after, imported, updated := linkGraph{maps.Clone(g.imports), g.starts}, kit, maps.Clone(old)
+		if ofLinked {
+			// A package that waits for the importer it cannot import.
+			var may []string
+			for _, p := range slices.Sorted(maps.Keys(linked)) {
+				if !g.links(p)[importer] && !slices.Contains(inside, p) && !(external && slices.Contains(g.imports[outside], p)) {
+					may = append(may, p)
+				}
+			}
+			imported = may[rnd.IntN(len(may))]
+		} else {
+			// may be imported by a new package: of what the binary links, all
+			// that does not wait for the test file's own package.
+			may := slices.Concat(below, foreign, std)
+			if external {
+				may = append(may, above...)
+			}
+			may = slices.DeleteFunc(may, func(p string) bool { return !linked[p] })
+			var anew []string
+			for _, dir := range []string{"libs/q", "apps/q", "libs/kit"} {
+				if dir == "libs/kit" || chance(30) {
+					after.imports[mp+dir] = slices.Concat(some(anew, 60), some(may, 20))
+					anew = append(anew, mp+dir)
+				}
+			}
+			for _, p := range anew {
+				updated[strings.TrimPrefix(p, mp)+"/p.go"] = after.file("p", p)
+			}
 		}
-		updated := maps.Clone(old)
-		for _, p := range anew {
-			updated[strings.TrimPrefix(p, mp)+"/p.go"] = after.file("p", p)
+		after.imports[importer] = append(slices.Clone(after.imports[importer]), imported)
+		if external && !hasOutside {
+			after.imports[importer] = []string{"testing", imported}
+			after.imports["main"] = append(slices.Clone(after.imports["main"]), outside)
 		}
 		if external {
 			updated[file] = after.file("shop_test", outside)
 		} else {
-			updated[file] = linkGraph{map[string][]string{shop: append(slices.Clone(inside), kit)}, nil}.file("shop", shop)
+			updated[file] = linkGraph{map[string][]string{shop: append(slices.Clone(inside), imported)}, nil}.file("shop", shop)
+		}
+		if gone {
+			g, after, old, updated = after, g, updated, old
 		}
 
-		now := after.order()
+		before, now := g.order(), after.order()
 		if slices.Equal(before, now) {
 			if kept == enough {
 				continue
@@ -835,21 +1290,24 @@ func TestAQuietImportOfATestFileLeavesTheLinkersScheduleAsItWas(t *testing.T) {
 			}
 			moved++
 		}
-		in := shopInput(t, slices.Sorted(maps.Keys(linked)), old, updated)
-		in.Map.SetLinked(map[string][]string{"e2e/shop": slices.Sorted(maps.Keys(linked)), "e2e/bare": slices.Sorted(maps.Keys(g.links("testing", "testing/internal/testdeps", "os")))})
+		links := g.links("main")
+		delete(links, "main")
+		in := shopInput(t, slices.Sorted(maps.Keys(links)), old, updated)
+		in.Map.SetLinked(map[string][]string{"e2e/shop": slices.Sorted(maps.Keys(links)), "e2e/bare": slices.Sorted(maps.Keys(g.links("testing", "testing/internal/testdeps", "os")))})
 		got, reasons, plan := shopPicks(t, in)
 		switch {
 		case len(got) == 0 && !slices.Equal(before, now):
-			t.Fatalf("seed %d: the import is let pass, and the packages start in another order: %q before, %q after (%q)", seed, before, now, plan.Notes)
+			t.Fatalf("seed %d: the import of %s is let pass, and the packages start in another order: %q before, %q after (%q)", seed, imported, before, now, plan.Notes)
 		case len(got) == 0:
 			quiet++
-		case !strings.Contains(reasons["TestOne"], "the packages may start in another order"):
+		case !strings.Contains(reasons["TestOne"], "the packages may start in another order") && !(gone && strings.Contains(reasons["TestOne"], "what it ran at start is gone from every test")):
 			t.Fatalf("seed %d: picked %q for %q, want no other reason than the order", seed, got, reasons["TestOne"])
 		}
 	}
-	if quiet < enough/3 {
-		t.Errorf("the plan lets %d of %d imports pass that change no schedule, want a third", quiet, kept)
+	if quiet*100 < kept*share {
+		t.Errorf("the plan lets %d of %d imports pass that change no schedule, want %d percent", quiet, kept, share)
 	}
+	t.Logf("the plan lets %d of %d imports pass that change no schedule", quiet, kept)
 }
 
 // Two test files that gain one import in one change do not answer for each
@@ -870,10 +1328,33 @@ func TestAnImportThatCameToTwoTestFilesOfAPackageIsNewToIt(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Errorf("libs/kit with %q, a binary that links %q: picked %q (%q), want %q", start, linked, got, reasons, want)
 			}
-			if part := "the import of " + kit + " came to several files of the package at once, none of which had it: what it runs at start is new to every test"; want != nil && !strings.Contains(reasons["TestOne"], part) {
+			if part := "the import of " + kit + " came, and the file's package did not have it: what it runs at start is new to every test"; want != nil && !strings.Contains(reasons["TestOne"], part) {
 				t.Errorf("the reason of TestOne = %q, want one that holds %q", reasons["TestOne"], part)
 			}
 		}
+	}
+}
+
+// What a test file's package waited for is a claim of the binary that the map
+// recorded: an import that a landing gave to a package below it since says
+// nothing of that.
+func TestAnImportThatLandedSinceTheMapAnswersForNoneOfATestFile(t *testing.T) {
+	t.Parallel()
+	const store = "libs/store/store.go"
+	old := shopTree()
+	old["libs/kit/kit.go"] = "package kit\n\nfunc init() { println() }\n"
+	old["e2e/shop/more_test.go"] = "package shop_test\n\nimport _ \"" + kit + "\"\n"
+	old["e2e/shop/kit_test.go"] = "package shop\n"
+	updated := maps.Clone(old)
+	updated[store] = edit(t, old[store], "package store\n", "package store\n\nimport _ \""+kit+"\"\n")
+	updated["e2e/shop/kit_test.go"] = "package shop\n\nimport _ \"" + kit + "\"\n"
+	in := shopInput(t, append(slices.Clone(shopLinked), mp+"e2e/shop_test", kit), old, updated)
+	landed := func(c testimpact.Change) bool { return c.Path == store }
+	in.Since = slices.DeleteFunc(slices.Clone(in.Changes), func(c testimpact.Change) bool { return !landed(c) })
+	in.Changes = slices.DeleteFunc(in.Changes, landed)
+	got, reasons, _ := shopPicks(t, in)
+	if why := "the packages may start in another order: e2e/shop is not known to have waited for it"; !slices.Equal(got, everyShopTest) || !strings.HasSuffix(reasons["TestOne"], why) {
+		t.Errorf("picked %q (%q), want every test of e2e/shop for a reason that ends with %q", got, reasons, why)
 	}
 }
 

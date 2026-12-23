@@ -120,8 +120,9 @@ type Config struct {
 	// outside the root or there is none: a change to it runs every test.
 	File string
 	// variant is the variant the config was taken for (ForVariant); ""
-	// for the plain pass.
+	// for the plain pass. plain are then the plain pass's Build.Tags.
 	variant string
+	plain   []string
 }
 
 // OtherFiles is what a changed file reaches that no rule of the config
@@ -200,6 +201,7 @@ func (c *Config) ForVariant(name string) (*Config, bool) {
 		return nil, false
 	}
 	out := *c
+	out.plain = c.Build.Tags
 	out.Build.Tags = slices.Clone(c.Build.Tags)
 	for _, tag := range v.Tags {
 		if !slices.Contains(out.Build.Tags, tag) {
@@ -879,19 +881,15 @@ func (c *Config) builds(file string, src []byte, tags []string) bool {
 // everyPass reports whether the passes of the tests, the plain one and each
 // variant's, build a Go file alike: all of them, or none.
 func (c *Config) everyPass(file string, src []byte) bool {
-	held := c.builds(file, src, c.Build.Tags)
-	for _, v := range c.Variants {
-		tags := slices.Concat(c.Build.Tags, v.Tags)
-		if v.Name == c.variant {
-			// Build.Tags are this variant's (ForVariant): the plain pass
-			// is the one without them.
-			tags = slices.DeleteFunc(slices.Clone(c.Build.Tags), func(tag string) bool { return slices.Contains(v.Tags, tag) })
-		}
-		if c.builds(file, src, tags) != held {
-			return false
-		}
+	plain := c.Build.Tags
+	if c.variant != "" {
+		// Build.Tags hold that variant's too.
+		plain = c.plain
 	}
-	return true
+	held := c.builds(file, src, plain)
+	return !slices.ContainsFunc(c.Variants, func(v Variant) bool {
+		return c.builds(file, src, slices.Concat(plain, v.Tags)) != held
+	})
 }
 
 // AllConstraints reports whether every test file counts, whatever its

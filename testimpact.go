@@ -155,11 +155,11 @@
 //     (testrefs.go has the rule, and every fallback to all of the
 //     package's tests: a file that came or went, TestMain, an init function
 //     or an initialiser that runs at start, an import that leaves the
-//     binary, or that enters it with something to run at start or a change
-//     of the order the packages start in (testImport, startup.go), a
-//     directive, a method of a type of the package's own code, a
-//     //go:linkname directive or cgo); or a file under its package no test
-//     opened;
+//     binary, one that enters it with something to run at start, one that
+//     may change the order the packages start in (testImport, testLeft,
+//     startup.go), a directive, a method of a type of the package's own
+//     code, a //go:linkname directive or cgo); or a file under its package
+//     no test opened;
 //   - a changed Go file is part of what one test process builds for the
 //     others (Shared: the database template, the pool, the migrator): it
 //     reaches every test that stands on what was built, whichever test's

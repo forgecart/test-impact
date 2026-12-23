@@ -45,10 +45,11 @@ import (
 // another test file of the package, does not parse; its package clause or
 // a //go: directive changed; a dot import came or went; an import went
 // whose path leaves the test binary (no other file of the package imports
-// it, and the testing package does not link it); one came that no file of
-// the package had, and what it links anew may run something as the test
-// binary starts, or make its packages start in another order (testImport);
-// one came that may take a name another went with; a new declaration takes
+// it, and the testing package does not link it), or that the file's package
+// waits for no more (testLeft); one came that the file's package did not
+// wait for, and what it links anew may run something as the test binary
+// starts, or its packages may start in another order (testImport); one came
+// that may take a name another went with; a new declaration takes
 // a predeclared name; init or TestMain changed; a changed variable's
 // initialiser calls or receives, which runs as every test's process
 // starts; a changed method belongs to a type the package's non-test code
@@ -308,14 +309,15 @@ type testChange struct {
 	// old and updated are its two versions, both there.
 	old, updated []byte
 	// files are the package's Go files of the tree under test, test files
-	// among them, by path; was returns one of them as the map's commit has
-	// it, nil where it has none.
+	// among them, by path.
 	files map[string][]byte
-	was   func(file string) []byte
-	// start judges an import that no file of the package had: why it may
-	// reach every test of the package by what runs when the test binary
-	// starts, "" when it does not (testImport). nil where nothing can tell.
-	start func(importPath string) string
+	// came judges an import that is new to the file, and left one that went
+	// and that the test binary still links: why it may reach every test of
+	// the package by what runs, or by the order the packages start in, when
+	// the binary starts; "" when it does not (testImport, testLeft). linked
+	// says that the binary linked the package before.
+	came func(importPath string) (why string, linked bool)
+	left func(importPath string) string
 }
 
 // changedTestDecls returns the top-level declarations of a test file that
@@ -402,7 +404,10 @@ func changedTestDecls(c testChange) ([]changedDecl, string) {
 
 // testBinaryStd are the standard packages the testing package itself
 // links into every test binary: an import of one that comes or goes
-// starts nothing new and stops nothing.
+// starts nothing new and stops nothing. What waits for the testing package
+// starts after each of them (testWalk): that package waits for them all but,
+// on some systems, for bufio, which sorts before it and waits for nothing
+// that it does not.
 var testBinaryStd = map[string]bool{
 	"bufio": true, "bytes": true, "cmp": true, "context": true, "encoding": true, "errors": true, "flag": true,
 	"fmt": true, "io": true, "io/fs": true, "iter": true, "math": true, "math/bits": true, "math/rand": true,
@@ -416,13 +421,10 @@ var testBinaryStd = map[string]bool{
 // went is the business of the declarations that name it, which changed
 // with it, unless it is a dot import (it names anything), its path leaves
 // the test binary (what its packages ran at start) or enters it with
-// something to run at start (testChange.start), or a path that came may
+// something to run at start, the packages of the binary may start in
+// another order (testChange.came, testChange.left), or a path that came may
 // take the name of one that went (code that did not change would name
 // another package).
-//
-// A path is new to the package where no file of it that every build
-// compiles had it at the map's commit: two files that gain it in one
-// change do not answer for each other.
 func importsChange(c testChange) string {
 	was, wasOK := importSpecs(c.old)
 	is, isOK := importSpecs(c.updated)
@@ -444,18 +446,8 @@ func importsChange(c testChange) string {
 		return ""
 	}
 	elsewhere := importedElsewhere(c.file, c.files)
-	// had reports whether another file of the package had an import; the
-	// files are read at the first question.
-	var before map[string]bool
-	had := func(importPath string) bool {
-		if before == nil {
-			files := map[string][]byte{}
-			for file := range c.files {
-				files[file] = c.was(file)
-			}
-			before = importedElsewhere(c.file, files)
-		}
-		return before[importPath]
+	in := func(specs []importSpec, importPath string) bool {
+		return slices.ContainsFunc(specs, func(spec importSpec) bool { return spec.path == importPath })
 	}
 	for _, spec := range came {
 		switch {
@@ -463,7 +455,7 @@ func importsChange(c testChange) string {
 			return "a dot import of " + spec.path + " came"
 		case spec.name != "" && spec.name != "_" && types.Universe.Lookup(spec.name) != nil:
 			return "the import of " + spec.path + " takes a predeclared name"
-		case !testBinaryStd[spec.path] && !slices.ContainsFunc(was, func(o importSpec) bool { return o.path == spec.path }) && !had(spec.path):
+		case !in(was, spec.path):
 			if why := c.enters(spec.path, elsewhere[spec.path]); why != "" {
 				return why
 			}
@@ -478,29 +470,33 @@ func importsChange(c testChange) string {
 		switch {
 		case spec.name == ".":
 			return "a dot import of " + spec.path + " went"
-		case !testBinaryStd[spec.path] && !elsewhere[spec.path] && !slices.ContainsFunc(is, func(o importSpec) bool { return o.path == spec.path }):
+		case in(is, spec.path):
+		case !testBinaryStd[spec.path] && !elsewhere[spec.path]:
 			return "the import of " + spec.path + " went, and no other file of the package imports it: what it ran at start is gone from every test"
+		default:
+			if why := c.left(spec.path); why != "" {
+				return "the import of " + spec.path + " went: " + why
+			}
 		}
 	}
 	return ""
 }
 
-// enters says why an import that no file of the package had reaches every
-// test of it, "" where it does not; others says that another file of the
-// package gained it in the same change.
+// enters says why an import that is new to a test file reaches every test
+// of the package, "" where it does not; others says that another file of
+// the package has it in the tree under test: one that gained it too, or one
+// of the other of the package's two (its own and the external test package).
 func (c testChange) enters(importPath string, others bool) string {
-	why := ""
-	if c.start != nil {
-		if why = c.start(importPath); why == "" {
-			return ""
-		}
-		why = " (" + why + ")"
+	why, linked := c.came(importPath)
+	switch {
+	case why == "":
+		return ""
+	case linked:
+		return "the import of " + importPath + " came, a package that the test binary links already: " + why
+	case others:
+		return "the import of " + importPath + " came, and the file's package did not have it: what it runs at start is new to every test (" + why + ")"
 	}
-	came := "came, and no other file of the package imports it"
-	if others {
-		came = "came to several files of the package at once, none of which had it"
-	}
-	return "the import of " + importPath + " " + came + ": what it runs at start is new to every test" + why
+	return "the import of " + importPath + " came, and no other file of the package imports it: what it runs at start is new to every test (" + why + ")"
 }
 
 // importSpec is an import of a file: the name it is given ("" for none)
@@ -735,18 +731,20 @@ func (s *selection) testFileDecls(c Change, dir string) (reached bool, why strin
 	if old == nil || updated == nil {
 		return false, "a version of it cannot be read"
 	}
-	change := testChange{file: c.Path, old: old, updated: updated, files: map[string][]byte{}, was: s.in.Source.Old}
+	external := s.externalTest(dir, updated)
+	change := testChange{file: c.Path, old: old, updated: updated, files: map[string][]byte{}}
 	for _, file := range slices.Concat(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)) {
 		change.files[file] = s.in.Source.New(file)
 	}
 	anew := map[string]closureJudgement{}
-	change.start = func(importPath string) string {
-		judged := s.testImport(dir, importPath, s.externalTest(dir, updated))
+	change.came = func(importPath string) (string, bool) {
+		judged := s.testImport(dir, importPath, external)
 		if judged.why == "" && len(judged.members) > 0 {
 			anew[importPath] = judged
 		}
-		return judged.why
+		return judged.why, judged.linked
 	}
+	change.left = func(importPath string) string { return s.testLeft(dir, importPath, external) }
 	judged, why := judgeTestFile(s.testRefsOf(dir), change)
 	if why != "" {
 		return false, status + why

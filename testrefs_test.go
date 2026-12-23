@@ -360,7 +360,9 @@ func selectShop(t *testing.T, old, updated string, status byte) ([]string, map[s
 		recs = append(recs, testimpact.Recorded{Test: testimpact.Test{Package: "e2e/shop", Name: name, Passed: true, Millis: 100}, Funcs: []string{"e2e/shop/shop.go#Store.Name"}})
 	}
 	m := testimpact.Build("c0", "e2e", nil, recs, map[string]testimpact.Package{"e2e/shop": {}})
-	before, after := shopPackage(old, nil), shopPackage(updated, nil)
+	// Another test file of the package stands in both trees.
+	more := map[string]string{"more_test.go": "package shop\n\nimport \"testing\"\n\nfunc check(t *testing.T) {}\n"}
+	before, after := shopPackage(old, more), shopPackage(updated, more)
 	if status == 'A' {
 		delete(before, file)
 	}

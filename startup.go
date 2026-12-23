@@ -38,7 +38,11 @@ import (
 // one binary, its own package's. There a closure of any number of packages
 // is judged, a pure initialiser (pure.go) is no reason, and the order is
 // kept where no package that was there can start between the test file's
-// package and the last of the new ones (testOrder).
+// package and the last of the new ones (testOrder). A package that the
+// binary links already runs nothing more, but the test file's package now
+// starts after it: the order is kept where it did before (testWaits). So it
+// is for an import that went, of a package that stays in the binary, where
+// the test file's package still waits for it (testLeft).
 //
 // An init function that only registers into a listed registry
 // (Registries, registryOnly) is seen only by the tests that executed the
@@ -69,10 +73,16 @@ type startState struct {
 	// the judgements of the edge rule, by "<importer> <new package>".
 	deltas map[string]importerDelta
 	edges  map[string]string
-	// walks are what the source shows the package of a test file to wait
-	// for (testWalk), by its directory and, for an external test package,
-	// "_test"; joined say why the map's list of what the test binary of a
-	// package links may be of more than one build, by directory
+	// was are the counted files of each package a Go file of which changed
+	// since the map's commit, as that commit has them (countedAt), by
+	// directory; changed are those packages, nil until they are asked for.
+	was     map[string][]countedFile
+	changed map[string]bool
+	// walks are what the source of a tree shows a package to wait for, by
+	// "<tree> <directory>" (packageWalk) and, for the package of a test
+	// file, "<tree> test <directory>", an external test package's with
+	// "_test" (testWalk); joined say why the map's list of what the test
+	// binary of a package links may be of more than one build, by directory
 	// (joinedLinks).
 	walks  map[string]map[string]bool
 	joined map[string]string
@@ -82,7 +92,7 @@ func newStartState() *startState {
 	return &startState{
 		facts: map[string]*startFacts{}, counted: map[string][]countedFile{}, g0: map[string][]countedFile{},
 		closures: map[string]closureJudgement{}, deps: map[string]depWalk{}, kept: map[string]string{},
-		deltas: map[string]importerDelta{}, edges: map[string]string{}, walks: map[string]map[string]bool{}, joined: map[string]string{},
+		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{},
 	}
 }
 
@@ -104,9 +114,12 @@ type startFacts struct {
 
 // closureJudgement is what a first-time import links anew into one binary:
 // the packages, and why that may act at start ("" when it does not).
+// linked says, where it may, that the binary linked the imported package
+// before: only the order its packages start in may then differ (testImport).
 type closureJudgement struct {
 	members []string
 	why     string
+	linked  bool
 }
 
 // countedFile is a Go file every build of its package compiles, as the
@@ -274,32 +287,42 @@ func (s *selection) linkedAnew(links func(importPath string) bool, imported stri
 	return judged
 }
 
-// testImport judges an import that a test file of the package in dir gained
-// and that no file of the package had: what it links anew into the test
-// binary of the package (linkedAnew), and why that may act on a test that
-// does not name it, "" when it does not. external says that the file is of
-// the package's external test package, whose files the go command builds as
-// a package of their own into the same binary.
+// testImport judges an import that a test file of the package in dir gained:
+// what it links anew into the test binary of the package (linkedAnew), and
+// why the import may act on a test that does not name it, "" when it does
+// not. external says that the file is of the package's external test
+// package, whose files the go command builds as a package of their own into
+// the same binary.
 //
-// A package the binary links already runs nothing more, and that the test
-// file's package now waits for it is no reason, as for an import of the
-// package's own files (newImport); one outside the workspace that the
-// binary does not link is not read, and may do anything. What a package of
-// the workspace does at start is judged by startFacts.acts: a pure
+// An import that the test file's package waited for already, through
+// another of its files or another package, changes nothing, nor does one of
+// unsafe, which holds no code. One that the binary links and that package
+// did not wait for runs nothing more, but it makes the package start later
+// than it did: after what it imports now, and so after whatever starts
+// before that. It is quiet only where no package waited for the test
+// file's, which is itself new to the binary. One outside the workspace that
+// the binary does not link is not read, and may do anything. What a package
+// of the workspace does at start is judged by startFacts.acts: a pure
 // initialiser registers nothing and changes no state another package reads
-// (pure.go), so that only a test that names the import can see what it
-// made.
+// (pure.go), so that only a test that names the import can see what it made.
 func (s *selection) testImport(dir, importPath string, external bool) closureJudgement {
-	linked, listed := s.ix.linked[dir]
-	if !listed || s.in.Map.Imported {
-		// An imported map's lists are of the program its tests ran against.
-		return closureJudgement{why: "the map does not say what the test binary of " + dir + " links"}
-	}
-	if why := s.joinedLinks(dir); why != "" {
-		return closureJudgement{why: why}
-	}
-	if linked[importPath] {
+	if importPath == "unsafe" || s.testWalk(dir, external, true)[importPath] {
 		return closureJudgement{}
+	}
+	importer, own := s.testImporter(dir, external)
+	linked, unknown := s.testLinks(dir)
+	if testBinaryStd[importPath] || unknown == "" && linked[importPath] {
+		same := external && len(s.testFilesOf(dir, true, true)) == 0
+		if unknown == "" {
+			same = !linked[own] || s.testWaits(dir, external)[importPath]
+		}
+		if same {
+			return closureJudgement{}
+		}
+		return closureJudgement{linked: true, why: moved + importer + " is not known to have waited for it"}
+	}
+	if unknown != "" {
+		return closureJudgement{why: unknown}
 	}
 	inner, ok := s.in.Config.PackageDir(importPath)
 	if !ok {
@@ -310,6 +333,49 @@ func (s *selection) testImport(dir, importPath string, external bool) closureJud
 		judged.why = s.testOrder(dir, external, judged.members)
 	}
 	return judged
+}
+
+// testLinks returns the import paths that the test binary of dir linked at
+// the map's commit, and why the map does not say, "" when it does.
+func (s *selection) testLinks(dir string) (linked map[string]bool, unknown string) {
+	linked, listed := s.ix.linked[dir]
+	if !listed || s.in.Map.Imported {
+		// An imported map's lists are of the program its tests ran against.
+		return nil, "the map does not say what the test binary of " + dir + " links"
+	}
+	return linked, s.joinedLinks(dir)
+}
+
+// moved starts the reason of an import that may change the order the
+// packages of a test binary start in.
+const moved = "the packages may start in another order: "
+
+// testLeft says why the packages of the test binary of dir may start in
+// another order once a test file no longer imports a package that the
+// binary still links: the file's package then starts as soon as what it
+// still waits for has. "" where it still waits for that one in the tree
+// under test, and where the file was the last of its package, which the
+// binary no longer holds and no other package waited for.
+func (s *selection) testLeft(dir, importPath string, external bool) string {
+	importer, _ := s.testImporter(dir, external)
+	files := s.testFilesOf(dir, external, false)
+	if !external {
+		files = append(files, s.in.Source.GoFiles(dir)...)
+	}
+	if len(files) == 0 || importPath == "unsafe" || s.testWalk(dir, external, false)[importPath] {
+		return ""
+	}
+	return moved + importer + " is not known to wait for it any more"
+}
+
+// testImporter returns the package of a test file of dir, as a reason names
+// it and by its import path: the package in dir, or its external test
+// package.
+func (s *selection) testImporter(dir string, external bool) (name, importPath string) {
+	if external {
+		return dir + "_test", s.in.Config.ImportPath(dir) + "_test"
+	}
+	return dir, s.in.Config.ImportPath(dir)
 }
 
 // testOrder says why the packages of the test binary of dir may start in
@@ -324,21 +390,18 @@ func (s *selection) testImport(dir, importPath string, external bool) closureJud
 // the last of them has: until then the linker starts, of the packages that
 // were there, only such as sort before a new one. That changes the order
 // only where one of them sorts after the importer, is ready before it, and
-// so is none it waits for and none that waits for it. An external test
-// package that the binary did not hold is itself new, and no package waits
-// for it. Every claim is made without the importer's other new edges
-// (testWaits), and of the packages linked at the map's commit.
+// so is none it waits for and none that waits for it. An importer that the
+// binary did not hold, such as a first external test package, is itself new,
+// and no package waits for it. Every claim is of the binary of the map's
+// commit, without the importer's other new edges (testWaits).
 func (s *selection) testOrder(dir string, external bool, members []string) string {
 	cfg := s.in.Config
 	linked, own := s.ix.linked[dir], cfg.ImportPath(dir)
-	importer, key := dir, initKey(cfg, dir)
-	if external {
-		importer, key = dir+"_test", pathToPrefix(own+"_test")+"..inittask"
-		if !linked[own+"_test"] {
-			return ""
-		}
+	importer, at := s.testImporter(dir, external)
+	if !linked[at] {
+		return ""
 	}
-	const moved = "the packages may start in another order: "
+	key := pathToPrefix(at) + "..inittask"
 	waits, anew, last := s.testWaits(dir, external), map[string]bool{}, members[0]
 	for _, member := range members {
 		anew[cfg.ImportPath(member)] = true
@@ -359,7 +422,7 @@ func (s *selection) testOrder(dir string, external bool, members []string) strin
 			continue
 		}
 		if inner, ok := cfg.PackageDir(other); !external && ok {
-			if other == own+"_test" && s.testWaits(dir, true)[own] || s.depsFrom(inner, dir, "", "").deps[own] {
+			if other == own+"_test" && s.testWaits(dir, true)[own] || s.packageWalk(inner, true)[own] {
 				continue
 			}
 		}
@@ -368,10 +431,10 @@ func (s *selection) testOrder(dir string, external bool, members []string) strin
 	return ""
 }
 
-// testWaits returns the import paths the package of a test file of dir, its
-// external test package where external is set, is sure to wait for when the
-// test binary starts: those the source shows (testWalk) and those the
-// binary does.
+// testWaits returns the import paths that the package of a test file of dir,
+// its external test package where external is set, is sure to have waited
+// for when the test binary of the map's commit started: those the source
+// shows (testWalk) and those the binary does.
 //
 // What packages outside the workspace import is not read. But all the
 // binary links came with the package, with its external test package, or
@@ -380,11 +443,11 @@ func (s *selection) testOrder(dir string, external bool, members []string) strin
 // what that main program does, and so does the package where the binary has
 // no external test package.
 func (s *selection) testWaits(dir string, external bool) map[string]bool {
-	waits := maps.Clone(s.testWalk(dir, external))
+	waits := maps.Clone(s.testWalk(dir, external, true))
 	own, linked := s.in.Config.ImportPath(dir), s.ix.linked[dir]
 	if external && waits[own] || !external && !linked[own+"_test"] {
 		for importPath := range linked {
-			if importPath != own && importPath != own+"_test" && !s.mainLinks(importPath) {
+			if !s.mainLinks(importPath) {
 				waits[importPath] = true
 			}
 		}
@@ -392,59 +455,132 @@ func (s *selection) testWaits(dir string, external bool) map[string]bool {
 	return waits
 }
 
-// testWalk returns the import paths the source shows the package of a test
-// file of dir to wait for: those the test files of that package import,
-// both at the map's commit and in the tree under test, in files every build
-// compiles, those that the package's own files do (depsFrom, on G0) where
-// it is not the external one, and what each waits for in turn. The testing
-// package waits for every one of testBinaryStd, whose import by a test file
-// starts nothing new whenever it came.
-func (s *selection) testWalk(dir string, external bool) map[string]bool {
-	key := dir
+// testWalk returns the import paths that the source of the map's commit, or
+// of the tree under test where old is not set, shows the package of a test
+// file of dir to wait for: those its files import that every build compiles
+// (its test files and, where it is not the external one, the package's own),
+// and what each waits for in turn (packageWalk). The go command builds the
+// package into its test binary with its test files: an external test
+// package that waits for it waits for their imports too. What waits for the
+// testing package starts after every one of testBinaryStd.
+func (s *selection) testWalk(dir string, external, old bool) map[string]bool {
+	key := treeName(old) + " test " + dir
 	if external {
 		key += "_test"
 	}
 	if walk, ok := s.start.walks[key]; ok {
 		return walk
 	}
-	walk := map[string]bool{}
-	if !external {
-		maps.Copy(walk, s.depsFrom(dir, dir, "", "").deps)
+	read := s.in.Source.New
+	if old {
+		read = s.in.Source.Old
 	}
-	// imports are those of one version of a file, nil for a file not every
-	// build compiles, or that is not of the package.
-	imports := func(file string, src []byte) map[string]bool {
-		if src == nil || s.externalTest(dir, src) != external || !unconstrained(file, src) {
-			return nil
-		}
-		specs, _ := importSpecs(src)
-		paths := map[string]bool{}
-		for _, spec := range specs {
-			paths[spec.path] = true
-		}
-		return paths
-	}
-	for _, file := range s.in.Source.TestFiles(dir) {
-		is := imports(file, s.in.Source.New(file))
-		if is["testing"] {
-			maps.Copy(walk, testBinaryStd)
-		}
-		if len(is) == 0 {
-			continue
-		}
-		was := imports(file, s.in.Source.Old(file))
-		for importPath := range is {
-			if !was[importPath] {
-				continue
+	var imports []string
+	for _, file := range s.testFilesOf(dir, external, old) {
+		if src := read(file); unconstrained(file, src) {
+			specs, _ := importSpecs(src)
+			for _, spec := range specs {
+				imports = append(imports, spec.path)
 			}
-			walk[importPath] = true
-			if inner, ok := s.in.Config.PackageDir(importPath); ok {
-				maps.Copy(walk, s.depsFrom(inner, dir, "", "").deps)
+		}
+	}
+	if !external {
+		for _, file := range s.countedAt(dir, old) {
+			imports = append(imports, file.imports...)
+		}
+	}
+	walk := map[string]bool{}
+	for _, importPath := range imports {
+		walk[importPath] = true
+		if inner, ok := s.in.Config.PackageDir(importPath); ok {
+			maps.Copy(walk, s.packageWalk(inner, old))
+		}
+	}
+	if external && walk[s.in.Config.ImportPath(dir)] {
+		maps.Copy(walk, s.testWalk(dir, false, old))
+	}
+	if walk["testing"] {
+		maps.Copy(walk, testBinaryStd)
+	}
+	s.start.walks[key] = walk
+	return walk
+}
+
+// testFilesOf returns the test files of the package in dir, or of its
+// external test package where external is set, that a tree has: the map's
+// commit where old is set, and the tree under test where it is not.
+func (s *selection) testFilesOf(dir string, external, old bool) []string {
+	files, read := s.in.Source.TestFiles(dir), s.in.Source.New
+	if old {
+		files, read = s.filesAtMap(dir, true), s.in.Source.Old
+	}
+	return slices.DeleteFunc(slices.Clone(files), func(file string) bool {
+		src := read(file)
+		return src == nil || s.externalTest(dir, src) != external
+	})
+}
+
+// packageWalk returns the import paths that the source of a tree, the map's
+// commit where old is set, shows the package in dir to wait for: what its
+// files import that every build compiles (counted), and what each package of
+// the workspace among those waits for in turn.
+func (s *selection) packageWalk(dir string, old bool) map[string]bool {
+	key := treeName(old) + " " + dir
+	if walk, ok := s.start.walks[key]; ok {
+		return walk
+	}
+	walk := map[string]bool{}
+	for queue := []string{dir}; len(queue) > 0; queue = queue[1:] {
+		for _, file := range s.countedAt(queue[0], old) {
+			for _, importPath := range file.imports {
+				if walk[importPath] {
+					continue
+				}
+				walk[importPath] = true
+				if inner, ok := s.in.Config.PackageDir(importPath); ok {
+					queue = append(queue, inner)
+				}
 			}
 		}
 	}
 	s.start.walks[key] = walk
 	return walk
+}
+
+// treeName names a tree in the keys of startState.walks.
+func treeName(old bool) string {
+	if old {
+		return "old"
+	}
+	return "new"
+}
+
+// countedAt returns the counted files (counted) of the package in dir as
+// the tree under test has them or, where old is set, the map's commit: the
+// two hold the same, but of a package a Go file of which changed since.
+func (s *selection) countedAt(dir string, old bool) []countedFile {
+	if s.start.changed == nil {
+		s.start.changed = map[string]bool{}
+		for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
+			if strings.HasSuffix(c.Path, ".go") {
+				s.start.changed[path.Dir(c.Path)] = true
+			}
+		}
+	}
+	if !old || !s.start.changed[dir] {
+		return s.countedIn(dir, "")
+	}
+	if files, ok := s.start.was[dir]; ok {
+		return files
+	}
+	var files []countedFile
+	for _, file := range s.filesAtMap(dir, false) {
+		if was, ok := counted(file, s.in.Source.Old(file)); ok {
+			files = append(files, was)
+		}
+	}
+	s.start.was[dir] = files
+	return files
 }
 
 // joinedLinks says why the map's list of what the test binary of dir links
@@ -471,14 +607,14 @@ func (s *selection) joinedLinks(dir string) string {
 	var seen map[string]bool
 	judge := func() string {
 		for _, file := range files {
+			// One the map's commit does not hold reads as of every build.
 			src := s.in.Source.Old(file)
-			if src == nil || cfg.everyPass(file, src) {
+			if cfg.everyPass(file, src) {
 				continue
 			}
 			if seen == nil {
-				seen = maps.Clone(s.testWalk(dir, false))
-				maps.Copy(seen, s.testWalk(dir, true))
-				maps.Copy(seen, testBinaryStd)
+				seen = maps.Clone(s.testWalk(dir, false, true))
+				maps.Copy(seen, s.testWalk(dir, true, true))
 				seen[cfg.ImportPath(dir)] = true
 			}
 			specs, _ := importSpecs(src)
@@ -497,12 +633,9 @@ func (s *selection) joinedLinks(dir string) string {
 
 // mainLinks reports whether the main program that go test makes for every
 // test binary may be what links a package into them: that program imports
-// the standard library alone, so one that is none of the workspace's, whose
-// path starts with no domain, and that every test binary of the map links.
+// the standard library alone, so one whose path starts with no domain, and
+// that every test binary of the map links.
 func (s *selection) mainLinks(importPath string) bool {
-	if _, ok := s.in.Config.PackageDir(importPath); ok {
-		return false
-	}
 	if first, _, _ := strings.Cut(importPath, "/"); strings.Contains(first, ".") {
 		return false
 	}
