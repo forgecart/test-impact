@@ -155,12 +155,11 @@ func readTestRefs(tests, others map[string][]byte) *testRefs {
 			refs.why = why
 			return refs
 		}
-		read := len(refs.decls)
 		for _, decl := range file.Decls {
 			refs.add(name, decl)
 		}
-		for at := range refs.decls[read:] {
-			refs.decls[read+at].pkg = file.Name.Name
+		for at := len(refs.decls) - 1; at >= 0 && refs.decls[at].file == name; at-- {
+			refs.decls[at].pkg = file.Name.Name
 		}
 	}
 	refs.index()
