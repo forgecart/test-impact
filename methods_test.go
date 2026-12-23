@@ -421,6 +421,7 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 			"libs/h/zone.go": "package h\n\ntype Zone struct{}\n\nfunc (Zone) Serve() {}\n",
 			"libs/u/list.go": "package u\n\nimport \"example.com/repo/libs/h\"\n\nconst page = \"{{.Quarter}}\"\n\nfunc List(z h.Zone) {}\n",
 		}, method: half + "\nfunc (z Zone) Quarter() int { return 0 }\n", want: []string{"libs/h TestIdle", "libs/u TestNone", "libs/u TestUse"}},
+		{name: "one names it, declared as gofmt writes no method", both: uses("const page = \"{{.Half}}\""), method: "var _ int; " + half, want: seen},
 		{name: "one names a longer name", both: uses("const page = \"{{.HalfLife}} {{.Half_}} {{.Half2}} Half\""), want: compiled},
 		{name: "one of a package that a binary without the templates links names it too", both: map[string]string{"libs/h/page.go": "package h\n\nconst page = \"{{.Half}}\"\n"}, want: seen},
 		{name: "one of the tests names it", both: map[string]string{"libs/u/page_test.go": "package u\n\nconst page = \"{{.Half}}\"\n"}, want: seen},
@@ -438,6 +439,10 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 			m.Tests[slices.IndexFunc(m.Tests, func(t testimpact.Test) bool { return t.Name == "TestNone" })].Read = []string{"libs/u/testdata/a.tmpl", "libs/u/testdata/b.tmpl", "libs/u/testdata/c.tmpl"}
 		}, want: seen},
 		{name: "a file that a test of no template opened names it", both: map[string]string{"libs/h/testdata/page.tmpl": "{{.Half}}"}, with: reads("TestNew", "libs/h/testdata/page.tmpl"), want: compiled},
+		{name: "a file that a test of no template opened names it, and none that one of templates did", both: map[string]string{"libs/h/testdata/page.tmpl": "{{.Half}}", "libs/u/testdata/page.tmpl": "{{.Whole}}"}, with: func(m *testimpact.Map) {
+			reads("TestNew", "libs/h/testdata/page.tmpl")(m)
+			reads("TestUse", "libs/u/testdata/page.tmpl")(m)
+		}, want: compiled},
 		{name: "a directory that a test listed", both: map[string]string{"libs/u/testdata/": "page.Half"}, with: reads("TestUse", "libs/u/testdata/"), want: compiled},
 		{name: "a Go file that a test opened selects it", both: uses(other + "func HalfOf(o other) int { return o.Half() }"), with: reads("TestUse", "libs/u/more.go"), want: compiled},
 		{name: "a file that landed names it", landed: map[string]string{"libs/w/page.tmpl": "{{.Half}}"}, want: seen},
@@ -527,7 +532,7 @@ func TestWhatATestOpenedIsReadOnceAChangeReachesTheTest(t *testing.T) {
 	}{
 		{"one reaches one of the tests", "", 1, 0, []string{"libs/h TestIdle", "libs/u TestUse"}},
 		{"another reaches both", "Whole", 1, 1, []string{"libs/h TestIdle", "libs/u TestNone", "libs/u TestUse"}},
-		{"another that only the first file names", "Quarter", 1, 1, []string{"libs/h TestIdle", "libs/u TestUse"}},
+		{"another reaches both, and none of the files names it", "Quarter", 1, 1, []string{"libs/h TestIdle", "libs/u TestUse"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -537,10 +542,10 @@ func TestWhatATestOpenedIsReadOnceAChangeReachesTheTest(t *testing.T) {
 				case "TestUse":
 					m.Tests[at].Read = []string{page}
 				case "TestNone":
-					m.Tests[at].Read = []string{every}
+					m.Tests[at].Read = []string{every, page}
 				}
 			}
-			tree[page], tree[every] = "{{.Half}} {{.Quarter}}", "{{.Half}} {{.Whole}}"
+			tree[page], tree[every] = "{{.Half}}", "{{.Half}} {{.Whole}}"
 			tree["libs/h/zone.go"] = "package h\n\ntype Zone struct{}\n\nfunc (Zone) Serve() {}\n"
 			tree["libs/u/list.go"] = "package u\n\nimport \"example.com/repo/libs/h\"\n\nfunc List(z h.Zone) {}\n"
 			updated := maps.Clone(tree)
