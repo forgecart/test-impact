@@ -180,6 +180,58 @@ func TestPlanRestAsksForARecordingOfEveryTestInTime(t *testing.T) {
 	}
 }
 
+// A landing that changes the gate's workflow asks for no recording of every
+// test where the config says that the gate alone reads it: every test runs,
+// recorded or plainly. Without the mark it does, and so does any plan that
+// leaves no rest: the gate's own, and that of a recording beside which nothing
+// runs.
+func TestPlanRestRecordsNoTestForWhatTheGateAloneReads(t *testing.T) {
+	t.Parallel()
+	const workflow = ".github/workflows/ci.yml"
+	config := func(mark string) string {
+		file := filepath.Join(t.TempDir(), "gate.testimpact.yaml")
+		text := string(mustRead(t, fixtureConfigFile(t))) + "fullRun:\n  - {path: " + workflow + ", why: \"it runs the tests\"" + mark + "}\n"
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatalf("write the config: %v", err)
+		}
+		return file
+	}
+	for _, c := range []struct {
+		name, mark string
+		args       []string
+		full       bool
+	}{
+		{"marked", ", gateOnly: true", restFlagsOf, false},
+		{"marked, and every test is due", ", gateOnly: true", []string{"-rest", "-full-after", "30m", "-full-landings", "10", "-shards", "12"}, true},
+		{"not marked", "", restFlagsOf, true},
+		{"marked, and no rest runs", ", gateOnly: true", nil, true},
+		{"marked, for the gate", ", gateOnly: true", []string{"-base", firstCommit}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, m := twoTests(t)
+			m.CoverVersion = testimpact.CoverVersion
+			r.config = config(c.mark)
+			r.changed += "M\x00" + workflow + "\x00"
+			_, file := r.plan(append([]string{"-map", r.writeMap("map", m)}, c.args...)...)
+			p := recordingOf(t, file)
+			noted := slices.ContainsFunc(p.Notes, func(note string) bool {
+				return strings.HasPrefix(note, workflow+" changed, which the gate alone reads")
+			})
+			if (p.Mode == testimpact.ModeFull) != c.full || noted != (c.mark != "" && slices.Contains(c.args, "-rest")) {
+				t.Errorf("the plan = %s for %q, notes %q; want every test: %v", p.Mode, p.Full, p.Notes, c.full)
+			}
+			if !c.full && (!slices.Equal(names(p.Picks), []string{"TestF"}) || p.Rest.Tests != 1) {
+				t.Errorf("the plan records %q and leaves %d tests, want TestF, which the changed code reaches, and one", names(p.Picks), p.Rest.Tests)
+			}
+			// What the recording of every test is held against.
+			if c.name == "marked, and every test is due" && (p.Instead == nil || !slices.Equal(p.Instead.Picks, []string{"e2e/a TestF"}) || !strings.Contains(p.Full[0], "every test was last recorded together")) {
+				t.Errorf("a recording that is due for its age: %q in the place of %+v, want TestF", p.Full, p.Instead)
+			}
+		})
+	}
+}
+
 // The flags that cannot go together, and a rest without a bound.
 func TestPlanRestRefusesWhatItCannotAnswer(t *testing.T) {
 	t.Parallel()

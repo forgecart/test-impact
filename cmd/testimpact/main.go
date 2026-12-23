@@ -459,6 +459,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		// others where it is not of every test (testimpact.Carry).
 		in.Blocks = *base != ""
 		in.Carries = *base == "" && !*every && due == ""
+		in.RunsRest = *leaveRest
 		in.BuildList = selectorBuildList(g, src, w, in.Changes)
 		if in.BuildList != nil && in.BuildList.Problem == "" {
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: module files changed; of the versions the workspace is built from, %d moved\n", in.Module, len(in.BuildList.Moved))

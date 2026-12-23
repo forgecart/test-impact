@@ -139,6 +139,7 @@ A list of paths whose change runs every test of the planned module.
 | `why` | reason | required | blank |
 | `selector` | boolean | `false` | |
 | `recordingOnly` | boolean | `false` | |
+| `gateOnly` | boolean | `false` | `true` beside `recordingOnly` or `selector`, or on a path of a built-in rule |
 | `except` | list of globs | `[]` | see below |
 | `once` | boolean | `false` | `true` beside `recordingOnly`, or on `go.work` or `go.work.sum` |
 
@@ -165,6 +166,11 @@ The first rule that matches gives the reason.
   The rule applies to plans made without `-base` (the plans of a recording), and is skipped by plans made with `-base` (the plans of a change under review).
   When it is skipped, the file is judged like any other file, and so `otherFiles: full` makes the plan full.
   To keep such a file from running every test in review, list it in `quiet` as well.
+- `gateOnly: true` is for a path that only the gate reads, such as the gate's own workflow file: how a test is recorded does not depend on it.
+  [`plan -rest`](after-merge.md), beside whose recording every other test runs plainly, then asks for no recording of every test.
+  The file is judged like any other file there: it picks the tests that opened it. `otherFiles: full` does not take it. The plan's notes name it.
+  Every other plan is of every test when it changes, marked or not.
+  Do not mark a script that the recording's workflow runs too.
 - `except` leaves files of a rule's directory out of the rule, such as a `doc.go` that holds only the package's comment, or the package's test files.
   A file it names is judged like any other file: a Go file by the functions the tests executed, any file by the tests that opened it.
   A later rule may still take it.
@@ -195,6 +201,7 @@ fullRun:
   - path: .github/workflows/tests.yml
     why: "it decides how CI runs the tests"
     once: true
+    gateOnly: true
   - path: .github/workflows/record-maps.yml
     why: "it decides how the maps are recorded"
     recordingOnly: true

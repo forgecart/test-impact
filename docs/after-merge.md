@@ -38,7 +38,8 @@ So `plan -rest` needs two bounds, and each plan is of every test when one is pas
 
 It is of every test for these reasons too, whatever the bounds say:
 
-- there is no map it can trust, or a file the config lists under `fullRun` changed. List the file that pins the version of testimpact there: a new version is then recorded from the start;
+- there is no map it can trust, or a file the config lists under [`fullRun`](config.md#fullrun) changed. List the file that pins the version of testimpact there: a new version is then recorded from the start.
+  A file that only the gate reads, such as the gate's own workflow, needs no new records. Mark it `gateOnly: true`: every test then still runs, and only what the landing reaches is recorded;
 - the map was recorded by a version that records less (another coverage version), or is of another format;
 - the map does not say when every test was last recorded, or git cannot count the landings.
 

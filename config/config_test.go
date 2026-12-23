@@ -48,6 +48,7 @@ fullRun:
   - {path: "**/Makefile", why: "a make file builds the tests", recordingOnly: true}
   - {path: ci/gate/, why: "the gate", except: [doc.go, "*_test.go", "testdata/*.json"]}
   - {path: ci/steps/, why: "the gate's steps", once: true, selector: true}
+  - {path: ci/gate.yml, why: "the gate's workflow", once: true, gateOnly: true}
 tooling:
   - {path: tools/gen/, package: tools/gen, why: "it generates code"}
 shared:
@@ -104,6 +105,7 @@ record: {maxAutoLanes: 4}
 		{Pattern: "**/Makefile", Why: "a make file builds the tests", RecordingOnly: true},
 		{Pattern: "ci/gate/", Why: "the gate", Except: []string{"doc.go", "*_test.go", "testdata/*.json"}},
 		{Pattern: "ci/steps/", Why: "the gate's steps", Once: true, Selector: true},
+		{Pattern: "ci/gate.yml", Why: "the gate's workflow", Once: true, GateOnly: true},
 	}; !reflect.DeepEqual(got.FullRun, want) {
 		t.Errorf("fullRun = %+v, want %+v", got.FullRun, want)
 	}
@@ -221,6 +223,11 @@ func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
 		{"once beside recordingOnly", "version: 1\nfullRun: [{path: a, why: x, once: true, recordingOnly: true}]\n", "fullRun[0].once is true beside recordingOnly"},
 		{"once on the workspace file", "version: 1\nfullRun: [{path: go.work, why: x, once: true}]\n", "fullRun[0].once is true on go.work,"},
 		{"once on the workspace's sums", "version: 1\nfullRun: [{path: go.work.sum, why: x, once: true}]\n", "fullRun[0].once is true on go.work.sum,"},
+		{"gateOnly beside recordingOnly", "version: 1\nfullRun: [{path: a, why: x, gateOnly: true, recordingOnly: true}]\n", "fullRun[0].gateOnly is true beside recordingOnly"},
+		{"gateOnly beside selector", "version: 1\nfullRun: [{path: a, why: x, gateOnly: true, selector: true}]\n", "fullRun[0].gateOnly is true beside selector"},
+		{"gateOnly on the workspace file", "version: 1\nfullRun: [{path: go.work, why: x, gateOnly: true}]\n", "fullRun[0].gateOnly is true on go.work,"},
+		{"gateOnly on the modules' files", "version: 1\nfullRun: [{path: \"**/go.mod\", why: x, gateOnly: true}]\n", "fullRun[0].gateOnly is true on **/go.mod,"},
+		{"gateOnly on the config", "version: 1\nfullRun: [{path: .testimpact.yaml, why: x, gateOnly: true}]\n", "fullRun[0].gateOnly is true on .testimpact.yaml,"},
 		{"no why in tooling", "version: 1\ntooling: [{path: a, package: a}]\n", "tooling[0].why"},
 		{"keyed files without paths", "version: 1\nkeyedEmbeds: [{why: x}]\n", "keyedEmbeds[0].paths is empty"},
 		{"no why in keyed files", "version: 1\nkeyedEmbeds: [{paths: [a/]}]\n", "keyedEmbeds[0].why"},

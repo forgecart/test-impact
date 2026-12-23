@@ -222,7 +222,10 @@
 // test is enough (Rule.Once): where an earlier commit of the change was tested
 // in full for the file, and all that this commit changed is still as it was
 // there, or where a later run of the change is of every test before it lands
-// (Input.Proven), the file is judged as any file is.
+// (Input.Proven), the file is judged as any file is. So is one that the gate
+// alone reads (Rule.GateOnly) in the run after a merge that runs every test
+// and records what the landing reaches (Input.RunsRest): how a test is
+// recorded does not depend on the file.
 //
 // The recording after a landing records the tests the landing reaches, by
 // the same selection, function by function and never block by block, and
