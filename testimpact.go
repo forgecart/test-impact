@@ -120,7 +120,8 @@
 //     what it links; but where the code the initialisers run is the listed
 //     calls of a pure one, which act on nothing else, and no package moves in
 //     that order, only the cheapest test of each binary, and none where they
-//     cannot fail (besideListed);
+//     cannot fail (besideListed), but for an initialiser of the importing
+//     package that may fail by what the import brought (mayFail);
 //   - it executed generated code whose source changed: the query of a
 //     changed .sql file, the code of a changed .proto file (one under
 //     testdata, or outside Generated.Proto.Root where the config names

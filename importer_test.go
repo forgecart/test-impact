@@ -287,3 +287,137 @@ func TestAnImportThatTakesANameOfThePackageInATestFileReachesThePackage(t *testi
 		})
 	}
 }
+
+// The first import of a package with nothing to start may bring what the
+// importer's own initialiser fails by: an index past the end of its list, a
+// method of an interface that holds nil. The rule Live does not count such
+// an initialiser as work, for it calls nothing (inert). It fails alike in
+// every test of the binary, and the cheapest shows it, in whatever file of
+// the package it is, and where it kept its text but names what changed.
+func TestAFirstTimeImportRunsOneTestWhereTheImporterMayFailAtStart(t *testing.T) {
+	t.Parallel()
+	const (
+		sizes    = "package sizes\n\nvar All = []string{\"small\", \"large\"}\n\nconst Last = 2\n\ntype Sizer interface{ Size() int }\n\nvar Default Sizer\n"
+		imports  = "package i\n\nimport \"example.com/repo/libs/f/sizes\"\n\n"
+		constant = "package i\n\nconst at = 1\n"
+		indexed  = "package i\n\nconst (\n\tfirst = 0\n\tplace = first + at\n)\n\nvar all = []string{\"small\", \"large\"}\n\nvar third = all[place]\n"
+	)
+	cases := []struct {
+		name         string
+		old, updated map[string]string
+		// fails is the initialiser the one test of a binary runs for; "" for
+		// no test.
+		fails string
+	}{
+		{name: "an index into the list it brought", updated: map[string]string{"libs/i/a.go": imports + "var third = sizes.All[2]\n"}, fails: "third in libs/i/a.go"},
+		{
+			name: "an index beside a call that cannot fail", old: map[string]string{"libs/i/b.go": "package i\n\nimport _ \"errors\"\n"},
+			updated: map[string]string{"libs/i/a.go": "package i\n\nimport (\n\t\"errors\"\n\n\t\"example.com/repo/libs/f/sizes\"\n)\n\nvar errThird = errors.New(\"no third\")\n\nvar third = sizes.All[2]\n"}, fails: "third in libs/i/a.go",
+		},
+		{name: "an index in another file that changed", updated: map[string]string{"libs/i/a.go": imports + "var all = sizes.All\n", "libs/i/b.go": "package i\n\nvar third = all[2]\n"}, fails: "third in libs/i/b.go"},
+		{name: "an index that kept its text", old: map[string]string{"libs/i/a.go": constant, "libs/i/b.go": indexed}, updated: map[string]string{"libs/i/a.go": imports + "const at = sizes.Last\n"}, fails: "third in libs/i/b.go"},
+		{name: "a method of an interface that holds nil", updated: map[string]string{"libs/i/a.go": imports + "var size = sizes.Default.Size\n"}, fails: "size in libs/i/a.go"},
+		{name: "a type assertion", updated: map[string]string{"libs/i/a.go": imports + "var _ = sizes.Default.(interface{ Word() string })\n"}, fails: "_ in libs/i/a.go"},
+		{name: "an index that names nothing that changed", old: map[string]string{"libs/i/a.go": constant, "libs/i/b.go": strings.Replace(indexed, "all[place]", "all[first]", 1)}, updated: map[string]string{"libs/i/a.go": imports + "const at = sizes.Last\n"}},
+		{name: "values that cannot fail", updated: map[string]string{"libs/i/a.go": imports + "var (\n\tall  = sizes.All\n\tlast = map[string]int{\"large\": sizes.Last}\n\tnone sizes.Sizer\n)\n"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			old := treeWith(startupTree(), c.old)
+			updated := treeWith(old, map[string]string{"libs/f/sizes/sizes.go": sizes}, c.updated)
+			got, plan := startupPicks(t, fixtureConfig(t), source{old: old, updated: updated}, append(slices.Clone(startupLinked), "errors"), changesBetween(old, updated))
+			if c.fails == "" {
+				if len(got) != 0 {
+					t.Errorf("picked %q (%q), want none", got, reasonsOf(plan))
+				}
+				return
+			}
+			want := "its binary links the package libs/i, which imports " + mp + "libs/f/sizes for the first time in libs/i/a.go: what that links anew does nothing at start, but by what it brings the initialiser of " + c.fails + " may fail there, alike in every test of the binary: the cheapest test of its binary"
+			if !slices.Equal(got, probesOfBoth) || !slices.Contains(allOf(plan, "e2e/b TestC"), want) {
+				t.Errorf("picked %q (%q), want %q for %q", got, allOf(plan, "e2e/b TestC"), probesOfBoth, want)
+			}
+		})
+	}
+}
+
+// The first import of a package with no place in the order the packages
+// start in moves none itself, but may bring the importer the first value it
+// has to make at start, or spare it the last. The importer then gets a place
+// or loses its own, and whatever imports it waits for one package more or
+// less. It moves nothing where the importer surely has a place all along, or
+// no other value than it had.
+func TestAFirstTimeImportThatMayGiveOrTakeTheImportersPlaceInTheOrderPicksEveryLinker(t *testing.T) {
+	t.Parallel()
+	const (
+		p     = "package p\n\nconst P = 1\n\nvar Set int\n"
+		table = "var table = map[string]int{\"one\": p.P}\n"
+		own   = "package i\n\nvar table = map[string]int{\"one\": 1}\n"
+	)
+	imports := "package i\n\nimport \"" + mp + "libs/p\"\n\n"
+	cases := []struct {
+		name         string
+		old, updated map[string]string
+		// landed are the files of updated that a landing since the map's
+		// commit changed.
+		landed []string
+		// file gives the value; "" where nothing moves.
+		file string
+	}{
+		{name: "a map of its constants", updated: map[string]string{"libs/i/a.go": imports + table}, file: "libs/i/a.go"},
+		{name: "a list, which the compiler may lay out itself", updated: map[string]string{"libs/i/a.go": imports + "var list = []int{p.P}\n"}, file: "libs/i/a.go"},
+		{name: "a map in another file", updated: map[string]string{"libs/i/a.go": importing(mp + "libs/p"), "libs/i/b.go": own}, file: "libs/i/b.go"},
+		{name: "a map in another file, by a landing since the map", updated: map[string]string{"libs/i/a.go": importing(mp + "libs/p"), "libs/i/b.go": own}, landed: []string{"libs/i/b.go"}, file: "libs/i/b.go"},
+		{name: "a constant that becomes a variable", old: map[string]string{"libs/i/a.go": "package i\n\nconst one = 1\n", "libs/i/b.go": "package i\n\nvar list = []int{one}\n"}, updated: map[string]string{"libs/i/a.go": imports + "var one int\n\nfunc Two() int { return p.P }\n"}, file: "libs/i/a.go"},
+		{
+			name: "a list that keeps its text under a swapped import",
+			old: map[string]string{
+				"libs/a/p/p.go": "package p\n\nconst Set = 1\n", "libs/i/a.go": "package i\n\nimport \"example.com/repo/libs/a/p\"\n\nvar list = []int{p.Set}\n", "libs/i/b.go": "package i\n\nimport _ \"example.com/repo/libs/a/p\"\n",
+			},
+			updated: map[string]string{"libs/i/a.go": imports + "var list = []int{p.Set}\n"}, file: "libs/i/a.go",
+		},
+		{name: "the last map, for a constant", old: map[string]string{"libs/i/a.go": own}, updated: map[string]string{"libs/i/a.go": imports + "const one = p.P\n"}, file: "libs/i/a.go"},
+		{name: "the last map, with its file", old: map[string]string{"libs/i/b.go": own}, updated: map[string]string{"libs/i/a.go": importing(mp + "libs/p"), "libs/i/b.go": ""}, file: "libs/i/b.go"},
+		{name: "a value without a name", updated: map[string]string{"libs/i/a.go": imports + "var _ = map[string]int{\"one\": p.P}\n"}, file: "libs/i/a.go"},
+		{name: "a variable without a value and a function", updated: map[string]string{"libs/i/a.go": imports + "var one int\n\nfunc Two() int { return p.P }\n"}},
+		{name: "a map it had", old: map[string]string{"libs/i/b.go": own}, updated: map[string]string{"libs/i/a.go": importing(mp + "libs/p"), "libs/i/b.go": own + "\nfunc One() int { return table[\"one\"] }\n"}},
+		{name: "a map where the importer waits for an init function", old: map[string]string{"libs/i/b.go": "package i\n\nimport _ \"example.com/repo/libs/k\"\n", "libs/k/k.go": "package k\n\nfunc init() { println() }\n"}, updated: map[string]string{"libs/i/a.go": imports + table}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			// libs/i has no inittask for all its text shows.
+			old := treeWith(map[string]string{
+				"libs/i/i.go": "package i\n\nimport _ \"example.com/repo/libs/q\"\n", "libs/i/a.go": "package i\n\nfunc A() int { return 1 }\n", "libs/q/q.go": "package q\n",
+			}, c.old)
+			updated := treeWith(old, map[string]string{"libs/p/p.go": p}, c.updated)
+			var changes, since []testimpact.Change
+			for _, change := range changesBetween(old, updated) {
+				if slices.Contains(c.landed, change.Path) {
+					since = append(since, change)
+				} else {
+					changes = append(changes, change)
+				}
+			}
+			linked := []string{mp + "libs/i", mp + "libs/q", mp + "libs/k", mp + "libs/a/p"}
+			got, plan := startupPicks(t, fixtureConfig(t), source{old: old, updated: updated}, linked, changes, since...)
+			if c.file == "" {
+				if len(got) != 0 {
+					t.Errorf("picked %q (%q), want none", got, reasonsOf(plan))
+				}
+				return
+			}
+			want := "its binary links the package libs/i, which imports " + mp + "libs/p for the first time in libs/i/a.go: the packages may start in another order: libs/i may get its place in it, or lose it, for " + c.file + " changes the value of a variable, which may have to be made at start"
+			if !slices.Equal(got, every) || reasonsOf(plan)[0] != want {
+				t.Errorf("picked %q (%q), want %q for %q", got, reasonsOf(plan), every, want)
+			}
+			// A package that has a place itself is the reason, whatever the
+			// importer's values.
+			updated["libs/p/p.go"] = p + started
+			got, plan = startupPicks(t, fixtureConfig(t), source{old: old, updated: updated}, linked, changes, since...)
+			if want := "no package that libs/i waits for starts after libs/p in the linker's order and waits for every import of it"; !slices.Equal(got, every) || !strings.HasSuffix(reasonsOf(plan)[0], want) {
+				t.Errorf("a package with a place of its own: picked %q (%q), want %q for %q", got, reasonsOf(plan), every, want)
+			}
+		})
+	}
+}

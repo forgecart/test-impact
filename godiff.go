@@ -126,6 +126,8 @@ type goFile struct {
 	strict map[string]bool
 	impure map[string]string
 	probe  map[string]bool
+	// valued marks the variables with a value where they are declared.
+	valued map[string]bool
 	// imports are the import specs, "name path"; directives the //go:
 	// comment lines, and actsOn those that act on what they stand before,
 	// by what that is (readDirectives).
@@ -156,6 +158,20 @@ func blankKey(n int) string { return "_#" + strconv.Itoa(n) }
 // a blank variable, constant or type.
 func blank(key string) bool { return key == "_" || strings.HasPrefix(key, "_#") }
 
+// gives reports whether the file declares with a value a variable that
+// GoChange.Vars gives by name (varName).
+func (f *goFile) gives(name string) bool {
+	if name != "_" {
+		return f.valued[name]
+	}
+	for key, valued := range f.valued {
+		if valued && blank(key) {
+			return true
+		}
+	}
+	return false
+}
+
 // varName is a variable's name as GoChange.Vars gives it.
 func varName(key string) string {
 	if blank(key) {
@@ -180,7 +196,7 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 	out := &goFile{
 		pkg: file.Name.Name, funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{},
 		decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{},
-		impure: map[string]string{}, probe: map[string]bool{}, idents: map[string]bool{}, actsOn: map[string]string{},
+		impure: map[string]string{}, probe: map[string]bool{}, valued: map[string]bool{}, idents: map[string]bool{}, actsOn: map[string]string{},
 	}
 	out.readDirectives(src, file, tokens)
 	out.constraints, out.refused = oldConstraints(src, file)
@@ -336,6 +352,7 @@ func readGenDecl(out *goFile, d *ast.GenDecl, text func(ast.Node) string, scope 
 					}
 					out.decls[key] = body
 					out.vars[key] = true
+					out.valued[key] = len(s.Values) > 0
 					out.live[key] = !inert(s, scope.conversions)
 					out.strict[key] = !inertStrict(s, scope)
 					if out.live[key] {
@@ -772,7 +789,7 @@ func DiffGo(old, updated []byte) GoChange {
 // they are. One the change touched is compared from the map's commit, as
 // any is: what a landing did to it too counts with the change's own.
 func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile) GoChange {
-	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}, impure: map[string]string{}, probe: map[string]bool{}}
+	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}, impure: map[string]string{}, probe: map[string]bool{}, valued: map[string]bool{}}
 	before, after := empty, empty
 	if old != nil {
 		file, ok := readGo(old, oldTypes)

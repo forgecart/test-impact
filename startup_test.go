@@ -608,14 +608,21 @@ func TestAFirstTimeImportOfAPackageWithoutAnInittaskMovesNoPackageWhereverItSort
 // cmd/link's inittask). A program imports the packages i and m, each of
 // which says that it starts. Once i imports p, which sorts after both, m
 // starts before i where p has something to run at start, and nothing moves
-// where it has not.
+// where it has not. The same goes for z between the two, which has nothing to
+// start itself until it makes a map of what p declares.
 func TestTheToolchainGivesAPackageWithNothingToStartNoPlaceInTheOrder(t *testing.T) {
 	t.Parallel()
 	const p = "package p\n\nconst P = 1\n\ntype T struct{ a int }\n\nvar last T\n\nfunc Last() T { return last }\n"
-	for _, c := range []struct{ name, i, p, want string }{
-		{"i imports nothing", "package i\n\nfunc init() { println(\"i\") }\n", p, "i\nm\n"},
-		{"i imports a package with nothing to start", "package i\n\nimport \"example.com/order/p\"\n\nfunc init() { println(\"i\"); _ = p.Last() }\n", p, "i\nm\n"},
-		{"i imports a package whose map is filled at start", "package i\n\nimport \"example.com/order/p\"\n\nfunc init() { println(\"i\"); _ = p.Last() }\n", p + started, "m\ni\n"},
+	const (
+		toZ = "package i\n\nimport \"example.com/order/z\"\n\nfunc init() { println(\"i\"); _ = z.Z }\n"
+		z   = "package z\n\nimport \"example.com/order/p\"\n\nconst Z = p.P\n"
+	)
+	for _, c := range []struct{ name, i, p, z, want string }{
+		{"i imports nothing", "package i\n\nfunc init() { println(\"i\") }\n", p, z, "i\nm\n"},
+		{"i imports a package with nothing to start", "package i\n\nimport \"example.com/order/p\"\n\nfunc init() { println(\"i\"); _ = p.Last() }\n", p, z, "i\nm\n"},
+		{"i imports a package whose map is filled at start", "package i\n\nimport \"example.com/order/p\"\n\nfunc init() { println(\"i\"); _ = p.Last() }\n", p + started, z, "m\ni\n"},
+		{"i imports a package that imports one with nothing to start", toZ, p, z, "i\nm\n"},
+		{"that package makes a map of its constants", toZ, p, z + "\nvar Table = map[string]int{\"one\": p.P}\n", "m\ni\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -626,6 +633,7 @@ func TestTheToolchainGivesAPackageWithNothingToStartNoPlaceInTheOrder(t *testing
 				"i/i.go":  c.i,
 				"m/m.go":  "package m\n\nfunc init() { println(\"m\") }\n",
 				"p/p.go":  c.p,
+				"z/z.go":  c.z,
 			} {
 				file := filepath.Join(dir, filepath.FromSlash(name))
 				if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
