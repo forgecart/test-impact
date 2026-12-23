@@ -124,6 +124,22 @@ func TestAnInitialiserThatKeepsItsTextIsJudgedUnderTheImportThatWasSwapped(t *te
 	}
 }
 
+// A //go: directive counts the file whole too, but gives no name of it another
+// meaning: a variable there is judged, and named, for its own change alone.
+func TestAnInitialiserBesideADirectiveIsJudgedForItsOwnChange(t *testing.T) {
+	t.Parallel()
+	const (
+		file   = "package i\n\nimport \"os\"\n\nvar made = os.Getenv(\"A\")\n\nvar other = os.Getenv(\"C\")\n\nfunc Make() string { return made + other }\n"
+		reason = "its binary links the package libs/i, and the initialiser of made in libs/i/e.go changed or is new, and the initialiser of made is not pure: it calls os.Getenv, which is not known to act on its arguments alone"
+	)
+	old := treeWith(startupTree(), map[string]string{"libs/i/e.go": file})
+	updated := treeWith(old, map[string]string{"libs/i/e.go": strings.NewReplacer("\"A\"", "\"B\"", "func Make", "//go:noinline\nfunc Make").Replace(file)})
+	got, plan := startupPicks(t, fixtureConfig(t), source{old: old, updated: updated}, append(slices.Clone(startupLinked), "os"), changesBetween(old, updated))
+	if !slices.Equal(got, every) || !slices.Contains(allOf(plan, "e2e/b TestC"), reason) {
+		t.Errorf("picked %q for %q, want %q and %q among TestC's reasons", got, allOf(plan, "e2e/b TestC"), every, reason)
+	}
+}
+
 // A function literal that a package-level variable holds is executed under
 // no function's name: the recording gives it the file's. One that names a
 // swapped import reaches the tests that executed one of the file.
