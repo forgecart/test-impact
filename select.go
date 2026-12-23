@@ -473,6 +473,9 @@ type selection struct {
 	// both shared with the selection of stale.
 	start  *startState
 	protos *protoSources
+	// answeredFor reports a Go file a proto file answers for, which users
+	// passes by; nil where none does (protoSeers).
+	answeredFor func(file string) bool
 	// inDB is set while the rules of a migration or fixture pick
 	// (dbChange); codeReached are the tests any other rule picked, which
 	// no stand-in for Seed may be (resolveSeeds).
@@ -1723,7 +1726,7 @@ func (s *selection) sharedFile(c Change) bool {
 				c.Path, share.Why, strings.Join(changed, ", ")))
 			continue
 		}
-		reached = s.pickShared(share, c) || reached
+		reached = s.pickShared(share, c, change, c.Path+" changed") || reached
 	}
 	dir := path.Dir(c.Path)
 	for _, at := range s.ix.lost[dir] {
@@ -1846,7 +1849,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 		follow := batch{dir: user, names: map[string]bool{}, origin: b.origin, withheld: b.withheld || onlyDirect}
 		for _, file := range files {
 			src := s.in.Source.New(file)
-			if src == nil || !mentions(src, exported, members) {
+			if src == nil || s.answeredFor != nil && s.answeredFor(file) || !mentions(src, exported, members) {
 				continue
 			}
 			protos := &protoAnswers{}

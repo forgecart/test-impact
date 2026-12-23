@@ -6,6 +6,7 @@ package testimpact_test
 import (
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -170,13 +171,38 @@ type protoCase struct {
 	changed, landed map[string]fileEdit
 	levels          testimpact.Levels
 	// executed is a function e2e/a TestOther executed too, opened what it
-	// opened when it was recorded, and embedded what the package libs/z
+	// opened when it was recorded, lost the package of a function it executed
+	// that the tree no longer has, and embedded what the package libs/z
 	// embeds.
-	executed, opened, embedded string
+	executed, opened, lost, embedded string
+	// built are files a build left in the working tree, where git ignores
+	// them, shares the state one test process builds for the others, and made
+	// the directories the config says generated code stands in.
+	built  map[string]string
+	shares []testimpact.Share
+	made   []string
 	// unlisted takes away the listing of the tree's files; unsteady is set
 	// where a test executes libs/list/list.go See in one run and not in
 	// another.
 	unlisted, unsteady bool
+}
+
+// builtSource is a source over a working tree that holds more Go files than
+// the tree under test, which it lists.
+type builtSource struct {
+	source
+	built map[string]string
+}
+
+func (s builtSource) New(file string) []byte {
+	if body, ok := s.built[file]; ok {
+		return []byte(body)
+	}
+	return s.source.New(file)
+}
+
+func (s builtSource) GoFiles(dir string) []string {
+	return append(s.source.GoFiles(dir), source{updated: s.built}.GoFiles(dir)...)
 }
 
 // unlistedSource is a source that cannot list the files of the tree.
@@ -189,6 +215,7 @@ func (c protoCase) plan(t *testing.T) (picked []string, reasons map[string]strin
 	t.Helper()
 	cfg := fixtureConfig(t)
 	cfg.Generated.Proto.Root = protoRoot
+	cfg.Shared, cfg.Generated.Dirs = c.shares, c.made
 	old, updated := protoTree(), protoTree()
 	maps.Copy(old, c.more)
 	maps.Copy(updated, c.more)
@@ -226,14 +253,17 @@ func (c protoCase) plan(t *testing.T) (picked []string, reasons map[string]strin
 	if c.unsteady {
 		in.Map.Sometimes = []int{slices.Index(in.Map.Funcs, listFile+"#See")}
 	}
+	other := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestOther" })
 	if c.opened != "" {
-		other := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestOther" })
 		in.Map.Tests[other].Read = []string{c.opened}
+	}
+	if c.lost != "" {
+		in.Map.Tests[other].Lost = []string{c.lost}
 	}
 	if c.embedded != "" {
 		in.Map.Packages["libs/z"] = testimpact.Package{Embeds: []string{c.embedded}}
 	}
-	in.Source = source{old: old, updated: updated}
+	in.Source = builtSource{source{old: old, updated: updated}, c.built}
 	if c.unlisted {
 		in.Source = unlistedSource{source{old: old, updated: updated}}
 	}
@@ -301,6 +331,36 @@ func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {
 				changed: map[string]fileEdit{vFile: {lookups(""), newLookup}, ordersFile: {ordersProto, withRPC}},
 				landed:  map[string]fileEdit{listFile: {"package list\n\nfunc See() {}\n", "package list\n\nfunc See() { println() }\n"}},
 			},
+			want: append([]string{"e2e/a TestUses"}, mocks...),
+		},
+		{
+			name: "a Go file landed beside what sees the rpc in it, which was there",
+			protoCase: protoCase{
+				changed: map[string]fileEdit{vFile: {lookups(""), newLookup}, ordersFile: {ordersProto, withRPC}},
+				landed:  map[string]fileEdit{listFile: {"package list\n\nfunc See(s service) { s.Methods() }\n", "package list\n\nfunc See(s service) { s.Methods() }\n\nfunc More() {}\n"}},
+			},
+			want: append([]string{"e2e/a TestLists", "e2e/a TestUses"}, mocks...),
+		},
+		{
+			name: "a Go file of fixtures landed that lists methods, and one a test executed went",
+			protoCase: protoCase{
+				changed: map[string]fileEdit{vFile: {lookups(""), newLookup}, ordersFile: {ordersProto, withRPC}},
+				landed: map[string]fileEdit{
+					"libs/z/testdata/a.go": {"", "package a\n\nfunc A(s service) { s.Methods() }\n"},
+					"libs/z/old.go":        {"package z\n\nfunc Old() {}\n", ""},
+				},
+				executed: "libs/z/old.go#Old",
+			},
+			want: append([]string{"e2e/a TestUses"}, mocks...),
+		},
+		{
+			name: "a test file of the generated package changed, and a fixture beside the proto files",
+			protoCase: protoCase{changed: map[string]fileEdit{
+				vFile:                          {lookups(""), newLookup},
+				ordersFile:                     {ordersProto, withRPC},
+				"gen/orders/v1/orders_test.go": {"package ordersv1\n", "package ordersv1\n\nconst a = 1\n"},
+				"proto/testdata/options.txt":   {"a\n", "b\n"},
+			}},
 			want: append([]string{"e2e/a TestUses"}, mocks...),
 		},
 		{
@@ -562,11 +622,22 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		return imports + "func See(d protoreflect.FileDescriptor, x any) {\n\t" + body + "\n}\n"
 	}
 	const service = `d.Services().ByName("OrderService")`
+	// handing is a function that hands a descriptor on: d is one, all are
+	// some, and to is a value of a type its text does not show.
+	handing := func(body string) string {
+		return "package list\n\nimport (\n\t\"example.com/other/docs\"\n\tordersv1 \"example.com/repo/gen/orders/v1\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n\t\"google.golang.org/protobuf/reflect/protoregistry\"\n)\n\n" +
+			"func See(d pr.FileDescriptor, all []pr.FileDescriptor, x any, to writer) {\n\t" + body + "\n}\n"
+	}
+	const docs, method = "hands a descriptor to example.com/other/docs", "hands a descriptor to the method "
+	const paged = "package list\n\nimport (\n\t\"example.com/other/docs\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\n"
 	type seeing struct {
 		name string
 		// gained is the proto file after the change, withRPC where it is "".
 		gained string
 		list   string
+		// beside is the package's other file, near.go, and z the file of
+		// another package.
+		beside, z string
 		// how is how the test sees what came; "" where it cannot. all is set
 		// where every test whose binary links the package can, near where
 		// those that executed the package may.
@@ -586,6 +657,8 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{name: "it hands on the method of a value beside messages", list: "package list\n\nimport \"google.golang.org/protobuf/proto\"\n\nfunc See(m proto.Message, d service) { use(m, d.Methods) }\n", how: "hands on what lists a descriptor or a type (Methods)"},
 		{name: "it counts the methods of a Go type", list: "package list\n\nimport \"reflect\"\n\nfunc See(x any) int { return reflect.TypeOf(x).NumMethod() }\n", how: "(NumMethod)"},
 		{name: "it asks a server what it serves", list: "package list\n\nfunc See(s server) { s.GetServiceInfo() }\n", how: "(GetServiceInfo)"},
+		{name: "it reads the methods of a service as gRPC has them, a field", list: "package list\n\nimport ordersv1 \"example.com/repo/gen/orders/v1\"\n\nfunc See() (names []string) {\n\tfor _, m := range ordersv1.OrderService_ServiceDesc.Methods {\n\t\tnames = append(names, m.MethodName)\n\t}\n\treturn names\n}\n", how: "reads or hands on what lists a descriptor or a type (Methods)"},
+		{name: "it counts its streams", list: "package list\n\nfunc See(s service) int { return len(s.Streams) }\n", how: "reads or hands on what lists a descriptor or a type (Streams)"},
 		{name: "it lists the messages of a file", list: see("d.Messages()"), how: "(Messages)"},
 		{name: "it lists the messages of the registry", list: "package list\n\nfunc See(r registry) { r.RangeMessages(nil) }\n", how: "(RangeMessages)"},
 		{name: "it counts them", list: "package list\n\nfunc See(r registry) { r.NumMessages() }\n", how: "(NumMessages)"},
@@ -602,11 +675,84 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{name: "it hands on a list it was given", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(all pr.MethodDescriptors) { docs.Write(all) }\n", how: "hands a descriptor to example.com/other/docs"},
 		{name: "a declaration outside the functions hands on one it keeps", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nvar (\n\tall []pr.FileDescriptor\n\ttext = docs.Text(all)\n)\n\nfunc See() {}\n", how: "hands a descriptor to example.com/other/docs", all: true},
 		{name: "it writes one to a text", list: "package list\n\nimport \"fmt\"\n\nfunc See(m message) string { return fmt.Sprint(m.ProtoReflect().Descriptor()) }\n", how: "hands a descriptor to fmt"},
+		{name: "it hands one to a method of a value of a library", list: handing("out := docs.New()\n\tout.Write(ordersv1.File_orders_v1_orders_proto)"), how: docs},
+		{name: "it hands one to a method of a value of a library it makes there", list: handing("(&docs.Writer{}).Write(d)"), how: docs},
+		{name: "it hands one to a method of a value of a library it was given", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(to *docs.Writer, d pr.FileDescriptor) { to.With(nil).Write(d) }\n", how: docs},
+		{name: "it hands one to a method of a value whose type does not show", list: handing("to.Write(d)"), beside: "package list\n\nfunc Write(d pr.FileDescriptor) {}\n\nfunc Near() {}\n", how: method + "Write"},
+		{name: "it hands one to a method a type of the workspace has from elsewhere", list: "package list\n\nimport (\n\t\"example.com/repo/libs/z\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(to *z.Writer, d pr.FileDescriptor) { to.Write(d) }\n", how: method + "Write"},
+		{name: "it hands one to a method of a value whose type shows twice", list: "package list\n\nimport (\n\t\"connectrpc.com/connect\"\n\t\"example.com/other/docs\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(d pr.FileDescriptor) {\n\tfirst(func(to *docs.Writer) { to.Write(d) })\n\tthen(func(to *connect.Server) {})\n}\n", how: method + "Write"},
+		{name: "it hands one to a method of a value named as a package that lists nothing", list: "package list\n\nimport (\n\t\"connectrpc.com/connect\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(connect writer, d pr.FileDescriptor) { connect.Write(d) }\n", how: method + "Write"},
+		{name: "it renders a template with one", list: handing("to.Execute(x, d)"), how: method + "Execute"},
+		{name: "it renders a template with what may hold one", list: "package list\n\nfunc See(x any) { page.Execute(os.Stdout, x) }\n", how: "renders a template (Execute)"},
+		{name: "it renders one of some templates", list: "package list\n\nfunc See(x any) { pages.ExecuteTemplate(os.Stdout, \"orders\", x) }\n", how: "renders a template (ExecuteTemplate)"},
+		{name: "it hands the registry of files to a library", list: handing("docs.Validate(protoregistry.GlobalFiles)"), how: docs},
+		{name: "it hands the registry of types to a library", list: handing("docs.Validate(protoregistry.GlobalTypes)"), how: docs},
+		{name: "it hands on a registry it was given", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\t\"google.golang.org/protobuf/reflect/protoregistry\"\n)\n\nfunc See(files *protoregistry.Files) { docs.Validate(files) }\n", how: docs},
+		{name: "it hands on a registry of types it was given", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\t\"google.golang.org/protobuf/reflect/protoregistry\"\n)\n\nfunc See(types *protoregistry.Types) { docs.Validate(types) }\n", how: docs},
+		{name: "it hands gRPC's descriptor of the service to a server", list: "package list\n\nimport ordersv1 \"example.com/repo/gen/orders/v1\"\n\nfunc See(s server, x any) { s.RegisterService(&ordersv1.OrderService_ServiceDesc, x) }\n", how: method + "RegisterService"},
+		{name: "it hands on gRPC's descriptor of a service it was given", list: "package list\n\nimport \"google.golang.org/grpc\"\n\nfunc See(s server, d *grpc.ServiceDesc, x any) { s.RegisterService(d, x) }\n", how: method + "RegisterService"},
+		{name: "it hands one on in a field", list: handing("docs.Write(docs.Options{File: d})"), how: docs},
+		{name: "it makes a value of a library that has one", list: handing("use(&docs.Page{File: d})"), how: docs},
+		{name: "it hands on a value a field of which it sets to one", list: handing("var o options\n\to.File = d\n\tdocs.Write(o)"), how: docs},
+		{name: "it hands on the field it sets to one", list: handing("var o options\n\to.File = d\n\tdocs.Write(o.File)"), how: docs},
+		{name: "it hands one on under a name it gives another value too", list: handing("docs.Write(d)\n\tfor _, d := range names() {\n\t\tuse(d)\n\t}"), how: docs},
+		{name: "it hands on a map it puts one in", list: handing("files := map[string]any{}\n\tfiles[\"orders\"] = d\n\tdocs.Write(files)"), how: docs},
+		{name: "it hands one on as any value", list: handing("docs.Write(any(d))"), how: docs},
+		{name: "it hands one on in a list with one more", list: handing("docs.Write(append([]any{}, d)...)"), how: docs},
+		{name: "it hands on the first of some", list: handing("docs.Write(all[0])"), how: docs},
+		{name: "it hands on what it takes for one", list: handing("docs.Write(x.(pr.FileDescriptor))"), how: docs},
+		{name: "it hands one on as what else it is", list: handing("docs.Write(d.(documented))"), how: docs},
+		{name: "it hands on a list of some it does not know", list: handing("docs.Write([]pr.FileDescriptor{first()})"), how: docs},
+		{name: "it hands on what a pointer to one points to", list: handing("p := &d\n\tdocs.Write(*p)"), how: docs},
+		{name: "it hands on what a sequence of them yields", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(all iter.Seq[pr.FileDescriptor]) {\n\tfor d := range all {\n\t\tdocs.Write(d)\n\t}\n}\n", how: docs},
+		{name: "it hands one to a function it gives a type", list: handing("docs.Write[any](d)"), how: docs},
+		{name: "it hands one to a function it gives types", list: handing("docs.Write[any, string](d)"), how: docs},
+		{name: "it hands on what declares a method", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\t\"example.com/repo/libs/z\"\n)\n\nfunc See() { docs.Write(z.Method.Parent()) }\n", how: docs},
+		{
+			name:   "it hands on one another file of its package keeps",
+			list:   "package list\n\nimport \"example.com/other/docs\"\n\nfunc See() { docs.Write(orders) }\n",
+			beside: "package list\n\nimport ordersv1 \"example.com/repo/gen/orders/v1\"\n\nvar orders = service\n\nvar service = ordersv1.File_orders_v1_orders_proto.Services().ByName(\"OrderService\")\n\nfunc Near() {}\n", how: docs,
+		},
+		{
+			name:   "it hands on one a function of its package returns",
+			list:   "package list\n\nimport \"example.com/other/docs\"\n\nfunc See() { docs.Write(orders()) }\n",
+			beside: "package list\n\nimport pr \"google.golang.org/protobuf/reflect/protoreflect\"\n\nfunc orders() pr.FileDescriptor { return nil }\n\nfunc Near() {}\n", how: docs,
+		},
+		{
+			name:   "it hands on one its package looks up over two lines",
+			list:   "package list\n\nimport \"example.com/other/docs\"\n\nfunc See() { docs.Write(place) }\n",
+			beside: "package list\n\nvar place = methods.\n\tByName(\"Place\")\n\nfunc Near() {}\n", how: docs,
+		},
+		{
+			name: "it hands on one another package keeps",
+			list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\t\"example.com/repo/libs/z\"\n)\n\nfunc See() { docs.Write(z.Service) }\n",
+			z:    "package z\n\nimport ordersv1 \"example.com/repo/gen/orders/v1\"\n\nvar Service = ordersv1.File_orders_v1_orders_proto.Services().ByName(\"OrderService\")\n\nfunc Z() {}\n", how: docs,
+		},
+		{
+			name:   "it hands on one of another package under its own name",
+			list:   "package list\n\nimport \"example.com/other/docs\"\n\nfunc See() { docs.Write(service) }\n",
+			beside: "package list\n\nimport \"example.com/repo/libs/z\"\n\nvar service = []any{z.Service, z.Service.ParentFile()}\n\nfunc Near() {}\n",
+			z:      "package z\n\nimport ordersv1 \"example.com/repo/gen/orders/v1\"\n\nvar Service = ordersv1.File_orders_v1_orders_proto.Services().ByName(\"OrderService\")\n\nfunc Z() {}\n", how: docs,
+		},
+		{name: "it hands on a field of a type of its own", list: paged + "func See() {\n\ttype page struct{ file pr.FileDescriptor }\n\tdocs.Write(first(page{}).file)\n}\n", how: docs},
+		{name: "it hands on a field of a type of its file", list: paged + "type page struct{ file pr.FileDescriptor }\n\nfunc See(p page) { docs.Write(p.file) }\n", how: docs},
+		{name: "it hands on a field of a type of its package", list: paged + "func See(p page) { docs.Write(p.file) }\n", beside: "package list\n\ntype page struct{ file pr.FileDescriptor }\n\nfunc Near() {}\n", how: docs},
+		{name: "it hands on what a method of its package returns", list: paged + "func See(p page) { docs.Write(p.of()) }\n", beside: "package list\n\nfunc (p page) of() pr.FileDescriptor { return nil }\n\nfunc Near() {}\n", how: docs},
+		{name: "it hands on what a method of an interface returns", list: paged + "func See(p page) { docs.Write(p.of()) }\n", beside: "package list\n\ntype page interface{ of() pr.FileDescriptor }\n\nfunc Near() {}\n", how: docs},
+		{name: "it hands on a field of a type of another package", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\t\"example.com/repo/libs/z\"\n)\n\nfunc See(p z.Page) { docs.Write(p.Orders) }\n", z: "package z\n\ntype Page struct{ Orders pr.FileDescriptor }\n\nfunc Z() {}\n", how: docs},
+		{name: "it hands on what a method of another package returns", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\t\"example.com/repo/libs/z\"\n)\n\nfunc See() { docs.Write(z.Track.Orders()) }\n", z: "package z\n\nfunc (v Verb) Orders() pr.FileDescriptor { return nil }\n\nfunc Z() {}\n", how: docs},
+		{name: "it hands one on to a method of its own name", list: "package list\n\nimport pr \"google.golang.org/protobuf/reflect/protoreflect\"\n\nfunc (r relay) See(d pr.FileDescriptor) {}\n\nfunc See(r relay, d pr.FileDescriptor) { r.next.See(d) }\n", how: method + "See"},
 		{name: "it has the rpc's path in a text", list: "package list\n\nfunc See() string { return \"/orders.v1.OrderService/Track\" }\n", how: "holds the name Track in a text"},
 		{name: "it has the message's name in a raw text", list: "package list\n\nfunc See() string { return `a TrackRequest` }\n", how: "holds the name TrackRequest in a text"},
+		{name: "it has the rpc's name behind a tab in a text", list: "package list\n\nfunc See() string { return \"calls:\\n\\tTrack\\n\" }\n", how: "holds the name Track in a text"},
+		{name: "it has the rpc's name in a pattern", list: "package list\n\nfunc See() any { return match(`\\bTrack\\b`) }\n", how: "holds the name Track in a text"},
 		{name: "it hands the service's name to a library that serves all of it", list: "package list\n\nimport \"connectrpc.com/vanguard\"\n\nfunc See(h any) { vanguard.NewService(\"orders.v1.OrderService\", h) }\n", how: "hands descriptors to connectrpc.com/vanguard"},
-		{name: "it names a file of generated messages", list: "package list\n\nfunc See() string { return read(\"gen/orders\", \"orders.pb.go\") }\n", how: "holds the name .pb. in a text"},
-		{name: "it names a file of a generated service", list: "package list\n\nfunc See() string { return read(\"gen/orders\", `orders.connect.go`) }\n", how: "holds the name .connect.go in a text"},
+		{name: "it names a file of generated messages", list: "package list\n\nfunc See() string { return read(\"orders.pb.go\") }\n", how: "holds the name .pb in a text"},
+		{name: "it names a file of a generated service", list: "package list\n\nfunc See() string { return read(`orders.connect.go`) }\n", how: "holds the name .connect.go in a text"},
+		{name: "it names a set of descriptors", list: "package list\n\nfunc See() string { return read(\"build/api.binpb\") }\n", how: "holds the name .binpb in a text"},
+		{name: "it names one as protoc's own tools do", list: "package list\n\nfunc See() string { return read(\"build/api.protoset\") }\n", how: "holds the name .protoset in a text"},
+		{name: "it names a file in a directory of generated code", list: "package list\n\nfunc See() string { return read(\"../../gen/api.json\") }\n", how: "holds the name ../../gen/api.json in a text"},
+		{name: "a command it runs names one", list: "package list\n\nfunc See() { run(\"sort <gen/api.json --output=gen\") }\n", how: "holds the name gen/api.json in a text"},
 		{name: "it names the package of the generated code", list: "package list\n\nfunc See() string { return load(\"example.com/repo/gen/orders/v1\") }\n", how: "holds the name orders/v1 in a text"},
 		{name: "it keeps such a call in a list", list: "package list\n\nfunc See() []string { return []string{\"go\", \"build\", \"./cmd/shop\"} }\n", how: "runs the go command, which reads generated code"},
 		{name: "it runs the go command with arguments of its caller", list: "package list\n\nimport \"os/exec\"\n\nfunc See(args ...string) { exec.Command(\"go\", args...) }\n", how: "runs the go command, which reads generated code"},
@@ -619,6 +765,7 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{name: "it asks so of the interface another generator makes", list: see("_, _ = x.(ordersv1.OrderServiceServer)"), how: "uses OrderServiceClient, OrderServiceHandler, OrderServiceServer"},
 		{name: "it asks so of the client", list: see("_, _ = x.(ordersv1connect.OrderServiceClient)"), how: "uses OrderServiceClient, OrderServiceHandler, OrderServiceServer"},
 		{name: "it asks for the Go method of an rpc whose name starts small", gained: strings.Replace(withRPC, "rpc Track(", "rpc track(", 1), list: "package list\n\nfunc See(x value) any { return x.MethodByName(\"Track\") }\n", how: "holds the name Track in a text"},
+		{name: "it has the path of such an rpc", gained: strings.Replace(withRPC, "rpc Track(", "rpc track(", 1), list: "package list\n\nfunc See() string { return \"/orders.v1.OrderService/track\" }\n", how: "holds the name track in a text"},
 		{name: "a declaration outside the functions lists the methods", list: imports + "var all = ordersv1.File_orders_v1_orders_proto.Services().ByName(\"OrderService\").Methods()\n\nfunc See() {}\n", how: "a declaration of " + listFile + " outside its functions lists", all: true},
 		{name: "a declaration outside the functions has the rpc's name", list: "package list\n\nconst call = \"Track\"\n\nfunc See() {}\n", how: "a declaration of " + listFile + " outside its functions holds the name Track in a text", all: true},
 		{name: "the file does not parse and may list them", list: "package list\n\nfunc See(s service) { s.Methods()\n", how: "whose file " + listFile + " does not parse at the map's commit", all: true},
@@ -639,6 +786,11 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{name: "a message gained a field, and it looks for one of its name", gained: withField, list: see("d.Messages().ByName(\"PlaceRequest\").Fields().ByName(\"gift_note\")"), how: "holds the name gift_note in a text"},
 		{name: "a message gained a field, and it looks for its name in JSON", gained: withField, list: "package list\n\nfunc See(m map[string]any) any { return m[\"giftNote\"] }\n", how: "holds the name giftNote in a text"},
 		{name: "a message gained a field, and it looks for its getter", gained: withField, list: "package list\n\nfunc See(x value) any { return x.MethodByName(`GetGiftNote`) }\n", how: "holds the name GetGiftNote in a text"},
+		{name: "a message gained a field, and it counts the Go methods of a type", gained: withField, list: "package list\n\nimport \"reflect\"\n\nfunc See(x any) int { return reflect.TypeOf(x).NumMethod() }\n", how: "(NumMethod)"},
+		{name: "a message gained a field, and it has its name in JSON", gained: withField, list: "package list\n\nfunc See() string { return `{\"sku\": \"a\", \"giftNote\": \"b\"}` }\n", how: "holds the name giftNote in a text"},
+		{name: "a message gained a field, and it has its name in a text of messages", gained: withField, list: "package list\n\nfunc See() string { return \"sku: 'a' gift_note: 'b'\" }\n", how: "holds the name gift_note in a text"},
+		{name: "a message gained a field, and it has its name in a text of messages with room behind it", gained: withField, list: "package list\n\nfunc See() string { return \"sku : 'a' gift_note : 'b'\" }\n", how: "holds the name gift_note in a text"},
+		{name: "a message gained a field, and it has its name in a path", gained: withField, list: "package list\n\nfunc See() any { return mask(\"order.gift_note\") }\n", how: "holds the name gift_note in a text"},
 		{name: "a message gained a field, and it names the message", gained: withField, list: see("use(&ordersv1.PlaceRequest{})"), how: "uses PlaceRequest"},
 
 		{name: "a test executes it in one run and not in another", list: see(service + ".Methods()"), how: "lists what a descriptor or a type holds (Methods)", near: true},
@@ -651,18 +803,50 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{name: "it hands a descriptor to the workspace's own code, and its name to a library", list: "package list\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/repo/libs/reflecting\"\n)\n\nfunc See(m message) string {\n\td := m.ProtoReflect().Descriptor()\n\treflecting.Look(d)\n\treturn fmt.Sprint(d.FullName())\n}\n"},
 		{name: "it hands on that there is none", list: "package list\n\nimport \"errors\"\n\nfunc See(files registry, name string) bool {\n\t_, err := files.FindFileByPath(name)\n\treturn errors.Is(err, missing)\n}\n"},
 		{name: "it hands something else to a library", list: "package list\n\nimport \"example.com/other/docs\"\n\nfunc See(m message) { docs.Write(m.ProtoReflect().Descriptor().Name(), m) }\n"},
+		{name: "it hands one to a method no other package has", list: handing("to.write(d)")},
+		{name: "it hands on a field another package keeps to itself", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\t\"example.com/repo/libs/z\"\n)\n\nfunc See(x z.Row) { docs.Write(x.orders, z.orders) }\n", z: "package z\n\ntype Page struct{ orders pr.FileDescriptor }\n\nfunc Z() {}\n"},
+		{name: "it hands on a field of the name one has in a package it does not import", list: "package list\n\nimport \"example.com/other/docs\"\n\nfunc See(x row) { docs.Write(x.Orders) }\n", z: "package z\n\ntype Page struct{ Orders pr.FileDescriptor }\n\nfunc Z() {}\n"},
+		{name: "it hands on a value of the name a field of its package has", list: "package list\n\nimport \"example.com/other/docs\"\n\nfunc See(file *os.File) { docs.Write(file) }\n", beside: "package list\n\ntype page struct{ file pr.FileDescriptor }\n\nfunc Near() {}\n"},
+		{name: "it hands on what has the type of a field's name", list: "package list\n\nimport \"example.com/other/docs\"\n\nfunc See(m connect.Method) { docs.Write(m) }\n", beside: "package list\n\ntype page struct{ Method pr.MethodDescriptor }\n\nfunc Near() {}\n"},
+		{name: "it hands on values it puts something else in", list: handing("var o options\n\to.Name = \"orders\"\n\tnames := map[string]any{}\n\tnames[\"orders\"] = o.Name\n\tdocs.Write(o, o.Name, names)")},
+		{name: "it hands one to a method the workspace declares", list: handing("to.Take(d)"), beside: "package list\n\nimport pr \"google.golang.org/protobuf/reflect/protoreflect\"\n\nfunc (w writer) Take(d pr.FileDescriptor) {}\n\nfunc Near() {}\n"},
+		{name: "it writes one to the log of a test", list: "package list\n\nimport (\n\t\"testing\"\n\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(t *testing.T, d pr.FileDescriptor) { t.Helper(); t.Errorf(\"%v\", d) }\n"},
+		{name: "it hands one to a server of connect it was given", list: "package list\n\nimport (\n\t\"connectrpc.com/connect/v2\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(s *connect.Server, d pr.MethodDescriptor) { s.Register(connect.Method{Schema: d}) }\n"},
+		{name: "it asks for a file the registry may not have", list: "package list\n\nimport (\n\t\"errors\"\n\n\t\"google.golang.org/protobuf/reflect/protoregistry\"\n)\n\nfunc See(err error) bool { return errors.Is(err, protoregistry.NotFound) }\n"},
+		{name: "it runs what only has the name a template's method has", list: handing("run.Execute(ctx, x)\n\trun.Execute(r.Context(), x)\n\trun.Execute(x)")},
+		{name: "it reads a list of the name of another", list: "package list\n\nfunc See(p page) int { return len(p.Messages) }\n"},
+		{name: "it names files and a directory that only start or end so", list: "package list\n\nfunc See() any { return []string{\"tools/gen.go\", \"gen-old/a\", \"agen/a\", \"a.pbtxt\", \"a/pb\", \"the gen of a file\"} }\n"},
 		{name: "it has the word go for something else", list: "package list\n\nfunc See() any { return speak(\"go\", \"well\") }\n"},
 		{name: "it makes a descriptor of its own", list: "package list\n\nimport \"google.golang.org/protobuf/reflect/protodesc\"\n\nfunc See(d any) { protodesc.NewFile(d, nil) }\n"},
 		{name: "a message gained a field whose name stands in a sentence", gained: withField, list: "package list\n\nfunc See() string { return \"no gift_note here\" }\n"},
+		{name: "a message gained a field whose Go name stands in a list of a text", gained: withField, list: "package list\n\nfunc See() string { return \"a GiftNote: none\" }\n"},
 	}
-	for _, get := range []string{"ByName", "Descriptor", "FindDescriptorByName", "FindFileByPath", "ParentFile"} {
+	for _, keeper := range []string{"Clear", "Get", "Has", "Mutable", "NewField", "RegisterFile", "Set", "WhichOneof"} {
+		cases = append(cases, seeing{name: "it hands one to a message's " + keeper, list: handing("to." + keeper + "(d, x)")})
+	}
+	for _, get := range []string{"ByName", "Descriptor", "FindDescriptorByName", "FindFileByPath", "Parent", "ParentFile"} {
 		cases = append(cases, seeing{name: "it hands on what it got by " + get, list: "package list\n\nimport \"example.com/other/docs-go\"\n\nfunc See(from source, name string) {\n\td, err := from." + get + "(name)\n\tdocs.Write(d, err)\n}\n", how: "hands a descriptor to example.com/other/docs-go"})
 	}
-	for _, library := range []string{"connectrpc.com/connect", "google.golang.org/protobuf/types/dynamicpb", "maps", "slices"} {
+	for _, library := range []string{"connectrpc.com/connect", "context", "google.golang.org/protobuf/types/dynamicpb", "maps", "slices", "testing", "bytes", "path", "path/filepath", "strconv", "strings", "time"} {
 		cases = append(cases, seeing{name: "it hands a descriptor to " + library + ", which lists nothing", list: "package list\n\nimport lib \"" + library + "\"\n\nfunc See(m message) { lib.Do(m.ProtoReflect().Descriptor()) }\n"})
 	}
 	for _, command := range []string{"build", "doc", "fix", "generate", "get", "install", "list", "mod", "run", "test", "tool", "vet", "work"} {
 		cases = append(cases, seeing{name: "it runs go " + command, list: "package list\n\nfunc See() { start(ctx, \"go\", \"" + command + "\", \"./cmd/shop\") }\n", how: "runs the go command, which reads generated code"})
+	}
+	for _, orders := range []string{
+		"var orders pr.FileDescriptor", "var orders = ordersv1.File_orders_v1_orders_proto", "var orders = &ordersv1.OrderService_ServiceDesc", "var orders = registry.GlobalFiles", "var orders = registry.GlobalTypes", "var orders protoregistry.Files",
+		"var orders = services.ByName(\"OrderService\")", "var orders, err = registry.FindDescriptorByName(\"orders.v1.OrderService\")", "var orders, err = registry.FindFileByPath(\"orders.proto\")", "var orders = method.Parent()", "var orders = service.ParentFile()",
+	} {
+		cases = append(cases, seeing{name: "it hands on what another file keeps, " + orders, list: "package list\n\nimport \"example.com/other/docs\"\n\nfunc See() { docs.Write(orders) }\n", beside: "package list\n\n" + orders + "\n\nfunc Near() {}\n", how: docs})
+	}
+	for _, text := range []string{"\"gen\"", "`gen`", "\"../gen\"", "\"gen/\""} {
+		cases = append(cases, seeing{name: "it names a directory of generated code, " + text, list: "package list\n\nfunc See(root string) string { return read(join(root, " + text + ", name)) }\n", how: "holds the name " + strings.Trim(text, "\"`") + " in a text"})
+	}
+	for _, mark := range strings.Split("\"'`=,:;<>() \n", "") {
+		cases = append(cases, seeing{name: "it names a file in such a directory between two " + strconv.Quote(mark), list: "package list\n\nfunc See() string { return " + strconv.Quote("read"+mark+"gen/api.json"+mark+"b") + " }\n", how: "holds the name gen/api.json in a text"})
+	}
+	for _, mark := range strings.Split("\"'`:{\\", "") {
+		cases = append(cases, seeing{name: "a message gained a field, and it has its name before a " + mark, gained: withField, list: "package list\n\nfunc See() string { return " + strconv.Quote("a gift_note"+mark+" b") + " }\n", how: "holds the name gift_note in a text"})
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -672,6 +856,12 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 				gained = c.gained
 			}
 			change := protoCase{more: map[string]string{listFile: c.list}, changed: map[string]fileEdit{vFile: {lookups(""), newLookup}, ordersFile: {ordersProto, gained}}, unsteady: c.near}
+			if c.beside != "" {
+				change.more["libs/list/near.go"] = c.beside
+			}
+			if c.z != "" {
+				change.more["libs/z/z.go"] = c.z
+			}
 			got, reasons, notes := change.plan(t)
 			want := []string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}
 			if gained == withField {
@@ -716,6 +906,10 @@ func TestATestFileThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		how        string
 	}{
 		{name: "the test lists", test: file("", "d.Methods()"), want: own, how: "TestOther of e2e/a/a_test.go lists what a descriptor or a type holds (Methods)"},
+		{
+			name: "the test hands on what its file keeps",
+			test: file("import \"example.com/other/docs\"\n\nvar orders = service.ParentFile()\n\n", "docs.Write(orders)"), want: own, how: "TestOther of e2e/a/a_test.go hands a descriptor to example.com/other/docs",
+		},
 		{name: "the test calls what lists", test: file(lists, "count(d)"), want: own, how: "it references count of e2e/a/a_test.go lists"},
 		{name: "the test calls what calls it", test: file(lists+"func twice(d service) int { return 2 * count(d) }\n\n", "twice(d)"), want: own, how: "it references count of e2e/a/a_test.go lists"},
 		{
@@ -803,6 +997,16 @@ func TestATestThatReadsGeneratedFilesKeepsRunning(t *testing.T) {
 			want:      []string{"e2e/a TestOther"}, how: "opened the directory gen/orders/v1/, where code generated from " + ordersFile + " stands",
 		},
 		{
+			name:      "it opened a file of the tree in that directory",
+			protoCase: protoCase{opened: "gen/orders/v1/README.md", more: map[string]string{"gen/orders/v1/README.md": "Generated.\n"}},
+			want:      []string{"e2e/a TestOther"}, how: "opened gen/orders/v1/README.md, where code generated from " + ordersFile + " stands",
+		},
+		{
+			name:      "it opened a go.mod, as a go command does that no text shows",
+			protoCase: protoCase{opened: "libs/z/go.mod"},
+			want:      []string{"e2e/a TestOther"}, how: "opened libs/z/go.mod, as the go command does, which reads generated code",
+		},
+		{
 			name:      "it executed a package that embeds a file the tree does not hold",
 			protoCase: protoCase{embedded: "libs/z/api.json"},
 			want:      []string{"e2e/a TestOther", "e2e/b TestSlow"}, how: "executed the package libs/z, which embeds libs/z/api.json, a file the tree does not hold and that may be generated",
@@ -816,6 +1020,9 @@ func TestATestThatReadsGeneratedFilesKeepsRunning(t *testing.T) {
 		{name: "it executed code generated from the services of one that did not", protoCase: protoCase{executed: "gen/shipping/v1/shippingv1connect/shipped.connect.go#NewShippedClient"}},
 		{name: "it executed code generated from a proto file whose name starts as another's", protoCase: protoCase{executed: "gen/orders/v1/orders_late.pb.go#Late.Reset", more: map[string]string{"proto/orders/v1/orders_late.proto": strings.Replace(protoTree()["proto/shipping/v1/shipped.proto"], "Shipped", "Late", 1)}}},
 		{name: "it executed code of a proto file that went before the map's commit", protoCase: protoCase{executed: "gen/old/v1/old.pb.go#Old.Reset"}},
+		{name: "it opened a file of the tree", protoCase: protoCase{opened: "libs/list/list.go"}},
+		{name: "it opened a file the tree has no more", protoCase: protoCase{opened: "libs/list/old.txt"}},
+		{name: "it opened the go.mod of a fixture", protoCase: protoCase{opened: "e2e/a/testdata/shop/go.mod"}},
 		{name: "it opened a directory of the tree", protoCase: protoCase{opened: "libs/list/"}},
 		{name: "it opened a directory of fixtures the tree has no more", protoCase: protoCase{opened: "e2e/a/testdata/old/"}},
 		{name: "it executed a package that embeds a file of the tree", protoCase: protoCase{embedded: "libs/z/z.go"}},
@@ -828,6 +1035,42 @@ func TestATestThatReadsGeneratedFilesKeepsRunning(t *testing.T) {
 		}
 		if reason := reasons["e2e/a TestOther"]; !strings.Contains(reason, c.how) {
 			t.Errorf("%s: reason %q, want one that says %q", c.name, reason, c.how)
+		}
+	}
+}
+
+// A file in a directory of generated code may be generated too. Which those
+// are the config says, and the directories over the package that grew do: the
+// outermost that holds no Go file of the tree, and the outermost it lacks.
+func TestATestThatNamesAFileBesideGeneratedCodeKeepsRunning(t *testing.T) {
+	t.Parallel()
+	const readme, deeper, code = "gen/README.md", "gen/orders/README.md", "gen/gen.go"
+	for _, c := range []struct {
+		file, beside string
+		made         []string
+		sees         bool
+	}{
+		{file: "gen/api.json", sees: true},
+		{file: "orders/api.json"},
+		{file: "gen/api.json", beside: readme, sees: true},
+		{file: "orders/api.json", beside: readme, sees: true},
+		{file: "v1/api.json", beside: readme},
+		{file: "gen/api.json", beside: deeper, sees: true},
+		{file: "orders/api.json", beside: deeper},
+		{file: "v1/api.json", beside: deeper, sees: true},
+		{file: "gen/api.json", beside: code},
+		{file: "orders/api.json", beside: code, sees: true},
+		{file: "gen/api.json", beside: code, made: []string{"docs", "gen"}, sees: true},
+		{file: "docs/api.json"},
+		{file: "docs/api.json", made: []string{"docs", "gen"}, sees: true},
+	} {
+		more := map[string]string{listFile: "package list\n\nfunc See() string { return read(\"" + c.file + "\") }\n"}
+		if c.beside != "" {
+			more[c.beside] = "package gen\n"
+		}
+		got, reasons, _ := protoCase{more: more, changed: withLookup(withRPC), made: c.made}.plan(t)
+		if slices.Contains(got, "e2e/a TestLists") != c.sees {
+			t.Errorf("a test that names %s, where the tree holds %q and the config has %q: picked %q, want TestLists among them: %v (reasons %q)", c.file, c.beside, c.made, got, c.sees, reasons)
 		}
 	}
 }
@@ -874,6 +1117,163 @@ func TestWhatSeesANewcomerFollowsTheLevels(t *testing.T) {
 		change.levels = level
 		if got, reasons, _ := change.plan(t); !slices.Equal(got, want) {
 			t.Errorf("at %+v: picked %q, want %q (reasons %q)", level, got, want, reasons)
+		}
+	}
+}
+
+// withLookup is a change of the proto file with a new lookup in it.
+func withLookup(gained string) map[string]fileEdit {
+	return map[string]fileEdit{vFile: {lookups(""), newLookup}, ordersFile: {ordersProto, gained}}
+}
+
+// lister is libs/list/list.go where its function See lists the methods.
+const lister = "package list\n\nfunc See(d service) { d.Methods() }\n"
+
+// What one test process builds for the others, and sees what came as it does,
+// the tests that stand on it see too: here what See of libs/list/list.go
+// lists, for the tests that executed Near.
+func TestWhatABuilderOfSharedStateSeesTheTestsOnItDo(t *testing.T) {
+	t.Parallel()
+	share := testimpact.Share{Paths: []string{"libs/list/"}, Package: "libs/list", Entry: "libs/list/near.go#Near", Why: "one process fills the database"}
+	seen := []string{"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}
+	for name, c := range map[string]struct {
+		builder string
+		held    bool
+		near    bool
+	}{
+		"a builder that sees it":                    {builder: listFile + "#See", near: true},
+		"a builder that reaches nothing that does":  {builder: "libs/list/near.go#Near"},
+		"the builder of a fixture held for a while": {held: true, near: true},
+	} {
+		share.Builders, share.Held = nil, c.held
+		if c.builder != "" {
+			share.Builders = []string{c.builder}
+		}
+		got, reasons, _ := protoCase{more: map[string]string{listFile: lister}, changed: withLookup(withRPC), shares: []testimpact.Share{share}}.plan(t)
+		want := seen
+		if c.near {
+			want = slices.Sorted(slices.Values(append([]string{"e2e/a TestNear"}, seen...)))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: picked %q, want %q", name, got, want)
+		}
+		if reason, how := reasons["e2e/a TestNear"], "executed the package libs/list, and libs/list/list.go See lists what a descriptor or a type holds (Methods): one process fills the database"; c.near && !strings.Contains(reason, how) {
+			t.Errorf("%s: reason %q, want one that says %q", name, reason, how)
+		}
+	}
+}
+
+// A test that executed a function the tree no longer has under that name may
+// have executed any function of its package.
+func TestATestThatLostAFunctionBesideOneThatSeesANewcomerKeepsRunning(t *testing.T) {
+	t.Parallel()
+	for lost, want := range map[string][]string{
+		"libs/list": {"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestOther", "e2e/a TestUses", "e2e/b TestQuick"},
+		"libs/z":    {"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"},
+	} {
+		got, reasons, _ := protoCase{more: map[string]string{listFile: lister}, changed: withLookup(withRPC), lost: lost}.plan(t)
+		if !slices.Equal(got, want) {
+			t.Errorf("a function of %s: picked %q, want %q (reasons %q)", lost, got, want, reasons)
+		}
+	}
+}
+
+// A comment of a proto file is copied into the generated code, and changes no
+// descriptor: a test that reads the generated files runs, and one that lists
+// a descriptor does not.
+func TestACommentOfAProtoFileReachesTheTestsThatReadGeneratedFiles(t *testing.T) {
+	t.Parallel()
+	quiet := []string{"e2e/a TestFast", "e2e/a TestUses", "e2e/b TestQuick"}
+	for list, want := range map[string][]string{
+		"package list\n\nfunc See() string { return read(\"gen/orders/v1/orders.pb.go\") }\n":                                                                   append([]string{"e2e/a TestLists"}, quiet...),
+		"package list\n\nfunc See() { run(ctx, \"go\", \"vet\", \"./...\") }\n":                                                                                 append([]string{"e2e/a TestLists"}, quiet...),
+		"package list\n\nfunc See(d service, r registry) { d.Methods(); r.RangeFiles(nil) }\n":                                                                  quiet,
+		"package list\n\nimport \"example.com/other/docs\"\n\nfunc See(d source) { docs.Write(d.ParentFile()); docs.Write(docs.Page{File: d.ParentFile()}) }\n": quiet,
+		"package list\n\nimport \"connectrpc.com/grpcreflect\"\n\nfunc See(d any) { grpcreflect.NewReflector(d); page.Execute(w, d) }\n":                        quiet,
+	} {
+		got, reasons, _ := protoCase{more: map[string]string{listFile: list}, changed: withLookup(edited(ordersProto, "// Place places one.", "// Place places an order."))}.plan(t)
+		if want = slices.Sorted(slices.Values(want)); !slices.Equal(got, want) {
+			t.Errorf("%s: picked %q, want %q (reasons %q)", list, got, want, reasons)
+		}
+	}
+}
+
+// A build leaves the generated code in the working tree, where git ignores
+// it. The plan is the one made before the build.
+func TestGeneratedCodeLeftByABuildChangesNoPlan(t *testing.T) {
+	t.Parallel()
+	const imports = "import (\n\t\"google.golang.org/protobuf/reflect/protoreflect\"\n\t\"google.golang.org/protobuf/types/known/timestamppb\"\n)\n\n"
+	built := map[string]string{
+		"gen/orders/v1/orders.pb.go": "package ordersv1\n\n" + imports + "type PlaceRequest struct{}\n\nvar File_orders_v1_orders_proto protoreflect.FileDescriptor\n\nvar file_orders_v1_orders_proto_goTypes = []any{(*PlaceRequest)(nil), (*timestamppb.Timestamp)(nil)}\n\nfunc init() { File_orders_v1_orders_proto = nil }\n",
+		"gen/mocks/orders.go":        "package mocks\n\nvar Service = method.Parent()\n\ntype Orders struct{}\n\nfunc (Orders) All() {}\n",
+	}
+	more := map[string]string{listFile: lister}
+	hands := map[string]string{listFile: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\t\"example.com/repo/gen/mocks\"\n)\n\nfunc See() { docs.Write(mocks.Service) }\n"}
+	const cannot = "proto/billing/v1/billing.proto"
+	for name, c := range map[string]struct {
+		protoCase
+		want []string
+	}{
+		"the proto file is as it was":            {protoCase{more: more, changed: map[string]fileEdit{vFile: {lookups(""), newLookup}}}, []string{"e2e/a TestFast", "e2e/b TestQuick"}},
+		"it gained an rpc":                       {protoCase{more: more, changed: withLookup(withRPC)}, []string{"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}},
+		"it gained a field":                      {protoCase{more: more, changed: withLookup(withField)}, []string{"e2e/a TestBills", "e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}},
+		"code hands on what what was built has":  {protoCase{more: hands, changed: withLookup(withRPC)}, []string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}},
+		"it changed in more than what it gained": {protoCase{more: more, changed: withLookup(withValue)}, everyLinker},
+		"another cannot be read":                 {protoCase{more: map[string]string{cannot: "message {"}, changed: withLookup(withRPC)}, everyLinker},
+	} {
+		got, reasons, notes := c.plan(t)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: picked %q, want %q (reasons %q)", name, got, c.want, reasons)
+		}
+		c.built = built
+		again, why, noted := c.plan(t)
+		if !slices.Equal(again, got) || !maps.Equal(why, reasons) || !slices.Equal(noted, notes) {
+			t.Errorf("%s: after a build picked %q (reasons %q, notes %q), want what was before it: %q (reasons %q, notes %q)", name, again, why, noted, got, reasons, notes)
+		}
+	}
+}
+
+// Generated code that no proto file of the tree makes, which a build got from
+// elsewhere, is read where it stands.
+func TestGeneratedCodeOfNoProtoFileIsReadWhereABuildLeftIt(t *testing.T) {
+	t.Parallel()
+	const file = "package v\n\nimport foreignv1 \"example.com/repo/gen/foreign/v1\"\n\nfunc Place() any { return foreignv1.File_foreign_v1_foreign_proto }\n"
+	foreign := protoCase{changed: map[string]fileEdit{vFile: {file, file + "\nvar service = foreignv1.File_foreign_v1_foreign_proto.Services().ByName(\"Foreign\")\n"}}}
+	if got, reasons, _ := foreign.plan(t); !slices.Equal(got, everyLinker) {
+		t.Errorf("picked %q, want %q (reasons %q)", got, everyLinker, reasons)
+	}
+	foreign.built = map[string]string{"gen/foreign/v1/foreign.pb.go": "package foreignv1\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nvar File_foreign_v1_foreign_proto protoreflect.FileDescriptor\n\nfunc init() { File_foreign_v1_foreign_proto = nil }\n"}
+	if got, reasons, _ := foreign.plan(t); len(got) > 0 {
+		t.Errorf("after a build picked %q, want none: the lookup is pure and cannot fail (reasons %q)", got, reasons)
+	}
+}
+
+// A message that gained a field is handled within those of a file that
+// imports its own, directly or through others: what lies between them has
+// messages of the one in the other's.
+func TestATestThatRanCodeOfAFileThatImportsAGrownMessageKeepsRunning(t *testing.T) {
+	t.Parallel()
+	const ledger = "proto/ledger/v1/ledger.proto"
+	file := func(imported string) string {
+		return "syntax = \"proto3\";\npackage ledger.v1;\nimport \"" + imported + "\";\noption go_package = \"example.com/repo/gen/ledger/v1;ledgerv1\";\nmessage Entry {}\n"
+	}
+	for imported, sees := range map[string]bool{"orders/v1/orders.proto": true, "billing/v1/billing.proto": true, "shipping/v1/shipped.proto": false, "stock/orders.proto": false} {
+		got, reasons, _ := protoCase{more: map[string]string{ledger: file(imported)}, changed: withLookup(withField), executed: "gen/ledger/v1/ledger.pb.go#Entry.ProtoReflect"}.plan(t)
+		if how := "executed gen/ledger/v1/ledger.pb.go Entry.ProtoReflect, generated from " + ledger + ", which imports " + ordersFile; slices.Contains(got, "e2e/a TestOther") != sees || sees && !strings.Contains(reasons["e2e/a TestOther"], how) {
+			t.Errorf("a file that imports %s: picked %q, reason %q; want TestOther among them: %v, %q", imported, got, reasons["e2e/a TestOther"], sees, how)
+		}
+	}
+}
+
+// The generated code names a field's getter and a value's field by the name
+// Go gives it, where a "_" that starts it is an X.
+func TestAFieldWhoseNameStartsWithAnUnderscoreIsFoundByItsGoName(t *testing.T) {
+	t.Parallel()
+	gained := edited(ordersProto, "placed_at = 2;\n", "placed_at = 2;\n  string _gift_note = 3;\n")
+	for name, sees := range map[string]bool{"_gift_note": true, "GiftNote": true, "XGiftNote": true, "GetXGiftNote": true, "gift_note": false, "GetGiftNote": false} {
+		got, reasons, _ := protoCase{more: map[string]string{listFile: "package list\n\nfunc See(x value) any { return x.FieldByName(\"" + name + "\") }\n"}, changed: withLookup(gained)}.plan(t)
+		if slices.Contains(got, "e2e/a TestLists") != sees {
+			t.Errorf("a test that looks for %s: picked %q, want TestLists among them: %v (reasons %q)", name, got, sees, reasons)
 		}
 	}
 }

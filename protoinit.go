@@ -4,6 +4,8 @@
 package testimpact
 
 import (
+	"bytes"
+	"cmp"
 	"maps"
 	"path"
 	"slices"
@@ -26,8 +28,9 @@ import (
 // makes, in the package the file's go_package names, one variable
 // File_<name>_proto of the type protoreflect.FileDescriptor, and sets it in
 // an init function of the same file. So where no Go file of the package
-// declares the name, the proto file answers for it (protoVar), and the
-// lookup is judged as one in a generated file of the tree is.
+// declares the name, or only one that a build left in the working tree
+// (leftByABuild), the proto file answers for it (protoVar), and the lookup
+// is judged as one in a generated file of the tree is.
 //
 // That the initialiser is pure says that it acts on nothing. It does not say
 // that the descriptor is the one the tests were recorded with, and the
@@ -37,10 +40,11 @@ import (
 // reach no test but those picked here, and why no other test can break is
 // this:
 //
-//   - What was there is generated as before. Every proto file that changed
-//     since the map's commit has only gained declarations: each statement it
-//     had stands in it with the same words in the same order, and no field
-//     that came may take the Go name of one that was there (protofile.Added).
+//   - What was there is generated as before, but for the comments the
+//     generator copies. Every proto file that changed since the map's commit
+//     has only gained declarations: each statement it had stands in it with
+//     the same words in the same order, and no field that came may take the
+//     Go name of one that was there (protofile.Added).
 //     None of the names that came is a word of the old file, nor of a proto
 //     file that imports it, where a type of that name would take the place
 //     of the one the word meant before.
@@ -84,8 +88,9 @@ type protoSources struct {
 	// tree holds the files of the tree under test, and each directory one
 	// lies under, with its closing slash.
 	tree map[string]bool
-	// gained are the changed proto files that gained something, and
-	// newcomers what it was, as Go code could meet it; sighted are the Go
+	// gained are the changed proto files, those that gained nothing but a
+	// comment among them, and newcomers what they gained, as Go code could
+	// meet it; sighted are the Go
 	// files that were asked whether they do, and tested the packages whose
 	// test files were, by directory.
 	gained    []gainedProto
@@ -140,7 +145,7 @@ func (s *selection) resolverWithProtos(dir string, old bool, answers *protoAnswe
 		if !ok {
 			return pureVar{}, false
 		}
-		if v, ok := s.pureVarIn(inner, old, name); ok {
+		if v, ok := s.pureVarIn(inner, old, name); ok && !s.leftByABuild(inner, name) {
 			v.scope.types = s.resolverWithProtos(inner, old, answers)
 			return v, true
 		}
@@ -156,7 +161,7 @@ func (s *selection) resolverWithProtos(dir string, old bool, answers *protoAnswe
 // declares the name, or may (one does not parse, or changed), and where no
 // proto file answers.
 func (s *selection) protoVar(dir string, old bool, name string, answers *protoAnswers) (v pureVar, ok bool) {
-	if !strings.HasPrefix(name, "File_") || s.declaredIn(dir, old)(name) {
+	if !strings.HasPrefix(name, "File_") || s.declaredIn(dir, old)(name) && !s.leftByABuild(dir, name) {
 		return pureVar{}, false
 	}
 	sources := s.protoSources()
@@ -177,6 +182,22 @@ func (s *selection) protoVar(dir string, old bool, name string, answers *protoAn
 	v.scope = newInitScope(v.imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
 	answers.count++
 	return v, true
+}
+
+// leftByABuild reports whether a descriptor's variable that a proto file of
+// the tree answers for is one a build declared too: in a Go file of the
+// working tree that git ignores, and that the tree under test does not hold.
+// The proto file answers for it as it does where nothing was built, and the
+// plan is the same.
+func (s *selection) leftByABuild(dir, name string) bool {
+	if !strings.HasPrefix(name, "File_") {
+		return false
+	}
+	p := s.protoSources()
+	_, answers := p.declares[dir+" "+name]
+	return answers && slices.ContainsFunc(s.in.Source.GoFiles(dir), func(file string) bool {
+		return !p.tree[file] && bytes.Contains(s.in.Source.New(file), []byte(name))
+	})
 }
 
 // protoSources reads the proto files code is generated from, once.
@@ -203,12 +224,16 @@ func (s *selection) readProtos(p *protoSources) (problem string) {
 	}
 	sources := map[string]protofile.File{}
 	for _, file := range files {
+		p.tree[file] = true
+		for dir := path.Dir(file); dir != "." && dir != "/" && !p.tree[dir+"/"]; dir = path.Dir(dir) {
+			p.tree[dir+"/"] = true
+		}
 		if !cfg.ProtoSource(file) {
 			continue
 		}
 		src := source.New(file)
 		if sources[file], ok = protofile.Parse(src); !ok {
-			return file + " cannot be read"
+			problem = cmp.Or(problem, file+" cannot be read")
 		}
 		p.names[strings.TrimSuffix(path.Base(file), ".proto")] = true
 		dir, _, ok := goPackage(src, cfg)
@@ -223,6 +248,9 @@ func (s *selection) readProtos(p *protoSources) (problem string) {
 			p.declares[key] = file
 		}
 	}
+	if problem != "" {
+		return problem
+	}
 	for _, c := range append(slices.Clone(s.in.Changes), s.in.Since...) {
 		if p.changed[c.Path] {
 			continue
@@ -233,9 +261,7 @@ func (s *selection) readProtos(p *protoSources) (problem string) {
 			if problem != "" {
 				return problem
 			}
-			if len(gained.added) > 0 {
-				p.gained = append(p.gained, gained)
-			}
+			p.gained = append(p.gained, gained)
 			continue
 		}
 		if strings.HasSuffix(c.Path, ".go") {
@@ -250,12 +276,6 @@ func (s *selection) readProtos(p *protoSources) (problem string) {
 		}
 	}
 	slices.SortFunc(p.gained, func(a, b gainedProto) int { return strings.Compare(a.file, b.file) })
-	for _, file := range files {
-		p.tree[file] = true
-		for dir := path.Dir(file); dir != "." && dir != "/" && !p.tree[dir+"/"]; dir = path.Dir(dir) {
-			p.tree[dir+"/"] = true
-		}
-	}
 	return ""
 }
 
@@ -277,9 +297,6 @@ func (s *selection) gainedProto(file string, sources map[string]protofile.File) 
 	added, why := protofile.Added(old, sources[file])
 	if why != "" {
 		return gained, file + " changed in more than what it gained: " + why
-	}
-	if len(added) == 0 {
-		return gained, ""
 	}
 	dir, pkg, ok := goPackage(after, s.in.Config)
 	if !ok {
