@@ -230,7 +230,7 @@ What such a file does depends on the code it meets.
 
 **What you give up.** Code that landed between the green run and the tree under test has not run under the changed file, except for the tests the plan picks.
 A workflow that gives the tests less memory, say, may be green with the code of its day and give too little for a test that landed since.
-The recording of every test after the landing shows that (`backstop`); the gate does not.
+Such a failure shows later: in a run that picks the test, or in the recording of every test after the landing (`backstop`) where that uses the file too.
 
 **Which commit to name.** testimpact takes your word that the commit was green: that the gate judged it from its merge base with the trunk, ran all that its plans asked for, in every module, and that all of it passed.
 Those plans may themselves have been made with `-proven`.
@@ -239,9 +239,10 @@ In a merge group, name the pull request's head once the gate's check of it has p
 ```sh
 # gh-readonly-queue/<trunk>/pr-<number>-<sha>
 pr="$(sed -E 's|.*/pr-([0-9]+)-.*|\1|' <<<"$GITHUB_REF_NAME")"
-proven="$(gh pr view "$pr" --json headRefOid --jq .headRefOid)"
+# Where GitHub gives no answer, the plan is made without the commit.
+proven="$(gh pr view "$pr" --json headRefOid --jq .headRefOid)" || proven=""
 passed="$(gh api "repos/$GITHUB_REPOSITORY/commits/$proven/check-runs?check_name=gate" \
-  --jq '.check_runs | length > 0 and all(.conclusion == "success")')"
+  --jq '.check_runs | length > 0 and all(.conclusion == "success")')" || passed=""
 [ "$passed" = true ] || proven=""
 testimpact plan -module "$MODULE" -map map.json.gz -base "$base" -head HEAD -trunk origin/main \
   -proven "$proven" -out plan.json

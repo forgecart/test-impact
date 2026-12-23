@@ -393,7 +393,7 @@ These make the whole plan full, so every test of the module runs, with the reaso
 - a file code is generated from, changed together with a module version;
 - a shallow clone that lacks the base, the map's commit or the trunk.
 
-A pull request that changes the gate's workflow so runs every test on each of its runs, and once more in the merge queue.
+So a pull request that changes the gate's workflow runs every test on each of its runs, and once more in the merge queue.
 For a file that decides merely how the tests run, one such run is enough: mark its `fullRun` entry `once: true`, and name with `plan -proven <commit>` an earlier head of the pull request that was tested in full and was green.
 See [when that is right, and what it gives up](docs/config.md#once-one-green-run-is-enough).
 
