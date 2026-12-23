@@ -828,7 +828,7 @@ func TestAnEarlierHeadsOwnChangeIsToldFromTheTrunk(t *testing.T) {
 	// with what landed taken over.
 	h := &provenHistory{realWorkspace: newRealWorkspace(t, provenFiles)}
 	h.fork = h.git("rev-parse", "HEAD")
-	workflow, landed := step{files: map[string]string{provenWorkflow: "jobs: two\n"}}, step{files: map[string]string{"apps/p/p.go": "package p\n\nconst P = 1\n"}}
+	workflow, landed := step{files: map[string]string{provenWorkflow: "jobs: two\n"}}, step{files: map[string]string{"libs/b/b.go": "package b\n"}}
 	h.earlier = h.stack("the change on a landing", h.fork, landed, workflow)
 	h.git("branch", "-f", "trunk", h.earlier+"~1")
 	h.base, h.head = h.fork, h.stack("the change before it", h.fork, landed, workflow)
@@ -842,8 +842,8 @@ func TestAnEarlierHeadsOwnChangeIsToldFromTheTrunk(t *testing.T) {
 	if left, printed := h.prune(); len(left) > 0 {
 		t.Errorf("prune left out %q, want no job\n%s", left, printed)
 	}
-	if left, printed := h.prune("-trunk", ""); !slices.Equal(left, []string{"libs"}) {
-		t.Errorf("prune without -trunk left out %q, want the job of libs\n%s", left, printed)
+	if left, printed := h.prune("-trunk", ""); !slices.Equal(left, []string{"p"}) {
+		t.Errorf("prune without -trunk left out %q, want the job p\n%s", left, printed)
 	}
 }
 

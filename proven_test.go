@@ -66,6 +66,8 @@ func TestAFileARunOfEveryTestAnswersForRunsNoTestByARuleMarkedOnce(t *testing.T)
 		selector = "ci/selector.yaml"
 		decides  = " changed: the selector's config decides every rule"
 	)
+	recorded := configAt(testimpact.DefaultConfigFile)
+	recorded.FullRun = append(recorded.FullRun, testimpact.Rule{Pattern: testimpact.DefaultConfigFile, Why: "it decides what is recorded", RecordingOnly: true})
 	cases := []struct {
 		name string
 		cfg  *testimpact.Config // onceConfig by default
@@ -133,9 +135,14 @@ func TestAFileARunOfEveryTestAnswersForRunsNoTestByARuleMarkedOnce(t *testing.T)
 			full: []string{selector + decides},
 		},
 		{
-			// Neither is a word on the config's own file.
-			name: "a config whose directory and whose name elsewhere are marked", cfg: configAt(selector, "ci/", "**/selector.yaml"), changed: map[string]string{selector: "a"},
+			// None of them is a word on the config's own file.
+			name: "a config whose directory, whose name elsewhere and the default one are marked", cfg: configAt(selector, "ci/", "**/selector.yaml", testimpact.DefaultConfigFile), changed: map[string]string{selector: "a"},
 			full: []string{selector + decides},
+		},
+		{
+			// A rule for the recording takes no file of a change.
+			name: "a config that a rule for the recording lists", cfg: recorded, changed: map[string]string{testimpact.DefaultConfigFile: "a"},
+			full: []string{testimpact.DefaultConfigFile + decides},
 		},
 		{
 			name: "the default config beside one of another name, which marks both", cfg: configAt(selector, selector, testimpact.DefaultConfigFile), changed: map[string]string{testimpact.DefaultConfigFile: "a"},
