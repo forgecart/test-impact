@@ -357,6 +357,8 @@ func (s *selection) besideListed(dir string, files []string, parsed map[string]*
 		scope := newInitScope(tree.Imports, &known, nilConversions{isStruct: known.structTypes(), bare: true})
 		for _, value := range valued(tree) {
 			if impure, fails := pureInit(value, scope); impure == "" {
+				// The files are parsed for startFacts alone, which reads them
+				// no more: without its value the variable is no work.
 				value.Values = nil
 				probe = probe || fails
 			}
