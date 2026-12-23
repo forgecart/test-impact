@@ -11,6 +11,7 @@ import (
 	"go/types"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -742,7 +743,7 @@ func (r *codeReader) code(node ast.Node) {
 		case *ast.Ident:
 			r.comparedOutside(e)
 		case *ast.BasicLit:
-			if strings.Contains(e.Value, startFlag) {
+			if startFlagIn.MatchString(e.Value) {
 				r.facts.wide[r.at] = true
 			}
 		case *ast.IndexExpr:
@@ -847,6 +848,10 @@ func (r *codeReader) measuresMemory(e *ast.SelectorExpr) bool {
 	of, ok := r.info.Uses[id].(*types.PkgName)
 	return ok && of.Imported().Path() == "runtime/metrics" && strings.HasSuffix(r.at.file, "_test.go")
 }
+
+// startFlagIn finds startFlag in a text, and no longer name that begins with
+// it.
+var startFlagIn = regexp.MustCompile(`\b` + regexp.QuoteMeta(startFlag) + `\b`)
 
 // known reports whether a type is known at all.
 func known(t types.Type) bool { return t != nil && t != types.Typ[types.Invalid] }

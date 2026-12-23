@@ -378,6 +378,7 @@ func TestAFieldReachesNobodyWhoOnlyNamesTheType(t *testing.T) {
 		// left are functions that TestSee did not execute.
 		left []string
 	}{
+		{"a text that only begins as the flag of a child process", "func See(b box.Box) string { return \"test.run_ended \" + b.Name }\n", nil},
 		{"a literal with keys", "func See() box.Box { return " + boxed + " }\n", nil},
 		{"a literal of a list with no type of its own", "type slot struct{ box *box.Box }\n\nfunc See(b *box.Box) []*slot { return []*slot{{box: b}, {b}} }\n", nil},
 		{"a field", "func See(b box.Box) string { return fmt.Sprint(b.Name) }\n", nil},
