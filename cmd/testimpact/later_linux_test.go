@@ -260,7 +260,7 @@ func TestACommandLineThatCannotMeanItsLaterRunIsRefused(t *testing.T) {
 			why  string
 		}{
 			{[]string{"-full-later"}, " takes -proven <commit> or -full-later, not both: either an earlier run of every test is enough for the files of a rule marked once, or a later one is to come"},
-			{[]string{"-proven", "", "-full-later", "false", "-mode", "on"}, " -full-later takes no argument that is no flag, and \"false\" is one: no flag after it was read, and a value needs an =, as in -full-later=false"},
+			{[]string{"-proven", "", "-full-later", "false", "-mode", "on"}, " -full-later: \"false\" is no flag, and no flag after it was read; a value needs an equals sign, as in -full-later=false"},
 		} {
 			want := "testimpact: entry.usage: " + args[0] + wrong.why + "\n"
 			if code, stderr := ran(wrong.more...); code != entry.ExitUsage || stderr != want {

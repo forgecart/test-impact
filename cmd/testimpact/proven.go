@@ -36,7 +36,7 @@ func checkLater(subcommand, proven string, later bool, rest []string) error {
 	case later && proven != "":
 		return fail.Newf(entry.CodeUsage, "%s takes -proven <commit> or -full-later, not both: either an earlier run of every test is enough for the files of a rule marked once, or a later one is to come", subcommand)
 	case later && len(rest) > 0:
-		return fail.Newf(entry.CodeUsage, "%s -full-later takes no argument that is no flag, and %q is one: no flag after it was read, and a value needs an =, as in -full-later=false", subcommand, rest[0])
+		return fail.Newf(entry.CodeUsage, "%s -full-later: %q is no flag, and no flag after it was read; a value needs an equals sign, as in -full-later=false", subcommand, rest[0])
 	}
 	return nil
 }
@@ -49,9 +49,9 @@ const baseAlone = "it is read with -base alone, for the plan of a change"
 // planned without the flag, is the caller's word.
 //
 // The config of the tree under test says which rules are marked once, and the
-// change itself may have added the mark. No change frees itself of the run of
-// every test so: the run to come goes by the same config, and without the flag
-// a rule runs every test for its file, marked or not. So does the built-in
+// change itself may have added the mark. No change gets around the run of
+// every test by that: the run to come goes by the same config, and without the
+// flag a rule runs every test for its file, marked or not. So does the built-in
 // rule of the config's own file, which no config takes away.
 func laterBy(base string) *testimpact.Proven {
 	p := &testimpact.Proven{Later: true}
