@@ -426,7 +426,9 @@ func TestInputsThatMoveBetweenTheFilesOfOneChange(t *testing.T) {
 
 // A file of the task runner that runs no test by itself reaches the tests
 // that opened it, and a record older than the code it runs does not say what
-// its test opens now: that test runs, at every level.
+// its test opens now: in a module where a test opened the file, that test
+// runs, at every level. Where none did, the record is trusted, as it is for
+// any other file.
 func TestATaskFileWhoseInputsGrewRunsTheTestsWhoseRecordIsOld(t *testing.T) {
 	t.Parallel()
 	for file, edits := range map[string][]string{
@@ -441,8 +443,13 @@ func TestATaskFileWhoseInputsGrewRunsTheTestsWhoseRecordIsOld(t *testing.T) {
 				maps.Copy(trees.old, taskTree())
 				maps.Copy(trees.updated, taskTree(file, edit(t, taskTree()[file], edits...)))
 				in.Changes, in.Levels = []testimpact.Change{{Path: file, Status: 'M'}}, levels
+				if plan := selectPlan(t, in); plan.Mode != testimpact.ModeEmpty || !slices.Equal(plan.Unreached, []string{file}) {
+					t.Errorf("no test opened the file: mode %q (%q), picked %q, want none", plan.Mode, plan.Full, reasonsByTest(plan))
+				}
+				apart := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestApart" })
+				in.Map.Tests[apart].Read = []string{file}
 				reason := "its record is older than the code it runs (executed libs/p/p.go F, which changed, since the map's commit), and the change touches " + file + ", which reaches a test by what its record says it opened"
-				want := map[string][]string{"e2e/a TestOld": {reason}, "e2e/a TestStale": {reason}}
+				want := map[string][]string{"e2e/a TestOld": {reason}, "e2e/a TestStale": {reason}, "e2e/b TestApart": {"opened " + file + ", which changed"}}
 				if plan := selectPlan(t, in); plan.Mode != testimpact.ModePicked || !reflect.DeepEqual(reasonsByTest(plan), want) || len(plan.Unreached) != 0 {
 					t.Errorf("mode %q (%q), picked %q, unreached %q: want %q", plan.Mode, plan.Full, reasonsByTest(plan), plan.Unreached, want)
 				}

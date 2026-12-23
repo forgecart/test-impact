@@ -954,7 +954,8 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // the roles (dbKind), which reach a test by what its record says it used of
 // its database (but at the level stale=came), a file of the task runner
 // whose targets run as before (asBefore), which reaches a test by what its
-// record says it opened, or a file in or under a package that came after
+// record says it opened (one that is not the module's own, where a recorded
+// test opened it), or a file in or under a package that came after
 // the map's commit, which no record knows: one the
 // map does not know and of which the repository held no Go file but test
 // files at the map's commit (heldGo); and a keyed file of which such a
@@ -1104,11 +1105,14 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 			// package: an older record says nothing of what the test uses
 			// now.
 			said = "used of its database"
-		case s.asBefore[c.Path]:
+		case s.asBefore[c.Path] && (len(s.ix.readers[c.Path]) > 0 || s.in.Config.ProjectOf(c.Path, s.in.Map.Module) != ""):
 			// A file of the task runner that runs no test by itself, for the
 			// targets run as before, reaches the tests that opened it, and
 			// an older record does not say what the test opens now. At
 			// stale=came too: any other change of the file runs every test.
+			// But nx.json, and the file of a project the module is none of,
+			// are of every module: where no recorded test of this one opened
+			// the file, an older record is trusted as for any other.
 			said = "opened"
 		}
 		if said != "" {

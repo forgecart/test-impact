@@ -42,7 +42,8 @@
 // a fixture or the roles, which reach a test by what its record says it
 // used of its database, a file of the task runner that would run every test
 // did its targets not run as before (SameRuns, onlyGrew), which reaches one
-// by what its record says it opened,
+// by what its record says it opened (nx.json, or the file of a project the
+// module is none of, only where a recorded test of the module opened it),
 // or a file in or under a package that came between
 // M and B, which the map does not know and of which M holds no Go file but
 // test files (a file of the change in such a package is reached through
