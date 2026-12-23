@@ -229,7 +229,10 @@
 // test is enough (Rule.Once): where an earlier commit of the change was tested
 // in full for the file, and all that this commit changed is still as it was
 // there, or where a later run of the change is of every test before it lands
-// (Input.Proven), the file is judged as any file is.
+// (Input.Proven), the file is judged as any file is. So is one that the gate
+// alone reads (Rule.GateOnly) in the run after a merge that runs every test
+// and records what the landing reaches (Input.RunsRest): how a test is
+// recorded does not depend on the file.
 //
 // The recording after a landing records the tests the landing reaches, by
 // the same selection, function by function and never block by block, and
@@ -248,7 +251,11 @@
 // Every test is recorded together when the selection says every test, and
 // again when that was last done too long ago (FullAt). A test recorded
 // again keeps what it was seen to execute before: what a test executes
-// differs from run to run.
+// differs from run to run. The tests a recording leaves out may run plainly
+// beside it (testimpact plan -rest and run -rest): one that failed or
+// skipped itself there is picked from then on as one whose recording did
+// (Test.Plain), and the map says which commit every test last ran together
+// on, recorded or not (Map.RanCommit).
 //
 // A plan says, with each pick, the first reason found and how many more
 // there are; written with plan -attribution, it also lists every reason of
@@ -318,6 +325,13 @@ type Map struct {
 	// (Carry), and carries these two with them.
 	FullCommit string `json:"fullCommit,omitempty"`
 	FullAt     string `json:"fullAt,omitempty"`
+	// RanCommit is the commit every test last ran together on, some of them
+	// recorded and the others plainly (testimpact plan -rest and run -rest):
+	// the landings after it are those a failed test of the next run may be
+	// of. It is older than FullCommit where a shard of that recording was
+	// lost. Empty in a map whose tests never ran plainly: FullCommit then
+	// says it.
+	RanCommit string `json:"ranCommit,omitempty"`
 	// RecordedAt says when the recording that wrote the map wrote it (RFC
 	// 3339, UTC), whether it recorded tests or only carried the map before
 	// to its commit (testimpact merge and import set it). The recording
@@ -510,6 +524,16 @@ type Test struct {
 	// tests and passed when it was recorded again alone: a recording runs
 	// it alone from then on, and keeps the mark while it passes.
 	Alone bool `json:"alone,omitempty"`
+	// PlainMillis is what the test took when it last ran plainly (testimpact
+	// run -rest), in milliseconds: its part of the time its shard's plain
+	// runs took together, the building of their binaries with it. Zero for a
+	// test that never ran so. The next recording deals the tests it leaves
+	// out by it; the selection never reads it.
+	PlainMillis int64 `json:"plainMillis,omitempty"`
+	// Plain marks a test that Passed and Skipped are of its last plain run
+	// for, which came after its recording and in which it failed or skipped
+	// itself. Its next recording clears it.
+	Plain bool `json:"plain,omitempty"`
 	// SeedFailure is how the test failed in Seed in the recording of a
 	// shard (SeedFailure): testimpact merge hands it to backstop, which
 	// holds it against a stand-in's (Plan.SeedStandIns), and writes no map
@@ -535,6 +559,8 @@ type Cost struct {
 	// beside it.
 	Alone  bool `json:"alone,omitempty"`
 	Failed bool `json:"failed,omitempty"`
+	// PlainMillis is the test's (Test.PlainMillis).
+	PlainMillis int64 `json:"plainMillis,omitempty"`
 	// Blank is set for a test whose record names no function it executed:
 	// nothing in it shows that the test's process left a coverage profile,
 	// which the first test of a binary is chosen for (cmd/testimpact,
@@ -554,6 +580,22 @@ func (c Cost) Wall() int64 {
 	return c.Millis
 }
 
+// plainShare is the part of a test's recorded time its plain run is taken
+// for while no plain run of it was timed: measured on a large workspace, a
+// recording takes about four times what go test takes for the same tests,
+// the building of the binaries included.
+const plainShare = 4
+
+// Plain is what the test is taken to cost when it runs plainly, in
+// milliseconds: what its last plain run took, else a part (plainShare) of
+// its recorded time.
+func (c Cost) Plain() int64 {
+	if c.PlainMillis > 0 {
+		return c.PlainMillis
+	}
+	return c.Wall() / plainShare
+}
+
 // Costs returns the cost of every test of tests (by package directory) the
 // map holds, by the test's ID.
 func (m *Map) Costs(tests map[string][]string) map[string]Cost {
@@ -565,7 +607,7 @@ func (m *Map) Costs(tests map[string][]string) map[string]Cost {
 		costs[t.ID()] = Cost{
 			Millis: t.Millis, PeakKiB: t.PeakKiB, CPUMillis: t.CPUMillis, Share: t.Share,
 			Reads: max(len(t.Read)-len(t.ReadBeside), 0), Alone: t.Alone, Failed: !t.Passed || t.ReadsLost,
-			Blank: len(t.Executed) == 0,
+			Blank: len(t.Executed) == 0, PlainMillis: t.PlainMillis,
 		}
 	}
 	return costs
@@ -1262,6 +1304,7 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 			rec.Seen = append(rec.Seen, fresh.seen(t, i))
 		}
 		if was, ok := before[t.ID()]; ok {
+			rec.PlainMillis = was.PlainMillis
 			// Only two recordings that ran the test to its end say what it
 			// does from run to run: one that failed, skipped itself, was
 			// stopped or ran out of time ended early, and what it did not
@@ -1370,6 +1413,7 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	}
 	m := BuildBlocks(fresh.Commit, fresh.Module, known, tests, packages, layouts)
 	m.FullCommit, m.FullAt = previous.FullCommit, previous.FullAt
+	m.RanCommit = previous.RanCommit
 	m.Imported = fresh.Imported || previous.Imported
 	// The map's tests are of the recording's version where it recorded
 	// every test, and where it recorded none they are the map before's;
@@ -1632,6 +1676,18 @@ func DealParts(tests map[string][]string, weights map[string]int64, count int) [
 	if count <= 0 {
 		return nil
 	}
+	return DealBeside(tests, weights, make([]int64, count))
+}
+
+// DealBeside is DealParts over shards that hold something already: held is
+// what each of them weighs, in the unit of weights. A shard's share is of
+// what they hold and of the tests together, and the packages go to the
+// shards that carry least.
+func DealBeside(tests map[string][]string, weights map[string]int64, held []int64) [][]Part {
+	count := len(held)
+	if count == 0 {
+		return nil
+	}
 	weigh := func(dir, name string) int64 { return max(weights[dir+" "+name], 1) }
 	dirs := make([]string, 0, len(tests))
 	var total int64
@@ -1643,6 +1699,9 @@ func DealParts(tests map[string][]string, weights map[string]int64, count int) [
 		for _, name := range names {
 			total += weigh(dir, name)
 		}
+	}
+	for _, weight := range held {
+		total += weight
 	}
 	sort.Strings(dirs)
 	share := (total + int64(count) - 1) / int64(count)
@@ -1672,7 +1731,7 @@ func DealParts(tests map[string][]string, weights map[string]int64, count int) [
 			continue
 		}
 		sort.SliceStable(names, func(i, j int) bool { return weigh(dir, names[i]) > weigh(dir, names[j]) })
-		held := make([][]string, parts)
+		cuts := make([][]string, parts)
 		loads := make([]int64, parts)
 		for _, name := range names {
 			least := 0
@@ -1682,10 +1741,10 @@ func DealParts(tests map[string][]string, weights map[string]int64, count int) [
 				}
 			}
 			loads[least] += weigh(dir, name)
-			held[least] = append(held[least], name)
+			cuts[least] = append(cuts[least], name)
 		}
-		cut[dir] = held
-		for i := range held {
+		cut[dir] = cuts
+		for i := range cuts {
 			units = append(units, unit{dir: dir, part: i, weight: loads[i]})
 		}
 	}
@@ -1699,7 +1758,7 @@ func DealParts(tests map[string][]string, weights map[string]int64, count int) [
 		}
 		return a.part < b.part
 	})
-	load := make([]int64, count)
+	load := slices.Clone(held)
 	// dealt are the parts of each cut package a shard was dealt.
 	dealt := make([]map[string][]int, count)
 	out := make([][]Part, count)

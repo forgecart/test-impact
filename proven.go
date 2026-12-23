@@ -77,9 +77,10 @@ func (c *Config) Spared(p *Proven, file string) bool {
 }
 
 // everyTest returns the rule of every test that takes a changed file. None
-// takes a Go file whose comments alone changed (commentsOnly), and one
-// marked Once none that another run of the change answers for
-// (Input.Proven): the plan notes a file that no rule takes for that.
+// takes a Go file whose comments alone changed (commentsOnly), one marked
+// GateOnly none where every test runs beside the recording (Input.RunsRest),
+// and one marked Once none that another run of the change answers for
+// (Input.Proven): the plan notes a file that no rule takes for either.
 func (s *selection) everyTest(c Change, butModuleFiles bool) (Rule, bool) {
 	rule, ok := s.in.Config.fullRuleBut(c.Path, butModuleFiles, s.in.Blocks, false)
 	if ok && s.marksAsBefore(c.Path, s.onlyGrew(c)) {
@@ -87,6 +88,10 @@ func (s *selection) everyTest(c Change, butModuleFiles bool) (Rule, bool) {
 		return Rule{}, false
 	}
 	if !ok || s.commentsOnly(c) {
+		return Rule{}, false
+	}
+	if s.in.RunsRest && s.in.Config.gateAlone(c.Path, butModuleFiles) {
+		s.notes = append(s.notes, c.Path+" changed, which the gate alone reads (gateOnly): it asks for no recording of every test, and is judged as any other file")
 		return Rule{}, false
 	}
 	if s.in.Proven.answers(c.Path) {

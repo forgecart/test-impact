@@ -101,7 +101,7 @@ These are refused, by `plan`, `record` and `import`, and by `prune` for the modu
 - a module whose path is not the prefix plus its directory, and that `module.paths` does not name.
 
 The check matters: coverage of code outside the prefix and the modules of `module.paths` is not recorded, so a wrong prefix would hide a whole module from every map.
-`compare` derives the prefix when the config gives none.
+`compare`, `verdict`, `run -rest` and, for a test that failed there, `attribute` derive the prefix too when the config gives none.
 
 ### `module.paths`
 
@@ -139,6 +139,7 @@ A list of paths whose change runs every test of the planned module.
 | `why` | reason | required | blank |
 | `selector` | boolean | `false` | |
 | `recordingOnly` | boolean | `false` | |
+| `gateOnly` | boolean | `false` | `true` beside `recordingOnly` or `selector`, on a path of a built-in rule, or where it marks the file of `github.mapWorkflow` |
 | `except` | list of globs | `[]` | see below |
 | `once` | boolean | `false` | `true` beside `recordingOnly`, or on `go.work` or `go.work.sum` |
 
@@ -165,6 +166,12 @@ The first rule that matches gives the reason.
   The rule applies to plans made without `-base` (the plans of a recording), and is skipped by plans made with `-base` (the plans of a change under review).
   When it is skipped, the file is judged like any other file, and so `otherFiles: full` makes the plan full.
   To keep such a file from running every test in review, list it in `quiet` as well.
+- `gateOnly: true` is for a path that only the gate reads, such as the gate's own workflow file: how a test is recorded does not depend on it.
+  [`plan -rest`](after-merge.md), beside whose recording every other test runs plainly, then asks for no recording of every test.
+  The file is judged like any other file there: it picks the tests that opened it. `otherFiles: full` does not take it. The plan's notes name it.
+  Every other plan is of every test when it changes, marked or not.
+  Do not mark a script that the recording's workflow runs too.
+  The recording's own workflow, [`github.mapWorkflow`](#github), cannot be marked, alone or with its directory. A marked directory may hold it where `except` names it, or where an entry without the mark takes it too.
 - `except` leaves files of a rule's directory out of the rule, such as a `doc.go` that holds only the package's comment, or the package's test files.
   A file it names is judged like any other file: a Go file by the functions the tests executed, any file by the tests that opened it.
   A later rule may still take it.
@@ -200,6 +207,7 @@ fullRun:
   - path: .github/workflows/tests.yml
     why: "it decides how CI runs the tests"
     once: true
+    gateOnly: true
   - path: .github/workflows/record-maps.yml
     why: "it decides how the maps are recorded"
     recordingOnly: true
@@ -577,6 +585,7 @@ The tests of the embedding package, for their part, have to read every file thro
   Use it when the tests always run on one system with a fixed set of tags.
 
 `build.tags`, when set, are also passed to `go test` as `-tags`, by `record` and by `run`, whatever `build.constraints` says.
+Without a variant, `record` finds a package by its tests that need none of these tags. When every test of a package needs one, none of them is recorded, and each plan picks them as new. One test that needs none cures it.
 
 ### `variants`
 
@@ -604,6 +613,7 @@ variants:
 
 - `record -variant <name>` records the variant's pass: the test binaries are built with `build.tags` and the variant's tags, `go list` lists the packages with them, and the tests run in the recorder's environment.
   It refuses a variant one of whose variables is not set or is empty: the pass would otherwise be the plain one under the variant's name.
+  `run -rest -variant <name>` runs the tests such a pass leaves out of its recording the same way ([after-merge.md](after-merge.md#variants)).
   The shard says which variant it holds. Record the plain pass and each variant into shards of their own, from the same commit; `-shard`, `-plan` and `-packages` work as for the plain pass, so a variant may record only the packages its pass runs.
 - `merge` takes the shards of every pass together.
   A test recorded in more than one pass gets one record that holds what it did in all of them: the functions it executed, the blocks of each, the files it opened, what it used of its databases.
