@@ -5,6 +5,7 @@ package testimpact
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"go/ast"
 	"go/token"
@@ -36,12 +37,15 @@ import (
 //     same way); a function literal of such a variable is its file's
 //     VarsFunc. A function of the tree that the map does not hold stands
 //     for every function of its package, unless the change itself adds it
-//     (addedHere); an init function, or an initialiser that calls, stands
-//     for every test whose binary links the package;
+//     (addedHere), and so does one a test executes in one run and not in
+//     another (markFunc); an init function, or an initialiser that calls,
+//     stands for every test whose binary links the package;
 //   - the tests that executed one of KeyedEmbed.Every: the functions that
 //     read, list or count every key, or read a key named by a text made at
 //     run time;
-//   - the tests of a package whose test files name the key, the same way.
+//   - the tests of a package whose test files name the key, the same way;
+//   - where a package that came after the map's commit names the key, the
+//     tests whose record is older than the code they run (namedSince).
 //
 // What named a key that went may have gone with it: the functions and the
 // test files are read for it at the map's commit too.
@@ -69,8 +73,8 @@ type KeyedEmbed struct {
 	// Paths are the patterns of the files.
 	Paths []string
 	// Every are the keys of the functions that read, list or count every
-	// key of a file, pick keys by what their values hold, or read a key a
-	// text names that no constant holds.
+	// key of a file, hand on the file as it is, pick keys by what their
+	// values hold, or read a key a text names that no constant holds.
 	Every []string
 	// Why says what the files are, and why a test sees no more of them
 	// than the keys it asks for, for the reasons of the picks.
@@ -80,10 +84,14 @@ type KeyedEmbed struct {
 // keyReach is what a changed keyed file reaches: the tests that may have
 // asked for one of its changed keys, each with the first reason found.
 type keyReach struct {
-	// tests are the places of the tests, with their reason.
-	tests map[int]string
-	// every are the functions that read every key (KeyedEmbed.Every).
-	every []string
+	// tests are the places of the tests, with their reason. spread are
+	// those that may ask for one only because a test executes the function
+	// that does in one run and not in another (RuleSometimes).
+	tests, spread map[int]string
+	// entry is the config's entry of the file, and names finds what names a
+	// changed key in the tree under test; nil where no key changed.
+	entry *KeyedEmbed
+	names *keyNames
 	// problem says why the file's keys cannot be followed; "" where they
 	// can.
 	problem string
@@ -155,36 +163,28 @@ func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyRe
 			changed[k] = true
 		}
 	}
-	r := &keyReach{tests: map[int]string{}, every: entry.Every}
-	mark := func(tests []int, why string) {
-		for _, at := range tests {
-			if _, ok := r.tests[at]; !ok {
-				r.tests[at] = why
-			}
-		}
-	}
+	r := &keyReach{tests: map[int]string{}, spread: map[int]string{}, entry: entry}
 	byPackage := map[string][]int{}
 	for at, t := range s.in.Map.Tests {
 		byPackage[t.Package] = append(byPackage[t.Package], at)
 	}
-	mark(byPackage[dir], "is a test of "+dir+", which holds the files to its rules")
+	r.mark(byPackage[dir], "is a test of "+dir+", which holds the files to its rules")
 	if len(changed) == 0 {
 		return r
 	}
 	now := &keyNames{s: s, keys: changed, dirs: map[string]*keyDir{}}
-	now.testFiles(byPackage, mark)
+	r.names = now
+	now.testFiles(byPackage, r)
 	for _, key := range entry.Every {
-		if at, ok := s.ix.place[key]; ok {
-			mark(s.ix.byFunc[at], "executed "+show(key)+", which can read every key ("+entry.Why+")")
-		}
+		s.markFunc(r, key, entry.readsEvery())
 	}
-	now.functions(mark)
+	now.functions(r)
 	// What named a key that went may have gone with it: the constant that
 	// held it, the function that named the constant.
 	was := &keyNames{s: s, old: true, keys: went, dirs: map[string]*keyDir{}}
 	if len(went) > 0 {
-		was.testFiles(byPackage, mark)
-		was.functions(mark)
+		was.testFiles(byPackage, r)
+		was.functions(r)
 	}
 	for _, k := range []*keyNames{now, was} {
 		if k.problem != "" {
@@ -192,6 +192,42 @@ func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyRe
 		}
 	}
 	return r
+}
+
+// readsEvery words, for a reason, what a function of Every does.
+func (e *KeyedEmbed) readsEvery() string { return "can read every key (" + e.Why + ")" }
+
+// mark notes that the tests may have asked for a changed key, and why.
+func (r *keyReach) mark(tests []int, why string) { firstReason(r.tests, tests, why) }
+
+// firstReason gives each of the tests that has none yet the reason why.
+func firstReason(reasons map[int]string, tests []int, why string) {
+	for _, at := range tests {
+		if _, ok := reasons[at]; !ok {
+			reasons[at] = why
+		}
+	}
+}
+
+// markFunc marks the tests that may execute the function key, which asks
+// for a changed key as asks says it: those that executed it when recorded;
+// every test that executed its package, where the map does not hold it and,
+// apart (keyReach.spread), where a test executes it in one run and not in
+// another; and those that lost a function of its package (Test.Lost), of
+// which this may be the new name.
+func (s *selection) markFunc(r *keyReach, key, asks string) {
+	file, _ := splitKey(key)
+	dir := path.Dir(file)
+	at, held := s.ix.place[key]
+	if held {
+		r.mark(s.ix.byFunc[at], "executed "+show(key)+", which "+asks)
+	} else {
+		r.mark(s.funcsTests(s.ix.byDir[dir]), "executed the package "+dir+", whose "+show(key)+", which the map does not hold, "+asks)
+	}
+	if held && s.ix.sometimes[at] {
+		firstReason(r.spread, s.funcsTests(s.ix.byDir[dir]), "executed the package "+dir+", and "+show(key)+", which a test executes in one run and not in another, "+asks)
+	}
+	r.mark(s.ix.lost[dir], "executed a function of "+dir+" the tree no longer has under that name, which may be "+show(key)+" now, which "+asks)
 }
 
 // unfollowed says why the tests that executed the function reader of the
@@ -210,7 +246,7 @@ func (s *selection) unfollowed(dir, reader string, keyed *keyReach) string {
 // unheld says why nothing is known to hold the files the package in dir
 // embeds to the rules of the function reader, one that can read them; ""
 // where something is, or where every test that executed the reader is
-// reached all the same (keyReach.every). A file the reader refuses, for a
+// reached all the same (KeyedEmbed.Every). A file the reader refuses, for a
 // value that breaks its rules or for two keys that do not agree, fails
 // every test that executed the reader, whichever key it asks for: only
 // where a test of the package itself executes the reader, and so fails
@@ -223,7 +259,7 @@ func (s *selection) unfollowed(dir, reader string, keyed *keyReach) string {
 // the package's source says whether one of them comes to the reader, by
 // name (testNames).
 func (s *selection) unheld(dir, reader string, keyed *keyReach) string {
-	if slices.Contains(keyed.every, reader) {
+	if slices.Contains(keyed.entry.Every, reader) {
 		return ""
 	}
 	if len(s.in.Tests[dir]) == 0 {
@@ -279,7 +315,7 @@ func (s *selection) testNames(dir, reader string) bool {
 
 // testFiles marks the tests of each package with recorded tests one of
 // whose test files names a key.
-func (k *keyNames) testFiles(byPackage map[string][]int, mark func([]int, string)) {
+func (k *keyNames) testFiles(byPackage map[string][]int, r *keyReach) {
 	for _, p := range slices.Sorted(maps.Keys(byPackage)) {
 		d := k.dir(p, true)
 		for _, f := range d.files {
@@ -287,24 +323,61 @@ func (k *keyNames) testFiles(byPackage map[string][]int, mark func([]int, string
 				continue
 			}
 			if key, _, ok := k.namedIn(d, f, f.file); ok {
-				mark(byPackage[p], "a test file of its package, "+f.path+", "+k.names()+key)
+				r.mark(byPackage[p], "a test file of its package, "+f.path+", "+k.names()+key)
 				break
 			}
 		}
 	}
 }
 
-// functions marks the tests that executed a function that names a key, of
-// every package the map holds a function of.
-func (k *keyNames) functions(mark func([]int, string)) {
-	for _, p := range slices.Sorted(maps.Keys(k.s.ix.byDir)) {
-		d := k.dir(p, false)
-		for _, f := range d.files {
-			if !f.test {
-				k.namers(d, f, mark)
+// functions marks the tests that may execute a function that names a key,
+// or whose binary runs one as it starts, of every package the map holds a
+// function of.
+func (k *keyNames) functions(r *keyReach) {
+	s := k.s
+	for _, p := range slices.Sorted(maps.Keys(s.ix.byDir)) {
+		k.namers(p, func(key, named string) {
+			if _, held := s.ix.place[key]; held || !s.addedHere(key) {
+				s.markFunc(r, key, k.names()+named)
+			}
+		}, func(what, named string) {
+			r.mark(s.ix.linkers[p], "links "+p+", whose "+what+" "+k.names()+named+" when every process that links the package starts")
+		})
+	}
+}
+
+// namedSince says, of a keyed file, what asks for a changed key of it in a
+// package that came after the map's commit (came, by directory), or may; ""
+// for nothing. Such a package is code no record knows: a test whose code
+// changed since may ask for the key through it (stale).
+func (s *selection) namedSince(file string, came map[string]bool) string {
+	const since = ", in a package that came after the map's commit, "
+	for _, of := range sortedKeys(mapKeys(s.keyed)) {
+		r := s.keyed[of]
+		if r.names == nil || !strings.HasSuffix(of, " "+file) {
+			continue
+		}
+		asks := ""
+		for _, p := range sortedKeys(came) {
+			r.names.namers(p, func(key, named string) {
+				asks = cmp.Or(asks, "of which "+show(key)+since+"names "+named)
+			}, func(what, named string) {
+				asks = cmp.Or(asks, "of which the "+what+since+"names "+named)
+			})
+			for _, key := range r.entry.Every {
+				if of, _ := splitKey(key); path.Dir(of) == p {
+					asks = cmp.Or(asks, "of which "+show(key)+since+r.entry.readsEvery())
+				}
+			}
+			if r.names.problem != "" {
+				asks = cmp.Or(asks, "and "+r.names.problem+since+"and may name a key of it")
 			}
 		}
+		if asks != "" {
+			return asks
+		}
 	}
+	return ""
 }
 
 // names words, for a reason, that code names a key, and in which tree.
@@ -315,53 +388,48 @@ func (k *keyNames) names() string {
 	return "names "
 }
 
-// namers marks the tests that executed a function of f that names a key.
-func (k *keyNames) namers(d *keyDir, f *keyFile, mark func([]int, string)) {
-	s := k.s
-	byName := func(fn, named string) {
-		key := FuncKey(f.path, fn)
-		if at, ok := s.ix.place[key]; ok {
-			mark(s.ix.byFunc[at], "executed "+show(key)+", which "+k.names()+named)
-			return
+// namers calls byName for each function of the package in p whose body
+// names a key, with its key in the map and how it names it (VarsFunc for a
+// function literal of a package-level variable), and atStart for what names
+// one as every process that links the package starts: an init function, and
+// an initialiser that calls.
+func (k *keyNames) namers(p string, byName, atStart func(what, named string)) {
+	d := k.dir(p, false)
+	for _, f := range d.files {
+		if f.test {
+			continue
 		}
-		if s.addedHere(f.path, fn) {
-			return
-		}
-		mark(s.funcsTests(s.ix.byDir[d.dir]), "executed the package "+d.dir+", whose "+show(key)+", which the map does not hold, "+k.names()+named)
-	}
-	atStart := func(what, named string) {
-		mark(s.ix.linkers[d.dir], "links "+d.dir+", whose "+what+" "+k.names()+named+" when every process that links the package starts")
-	}
-	for _, decl := range f.file.Decls {
-		switch decl := decl.(type) {
-		case *ast.FuncDecl:
-			if decl.Body == nil {
-				continue
-			}
-			named, _, ok := k.namedIn(d, f, decl.Body)
-			if !ok {
-				continue
-			}
-			if decl.Recv == nil && decl.Name.Name == "init" {
-				atStart("init function in "+f.path, named)
-				continue
-			}
-			byName(funcName(decl), named)
-		case *ast.GenDecl:
-			if decl.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range decl.Specs {
-				for _, value := range spec.(*ast.ValueSpec).Values {
-					named, _, ok := k.namedIn(d, f, value)
-					if !ok {
-						continue
-					}
-					if callsAtStart(value) {
-						atStart("initialiser in "+f.path, named)
-					}
-					if hasFuncLit(value) {
-						byName(VarsFunc, named)
+		for _, decl := range f.file.Decls {
+			switch decl := decl.(type) {
+			case *ast.FuncDecl:
+				if decl.Body == nil {
+					continue
+				}
+				named, _, ok := k.namedIn(d, f, decl.Body)
+				if !ok {
+					continue
+				}
+				if decl.Recv == nil && decl.Name.Name == "init" {
+					atStart("init function in "+f.path, named)
+					continue
+				}
+				byName(FuncKey(f.path, funcName(decl)), named)
+			case *ast.GenDecl:
+				if decl.Tok != token.VAR {
+					continue
+				}
+				for _, spec := range decl.Specs {
+					for _, value := range spec.(*ast.ValueSpec).Values {
+						named, _, ok := k.namedIn(d, f, value)
+						if !ok {
+							continue
+						}
+						if callsAtStart(value) {
+							atStart("initialiser in "+f.path, named)
+						}
+						if hasFuncLit(value) {
+							byName(FuncKey(f.path, VarsFunc), named)
+						}
 					}
 				}
 			}
@@ -369,14 +437,15 @@ func (k *keyNames) namers(d *keyDir, f *keyFile, mark func([]int, string)) {
 	}
 }
 
-// addedHere reports whether the change itself added the function fn of
-// file. No recorded test executed such a function, and one comes to it only
-// through code that changed with it, which its own rule judges. One that a
-// landing added since the map's commit is not: a record older than the
-// landing may lack its caller too. Where the change edits a file a landing
-// changed as well, and what each did to it cannot be told apart (landedOf),
-// it reports false.
-func (s *selection) addedHere(file, fn string) bool {
+// addedHere reports whether the change itself added the function key. No
+// recorded test executed such a function, and one comes to it only through
+// code that changed with it, which its own rule judges. One that a landing
+// added since the map's commit is not: a record older than the landing may
+// lack its caller too. Where the change edits a file a landing changed as
+// well, and what each did to it cannot be told apart (landedOf), it reports
+// false.
+func (s *selection) addedHere(key string) bool {
+	file, fn := splitKey(key)
 	of := func(c Change) bool { return c.Path == file }
 	at := slices.IndexFunc(s.in.Changes, of)
 	if at < 0 {
@@ -508,25 +577,16 @@ func (k *keyNames) read(file string) []byte {
 	return k.s.in.Source.New(file)
 }
 
-// files returns the Go files of the package in p, or its test files: those
-// the tree under test lists and, for the tree of the map's commit, those
-// that went since.
+// files returns the Go files of the package in p, or its test files, that
+// the tree may hold.
 func (k *keyNames) files(p string, tests bool) []string {
-	list := k.s.in.Source.GoFiles
-	if tests {
-		list = k.s.in.Source.TestFiles
+	switch {
+	case k.old:
+		return k.s.filesAtMap(p, tests)
+	case tests:
+		return k.s.in.Source.TestFiles(p)
 	}
-	files := slices.Clone(list(p))
-	if !k.old {
-		return files
-	}
-	for _, c := range slices.Concat(k.s.in.Changes, k.s.in.Since) {
-		if c.Status == 'D' && path.Dir(c.Path) == p && strings.HasSuffix(c.Path, ".go") && strings.HasSuffix(c.Path, "_test.go") == tests {
-			files = append(files, c.Path)
-		}
-	}
-	slices.Sort(files)
-	return slices.Compact(files)
+	return k.s.in.Source.GoFiles(p)
 }
 
 // dir returns the package in p, with its test files where tests is set.

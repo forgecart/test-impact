@@ -884,8 +884,9 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // its database (but at the level stale=came), or a file in or under a
 // package that came after the map's commit, which no record knows: one the
 // map does not know and of which the repository held no Go file but test
-// files at the map's commit (heldGo); a file of the change that picks one
-// is reached. Which records are old is judged at every rule's widest
+// files at the map's commit (heldGo); and a keyed file of which such a
+// package names a changed key (namedSince). A file of the change that picks
+// one is reached. Which records are old is judged at every rule's widest
 // level. For any other file of the change an older record is trusted as it
 // stands: its test runs where the record reaches the file by the rules of a
 // change, as every test does, and that its binary links the file's package
@@ -1041,6 +1042,13 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 				relay(func(at int) bool { return !s.foreignTestFile(c.Path, at) })
 				break
 			}
+		}
+		// So may such a package ask for a changed key of a keyed file.
+		if asks := s.namedSince(c.Path, came); asks != "" {
+			for _, at := range stale {
+				reached[c.Path] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+c.Path+", "+asks) || reached[c.Path]
+			}
+			relay(func(int) bool { return true })
 		}
 	}
 	unreached := plan.Unreached[:0]
@@ -1909,6 +1917,24 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 		}
 	}
 	return next, reached
+}
+
+// filesAtMap returns the Go files of the package in dir, or its test files,
+// that the map's commit may hold (Source.Old): those the tree under test
+// lists, and those that went since.
+func (s *selection) filesAtMap(dir string, tests bool) []string {
+	list := s.in.Source.GoFiles
+	if tests {
+		list = s.in.Source.TestFiles
+	}
+	files := slices.Clone(list(dir))
+	for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
+		if c.Status == 'D' && path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && strings.HasSuffix(c.Path, "_test.go") == tests {
+			files = append(files, c.Path)
+		}
+	}
+	slices.Sort(files)
+	return slices.Compact(files)
 }
 
 // structIn answers whether a name is a struct type the Go files of the

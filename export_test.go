@@ -63,10 +63,10 @@ func MoveOwnOn(t Trust, ladders []Ladder, own, shared map[RuleID]string, outcome
 }
 
 // ReachOfTestFile is the reading of a package's test files (testrefs.go) on
-// its own. files are the package's Go files, test files among them, as the
-// tree under test has them; file, one of them, was old at the map's commit.
-// It returns the test functions the change reaches, each with why, or why
-// it cannot tell.
+// its own. files are the package's Go files, test files among them, as both
+// trees have them, but for file, one of them, which was old at the map's
+// commit. It returns the test functions the change reaches, each with why,
+// or why it cannot tell.
 func ReachOfTestFile(files map[string]string, file, old string) (map[string]string, string) {
 	tests, others, all := map[string][]byte{}, map[string][]byte{}, map[string][]byte{}
 	for name, body := range files {
@@ -77,7 +77,7 @@ func ReachOfTestFile(files map[string]string, file, old string) (map[string]stri
 			others[name] = []byte(body)
 		}
 	}
-	judged, why := judgeTestFile(readTestRefs(tests, others), file, []byte(old), all[file], all)
+	judged, why := judgeTestFile(readTestRefs(tests, others), testChange{file: file, old: []byte(old), updated: all[file], files: all, was: func(name string) []byte { return all[name] }})
 	maps.DeleteFunc(judged.reasons, func(name, _ string) bool { return !isTestName(name) })
 	return judged.reasons, why
 }

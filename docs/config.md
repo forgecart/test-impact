@@ -361,6 +361,9 @@ The keys are those of the file's outermost object, and a value may be any JSON, 
 Whatever differs in a value is a change of its key; the name of a member inside it is no key.
 
 A function that names a key and that the map does not hold stands for every function of its package, unless the change itself adds it: a recorded test comes to such a function only through code that changed with it.
+So does one that names a key, or one of `every`, that a test executes in one run and not in another, unless the level is `sometimes=function` ([levels](levels.md)).
+A test that executed a function of its package under a name the tree no longer has is picked too: this may be the function it executes now.
+Where a package that came after the map's commit names a changed key, the tests whose record is older than the code they run are picked, as for a change of that package itself.
 An `init` function that names one, or a package-level initialiser that names one and calls, stands for every test whose binary links the package.
 
 Every test that executed a reader is picked instead, as the embedded files rule picks, with a reason that ends `(its keys cannot be followed: <why>)`, when:
@@ -387,7 +390,7 @@ keyedEmbeds:
 **What an entry promises.** A test sees nothing of the files but the values of the keys that a function it executes names, or that its package's test files name.
 The plan cannot check that, so `why` should say why it holds for these files, and `every` has to name each function that sees more, whichever package it is in:
 
-- one that lists or counts the keys, or ranges over the values;
+- one that lists or counts the keys, ranges over the values, or hands on a file as it is, its text or a hash of it;
 - one that picks keys by what their values hold, such as every error of one class;
 - one that follows a value to another key, such as a declaration that takes its text from another one's;
 - one that takes a key that the code makes at run time out of parts no constant holds, or reads from outside the code;
@@ -767,7 +770,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | rule | ladder, widest first | the narrower level |
 |---|---|---|
 | `sometimes` | `package`, `function` | a changed function that a test executes only sometimes picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came`, `came` | an older record is picked again only for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit, not merely one the module's map does not know), not for a migration, a fixture or the roles |
+| `stale` | `db+came`, `came` | an older record is picked again only for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit, not merely one the module's map does not know) or for a [keyed file](#keyedembeds) of which such a package names a changed key, not for a migration, a fixture or the roles |
 | `registration` | `readers+probe`, `readers` | an init function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker`, `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive`, `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |

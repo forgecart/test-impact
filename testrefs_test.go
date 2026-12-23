@@ -285,6 +285,12 @@ func TestAChangedTestFileThatCannotBeToldApartReachesThePackage(t *testing.T) {
 			"the import of example.com/repo/libs/driver came",
 		},
 		{
+			"an import came that only a file the go command leaves out has",
+			shopTest, withImport(changedHelper, "\t_ \"example.com/repo/libs/driver\""),
+			map[string]string{"_driver_test.go": "package shop\n\nimport _ \"example.com/repo/libs/driver\"\n", ".driver_test.go": "package shop\n\nimport _ \"example.com/repo/libs/driver\"\n"},
+			"the import of example.com/repo/libs/driver came",
+		},
+		{
 			"a dot import came",
 			shopTest, withImport(shopTest, "\t. \"strings\""), nil,
 			"a dot import of strings came",

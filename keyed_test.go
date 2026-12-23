@@ -521,13 +521,120 @@ func TestAKeyNamedWhereTheMapCannotFollowItReachesMore(t *testing.T) {
 	}
 }
 
-// basedKeyed is a source of two trees and the change's base between them.
-type basedKeyed struct {
-	source
-	base map[string]string
+// A function that a test executes in one run and not in another may be
+// executed next time by any test that executed its package. What it names,
+// and every key where the config lists it, reaches them as a change of the
+// function itself would, unless the level leaves them out. Which function a
+// test executes in the place of one the tree no longer has under its name is
+// not known: one that asks for the key may be it.
+func TestAFunctionThatATestMayExecuteNextTimeReachesTheTestsOfItsPackage(t *testing.T) {
+	t.Parallel()
+	const data, late, table = "libs/text/data/app.json", "libs/app/app.go#Late", "libs/app/app.go#Table"
+	const withNew = "{\"app.early\": \"Too early.\", \"app.late\": \"Too late.\", \"app.new\": \"New.\"}\n"
+	asked := []string{"TestKeys", "TestLate", "TestNamed", "TestRules", "TestShown", "TestTable"}
+	sometimes := func(key string) func(*testimpact.Config, *testimpact.Map) {
+		return func(_ *testimpact.Config, m *testimpact.Map) { m.Sometimes = []int{slices.Index(m.Funcs, key)} }
+	}
+	cases := []struct {
+		name string
+		edit func(*testimpact.Config, *testimpact.Map)
+		// updated are the files that differ from keyedTree(appGo).
+		updated map[string]string
+		// want are the picks, and narrow those at the level
+		// sometimes=function.
+		want, narrow []string
+		wantReason   string // "<test>: <part of its reasons>"
+	}{
+		{
+			"one that names a key whose value changed",
+			sometimes(late), map[string]string{data: lateChanged},
+			everyReader, asked,
+			"TestEarly: executed the package libs/app, and libs/app/app.go Late, which a test executes in one run and not in another, names CodeLate, which holds \"app.late\"",
+		},
+		{
+			"one that named a key that went",
+			sometimes(late),
+			map[string]string{data: earlyAlone, "libs/app/app.go": edit(t, appGo, "return CodeLate", "return \"\"")},
+			everyReader, asked,
+			"TestEarly: executed the package libs/app, and libs/app/app.go Late, which a test executes in one run and not in another, at the map's commit names CodeLate, which holds \"app.late\"",
+		},
+		{
+			"one the config lists as reading every key",
+			func(cfg *testimpact.Config, m *testimpact.Map) {
+				cfg.KeyedEmbeds[0].Every = append(cfg.KeyedEmbeds[0].Every, table)
+				sometimes(table)(cfg, m)
+			},
+			map[string]string{data: withNew},
+			[]string{"TestEarly", "TestKeys", "TestLate", "TestRules", "TestTable"}, []string{"TestKeys", "TestRules", "TestTable"},
+			"TestLate: executed the package libs/app, and libs/app/app.go Table, which a test executes in one run and not in another, can read every key (the texts by key)",
+		},
+		{
+			"one that a test may execute in the place of one that is gone",
+			func(_ *testimpact.Config, m *testimpact.Map) {
+				at := slices.IndexFunc(m.Tests, func(t testimpact.Test) bool { return t.Name == "TestEarly" })
+				m.Tests[at].Lost = []string{"libs/app"}
+			},
+			map[string]string{data: lateChanged},
+			everyReader, everyReader,
+			"TestEarly: executed a function of libs/app the tree no longer has under that name, which may be libs/app/app.go Late now, which names CodeLate, which holds \"app.late\"",
+		},
+		{
+			"one the config lists, in the place of one that is gone",
+			func(cfg *testimpact.Config, m *testimpact.Map) {
+				cfg.KeyedEmbeds[0].Every = append(cfg.KeyedEmbeds[0].Every, table)
+				at := slices.IndexFunc(m.Tests, func(t testimpact.Test) bool { return t.Name == "TestEarly" })
+				m.Tests[at].Lost = []string{"libs/app"}
+			},
+			map[string]string{data: withNew},
+			[]string{"TestEarly", "TestKeys", "TestRules", "TestTable"}, []string{"TestEarly", "TestKeys", "TestRules", "TestTable"},
+			"TestEarly: executed a function of libs/app the tree no longer has under that name, which may be libs/app/app.go Table now, which can read every key (the texts by key)",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, m, old, updated := keyedConfig(t), keyedMap(nil), keyedTree(appGo), keyedTree(appGo)
+			c.edit(cfg, m)
+			maps.Copy(updated, c.updated)
+			in := testimpact.Input{Config: cfg, Map: m, Tests: keyedTests(), Source: source{old: old, updated: updated}}
+			for _, file := range slices.Sorted(maps.Keys(c.updated)) {
+				in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: 'M'})
+			}
+			got, reasons := everyReason(selectPlan(t, in))
+			if !slices.Equal(got, c.want) {
+				t.Errorf("picked %q, want %q", got, c.want)
+			}
+			if name, part, _ := strings.Cut(c.wantReason, ": "); !strings.Contains(reasons[name], part) {
+				t.Errorf("the reasons of %s = %q, want one that holds %q", name, reasons[name], part)
+			}
+			in.Levels = testimpact.Levels{Sometimes: "function"}
+			if got, _ := everyReason(selectPlan(t, in)); !slices.Equal(got, c.narrow) {
+				t.Errorf("at the level sometimes=function: picked %q, want %q", got, c.narrow)
+			}
+		})
+	}
 }
 
-func (s basedKeyed) Base(file string) []byte { return content(s.base, file) }
+// landedKeyed is what a plan over m is made of for the change from base to
+// updated, where a landing made base of old, the tree of the map's commit;
+// each tree has every file of the one before it.
+func landedKeyed(t *testing.T, m *testimpact.Map, old, base, updated map[string]string) testimpact.Input {
+	t.Helper()
+	in := testimpact.Input{Config: keyedConfig(t), Map: m, Tests: keyedTests(), Source: baseSource{source{old: old, updated: updated}, base}}
+	for _, file := range slices.Sorted(maps.Keys(updated)) {
+		status := byte('M')
+		if _, had := old[file]; !had {
+			status = 'A'
+		}
+		if updated[file] != base[file] {
+			in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: status})
+		}
+		if base[file] != old[file] {
+			in.Since = append(in.Since, testimpact.Change{Path: file, Status: status})
+		}
+	}
+	return in
+}
 
 // A function that names a key and that the change itself adds stands for no
 // other of its package: no recorded test executed it, and one comes to it
@@ -589,19 +696,7 @@ func TestAFunctionTheChangeAddsThatNamesAKeyReachesNoOtherTestOfItsPackage(t *te
 			old, base, updated := keyedTree(appGo), keyedTree(appGo), keyedTree(appGo)
 			maps.Copy(base, c.base)
 			maps.Copy(updated, c.updated)
-			in := testimpact.Input{Config: keyedConfig(t), Map: keyedMap(nil), Tests: keyedTests(), Source: basedKeyed{source{old: old, updated: updated}, base}}
-			for _, file := range slices.Sorted(maps.Keys(updated)) {
-				status := byte('M')
-				if _, had := old[file]; !had {
-					status = 'A'
-				}
-				if updated[file] != base[file] {
-					in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: status})
-				}
-				if base[file] != old[file] {
-					in.Since = append(in.Since, testimpact.Change{Path: file, Status: status})
-				}
-			}
+			in := landedKeyed(t, keyedMap(nil), old, base, updated)
 			for _, trees := range []struct {
 				source testimpact.Source
 				want   []string
@@ -613,6 +708,113 @@ func TestAFunctionTheChangeAddsThatNamesAKeyReachesNoOtherTestOfItsPackage(t *te
 				}
 				if name, part, _ := strings.Cut(c.wantReason, ": "); !strings.Contains(reasons[name], part) {
 					t.Errorf("the reasons of %s = %q with a source %T, want one that holds %q", name, reasons[name], in.Source, part)
+				}
+			}
+		})
+	}
+}
+
+// A package that a landing added since the map's commit is code no record
+// knows. Where it names a changed key, a test whose code changed since may
+// ask for the key through it, as it may execute the package's own code when
+// that changes; a test whose code did not cannot.
+func TestAKeyNamedByAPackageThatCameAfterTheMapReachesTheTestsWithAnOlderRecord(t *testing.T) {
+	t.Parallel()
+	const data, web = "libs/text/data/app.json", "libs/text/data/web.json"
+	const app, refusal, broken = "libs/app/app.go", "libs/refusal/refusal.go", "libs/refusal/broken.go"
+	const withNew = "{\"app.early\": \"Too early.\", \"app.late\": \"Too late.\", \"app.old\": \"Old.\", \"app.new\": \"New.\"}\n"
+	const names = "package refusal\n\nconst Code = \"app.new\"\n\nfunc Text() string { return Code }\n"
+	// libs/app waits in every tree for libs/text, which starts after
+	// libs/refusal: that package's coming changes no order.
+	tree := keyedTree(edit(t, appGo, "package app\n", "package app\n\nimport _ \"example.com/repo/libs/text\"\n"))
+	tree["libs/text/text.go"] += "\nfunc init() { println() }\n"
+	tree[data], tree[web] = edit(t, withNew, ", \"app.new\": \"New.\"", ""), "{\"web.title\": \"Shop\"}\n"
+	calls := edit(t, tree[app], "import _ ", "import \"example.com/repo/libs/refusal\"\nimport _ ", "return \"app.early\"", "return refusal.Text()")
+	blank := edit(t, tree[app], "import _ ", "import _ \"example.com/repo/libs/refusal\"\nimport _ ")
+	landed := map[string]string{refusal: names, app: calls, data: withNew}
+	newer := edit(t, withNew, "New.", "Newer.")
+	own := []string{"TestKeys", "TestRules"}
+	older := []string{"TestEarly", "TestKeys", "TestRules"}
+	// everyTest are the tests whose binary the landing made start more.
+	everyTest := slices.Sorted(slices.Values(append([]string{"TestHelper"}, everyReader...)))
+	cases := []struct {
+		name string
+		// landed are the files of the change's base that differ from tree,
+		// that of the map's commit, and changed those the change edits.
+		landed, changed map[string]string
+		want            []string
+		wantReason      string // part of the reasons of TestEarly
+	}{
+		{
+			"the value of the key changed, and that of a key of another file",
+			landed, map[string]string{data: newer, web: "{\"web.title\": \"Store\"}\n"},
+			older, "its record is older than the code it runs (executed libs/app/app.go Early, which changed, since the map's commit), and the change touches " + data + ", of which libs/refusal/refusal.go Text, in a package that came after the map's commit, names Code, which holds \"app.new\"",
+		},
+		{
+			"the key went",
+			map[string]string{refusal: strings.ReplaceAll(names, "app.new", "app.old"), app: calls},
+			map[string]string{data: "{\"app.early\": \"Too early.\", \"app.late\": \"Too late.\"}\n"},
+			older, "libs/refusal/refusal.go Text, in a package that came after the map's commit, names Code, which holds \"app.old\"",
+		},
+		{
+			"the package names it as the binary starts",
+			map[string]string{refusal: "package refusal\n\nconst Code = \"app.new\"\n\nfunc init() { println(Code) }\n", app: blank, data: withNew},
+			map[string]string{data: newer},
+			everyTest, "of which the init function in libs/refusal/refusal.go, in a package that came after the map's commit, names Code, which holds \"app.new\"",
+		},
+		{
+			"the package has a function that the config lists as reading every key",
+			map[string]string{refusal: "package refusal\n\nfunc All() string { return \"\" }\n", app: strings.ReplaceAll(calls, "refusal.Text()", "refusal.All()"), data: withNew},
+			map[string]string{data: newer},
+			older, "of which libs/refusal/refusal.go All, in a package that came after the map's commit, can read every key (the texts by key)",
+		},
+		{
+			"a file of the package does not parse",
+			map[string]string{refusal: names, broken: "package refusal\n\nfunc {\n", app: calls, data: withNew}, map[string]string{data: newer},
+			everyReader, "(its keys cannot be followed: " + broken + " does not parse)",
+		},
+		{
+			"a file of the package does not parse, and no code of another package names it",
+			map[string]string{refusal: names, broken: "package refusal\n\nfunc {\n", app: blank, data: withNew},
+			map[string]string{data: newer},
+			everyTest, "the change touches " + data + ", and " + broken + " does not parse, in a package that came after the map's commit, and may name a key of it",
+		},
+		{
+			"the package names no changed key",
+			map[string]string{refusal: strings.ReplaceAll(names, "app.new", "app.other"), app: calls, data: withNew}, map[string]string{data: newer},
+			own, "",
+		},
+		{
+			"the change adds the package itself",
+			nil, landed,
+			older, "executed libs/app/app.go Early, which changed",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			base, updated := maps.Clone(tree), maps.Clone(tree)
+			maps.Copy(base, c.landed)
+			maps.Copy(updated, c.landed)
+			maps.Copy(updated, c.changed)
+			m := keyedMap(nil)
+			// Every binary says what it links, so that the package's coming
+			// is a reason for no test that does not execute it.
+			text := []string{mp + "libs/text", "embed", "testing"}
+			app := append([]string{mp + "libs/app"}, text...)
+			m.SetLinked(map[string][]string{"libs/text": text, "libs/app": app, "libs/web": append([]string{mp + "libs/web"}, app...)})
+			in := landedKeyed(t, m, tree, base, updated)
+			if strings.Contains(updated[refusal], "func All(") {
+				in.Config.KeyedEmbeds[0].Every = append(in.Config.KeyedEmbeds[0].Every, refusal+"#All")
+			}
+			for _, level := range []testimpact.Levels{{}, {Stale: "came"}} {
+				in.Levels = level
+				got, reasons := everyReason(selectPlan(t, in))
+				if !slices.Equal(got, c.want) {
+					t.Errorf("at the levels %q: picked %q, want %q", level, got, c.want)
+				}
+				if !strings.Contains(reasons["TestEarly"], c.wantReason) || strings.Contains(reasons["TestEarly"], web) {
+					t.Errorf("at the levels %q: the reasons of TestEarly = %q, want one that holds %q, and none for %s", level, reasons["TestEarly"], c.wantReason, web)
 				}
 			}
 		})

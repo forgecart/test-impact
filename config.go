@@ -876,6 +876,24 @@ func (c *Config) builds(file string, src []byte, tags []string) bool {
 	return err != nil || match
 }
 
+// everyPass reports whether the passes of the tests, the plain one and each
+// variant's, build a Go file alike: all of them, or none.
+func (c *Config) everyPass(file string, src []byte) bool {
+	held := c.builds(file, src, c.Build.Tags)
+	for _, v := range c.Variants {
+		tags := slices.Concat(c.Build.Tags, v.Tags)
+		if v.Name == c.variant {
+			// Build.Tags are this variant's (ForVariant): the plain pass
+			// is the one without them.
+			tags = slices.DeleteFunc(slices.Clone(c.Build.Tags), func(tag string) bool { return slices.Contains(v.Tags, tag) })
+		}
+		if c.builds(file, src, tags) != held {
+			return false
+		}
+	}
+	return true
+}
+
 // AllConstraints reports whether every test file counts, whatever its
 // build constraint (ConstraintsAll): two files may then declare a test of
 // one name.
