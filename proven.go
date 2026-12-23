@@ -3,47 +3,69 @@
 
 package testimpact
 
-// Proven is an earlier head of the change that was tested in full and was
-// green, as the caller says (testimpact plan -proven). A rule of every test
-// marked Once says nothing of a file that the run of that commit answers for.
+import "strings"
+
+// Proven is another run of the change that answers for files of it, as the
+// caller says: that of an earlier head that was tested in full and was green
+// (testimpact plan -proven), or one to come (Later, plan -full-later). A rule
+// of every test marked Once says nothing of a file that the run answers for.
 type Proven struct {
-	// Commit is the commit.
+	// Commit is the earlier head; "" for a run to come.
 	Commit string
-	// Files are the files its run answers for: each is in its tree as in the
-	// tree under test, or in neither, its own change touched the file, and
-	// for that its own config ran every test (Config.EveryTest).
+	// Files are the files the earlier head's run answers for: each is in its
+	// tree as in the tree under test, or in neither, its own change touched
+	// the file, and for that its own config ran every test (Config.EveryTest).
 	Files map[string]bool
+	// Later says that the run is to come. The change cannot land without it,
+	// and no other run answers for a file there: a rule marked Once runs every
+	// test. So it answers for every file here, whatever the file holds.
+	Later bool
 	// Problem says why the run answers for no file; "" where it may.
 	Problem string
 }
 
-// answers reports whether the run of the commit answers for a file.
-func (p *Proven) answers(file string) bool { return p != nil && p.Files[file] }
+// answers reports whether the run answers for a file.
+func (p *Proven) answers(file string) bool {
+	return p != nil && p.Problem == "" && (p.Later || p.Files[file])
+}
 
-// provenNote starts every note of Proven.Notes, which the log of a plan of
-// every test shows too (Plan.Print).
-const provenNote = "-proven "
+// provenNote and laterNote start every note of Proven.Notes, which the log of
+// a plan of every test shows too (Plan.Print).
+const (
+	provenNote = "-proven "
+	laterNote  = "-full-later"
+)
 
-// Notes words, for a plan and for the log, why the commit is not used, or
-// that its run answers for each of the files (Config.Spared).
+// Notes words, for a plan and for the log, why the run is not used, or that
+// it answers for each of the files (Config.Spared).
 func (p *Proven) Notes(files ...string) []string {
 	if p == nil {
 		return nil
 	}
+	run, answers := provenNote+p.Commit, " changed, but every test ran and passed at that commit with the file as it is now, which is enough for it (once): it is judged as any other file"
+	if p.Later {
+		run, answers = laterNote, " changed: a later run of this change runs every test for it before it lands (once), so it is judged as any other file here"
+	}
 	if p.Problem != "" {
-		return []string{provenNote + p.Commit + " is not used: " + p.Problem}
+		return []string{run + " is not used: " + p.Problem}
 	}
 	var notes []string
 	for _, file := range files {
-		notes = append(notes, provenNote+p.Commit+": "+file+" changed, but every test ran and passed at that commit with the file as it is now, which is enough for it (once): it is judged as any other file")
+		notes = append(notes, run+": "+file+answers)
 	}
 	return notes
+}
+
+// ofAnotherRun reports whether a note of a plan is one of Proven.Notes.
+func ofAnotherRun(note string) bool {
+	return strings.HasPrefix(note, provenNote) || strings.HasPrefix(note, laterNote)
 }
 
 // Spared reports whether a rule of every test would take a changed file in
 // a plan of the change, and none does for the run p speaks of: it answers for
 // the file, and every such rule is marked Once. The built-in rules of a
 // module's go.mod and go.sum are left out: Input.BuildList answers for those.
+// That a tool takes the file before every rule is not asked here.
 func (c *Config) Spared(p *Proven, file string) bool {
 	if !p.answers(file) {
 		return false
@@ -55,7 +77,7 @@ func (c *Config) Spared(p *Proven, file string) bool {
 
 // everyTest returns the rule of every test that takes a changed file. None
 // takes a Go file whose comments alone changed (commentsOnly), and one
-// marked Once none that an earlier run of every test answers for
+// marked Once none that another run of the change answers for
 // (Input.Proven): the plan notes a file that no rule takes for that.
 func (s *selection) everyTest(c Change, butModuleFiles bool) (Rule, bool) {
 	rule, ok := s.in.Config.fullRuleBut(c.Path, butModuleFiles, s.in.Blocks, false)

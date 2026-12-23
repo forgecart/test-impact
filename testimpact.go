@@ -216,8 +216,8 @@
 //
 // For a file that decides merely how the tests run, one green run of every
 // test is enough (Rule.Once): where an earlier head of the change was tested
-// in full for the file as it is now (Input.Proven), the file is judged as any
-// file is.
+// in full for the file as it is now, or a later run of the change will be
+// before it lands (Input.Proven), the file is judged as any file is.
 //
 // The recording after a landing records the tests the landing reaches, by
 // the same selection, function by function and never block by block, and

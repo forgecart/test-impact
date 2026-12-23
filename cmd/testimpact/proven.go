@@ -11,12 +11,49 @@ import (
 
 	"github.com/forgecart/test-impact"
 	"github.com/forgecart/test-impact/config"
+	"github.com/forgecart/test-impact/internal/entry"
+	"github.com/forgecart/test-impact/internal/fail"
 )
 
 // provenFlag adds -proven to the flags of a subcommand that judges a change
 // from its base.
 func provenFlag(flags *flag.FlagSet) *string {
 	return flags.String("proven", "", "with -base: an earlier head of the same change that was tested in full and was green. A fullRun rule marked once, as the built-in rule of the config's own file is, then does not count for a file that is in this commit as it is now, that the commit's own change touched (since its merge base with -trunk, by default -base), and for which the commit's own config ran every test. A commit that cannot be read is not used, and a note says why")
+}
+
+// laterFlag adds -full-later to the flags of a subcommand that judges a
+// change from its base.
+func laterFlag(flags *flag.FlagSet) *bool {
+	return flags.Bool("full-later", false, "with -base: a later run of the same change, which cannot land without it, is planned without this flag and runs every test for the files of a fullRun rule marked once, as a merge queue does. Such a rule, and the built-in one of the config's own file, then does not count here, whatever its file holds. Not together with -proven")
+}
+
+// oneOtherRun refuses -proven and -full-later together: the first says that
+// every test ran for the change's files, the second that it is still to.
+func oneOtherRun(subcommand, proven string, later bool) error {
+	if proven == "" || !later {
+		return nil
+	}
+	return fail.Newf(entry.CodeUsage, "%s takes -proven <commit> or -full-later, not both: either an earlier run of every test is enough for the files of a rule marked once, or a later one is to come", subcommand)
+}
+
+// baseAlone says why neither flag is used in a plan without -base.
+const baseAlone = "it is read with -base alone, for the plan of a change"
+
+// laterBy returns what a run to come answers for (-full-later): every file of
+// the change. That the change cannot land without that run, and that it is
+// planned without the flag, is the caller's word.
+//
+// The config of the tree under test says which rules are marked once, and the
+// change itself may have added the mark. No change frees itself of the run of
+// every test so: the run to come goes by the same config, and without the flag
+// a rule runs every test for its file, marked or not. So does the built-in
+// rule of the config's own file, which no config takes away.
+func laterBy(base string) *testimpact.Proven {
+	p := &testimpact.Proven{Later: true}
+	if base == "" {
+		p.Problem = baseAlone
+	}
+	return p
 }
 
 // provenBy returns what the run of an earlier head of the change answers for
@@ -42,7 +79,7 @@ func provenBy(g *git, cfg *testimpact.Config, commit, trunk, base, head string) 
 	trunk = cmp.Or(trunk, base)
 	switch {
 	case base == "":
-		return unused("it is read with -base alone, for the plan of a change")
+		return unused(baseAlone)
 	case !asked.hasCommit(commit):
 		return unused("the commit is not in this clone")
 	case cfg.File == "":
@@ -77,10 +114,10 @@ func provenBy(g *git, cfg *testimpact.Config, commit, trunk, base, head string) 
 	return &testimpact.Proven{Commit: commit, Files: files}
 }
 
-// after judges the jobs after the run of an earlier head of the change, and
-// returns the log's notes on it. A file that run answers for keeps no job for
-// a rule of every test (jobInput, buildList).
-func (r *reach) after(p *testimpact.Proven) []string {
+// beside judges the jobs beside another run of the change, and returns the
+// log's notes on it. A file that run answers for keeps no job for a rule of
+// every test (jobInput, buildList).
+func (r *reach) beside(p *testimpact.Proven) []string {
 	r.src.proven = p
 	var spared []string
 	for _, c := range r.changes {
@@ -90,6 +127,12 @@ func (r *reach) after(p *testimpact.Proven) []string {
 	}
 	if slices.ContainsFunc(spared, isModuleFile) {
 		r.build = buildList(r.git, r.src, r.changes)
+	}
+	if p != nil && p.Later {
+		// No run is of every test for a file that a tool takes before the rule,
+		// or whose comments alone changed: a plan does not note it either.
+		every := r.cfg.EveryTest(r.changes, r.src)
+		spared = slices.DeleteFunc(spared, func(file string) bool { return !every[file] })
 	}
 	return p.Notes(spared...)
 }

@@ -403,8 +403,8 @@ func (r *reach) readRecordings(dir string) {
 }
 
 // jobInput says why file is one every Go job reads (the config's
-// nx.jobInputs, or a rule of every test that no earlier run answers for:
-// Config.Spared), or "".
+// nx.jobInputs, or a rule of every test that no other run of the change
+// answers for: Config.Spared), or "".
 func (r *reach) jobInput(file string) string {
 	for _, rule := range r.cfg.Nx.JobInputs {
 		if testimpact.Matches(rule.Pattern, file) {
@@ -803,7 +803,7 @@ func (r *reach) unreached(dir string, strict bool) (packages int, stays string) 
 			return 0, c.Path + " changed, a file of the module"
 		}
 		// A go.mod or go.sum was judged by its versions (r.build), but for one
-		// an earlier run answers for: a job may still read it.
+		// another run answers for: a job may still read it.
 		if why := r.jobInput(c.Path); why != "" && (!isModuleFile(c.Path) || r.cfg.Spared(r.src.proven, c.Path)) {
 			return 0, c.Path + " changed: " + why
 		}
