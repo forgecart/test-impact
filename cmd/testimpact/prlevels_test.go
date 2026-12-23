@@ -285,9 +285,9 @@ func eventsOf(own *ownFile) []string {
 
 // The replay of a pull request's own gate runs, oldest first, one attempt
 // at a time: an own red resets, or steps by steps; a flake, an inherited
-// or nontest failure, a cancelled run and a missing verdict move nothing;
-// onGreen step, shared and stay each do what they say; and a merge-queue
-// run counts as the pull request's own.
+// or nontest failure, one that is not judged, a cancelled run and a missing
+// verdict move nothing; onGreen step, shared and stay each do what they
+// say; and a merge-queue run counts as the pull request's own.
 func TestPrLevelsReplaysThePullRequestsOwnRuns(t *testing.T) {
 	t.Parallel()
 	const atFloor = "sometimes=function,stale=came"
@@ -303,7 +303,9 @@ func TestPrLevelsReplaysThePullRequestsOwnRuns(t *testing.T) {
 			[]fakeGateRun{pullRun(101, "failure", ownRed)}, "widest", []string{"101/1 pull_request own"}},
 		{"step with steps 2", "{onRed: step, steps: 2}",
 			[]fakeGateRun{pullRun(101, "failure", ownRed)}, "widest", []string{"101/1 pull_request own"}},
-		{"flake, inherited, nontest, unpicked, cancelled and a missing verdict move nothing", "{onRed: reset}",
+		{"an own red counts beside failures that are not judged", "{onRed: reset}",
+			[]fakeGateRun{pullRun(101, "failure", planned("unjudged", "own", "unjudged"))}, "widest", []string{"101/1 pull_request own"}},
+		{"flake, inherited, nontest, unjudged, unpicked, cancelled and a missing verdict move nothing", "{onRed: reset}",
 			[]fakeGateRun{
 				pullRun(101, "failure", planned("flake")),
 				pullRun(102, "failure", planned("inherited", "flake")),
@@ -312,8 +314,9 @@ func TestPrLevelsReplaysThePullRequestsOwnRuns(t *testing.T) {
 				pullRun(105, "cancelled", planned()),
 				pullRun(106, "failure", keptArtifact{attempt: 1}),
 				pullRun(107, "failure"),
+				pullRun(108, "failure", planned("flake", "nontest", "own unpicked", "unjudged")),
 			}, atFloor,
-			[]string{"101/1 pull_request flake", "102/1 pull_request inherited", "103/1 pull_request nontest", "104/1 pull_request unpicked", "105/1 pull_request cancelled", "106/1 pull_request none", "107/1 pull_request none"}},
+			[]string{"101/1 pull_request flake", "102/1 pull_request inherited", "103/1 pull_request nontest", "104/1 pull_request unpicked", "105/1 pull_request cancelled", "106/1 pull_request none", "107/1 pull_request none", "108/1 pull_request unjudged"}},
 		{"onGreen step goes one level back toward shared", "{onRed: reset, onGreen: step}",
 			[]fakeGateRun{pullRun(101, "failure", ownRed), pullRun(102, "success", planned())}, atFloor,
 			[]string{"101/1 pull_request own", "102/1 pull_request green"}},
@@ -783,10 +786,12 @@ func TestPrLevelsWritesWhatPlanOwnReads(t *testing.T) {
 }
 
 // What moves nothing never brings a widened level back either: after an
-// own red, a flake, an inherited, nontest or unpicked failure, a cancelled
-// run and a missing verdict each leave it at the widest, with onGreen
-// shared. A success whose verdict holds a flake is green; a cancelled run
-// whose verdict holds an own red widens, for that red was found.
+// own red, a flake, an inherited, nontest or unpicked failure, one that is
+// not judged, a cancelled run and a missing verdict each leave it at the
+// widest, with onGreen shared. A success whose verdict holds a flake is
+// green, and one that holds a picked test that is not judged is not: that
+// test may be the pull request's own red. A cancelled run whose verdict
+// holds an own red widens, for that red was found.
 func TestPrLevelsMovesNothingButOnAnOwnRedOrASuccess(t *testing.T) {
 	t.Parallel()
 	const atFloor = "sometimes=function,stale=came"
@@ -803,6 +808,9 @@ func TestPrLevelsMovesNothingButOnAnOwnRedOrASuccess(t *testing.T) {
 		{"a missing verdict", pullRun(102, "failure", keptArtifact{attempt: 1}), "widest"},
 		{"a run still going", pullRun(102, "", planned()), "widest"},
 		{"a success with a flake", pullRun(102, "success", planned("flake")), atFloor},
+		{"a failure that is not judged", pullRun(102, "failure", planned("unjudged")), "widest"},
+		{"a success with a failure that is not judged", pullRun(102, "success", planned("flake", "unjudged")), "widest"},
+		{"a success with one that is not judged and the plan did not pick", pullRun(102, "success", planned("unjudged unpicked")), atFloor},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -817,6 +825,29 @@ func TestPrLevelsMovesNothingButOnAnOwnRedOrASuccess(t *testing.T) {
 	_, own, err := prLevelsRun(t, g, ownTrust(t, "{onRed: reset}"), sharedAtFloor)
 	if err != nil || ownOf(t, own) != "widest" || !slices.Equal(eventsOf(own), []string{"101/1 pull_request own"}) {
 		t.Errorf("a cancelled run with an own red: %v, own %q, events %q; want it widened", err, ownOf(t, own), eventsOf(own))
+	}
+}
+
+// What prlevels says of an attempt counts the failures that are not judged,
+// where there are some.
+func TestPrLevelsCountsTheFailuresThatAreNotJudged(t *testing.T) {
+	t.Parallel()
+	g := &gateGitHub{t: t, runs: []fakeGateRun{
+		pullRun(101, "failure", planned("flake", "unjudged", "unjudged")), pullRun(102, "success", planned("unjudged")), pullRun(103, "failure", planned("flake")),
+	}}
+	printed, _, err := prLevelsRun(t, g, ownTrust(t, "{onRed: reset}"), sharedAtFloor)
+	if err != nil {
+		t.Fatalf("prlevels: %v", err)
+	}
+	const holds = "its verdict holds no failed test of the pull request's own that the plan picked "
+	for _, says := range []string{
+		"run 101 attempt 1 (pull_request): unjudged: " + holds + "(0 unpicked, 0 inherited, 1 flake, 0 nontest, 2 unjudged); it ended as failure: ",
+		"run 102 attempt 1 (pull_request): unjudged: " + holds + "(0 unpicked, 0 inherited, 0 flake, 0 nontest, 1 unjudged); it ended as success: ",
+		"run 103 attempt 1 (pull_request): flake: " + holds + "(0 unpicked, 0 inherited, 1 flake, 0 nontest); it ended as failure: ",
+	} {
+		if !strings.Contains(printed, says) {
+			t.Errorf("printed\n%s\nwant %q in it", printed, says)
+		}
 	}
 }
 
