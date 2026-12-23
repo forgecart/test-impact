@@ -119,6 +119,7 @@ func TestComparisonsAddUp(t *testing.T) {
 	for _, c := range []struct{ one, other, want string }{
 		{now, now, ""},
 		{"message A { string b = 2; } service S { rpc Do(A) returns (C); }", "message A { string c = 1; } message C {} service S {}", "A C S, moved, lost, rpcs S.Do, members b b c"},
+		{now + " message D {}", "message A { string b = 1; } service S { rpc Do(A) returns (C); }", "C D, moved, lost"},
 		{"package p; " + now, now, "whole: \"package p\" went"},
 	} {
 		for _, versions := range [][]string{{c.one, c.other}, {c.other, c.one}} {

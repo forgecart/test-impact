@@ -492,8 +492,9 @@ func TestCodeOfOtherGeneratorsIsToldByTheNamesInIt(t *testing.T) {
 		{"a function for another service", response, gateway + "RegisterReturnServiceHandler", false},
 		{"a stub for the whole service, which holds no message", response, stubs + "RegisterOrderServiceServer", false},
 		{"a file of a longer name", field, deskGen + "/desk_notes.pb.go#Note.GetText", false},
+		{"a service that has the changed one's name, of a file that imports it", service, "gen/billing/v1/billingv1connect/billing.connect.go#orderServiceClient.Sum", false},
 	} {
-		got, reasons, _ := deskCase{desk: c.desk, more: map[string]string{"proto/desk/v1/desk_notes.proto": "syntax = \"proto3\";\npackage desk.v1;\noption go_package = \"example.com/repo/gen/desk/v1;deskv1\";\nmessage Memo {}\n"}, change: func(in *testimpact.Input) {
+		got, reasons, _ := deskCase{desk: c.desk, more: map[string]string{billingFile: billingProto + "\nservice OrderService {\n  rpc Sum(Rate) returns (Rate);\n}\n", "proto/desk/v1/desk_notes.proto": "syntax = \"proto3\";\npackage desk.v1;\noption go_package = \"example.com/repo/gen/desk/v1;deskv1\";\nmessage Memo {}\n"}, change: func(in *testimpact.Input) {
 			// TestRate's own code is of another file.
 			at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestRate" })
 			in.Map.Funcs = append(in.Map.Funcs, c.executed)

@@ -283,6 +283,7 @@ func TestCodeInTheGeneratedPackageCanMeetWhatChanged(t *testing.T) {
 	const beside = deskGen + "/more.go"
 	for _, c := range []struct{ name, desk, code, see, idle, sees string }{
 		{name: "it names the type", desk: shelf, code: "func More() any { return Shelf{} }", idle: "names Shelf, generated for what changed or holds it"},
+		{name: "it names that of a message within another", desk: deskEdit("string text = 1;", "string text = 1;\n    string by = 2;"), code: "func More() any { return Line_Note{} }", idle: "names Line_Note, generated for what changed or holds it"},
 		{name: "it names another's", desk: shelf, code: "func More() any { return Card{} }"},
 		{name: "it names a value", desk: renumbered, code: "func More() any { return Way_WAY_SEA }", idle: "which uses Way_WAY_SEA, changed in " + deskFile},
 		{name: "it names one that stays", desk: renumbered, code: "func More() any { return Way_WAY_UNSPECIFIED }"},
@@ -329,7 +330,7 @@ func TestAWayIsFoundByItsWordsAlone(t *testing.T) {
 		{name: "one below a comment that has a line as code has", before: "/*\nPackage see sees\ntype by type.\n*/\n", imports: `"connectrpc.com/grpcreflect"`, body: "grpcreflect.NewStaticReflector(name)", how: "hands descriptors to connectrpc.com/grpcreflect"},
 		{name: "protobuf's first module", imports: `"github.com/golang/protobuf/proto"`, body: "proto.MessageType(name)", how: "hands descriptors to github.com/golang/protobuf/proto"},
 		{name: "a directory of generated code", body: `ask("gen/desk")`, how: "holds the name gen/desk"},
-		{name: "one beside a comment with a pattern", before: "// Package see is one of libs/*.\n", body: `ask("gen/desk")`, how: "holds the name gen/desk"},
+		{name: "one beside a comment with a pattern", before: "// Package see is one of libs/*.\n", body: `ask("gen/desk") /* it asks */`, how: "holds the name gen/desk"},
 		{name: "an import of generated code alone", imports: `_ "example.com/repo/gen/desk/v1"`, body: "ask(1)"},
 		{name: "the variable of a descriptor", imports: "\"fmt\"\n\tdeskv1 \"example.com/repo/gen/desk/v1\"", body: "fmt.Sprint(deskv1.File_desk_v1_desk_proto)", how: "hands a descriptor to fmt"},
 		{name: "a function of the package that returns one", imports: `"fmt"`, body: "fmt.Sprint(schema())", how: "hands a descriptor to fmt"},
@@ -461,6 +462,9 @@ func TestNamesOfGeneratedCodeThatAreExplainedReachNobody(t *testing.T) {
 func TestATestFileThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 	t.Parallel()
 	const head = "package a\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nvar place protoreflect.MethodDescriptor\n\n"
+	// A package that the test file does not import has a method Publish that
+	// takes a descriptor, and says so.
+	const names = "package names\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nfunc (page) Publish(of protoreflect.FileDescriptor) {}\n"
 	for _, c := range []struct {
 		name, tests string
 		want        []string
@@ -473,9 +477,9 @@ func TestATestFileThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 		{"what else runs then", "func TestMain(m *testing.M) { place.Output().Fields() }\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) {}\n", []string{"TestIdle", "TestSees"}},
 		{"a file that does not parse", "func TestSees(t *testing.T) { place.Output()\n", []string{"TestIdle", "TestSees"}},
 		{"a method of a test file, which takes a descriptor", "func (page) Publish(of protoreflect.FileDescriptor) {}\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) { page{}.Publish(place.ParentFile()) }\n", nil},
-		{"one that takes anything", "func (page) Publish(of any) {}\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) { page{}.Publish(place.ParentFile()) }\n", []string{"TestSees"}},
+		{"one that takes anything, whatever that of another package does", "func (page) Publish(of any) {}\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) { page{}.Publish(place.ParentFile()) }\n", []string{"TestSees"}},
 	} {
-		got, reasons, _ := deskCase{desk: response, more: map[string]string{"e2e/a/a_test.go": head + c.tests}}.plan(t)
+		got, reasons, _ := deskCase{desk: response, more: map[string]string{"e2e/a/a_test.go": head + c.tests, "libs/names/names.go": names}}.plan(t)
 		got = slices.DeleteFunc(got, func(name string) bool { return name != "TestIdle" && name != "TestSees" })
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, c.want, reasons)
