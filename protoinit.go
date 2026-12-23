@@ -37,8 +37,8 @@ import (
 // change that brings a lookup often brings the rpc it looks up. As long as
 // the lookup was unknown, every test of the binaries ran, whatever else the
 // proto file changed. So a proto file answers only where its change can
-// reach no test but those picked here, and why no other test can break is
-// this:
+// reach no test but those picked here, as far as the code shows it. What
+// speaks for that is this, and what no text shows protoseers.go says:
 //
 //   - What was there is generated as before, but for the comments the
 //     generator copies. Every proto file that changed since the map's commit
