@@ -73,6 +73,9 @@ type testDecl struct {
 	// init functions of a file share "init".
 	key  string
 	file string
+	// pkg is the name in the file's package clause: the package's own, or
+	// that of its external test package.
+	pkg string
 	// names are the names code reaches it by: its own, and a method's
 	// receiver type's too (testRefs.uses says which of the two counts).
 	names []string
@@ -93,8 +96,8 @@ type testRefs struct {
 	// byName are the declarations by each of their names.
 	byName map[string][]int
 	// types are the names the test files declare as types; own holds true
-	// for those that no other code can have defined (ownTypes), and nothing
-	// where that was not asked.
+	// for each type, "<pkg>.<name>", that no other code can have defined
+	// (ownTypes).
 	types map[string]bool
 	own   map[string]bool
 	// why says why the package's test files cannot be judged; "" when they
@@ -152,7 +155,7 @@ func readTestRefs(tests, others map[string][]byte) *testRefs {
 			return refs
 		}
 		for _, decl := range file.Decls {
-			refs.add(name, decl)
+			refs.add(name, file.Name.Name, decl)
 		}
 	}
 	for at, d := range refs.decls {
@@ -163,27 +166,29 @@ func readTestRefs(tests, others map[string][]byte) *testRefs {
 	return refs
 }
 
-// ownTypes returns true for the types that the test files of a package
-// directory define and nothing else can, so that a method declared on the
-// name is one of theirs. The test files are of two packages: a name that is
-// an alias in one of them, or a type of the directory's other Go files, is
-// none of these, though the other package defines it; and no name is where
-// one of those files does not parse.
+// ownTypes returns true for the types, each "<pkg>.<name>", that the test
+// files of a package directory define and nothing else can, so that a method
+// declared on one is theirs. The test files are of two packages, and a type
+// one of them defines says nothing of the other's type of that name: that
+// may be of the directory's other Go files, though none is there to define
+// it, as with generated code no commit holds. An alias is none of these, and
+// neither is any type where one of those files does not parse.
 func ownTypes(tests, others map[string][]byte) map[string]bool {
 	own := map[string]bool{}
 	for _, src := range tests {
-		for name, defined := range declaredTypes(src) {
-			before, had := own[name]
-			own[name] = defined && (before || !had)
+		pkg, types := declaredTypes(src)
+		for name, defined := range types {
+			before, had := own[pkg+"."+name]
+			own[pkg+"."+name] = defined && (before || !had)
 		}
 	}
 	for _, src := range others {
-		names := declaredTypes(src)
-		if names == nil {
+		pkg, types := declaredTypes(src)
+		if types == nil {
 			return nil
 		}
-		for name := range names {
-			own[name] = false
+		for name := range types {
+			own[pkg+"."+name] = false
 		}
 	}
 	return own
@@ -195,7 +200,7 @@ func ownTypes(tests, others map[string][]byte) map[string]bool {
 // theirs among them, by each of its names.
 func (r *testRefs) uses(name string, d testDecl) bool {
 	receiver, _, method := strings.Cut(d.key, ".")
-	return !method || name == receiver || !r.own[receiver]
+	return !method || name == receiver || !r.own[d.pkg+"."+receiver]
 }
 
 // linkedAside says why a Go file holds what a reading by name cannot
@@ -230,11 +235,12 @@ func linkedAsideIn(name string, file *ast.File) string {
 	return ""
 }
 
-// add reads one top-level declaration of a test file.
-func (r *testRefs) add(file string, decl ast.Decl) {
+// add reads one top-level declaration of a test file, whose package clause
+// names pkg.
+func (r *testRefs) add(file, pkg string, decl ast.Decl) {
 	switch d := decl.(type) {
 	case *ast.FuncDecl:
-		item := testDecl{key: funcName(d), file: file, refs: map[string]bool{}}
+		item := testDecl{key: funcName(d), file: file, pkg: pkg, refs: map[string]bool{}}
 		item.names = []string{d.Name.Name}
 		if d.Recv != nil && len(d.Recv.List) > 0 {
 			item.names = append(item.names, typeName(d.Recv.List[0].Type))
@@ -254,7 +260,7 @@ func (r *testRefs) add(file string, decl ast.Decl) {
 			switch s := spec.(type) {
 			case *ast.TypeSpec:
 				r.types[s.Name.Name] = true
-				item := testDecl{key: s.Name.Name, file: file, names: []string{s.Name.Name}, refs: map[string]bool{}}
+				item := testDecl{key: s.Name.Name, file: file, pkg: pkg, names: []string{s.Name.Name}, refs: map[string]bool{}}
 				if s.TypeParams != nil {
 					namesIn(s.TypeParams, item.refs)
 				}
@@ -280,7 +286,7 @@ func (r *testRefs) add(file string, decl ast.Decl) {
 				for _, name := range s.Names {
 					// A blank variable is named by no code; one whose
 					// initialiser runs code still runs it at start.
-					item := testDecl{key: name.Name, file: file, names: []string{name.Name}, refs: names, start: start}
+					item := testDecl{key: name.Name, file: file, pkg: pkg, names: []string{name.Name}, refs: names, start: start}
 					if name.Name == "_" {
 						if !start {
 							continue
@@ -669,7 +675,7 @@ func (r *testRefs) reach(changed []changedDecl) testReach {
 func (r *testRefs) lent(reach testReach) string {
 	for at, d := range r.decls {
 		receiver, _, method := strings.Cut(d.key, ".")
-		if _, ok := reach.next[at]; ok && method && !r.own[receiver] {
+		if _, ok := reach.next[at]; ok && method && !r.own[d.pkg+"."+receiver] {
 			return d.key + lentMethod(receiver) + ", and " + r.way(reach, at) + " of the changed file"
 		}
 	}
@@ -795,9 +801,9 @@ func judgeTestFile(refs *testRefs, file string, old, updated []byte, files map[s
 	}
 	// A method of a type no test file alone defines, in either tree: the
 	// package's own code may call it through an interface.
-	oldTypes := declaredTypes(old)
+	pkg, oldTypes := declaredTypes(old)
 	for _, d := range changed {
-		if d.method && !refs.own[d.receiver] && !oldTypes[d.receiver] {
+		if d.method && !refs.own[pkg+"."+d.receiver] && !oldTypes[d.receiver] {
 			return fileReach{}, d.key + lentMethod(d.receiver)
 		}
 	}
@@ -848,15 +854,16 @@ func lentMethod(receiver string) string {
 	return " is a method of " + receiver + ", which the package's non-test code declares and may call through an interface"
 }
 
-// declaredTypes returns the names a Go file declares as types at the
-// package level: true for a type it defines, false for an alias, whose
-// methods are those of another type; nil where the file does not parse.
-func declaredTypes(src []byte) map[string]bool {
+// declaredTypes returns the name in a Go file's package clause and the names
+// the file declares as types at the package level: true for a type it
+// defines, false for an alias, whose methods are those of another type; nil
+// where the file does not parse.
+func declaredTypes(src []byte) (pkg string, names map[string]bool) {
 	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
 	if err != nil {
-		return nil
+		return "", nil
 	}
-	names := map[string]bool{}
+	names = map[string]bool{}
 	for _, decl := range file.Decls {
 		if d, ok := decl.(*ast.GenDecl); ok && d.Tok == token.TYPE {
 			for _, spec := range d.Specs {
@@ -865,7 +872,7 @@ func declaredTypes(src []byte) map[string]bool {
 			}
 		}
 	}
-	return names
+	return file.Name.Name, names
 }
 
 // sortedFiles returns the paths of files read, in order.

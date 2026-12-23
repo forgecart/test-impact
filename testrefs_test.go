@@ -250,6 +250,7 @@ func TestAMethodOfATestTypeIsFollowedByTheNameOfItsType(t *testing.T) {
 		{"the name of a subtest", "func TestSix(t *testing.T) { t.Run(\"Count\", func(t *testing.T) {}) }", nil, nil},
 		{"a reflection on another value", "func TestSix(t *testing.T) { _ = reflect.ValueOf(&Store{}).MethodByName(\"Count\") }", nil, nil},
 		{"a type of the external test package", "", map[string]string{"ext_test.go": outside + "type other struct{}\n\nfunc (other) Count() int { return 2 }\n\nfunc TestOutside(t *testing.T) { _ = other{}.Count() }\n"}, nil},
+		{"a method of another type of the external test package, whose name is the fake's", "", map[string]string{"ext_test.go": outside + "type fake struct{}\n\nfunc (fake) Count() int { return 2 }\n\nvar made = fake{}\n\nfunc TestOutside(t *testing.T) { _ = made.Count() }\n\nfunc TestApart(t *testing.T) { _ = (&shop.Store{}).Count() }\n"}, []string{"TestOutside"}},
 		// Code that may hold a fake.
 		{"what a helper makes, through an interface", "func made() interface{ Count() int } { return &fake{} }\n\nfunc TestSix(t *testing.T) { _ = made().Count() }", nil, []string{"TestSix"}},
 		{"what a helper of a helper makes", "func made() any { return &fake{} }\n\nfunc handed() any { return made() }\n\nfunc TestSix(t *testing.T) { _ = handed() }", nil, []string{"TestSix"}},
@@ -362,6 +363,36 @@ func TestAMethodOfATypeThatMayBeTheNonTestCodesReachesThePackage(t *testing.T) {
 			"Row.Count is a method of Row, which the package's non-test code declares",
 		},
 		{
+			"such a type, under a name the external test package gives one too",
+			[]string{
+				"package shop\n\nfunc (r *Row) Count() int { return 1 }\n",
+				"package shop\n\nfunc (r *Row) Count() int { return 2 }\n",
+			}, "",
+			map[string]string{"ext_test.go": "package shop_test\n\ntype Row struct{}\n"},
+			"Row.Count is a method of Row, which the package's non-test code declares",
+		},
+		{
+			"such a type, and the method went",
+			[]string{"package shop\n\nfunc (r *Row) Count() int { return 1 }\n", "package shop\n"}, "",
+			map[string]string{"ext_test.go": "package shop_test\n\ntype Row struct{}\n"},
+			"Row.Count is a method of Row, which the package's non-test code declares",
+		},
+		{
+			"such a type, by a method that names what changed",
+			helper, "func (r *Row) Label() int { return outer() }",
+			map[string]string{"ext_test.go": "package shop_test\n\ntype Row struct{}\n"},
+			"Row.Label is a method of Row, which the package's non-test code declares and may call through an interface, and references outer",
+		},
+		{
+			"a type the package's own code declares on one system, and a test file on the others",
+			[]string{
+				"package shop\n\nfunc (c *Cart) Count() int { return 1 }\n",
+				"package shop\n\nfunc (c *Cart) Count() int { return 2 }\n",
+			}, "",
+			map[string]string{"cart_linux.go": "package shop\n\ntype Cart struct{}\n", "cart_test.go": "//go:build !linux\n\npackage shop\n\ntype Cart struct{}\n"},
+			"Cart.Count is a method of Cart, which the package's non-test code declares",
+		},
+		{
 			"an alias of a type of the package's own code",
 			[]string{
 				"package shop\n\ntype mine = Store\n\nfunc (m *mine) Count() int { return 1 }\n",
@@ -408,6 +439,19 @@ func TestAMethodOfATypeThatMayBeTheNonTestCodesReachesThePackage(t *testing.T) {
 				t.Errorf("why = %q, want it to hold %q (reached %q)", why, c.why, slices.Sorted(maps.Keys(reasons)))
 			}
 		})
+	}
+}
+
+// A type of the external test package is its own, though the package's code
+// has one of that name.
+func TestAMethodOfATypeOfTheExternalTestPackageIsFollowedByItsName(t *testing.T) {
+	t.Parallel()
+	const file = "e2e/shop/ext_test.go"
+	const ext = "package shop_test\n\nimport \"testing\"\n\nfunc (Store) Count() int { return 1 }\n\nfunc TestOutside(t *testing.T) { _ = Store{}.Count() }\n\nfunc TestApart(t *testing.T) {}\n"
+	more := map[string]string{"ext_test.go": edit(t, ext, "return 1", "return 2"), "types_test.go": "package shop_test\n\ntype Store struct{}\n"}
+	reasons, why := testimpact.ReachOfTestFile(shopPackage(shopTest, more), file, ext)
+	if got, want := slices.Sorted(maps.Keys(reasons)), []string{"TestOutside"}; why != "" || !slices.Equal(got, want) {
+		t.Errorf("reached %q (why %q), want %q", got, why, want)
 	}
 }
 

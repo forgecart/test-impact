@@ -326,6 +326,11 @@ func TestAMethodThatWentFromATypeThatMayStayIsFollowed(t *testing.T) {
 			old["libs/jobs/fast.go"] = "package jobs\n\ntype Fast struct{}\n"
 			updated["libs/queue/fast.go"] = "package queue\n"
 		}, "uses Fast, Jobs"},
+		{"nor did it, where the external test package lost a type of its name", desk, func(old, updated map[string]string) {
+			old["libs/queue/fast.go"] = "package queue\n\nfunc (Fast) Jobs() int { return 1 }\n"
+			old["libs/queue/queue_test.go"] = "package queue_test\n\ntype Fast struct{}\n"
+			updated["libs/queue/fast.go"], updated["libs/queue/queue_test.go"] = "package queue\n", "package queue_test\n"
+		}, "uses Fast, Jobs"},
 		{"nor did it, where the template of generated code lost it", desk, func(old, updated map[string]string) {
 			old["libs/queue/fast.go"] = "package queue\n\nfunc (Fast) Jobs() int { return 1 }\n"
 			old["libs/queue/fast.go.tmpl"] = "package queue\n\ntype Fast struct{}\n"

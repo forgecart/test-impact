@@ -2153,17 +2153,20 @@ func (s *selection) readInterfaces(dir string, old bool, read func(string) []byt
 }
 
 // wentFrom answers whether a type went from the package in dir: a file that
-// changed since the map's commit defined it there, and no file of the tree
-// under test, test files among them, declares its name. A type that moved
-// to another file of the package did not go, and none did from a package
-// that does not read whole (readInterfaces).
+// changed since the map's commit, no test file, defined it there, and no
+// file of the tree under test, test files among them, declares its name. A
+// type that moved to another file of the package did not go, and none did
+// from a package that does not read whole (readInterfaces).
 func (s *selection) wentFrom(dir string) func(string) bool {
 	return func(name string) bool {
 		if s.interfacesIn(dir, false)("") || s.declaredIn(dir, false)(name) {
 			return false
 		}
 		for _, c := range append(slices.Clone(s.in.Changes), s.in.Since...) {
-			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && declaredTypes(s.in.Source.Old(c.Path))[name] {
+			if path.Dir(c.Path) != dir || !strings.HasSuffix(c.Path, ".go") || strings.HasSuffix(c.Path, "_test.go") {
+				continue
+			}
+			if _, types := declaredTypes(s.in.Source.Old(c.Path)); types[name] {
 				return true
 			}
 		}
