@@ -1,0 +1,361 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package testimpact_test
+
+import (
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/forgecart/test-impact"
+)
+
+// The cases of this file change something in a proto file that TestSees did
+// not execute the code of (protochange_test.go), and ask whether the function
+// See of libs/see/see.go, which it did execute, can meet that otherwise.
+
+// The changes of the cases.
+var (
+	// response gives a field to a message that an rpc returns, request to one
+	// that rpcs take, and shelf to one that nothing holds.
+	response = deskEdit("message PlaceResponse {\n  string id = 1;", "message PlaceResponse {\n  string id = 1;\n  string note = 2;")
+	request  = deskEdit("message CancelRequest {\n  string id = 1;", "message CancelRequest {\n  string id = 1;\n  string note = 2;")
+	shelf    = deskEdit("string name = 1;", "string name = 1;\n  string row = 2;")
+	// line gives one to a message that has another within it, and parcel is a
+	// message that came.
+	line   = deskEdit("int64 count = 1;", "int64 count = 1;\n  string unit = 3;")
+	parcel = deskProto + "\nmessage Parcel {}\n"
+	// speedier gives an enum a value, and renumbered another number to one.
+	speedier   = deskEdit("SPEED_UNSPECIFIED = 0;", "SPEED_UNSPECIFIED = 0;\n  SPEED_FAST = 1;")
+	renumbered = deskEdit("WAY_SEA = 1;", "WAY_SEA = 2;")
+	// option changes one of an rpc.
+	option = deskEdit("option deprecated = true;", "option deprecated = false;")
+)
+
+// seeing is libs/see/see.go with that body of See, which holds a descriptor of
+// each kind, and more declarations.
+func seeing(body string, more ...string) string {
+	return `package see
+
+import (
+	"fmt"
+	"os/exec"
+
+	"connectrpc.com/grpcreflect"
+	"example.com/other/docs"
+	deskv1 "example.com/repo/gen/desk/v1"
+	"example.com/repo/gen/desk/v1/deskv1connect"
+	"example.com/repo/libs/names"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/dynamicpb"
+)
+
+func See(file protoreflect.FileDescriptor, service protoreflect.ServiceDescriptor, method protoreflect.MethodDescriptor, message protoreflect.MessageDescriptor, name protoreflect.FullName, types registry, to page) {
+	` + body + "\n}\n" + strings.Join(append([]string{""}, more...), "\n")
+}
+
+func TestCodeThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
+	t.Parallel()
+	const (
+		finds   = "_, err := protoregistry.GlobalTypes.FindMessageByName(desc.FullName()); err == nil"
+		dynamic = "return dynamicpb.NewMessage(desc)"
+	)
+	for _, c := range []struct {
+		name, desk, see string
+		// how is what the pick of TestSees says, "" where it is not picked.
+		how string
+	}{
+		// The lists of a file's descriptor, and of the registry.
+		{"it lists the messages", shelf, seeing("file.Messages().Get(0)"), "it is led to (Messages)"},
+		{"it keeps the list, and lists them", shelf, seeing("all := file.Messages(); fmt.Sprint(all.Len(), all.Get(0).Fields())"), "it is led to (Messages)"},
+		{"it counts them", shelf, seeing("_ = file.Messages().Len()"), ""},
+		{"it counts them, and one came", parcel, seeing("_ = file.Messages().Len()"), "(Messages)"},
+		{"it counts those of the registry, and one came", parcel, seeing("types.NumMessages()"), "(NumMessages)"},
+		{"it looks one up that did not change", shelf, seeing(`file.Messages().ByName("Rest").Fields()`), ""},
+		{"it looks the changed one up", shelf, seeing(`file.Messages().ByName("Shelf").Fields()`), "holds the name Shelf in a text"},
+		{"it looks one up by a name it was handed", shelf, seeing("file.Messages().ByName(name.Name()).Fields()"), "it is led to (Messages)"},
+		{"it looks one up for its name", shelf, seeing("_ = file.Messages().ByName(name.Name()).FullName()"), ""},
+		{"it lists the enums", speedier, seeing("file.Enums().Get(0)"), "it is led to (Enums)"},
+		{"it ranges over the registry", shelf, seeing("types.RangeMessages(nil)"), "it is led to (RangeMessages)"},
+		{"it asks for a place in the list, and a message came", parcel, seeing("message.Index()"), "(Index)"},
+		{"it asks for a place in the list", shelf, seeing("message.Index()"), ""},
+
+		// What an rpc returns, and what it takes.
+		{"it asks what an rpc returns for its fields", response, seeing("method.Output().Fields()"), "it is led to (Output)"},
+		{"it asks it for its name", response, seeing("_ = method.Output().FullName()"), ""},
+		{"it compares it", response, seeing("_ = method.Output() == message"), ""},
+		{"it asks what an rpc takes, which did not change", response, seeing("method.Input().Fields()"), ""},
+		{"it asks what an rpc takes, which did", request, seeing("method.Input().Fields()"), "it is led to (Input)"},
+		{"it asks the rpc of a name that returns another", response, seeing(`service.Methods().ByName("Cancel").Output().Fields()`), ""},
+		{"it keeps that rpc", response, seeing(`cancel := service.Methods().ByName("Cancel"); cancel.Output().Fields()`), ""},
+		{"it asks the rpc of a name that returns it", response, seeing(`service.Methods().ByName("Place").Output().Fields()`), "it is led to (Output)"},
+		{"it keeps what an rpc returns, for its name", response, seeing("out := method.Output(); fmt.Sprint(out.Name())"), ""},
+		{"it keeps it, for its fields", response, seeing("out := method.Output(); fmt.Sprint(out.Name(), out.Fields())"), "it is led to (Output)"},
+		{"it declares a variable for it", response, seeing("var out = method.Output(); out.Fields()"), "it is led to (Output)"},
+		{"it hands the variable on to another", response, seeing("out := method.Output(); var other = out; other.Fields()"), "it is led to (Output)"},
+		{"it keeps it under its own name again", response, seeing("out := method.Output(); { out := out; fmt.Sprint(out.Name()) }"), ""},
+		{"it keeps it so, for its fields", response, seeing("out := method.Output(); { out := out; fmt.Sprint(out.Fields()) }"), "it is led to (Output)"},
+		{"two variables that are set to each other", response, seeing("a := method.Output(); { b := a; { a := b; fmt.Sprint(a.Name(), b.Name()) } }"), ""},
+		{"it sets a field to it", response, seeing("to.of = method.Output()"), "it is led to (Output)"},
+		{"it hands the method on", response, seeing("defer to.ask(method.Output)"), "hands on what leads to it (Output)"},
+		{"a program's output", response, seeing(`out, _ := exec.Command("git", "log").Output(); fmt.Sprint(out)`), ""},
+		{"a field of that name", response, seeing("_ = to.Output.text"), ""},
+
+		// Another function it hands that to.
+		{"to one that asks for its name", response, seeing("text(method.Output())", "func text(of protoreflect.MessageDescriptor) string { return string(of.FullName()) }"), ""},
+		{"to one that asks for its fields", response, seeing("text(method.Output())", "func text(of protoreflect.MessageDescriptor) int { return of.Fields().Len() }"), "it is led to (Output)"},
+		{"to one that hands it on to such a one", response, seeing("text(method.Output())", "func text(of protoreflect.MessageDescriptor) int { return count(of) }", "func count(of protoreflect.MessageDescriptor) int { return of.Fields().Len() }"), "it is led to (Output)"},
+		{"to one that hands it to itself", response, seeing("text(method.Output())", "func text(of protoreflect.MessageDescriptor) string { return text(of) + string(of.Name()) }"), ""},
+		{"to two that hand it to each other", response, seeing("text(method.Output())", "func text(of protoreflect.MessageDescriptor) string { return count(of) }", "func count(of protoreflect.MessageDescriptor) string { return text(of) + string(of.Name()) }"), "it is led to (Output)"},
+		{"to the second of two, of which the first asks for its fields", response, seeing("text(method.Output()); count(method.Output())", "func text(of protoreflect.MessageDescriptor) string { count(of); return of.Fields() }", "func count(of protoreflect.MessageDescriptor) string { return text(of) }"), "it is led to (Output)"},
+		{"to one of its own that has the name of another", response, seeing("text := func(of protoreflect.MessageDescriptor) { of.Fields() }; text(method.Output())", "func text(of protoreflect.MessageDescriptor) {}"), "it is led to (Output)"},
+		{"to one that takes any number", response, seeing("text(method.Output())", "func text(of ...protoreflect.MessageDescriptor) {}"), "it is led to (Output)"},
+		{"to a method", response, seeing("to.text(method.Output())", "func (page) text(of protoreflect.MessageDescriptor) {}"), "it is led to (Output)"},
+		{"to a package of the workspace that asks for its name", response, seeing("names.Of(method.Output())"), ""},
+		{"to a package of the workspace that asks for its fields", response, seeing("names.All(method.Output())"), "it is led to (Output)"},
+		{"to a package outside the workspace", response, seeing("docs.Write(method.Output())"), "it is led to (Output)"},
+
+		// The registry, asked for a name.
+		{"it finds the changed message", shelf, seeing(`t, _ := types.FindMessageByName("desk.v1.Shelf"); t.Descriptor().Fields()`), "holds the name Shelf in a text"},
+		{"it finds another", shelf, seeing(`t, _ := types.FindMessageByName("desk.v1.Card"); t.Descriptor().Fields()`), ""},
+		{"it finds one by a name it was handed", shelf, seeing("t, _ := types.FindMessageByName(name); t.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
+		{"it finds one by its type's address", shelf, seeing("t, _ := types.FindMessageByURL(name); t.Descriptor().Fields()"), "it is led to (FindMessageByURL)"},
+		{"it finds one and makes a message, which executes its code", shelf, seeing("t, _ := types.FindMessageByName(name); m := t.New(); t.Descriptor().Fields(); m.Descriptor()"), ""},
+		{"it may make none", shelf, seeing("t, _ := types.FindMessageByName(name); if ok { t.New() }; t.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
+		{"it makes one of another type", shelf, seeing("t, _ := types.FindMessageByName(name); u, _ := types.FindMessageByName(name); u.New(); t.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
+		{"it hands the type on to a name that another type has too", shelf, seeing("t, _ := types.FindMessageByName(name); t.New(); { u := t; u.Descriptor().Fields() }; u, _ := types.FindMessageByName(name); u.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
+		{"it finds another after it made one", shelf, seeing("t, _ := types.FindMessageByName(name); t.New(); t, err := types.FindMessageByName(name); t.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
+		{"it may jump over the making", shelf, seeing("t, _ := types.FindMessageByName(name); if ok { goto done }; t.New(); done: t.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
+		{"it finds a value that has another number", renumbered, seeing(`v, _ := types.FindDescriptorByName("desk.v1.WAY_SEA"); fmt.Sprint(v)`), "holds the name WAY_SEA in a text"},
+		{"it makes messages of every type of the registry", shelf, seeing("read(dynamicpb.NewTypes(protoregistry.GlobalFiles))"), "makes messages of every type it has the descriptor of (NewTypes)"},
+		{"it finds what an rpc takes, which did not change", response, seeing("t, _ := types.FindMessageByName(method.Input().FullName()); t.Descriptor().Fields()"), ""},
+		{"it finds what an rpc returns", response, seeing("t, _ := types.FindMessageByName(method.Output().FullName()); t.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
+		{"it takes what it finds for a service", shelf, seeing("d, _ := types.FindDescriptorByName(name); s := d.(protoreflect.ServiceDescriptor); s.Methods()"), ""},
+		{"it takes what it finds for a service, and one changed", option, seeing("d, _ := types.FindDescriptorByName(name); s := d.(protoreflect.ServiceDescriptor); s.Options()"), "it is led to (FindDescriptorByName)"},
+		{"it takes what it finds for a message", shelf, seeing("d, _ := types.FindDescriptorByName(name); m := d.(protoreflect.MessageDescriptor); m.Fields()"), "it is led to (FindDescriptorByName)"},
+
+		// A message of a name the registry does not know is none of the file's.
+		{"it makes a message of the registry's type, or else its own", response, seeing("fresh(method.Output())", "func fresh(desc protoreflect.MessageDescriptor) any { if "+finds+" { return nil }; "+dynamic+" }"), ""},
+		{"it does so in an else", response, seeing("fresh(method.Output())", "func fresh(desc protoreflect.MessageDescriptor) any { if "+finds+" { found() } else { "+dynamic+" }; return nil }"), ""},
+		{"it goes on where the registry knows it", response, seeing("fresh(method.Output())", "func fresh(desc protoreflect.MessageDescriptor) any { if "+finds+" { found() }; "+dynamic+" }"), "it is led to (Output)"},
+		{"it asks for something else too", response, seeing("fresh(method.Output())", "func fresh(desc protoreflect.MessageDescriptor) any { if "+finds+" && ok { return nil }; "+dynamic+" }"), "it is led to (Output)"},
+		{"it asks another registry", response, seeing("fresh(method.Output())", "func fresh(desc protoreflect.MessageDescriptor) any { if "+strings.Replace(finds, "protoregistry.GlobalTypes", "own", 1)+" { return nil }; "+dynamic+" }"), "it is led to (Output)"},
+		{"it asks after it made one", response, seeing("fresh(method.Output())", "func fresh(desc protoreflect.MessageDescriptor) any { dynamicpb.NewMessage(desc); if "+finds+" { return nil }; return nil }"), "it is led to (Output)"},
+
+		// What is declared within it.
+		{"it asks what a message stands in", line, seeing("message.Parent().Fields()"), "it is led to (Parent)"},
+		{"it asks that for its name", line, seeing("_ = message.Parent().Name()"), ""},
+		{"nothing stands in the one that changed", shelf, seeing("message.Parent().Fields()"), ""},
+
+		// The rpcs of a service that changed.
+		{"it asks an rpc for its options", option, seeing("service.Methods().ByName(name.Name()).Options()"), "it is led to (Methods)"},
+		{"it asks the rpc that changed", option, seeing(`service.Methods().ByName("Cancel").Options()`), "holds the name Cancel in a text"},
+		{"it asks another rpc", option, seeing(`service.Methods().ByName("Place").Options()`), ""},
+		{"it asks a service for its rpcs", option, seeing("file.Services().ByName(name.Name()).Methods()"), "lists what a descriptor or a type holds (Methods)"},
+		{"it asks what another service returns", option, seeing(`file.Services().ByName("ReturnService").FullName()`), ""},
+		{"it asks an rpc for its service", option, seeing("method.Parent().Options()"), "it is led to (Parent)"},
+		{"it lists the rpcs, and a message changed", shelf, seeing("service.Methods().Get(0).Options()"), ""},
+		{"it names the service in a path", option, seeing(`fmt.Sprint("/desk.v1.OrderService/Place")`), "holds the name OrderService in a text"},
+		{"it names the interface of the service", option, seeing("var client deskv1connect.OrderServiceClient; fmt.Sprint(client)"), "names OrderServiceClient, which is generated for it"},
+
+		// Code that is no part of the workspace.
+		{"it serves the descriptors", shelf, seeing("grpcreflect.NewStaticReflector(string(name))"), "hands descriptors to connectrpc.com/grpcreflect"},
+		{"it prints the file's descriptor", shelf, seeing("fmt.Sprint(file)"), "hands a descriptor to fmt"},
+		{"it prints its name", shelf, seeing("fmt.Sprint(file.Path())"), ""},
+		{"it hands it to a package outside the workspace", shelf, seeing("docs.Write(file)"), "hands a descriptor to example.com/other/docs"},
+		{"it hands it to a method nobody knows", shelf, seeing("to.Publish(file)"), "hands a descriptor to the method Publish"},
+		{"it hands it to a method of the package", shelf, seeing("to.Publish(file)", "func (page) Publish(of protoreflect.FileDescriptor) {}"), ""},
+		{"it hands it to one of an interface of the package", shelf, seeing("to.Publish(file)", "type publisher interface{ Publish(of protoreflect.FileDescriptor) }"), ""},
+		{"it hands it to a method of the package that takes anything", shelf, seeing("to.Publish(file)", "func (page) Publish(of any) { docs.Write(of) }"), "hands a descriptor to the method Publish"},
+		{"it hands it to one that takes what its type was given", shelf, seeing("to.Publish(file)", "func (book[T]) Publish(of T) { docs.Write(of) }"), "hands a descriptor to the method Publish"},
+		{"it hands it to a method of another package of the workspace", shelf, seeing("to.Print(file)"), ""},
+		{"a method hands it to one of its own name", shelf, seeing("var b book; b.Publish(file)", "func (b book) Publish(of protoreflect.FileDescriptor) { b.next.Publish(of) }"), "hands a descriptor to the method Publish"},
+		{"it hands it to one of two that takes anything", shelf, seeing("to.Publish(file)", "func (page) Publish(of protoreflect.FileDescriptor) {}", "func (book) Publish(of ...any) { docs.Write(of) }"), "hands a descriptor to the method Publish"},
+		{"it asks protobuf's first module", shelf, strings.Replace(seeing("proto.MessageType(string(name))"), `"example.com/other/docs"`, `"github.com/golang/protobuf/proto"`, 1), "hands descriptors to github.com/golang/protobuf/proto"},
+		{"it renders a template", shelf, seeing("to.Execute(nil, names.All)"), "renders a template (Execute)"},
+		{"it runs the go command", shelf, seeing(`exec.Command("go", "vet", "./...")`), "runs the go command"},
+		{"it reads a generated file", shelf, seeing(`read("gen/desk/v1/desk.pb.go")`), "holds the name .pb in a text"},
+
+		// Its names.
+		{"it holds the message's name in a sentence", shelf, seeing(`fmt.Sprint("a Shelf of books")`), ""},
+		{"it holds its full name in one", shelf, seeing(`fmt.Sprint("no desk.v1.Shelf here")`), "holds the name Shelf in a text"},
+		{"it names the message's type", shelf, seeing("fmt.Sprint(deskv1.Shelf{})"), "names Shelf, which is generated for it"},
+		{"it names another's", shelf, seeing("fmt.Sprint(deskv1.Card{})"), ""},
+		{"it names the type of an enum that got a value", speedier, seeing("fmt.Sprint(deskv1.Speed(0))"), ""},
+		{"it names a value that stays", speedier, seeing("fmt.Sprint(deskv1.Speed_SPEED_UNSPECIFIED)"), ""},
+		{"it reads the names of the values", speedier, seeing("fmt.Sprint(deskv1.Speed_name)"), "which uses Speed_name, Speed_value, changed in " + deskFile},
+		{"it names a value that has another number", renumbered, seeing("fmt.Sprint(deskv1.Way_WAY_SEA)"), "which uses Way_WAY_SEA, Way_name, Way_value, changed in " + deskFile},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got, reasons, plan := deskCase{desk: c.desk, more: map[string]string{
+				seeFile:               c.see,
+				"libs/names/names.go": "package names\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nfunc Of(d protoreflect.Descriptor) string { return string(d.FullName()) }\n\nfunc All(d protoreflect.MessageDescriptor) int { return d.Fields().Len() }\n\nfunc (l *List) Print(d protoreflect.FileDescriptor) {}\n",
+			}}.plan(t)
+			reason := reasons["e2e/a TestSees"]
+			if picked := slices.Contains(got, "TestSees"); picked != (c.how != "") || !strings.Contains(reason, c.how) {
+				t.Errorf("TestSees is picked = %v for %q, want %q (notes %q)", picked, reason, c.how, plan.Notes)
+			}
+			// One that executed code of the file and not See, and one that did
+			// the opposite.
+			if slices.Contains(got, "TestIdle") || slices.Contains(got, "TestApart") {
+				t.Errorf("picked %q (reasons %q)", got, reasons)
+			}
+		})
+	}
+}
+
+// What stands outside the functions is seen by those that name it, and where
+// it runs as the process starts by every test of the binary.
+func TestADeclarationThatCanMeetWhatChangedReachesTheTestsThatNameIt(t *testing.T) {
+	t.Parallel()
+	const holder = "libs/see/holder.go"
+	for _, c := range []struct {
+		name, holds, see string
+		want             []string
+	}{
+		{"another name of the type", "type Rack = deskv1.Shelf", "_ = Rack{}", []string{"TestSees"}},
+		{"a list of it", "type Racks []*deskv1.Shelf", "_ = Racks{{Name: name}}", []string{"TestSees"}},
+		{"a struct with one", "type rack struct{ of deskv1.Shelf }", "var r rack; _ = r.of.Name", []string{"TestSees"}},
+		{"a struct with some", "type rack struct{ of [2]deskv1.Shelf }", "var r rack; _ = r.of[0].Name", []string{"TestSees"}},
+		{"another name of that", "type Rack = deskv1.Shelf\n\ntype Racks []Rack", "_ = Racks{{Name: name}}", []string{"TestSees"}},
+		{"a variable", "var first = &deskv1.Shelf{}", "_ = first.Name", []string{"TestSees"}},
+		{"nobody names it", "type Rack = deskv1.Shelf", "_ = 1", nil},
+		{"a struct with a pointer to one", "type rack struct{ of *deskv1.Shelf }", "var r rack; _ = r.of", nil},
+		{"an interface and a function's type that take one", "type racks interface{ Put(deskv1.Shelf) }\n\ntype put func(deskv1.Shelf)", "var r racks; var p put; _, _ = r, p", nil},
+		{"a type of a message that did not change", "type Rack = deskv1.Card", "_ = Rack{}", nil},
+		{"a variable that is never named", "var _ = deskv1.Shelf{}", "_ = 1", nil},
+		{"a name in a text of a constant", `const shelf = "desk.v1.Shelf"`, "_ = 1", []string{"TestIdle", "TestSees"}},
+		{"a variable set to what lists a descriptor", "var all = deskv1.File_desk_v1_desk_proto.Messages()", "_ = 1", []string{"TestIdle", "TestSees"}},
+	} {
+		got, reasons, _ := deskCase{desk: shelf, more: map[string]string{
+			seeFile: "package see\n\nfunc See() { " + c.see + " }\n",
+			holder:  "package see\n\nimport deskv1 \"example.com/repo/gen/desk/v1\"\n\n" + c.holds + "\n",
+		}}.plan(t)
+		got = slices.DeleteFunc(got, func(name string) bool { return name != "TestIdle" && name != "TestSees" })
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, c.want, reasons)
+		}
+	}
+}
+
+// A test file can meet what changed too: its test, and those that reference a
+// declaration of it that can.
+func TestATestFileThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
+	t.Parallel()
+	const head = "package a\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nvar place protoreflect.MethodDescriptor\n\n"
+	for _, c := range []struct {
+		name, tests string
+		want        []string
+	}{
+		{"nothing", "func TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) {}\n", nil},
+		{"a test function", "func TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) { place.Output().Fields() }\n", []string{"TestSees"}},
+		{"one that asks for a name", "func TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) { t.Log(place.Output().Name()) }\n", nil},
+		{"a helper", "func fields() any { return place.Output().Fields() }\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) { fields() }\n", []string{"TestSees"}},
+		{"a variable, which is set as the process starts", "var output = place.Output()\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) {}\n", []string{"TestIdle", "TestSees"}},
+		{"what else runs then", "func TestMain(m *testing.M) { place.Output().Fields() }\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) {}\n", []string{"TestIdle", "TestSees"}},
+		{"a file that does not parse", "func TestSees(t *testing.T) { place.Output()\n", []string{"TestIdle", "TestSees"}},
+	} {
+		got, reasons, _ := deskCase{desk: response, more: map[string]string{"e2e/a/a_test.go": head + c.tests}}.plan(t)
+		got = slices.DeleteFunc(got, func(name string) bool { return name != "TestIdle" && name != "TestSees" })
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, c.want, reasons)
+		}
+	}
+}
+
+// What a record holds beside the code can show that a test met what changed.
+func TestARecordThatMayHoldWhatChangedKeepsItsTest(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, opened, lost, executed string
+		how                          string
+	}{
+		{name: "nothing"},
+		{name: "a file of the tree", opened: seeFile},
+		{name: "a go.mod, as the go command does", opened: "e2e/go.mod", how: "as the go command does"},
+		{name: "a directory of generated code", opened: deskGen + "/", how: "where code generated from " + deskFile + " stands"},
+		{name: "a file of no tree", opened: "gen/docs/desk.json", how: "which the tree does not hold and may be generated"},
+		{name: "a function of the generated code that went", lost: deskGen, how: "executed a function of " + deskGen + " that the tree no longer has under that name"},
+		{name: "one of a package under it", lost: deskGen + "/deskv1connect", how: "executed a function of " + deskGen + "/deskv1connect that the tree no longer has"},
+		{name: "one of another package", lost: "libs/names"},
+		{name: "code of a generator nobody knows", executed: "gen/docs/docs.go#Page.Text", how: "generated code the tree does not hold, which may list what a descriptor holds"},
+	} {
+		_, reasons, _ := deskCase{desk: shelf, change: func(in *testimpact.Input) {
+			at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestIdle" })
+			test := &in.Map.Tests[at]
+			if c.opened != "" {
+				test.Read = []string{c.opened}
+			}
+			if c.lost != "" {
+				test.Lost = []string{c.lost}
+			}
+			if c.executed != "" {
+				in.Map.Funcs = append(in.Map.Funcs, c.executed)
+				test.Executed = append(test.Executed, len(in.Map.Funcs)-1)
+			}
+		}}.plan(t)
+		if reason := reasons["e2e/a TestIdle"]; (reason != "") != (c.how != "") || !strings.Contains(reason, c.how) {
+			t.Errorf("%s: picked for %q, want %q", c.name, reason, c.how)
+		}
+	}
+}
+
+// Code that landed since the map's commit was executed by no recording: where
+// it can meet what changed, no record says which test does.
+func TestCodeThatLandedAndCanMeetWhatChangedKeepsEveryTest(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, landed string
+		why          string
+	}{
+		{"it lists the messages", seeing("file.Messages().Get(0)"), "asks more than its name of what it is led to (Messages)"},
+		{"it names the type of what changed", seeing("fmt.Sprint(deskv1.PlaceResponse{})"), "names PlaceResponse, which changed or holds what did"},
+		{"it names the type of what holds it", seeing("fmt.Sprint(deskv1.PlaceRequest{})"), ""},
+		{"it calls an rpc that returns it", seeing("client.Place(ctx, nil)"), "names Place, an rpc that takes or returns what changed"},
+		{"it does nothing of the kind", seeing("fmt.Sprint(1)"), ""},
+		{"it does not parse", "package see\n\nfunc See() { file.Messages()\n", seeFile + ", which landed since the map's commit, does not parse"},
+	} {
+		got, reasons, _ := deskCase{desk: response, landed: map[string]fileEdit{seeFile: {"package see\n\nfunc See() {}\n", c.landed}}}.plan(t)
+		picked := slices.Contains(got, "TestIdle")
+		if picked != (c.why != "") || !strings.Contains(reasons["e2e/a TestIdle"], c.why) {
+			t.Errorf("%s: TestIdle is picked = %v for %q, want %q", c.name, picked, reasons["e2e/a TestIdle"], c.why)
+		}
+	}
+	// What holds the changed message is asked for as well: here an order holds
+	// a card.
+	card := deskEdit("string number = 1;", "string number = 1;\n  string name = 2;")
+	got, reasons, _ := deskCase{desk: card, landed: map[string]fileEdit{seeFile: {"package see\n\nfunc See() {}\n", seeing("fmt.Sprint(deskv1.Order{})")}}}.plan(t)
+	if !slices.Contains(got, "TestIdle") || !strings.Contains(reasons["e2e/a TestIdle"], "names Order, which changed or holds what did") {
+		t.Errorf("a landing that names what holds the changed message: picked %q (reasons %q)", got, reasons)
+	}
+}
+
+// A proto file in the planned module whose change reaches nobody is no test
+// data of the package above it, which is what a file nobody opened there is.
+func TestAProtoFileInTheModuleReachesNobodyByItsPlace(t *testing.T) {
+	t.Parallel()
+	const inside = "e2e/a/api/api.proto"
+	text := "syntax = \"proto3\";\npackage api.v1;\noption go_package = \"example.com/repo/gen/api/v1;apiv1\";\nmessage Call {}\nmessage Free {}\n"
+	for _, c := range []struct {
+		name, executed string
+		want           []string
+	}{
+		{"a test executed code generated from it", "gen/api/v1/api.pb.go#Call.ProtoReflect", nil},
+		{"none did, and no rule says who uses it", "", slices.Sorted(maps.Keys(deskTests))},
+	} {
+		got, reasons, _ := deskCase{changed: map[string]fileEdit{inside: {text, edited(text, "message Free {}", "message Free { string id = 1; }")}}, change: func(in *testimpact.Input) {
+			in.Config.Generated.Proto.Root = ""
+			if c.executed != "" {
+				in.Map.Funcs = append(in.Map.Funcs, c.executed)
+				in.Map.Tests[0].Executed = append(in.Map.Tests[0].Executed, len(in.Map.Funcs)-1)
+			}
+		}}.plan(t)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, c.want, reasons)
+		}
+	}
+}

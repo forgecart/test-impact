@@ -1,0 +1,1203 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package testimpact
+
+import (
+	"bytes"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"maps"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/forgecart/test-impact/internal/protofile"
+)
+
+// What can meet a declaration that a proto file had and that changed, without
+// executing the code generated for it (protochange.go).
+//
+// Whoever holds a message of a type has executed its code: a message is made,
+// read and written through its method ProtoReflect, whether it stands alone or
+// in another, and whether the caller names its type or found it in the
+// registry. What is left are the ways to its descriptor that touch no message,
+// and those to its Go type:
+//
+//   - the lists of a descriptor: the messages and the enums of a file or of a
+//     message (Messages, Enums) and, where a service changed, the services of
+//     a file and the rpcs of one (Services, Methods);
+//   - the registry, which lists what it holds (RangeMessages, RangeEnums) and
+//     is asked for a name (finders);
+//   - an rpc, for what it takes and returns (Input, Output), where a message
+//     that changed or that holds one is among them; and what stands within
+//     such a message or such a service, for the one it stands in (Parent);
+//   - what is handed a descriptor and cannot be asked what it does with it: a
+//     library outside the workspace, a template, and the packages whose work
+//     is to read descriptors, as for a newcomer (protoseers.go), with those of
+//     protobuf's first module for Go (oldProtobuf) and with the registry that
+//     makes messages of every type of a file (NewTypes);
+//   - its name in a text, to ask one of these for it;
+//   - its Go type, the constants of an enum's values and the maps of their
+//     names, in code that reads them as they are.
+//
+// A program that asks every rpc for what it returns, to compare its name with
+// that of a message it has, meets nothing of the message: so a descriptor that
+// a route leads to is followed through the declaration, through its variables
+// and into the functions of the workspace it is handed to, and counts only
+// where something else is asked of it than a name (routeFlow.only). A type
+// that the registry returned is followed likewise: making a message of it
+// executes the message's code, and is seen by that (madeBefore). What is done
+// where the registry does not hold what the file declares is done by no test
+// that is asked (unregistered). Whatever this does not follow counts: a method
+// it is handed to, a function that two files declare, a variable outside the
+// functions.
+//
+// As for a newcomer, the code asked is that of the map's commit, which the
+// tests were recorded with, each test answers for the functions it executed,
+// and what a text does not show is what protoseers.go lists: a library that
+// reads the registry of its own accord, and a name that is read from a file or
+// put together from parts.
+
+// routes are the ways that lead to what changed in a proto file.
+type routes struct {
+	in  Input
+	dir string
+	// changed are the names of the messages and the enums that changed or hold
+	// one that did, of the values, the services and the rpcs that did, and
+	// takes and returns the rpcs that take, or return, such a message.
+	changed, takes, returns map[string]bool
+	// ways are the names of the methods that can lead to it, and moved is set
+	// where a declaration may stand in another place of its list.
+	ways  map[string]bool
+	moved bool
+	// types are the names that the Go code generated into dir gives the
+	// messages that changed themselves, and interfaces those of a service that
+	// did. others are the names of what else changed or holds it.
+	types, interfaces, others map[string]bool
+	// marks are the words of which a file that can meet them holds one, each
+	// with where it counts, and starts how long those are that start with a
+	// letter: most words of a file are none by that. places are the names of
+	// the generated code and of its directories, which count outside the
+	// imports, and visible the names that stand for a descriptor behind a dot,
+	// by the package that would name them.
+	marks   map[string]mark
+	starts  [256]uint32
+	places  []string
+	visible map[string]map[string]bool
+	// was are the files that differ from the map's commit, funcs the functions
+	// of a package that a descriptor was handed to, named what is known of
+	// their parameters, and methods the names of the methods of a package.
+	was     map[string]bool
+	funcs   map[string]map[string]*routeFunc
+	named   map[string]bool
+	methods map[string]map[string]bool
+}
+
+// mark says where a word counts (routes.near): wherever it stands, behind a
+// dot, in quotes as the import path or the argument it is, or where a package
+// of the workspace has a descriptor of that name.
+type mark uint8
+
+const (
+	markWord mark = 1 << iota
+	markCalled
+	markQuoted
+	markHeld
+)
+
+// routeFunc is a function of the workspace, and what its names stand for.
+type routeFunc struct {
+	decl    *ast.FuncDecl
+	imports descriptorImports
+	names   bindings
+}
+
+// A value a route leads to is a descriptor, a list of them, or a type of the
+// registry.
+type routed int
+
+const (
+	aDescriptor routed = iota
+	aList
+	aType
+)
+
+// finders are the methods of a registry that return the declaration of a name,
+// with what they return.
+var finders = map[string]routed{"FindDescriptorByName": aDescriptor, "FindMessageByName": aType, "FindMessageByURL": aType, "FindEnumByName": aType}
+
+// pickMeeting picks, of the tests that executed code generated from a changed
+// proto file (every are its functions), those that did not execute the code
+// generated for what changed and can meet it otherwise.
+func (s *selection) pickMeeting(of *protoChange, every []int, what string) bool {
+	executed, left := map[int]bool{}, map[int]bool{}
+	for f := range of.funcs {
+		for _, at := range s.ix.byFunc[f] {
+			executed[at] = true
+		}
+	}
+	for _, f := range every {
+		for _, at := range s.ix.byFunc[f] {
+			if !executed[at] && s.head[s.in.Map.Tests[at].ID()] {
+				left[at] = true
+			}
+		}
+	}
+	if len(left) == 0 {
+		return false
+	}
+	seen, reached := s.protoMeeting(of, left), false
+	for _, at := range slices.Sorted(maps.Keys(left)) {
+		how := seen.how[at]
+		if seen.problem != "" {
+			how = seen.problem
+		}
+		switch {
+		case how != "":
+			reached = s.pick(at, "executed code generated from "+of.file+", which changed in "+what+", and can meet that without executing the code generated for it: "+how) || reached
+		case seen.withheld[at]:
+			s.withhold(func() bool { return s.pick(at, of.file+" changed") })
+		}
+	}
+	return reached
+}
+
+// protoMeeting returns which of the tests in left can meet what changed in a
+// proto file, at the levels of s.
+func (s *selection) protoMeeting(of *protoChange, left map[int]bool) *protoSeen {
+	if of.sources == nil {
+		of.sources = s.meetingSources(of)
+	}
+	p := of.sources
+	if seen := p.seen[s.in.Levels]; seen != nil {
+		return seen
+	}
+	seen := &protoSeen{how: map[int]string{}, withheld: map[int]bool{}}
+	p.seen[s.in.Levels] = seen
+	landed := *p
+	landed.newcomers = p.newcomers.routes.landed(p.newcomers)
+	if seen.problem = s.landedSight(&landed); seen.problem != "" {
+		return seen
+	}
+	// A selection of its own, as for a newcomer (protoSeers).
+	shared := s.protoSources()
+	if shared.apart == nil {
+		shared.apart = s.read.withoutProtos()
+	}
+	o := shared.apart.selection(s.in)
+	o.landings, o.left = s.landings, func(file string) bool { return !p.tree[file] }
+	binaries := map[string]bool{}
+	for at := range left {
+		binaries[s.in.Map.Tests[at].Package] = true
+	}
+	for _, dir := range slices.Sorted(maps.Keys(s.in.Map.Packages)) {
+		if !slices.ContainsFunc(s.ix.linkers[dir], func(at int) bool { return left[at] }) {
+			continue
+		}
+		for _, file := range s.in.Source.GoFiles(dir) {
+			if p.tree[file] && !p.generates(file) {
+				o.seesIn(p, dir, file)
+			}
+		}
+	}
+	for _, file := range slices.Sorted(maps.Keys(s.ix.byFile)) {
+		if s.unreadable(p, file) {
+			o.pickFuncs(s.ix.byFile[file], func(key string) string {
+				return "executed " + show(key) + ", generated code the tree does not hold, which may list what a descriptor holds"
+			})
+		}
+	}
+	o.readAsFiles(p)
+	for _, dir := range slices.Sorted(maps.Keys(binaries)) {
+		o.testsSee(p, dir)
+	}
+	o.users(of.dir, of.pkg, s.valueNames(of), nil, of.file)
+	for at := range left {
+		t := s.in.Map.Tests[at]
+		for _, file := range t.Read {
+			if s.madeByABuild(p, file) {
+				o.pick(at, s.ix.opened(at, file)+", which the tree does not hold and may be generated")
+				break
+			}
+		}
+		for _, dir := range t.Lost {
+			if dir == of.dir || strings.HasPrefix(dir, of.dir+"/") {
+				o.pick(at, "executed a function of "+dir+" that the tree no longer has under that name")
+			}
+		}
+		if pick := o.picks[at]; pick != nil {
+			seen.how[at] = pick.Reason
+		} else if o.codeReached[at] {
+			seen.withheld[at] = true
+		}
+	}
+	return seen
+}
+
+// meetingSources makes what the search for the code that can meet a change
+// reads and shares between the levels of a plan.
+func (s *selection) meetingSources(of *protoChange) *protoSources {
+	shared := s.protoSources()
+	p := &protoSources{
+		read: true, names: shared.names, tree: shared.tree, changed: map[string]bool{},
+		gained: []gainedProto{{file: of.file, dir: of.dir, pkg: of.pkg}}, sighted: map[string]sighted{}, tested: map[string]tested{}, seen: map[Levels]*protoSeen{},
+	}
+	for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
+		p.changed[c.Path] = true
+	}
+	r := &routes{
+		in: s.in, dir: of.dir, changed: maps.Clone(of.names), takes: map[string]bool{}, returns: map[string]bool{}, types: map[string]bool{}, interfaces: map[string]bool{}, others: map[string]bool{},
+		moved: of.change.Moved, ways: map[string]bool{"Messages": true, "Enums": true, "RangeMessages": true, "RangeEnums": true},
+		visible: map[string]map[string]bool{}, was: p.changed, funcs: map[string]map[string]*routeFunc{}, named: map[string]bool{}, methods: map[string]map[string]bool{},
+	}
+	n := newcomersOf(p.gained, s.in.Config.PackageDir)
+	n.came, n.routes = true, r
+	list := func(kinds ...string) {
+		for _, kind := range kinds {
+			for _, name := range memberLists[kind] {
+				n.lists[name] = true
+			}
+		}
+	}
+	for file, versions := range of.files {
+		for _, f := range versions {
+			for _, d := range f.Declared() {
+				r.read(d, file, of)
+				if d.Kind == "service" && file == of.file && of.change.Changed[d.Name()] {
+					list("rpc", "service", "")
+				}
+			}
+		}
+	}
+	if r.moved {
+		list("message", "enum")
+		n.lists["Index"] = true
+	}
+	for name, used := range map[string]bool{"Input": len(r.takes) > 0, "Output": len(r.returns) > 0} {
+		if used {
+			r.ways[name] = true
+		}
+	}
+	for name := range finders {
+		r.ways[name] = true
+	}
+	p.newcomers = n
+	s.generatedDirs(p)
+	if shared.code == nil {
+		s.readDescriptorCode(p, func(dir string) bool { return len(s.in.Tests[dir]) > 0 })
+		shared.code = &p.newcomers.code
+	}
+	p.newcomers.code = *shared.code
+	r.gatherMarks(p.newcomers)
+	return p
+}
+
+// read notes how Go code can meet a declaration of a proto file: by the names
+// of what changed and, of an rpc, of what it takes and returns; by those the
+// generated code has for it; and by the methods that lead there from what is
+// declared within it, or from its service.
+func (r *routes) read(d protofile.Declared, file string, of *protoChange) {
+	name, held := d.Path[len(d.Path)-1], of.held[file]
+	changed := file == of.file && (of.change.Changed[d.Name()] || of.change.RPCs[d.Name()])
+	switch d.Kind {
+	case "rpc":
+		if changed {
+			r.changed[name] = true
+		}
+		if changed || d.Takes(of.names) {
+			r.takes[name] = true
+		}
+		if changed || d.Returns(of.names) {
+			r.returns[name] = true
+		}
+	case "service":
+		if changed {
+			r.changed[name] = true
+			for _, way := range []string{"Services", "Methods", "Parent"} {
+				r.ways[way] = true
+			}
+			for _, suffix := range serviceTypes {
+				r.interfaces[goTypeName(d.Path)+suffix] = true
+			}
+		}
+	default:
+		if held[strings.Join(d.Path[:len(d.Path)-1], ".")] {
+			r.ways["Parent"] = true
+		}
+		switch {
+		case changed && d.Kind == "message":
+			r.types[goTypeName(d.Path)] = true
+		case changed:
+			// The registry finds a value by its own name.
+			for _, value := range of.change.Gone[d.Name()] {
+				r.changed[value] = true
+			}
+			fallthrough
+		case held[d.Name()]:
+			r.others[goTypeName(d.Path)] = true
+		}
+	}
+}
+
+// valueNames are the Go names of the values of the changed enums that went or
+// changed, and of the maps of all their values: code that names one reads it
+// and executes nothing of the enum's.
+func (s *selection) valueNames(of *protoChange) []string {
+	var names []string
+	for _, f := range of.files[of.file] {
+		for _, d := range f.Declared() {
+			if d.Kind != "enum" || !of.change.Changed[d.Name()] {
+				continue
+			}
+			name := goTypeName(d.Path)
+			names = append(names, name+"_name", name+"_value")
+			// A value's name starts with that of the message the enum stands
+			// in, or else with the enum's.
+			if len(d.Path) > 1 {
+				name = goTypeName(d.Path[:len(d.Path)-1])
+			}
+			for _, value := range of.change.Gone[d.Name()] {
+				names = append(names, name+"_"+value)
+			}
+		}
+	}
+	return names
+}
+
+// gatherMarks gathers the words near looks for.
+func (r *routes) gatherMarks(n newcomers) {
+	r.marks, r.starts = map[string]mark{}, [256]uint32{}
+	add := func(as mark, names ...string) {
+		for _, name := range names {
+			r.marks[name] |= as
+			r.starts[name[0]] |= 1 << min(len(name), 31)
+		}
+	}
+	// A descriptor's variable has a name of any length (namesDescriptor).
+	r.starts['F'] = ^uint32(0)
+	add(markWord, "protoregistry")
+	for _, names := range []map[string]bool{r.changed, r.types, r.interfaces, mapKeys(n.idents)} {
+		add(markWord, sortedKeys(names)...)
+	}
+	add(markCalled, "Execute", "ExecuteTemplate", "NewTypes")
+	for _, names := range []map[string]bool{r.ways, n.lists, generatedFiles, descriptorGetters} {
+		add(markCalled, sortedKeys(names)...)
+	}
+	// The go command, and the packages that read packages.
+	add(markQuoted, "go", "build", "importer", "packages")
+	for _, of := range []map[string]map[string]bool{n.code.kept, n.code.members} {
+		for _, names := range of {
+			add(markHeld, sortedKeys(names)...)
+		}
+	}
+	r.places = slices.Clone(n.places)
+	for dir := range n.dirs {
+		// A text names a directory as an element of a path.
+		r.places = append(r.places, `"`+dir+`"`, "`"+dir+"`", dir+"/", "/"+dir)
+	}
+}
+
+// landed is what code that landed since the map's commit is asked for: it may
+// use what changed, which no record says, so the names of its Go types and of
+// the rpcs that take or return it count there too.
+func (r *routes) landed(n newcomers) newcomers {
+	more := *r
+	n.routes, n.idents = &more, maps.Clone(n.idents)
+	for _, names := range []map[string]bool{r.types, r.interfaces, r.others} {
+		for name := range names {
+			n.idents[name] = "names " + name + ", which changed or holds what did"
+		}
+	}
+	for _, rpcs := range []map[string]bool{r.takes, r.returns} {
+		for name := range rpcs {
+			n.idents[goTypeName([]string{name})] = "names " + name + ", an rpc that takes or returns what changed"
+		}
+	}
+	more.gatherMarks(n)
+	return n
+}
+
+// near reports whether a text of the package in dir, a file or a declaration,
+// may hold what can meet a change, by its words alone, as newcomers.near does.
+func (r *routes) near(n newcomers, dir string, src []byte) bool {
+	if mentionsAny(src, r.places...) && mentionsAny(src[importsEnd(src):], r.places...) || importsReader(src) {
+		return true
+	}
+	kept, visible := n.code.kept[dir], r.visibleIn(n.code, dir)
+	for at := 0; at < len(src); at++ {
+		if !wordBytes[src[at]] {
+			continue
+		}
+		start := at
+		for at < len(src) && wordBytes[src[at]] {
+			at++
+		}
+		word := src[start:at]
+		escaped := start > 0 && src[start-1] == '\\'
+		if !escaped && r.starts[word[0]]&(1<<min(len(word), 31)) == 0 && !(len(word) > 9 && descriptorEnds[word[len(word)-1]]) {
+			continue
+		}
+		dotted, as := start > 0 && src[start-1] == '.', r.marks[string(word)]
+		switch {
+		case as&markWord != 0, as&markCalled != 0 && dotted, len(word) > 5 && namesDescriptor(string(word)):
+			return true
+		case as&markQuoted != 0 && start > 0 && at < len(src) && src[at] == '"' && (src[start-1] == '"' || src[start-1] == '/'):
+			return true
+		case as&markHeld != 0 && (kept[string(word)] || dotted && visible[string(word)]) && handsOn(src[at:]):
+			return true
+		case escaped && r.marks[string(word[1:])]&markWord != 0:
+			// The letter behind a "\" may be the sign's.
+			return true
+		}
+	}
+	return false
+}
+
+// wordBytes are the bytes a name of a proto file is made of (wordByte), and
+// descriptorEnds the last ones of the names of descriptors (namesDescriptor).
+var wordBytes, descriptorEnds = func() (words, ends [256]bool) {
+	for c := range words {
+		words[c] = wordByte(byte(c))
+	}
+	ends['r'], ends['s'], ends['c'] = true, true, true
+	return words, ends
+}()
+
+// handsOn reports whether what follows a name in a Go file may hand on the
+// value it stands for: not where the name is compared, set or declared, nor
+// where something is selected of it, which is asked by its own name.
+func handsOn(rest []byte) bool {
+	rest = bytes.TrimLeft(rest, " \t\r")
+	return len(rest) == 0 || strings.IndexByte("\n,;:()[]{}/", rest[0]) >= 0 || bytes.HasPrefix(rest, []byte("..")) || bytes.HasPrefix(rest, []byte(".("))
+}
+
+// importsReader reports whether a line of a Go file that may be an import
+// names a package whose work is to read descriptors, but for those whose
+// lists are known by name (descriptorPackages).
+func importsReader(src []byte) bool {
+	for _, part := range append([]string{oldProtobuf}, descriptorPackages...) {
+		for rest := src; ; {
+			at := bytes.Index(rest, []byte(part))
+			if at < 0 {
+				break
+			}
+			from, to := bytes.LastIndexAny(rest[:at], "\"`\n")+1, bytes.IndexAny(rest[at:], "\"`\n")
+			if from > 0 && rest[from-1] != '\n' && to >= 0 && rest[at+to] != '\n' && !knownReflection[string(rest[from:at+to])] {
+				return true
+			}
+			rest = rest[at+len(part):]
+		}
+	}
+	return false
+}
+
+// oldProtobuf starts the import paths of protobuf's first module for Go, whose
+// functions ask the registry too, under other names.
+const oldProtobuf = "github.com/golang/protobuf/"
+
+// knownReflection are the import paths with "reflect" in them whose lists are
+// known by name (descriptorPackages).
+var knownReflection = map[string]bool{"reflect": true, protoreflectPath: true, protoregistryPath: true}
+
+// importsEnd returns where the imports of a Go file end: at the first line
+// that starts another declaration. The text of a declaration has none.
+func importsEnd(src []byte) int {
+	for at := 0; at < len(src); {
+		line, _, _ := bytes.Cut(src[at:], []byte("\n"))
+		for _, start := range []string{"func", "var", "const", "type"} {
+			if bytes.HasPrefix(line, []byte(start)) {
+				return at
+			}
+		}
+		at += len(line) + 1
+	}
+	return len(src)
+}
+
+// mentionsAny reports whether a text holds one of some parts.
+func mentionsAny(src []byte, parts ...string) bool {
+	return slices.ContainsFunc(parts, func(part string) bool { return bytes.Contains(src, []byte(part)) })
+}
+
+// visibleIn returns the fields, the methods and the exported variables and
+// functions that stand for a descriptor and that the package in dir can name
+// behind a dot: those of its own and of the packages it imports.
+func (r *routes) visibleIn(code descriptorCode, dir string) map[string]bool {
+	if names, ok := r.visible[dir]; ok {
+		return names
+	}
+	names := map[string]bool{}
+	maps.Copy(names, code.members[dir])
+	for _, imported := range r.in.Map.Packages[dir].Imports {
+		for _, of := range []map[string]bool{code.members[imported], code.kept[imported]} {
+			for name := range of {
+				if ast.IsExported(name) {
+					names[name] = true
+				}
+			}
+		}
+	}
+	r.visible[dir] = names
+	return names
+}
+
+// quietStd reports whether a package is one of Go's standard library that
+// cannot show what a descriptor holds: all but those that print or encode any
+// value they are handed.
+func quietStd(importPath string) bool {
+	first, _, _ := strings.Cut(importPath, "/")
+	return !strings.Contains(first, ".") && first != "encoding" && !strings.HasSuffix(importPath, "/template") &&
+		!slices.Contains([]string{"fmt", "log", "log/slog", "reflect", "expvar"}, importPath)
+}
+
+// owns reports whether a method called on a value whose type the text does not
+// show is taken for one of the workspace's, which is asked itself: one of the
+// file's package or of a package it imports, or else one of any package that
+// takes a descriptor. One that takes any value does not say in its text that it
+// is handed a descriptor, and is not taken for it.
+func (r *routes) owns(d descriptorImports, name string) bool {
+	typed, found := r.methodsOf(d.dir, true)[name]
+	for _, dir := range d.packages {
+		if of, ok := r.methodsOf(dir, false)[name]; ok {
+			typed, found = of && (typed || !found), true
+		}
+	}
+	if found {
+		return typed
+	}
+	return d.code.takers[name]
+}
+
+// methodsOf returns the names of the methods that the types of a package have,
+// its interfaces' among them, and of the fields that hold a function, each with
+// whether all of that name say what they take. tests asks its test files too,
+// and "" is no package of the workspace.
+func (r *routes) methodsOf(dir string, tests bool) map[string]bool {
+	key := dir
+	if tests {
+		key += " tests"
+	}
+	if names, ok := r.methods[key]; ok || dir == "" {
+		return names
+	}
+	names := map[string]bool{}
+	r.methods[key] = names
+	note := func(method string, of *ast.FuncType, generic map[string]bool) {
+		typed, had := names[method]
+		names[method] = (typed || !had) && !takesAny(of, generic)
+	}
+	files := r.in.Source.GoFiles(dir)
+	if tests {
+		files = append(files, r.in.Source.TestFiles(dir)...)
+	}
+	for _, name := range files {
+		file, err := parser.ParseFile(token.NewFileSet(), "", r.source(name), parser.SkipObjectResolution)
+		if err != nil {
+			continue
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch x := node.(type) {
+			case *ast.FuncDecl:
+				if x.Recv != nil && len(x.Recv.List) == 1 {
+					note(x.Name.Name, x.Type, identsIn(x.Recv.List[0].Type))
+				}
+				return false
+			case *ast.Field:
+				if of, ok := x.Type.(*ast.FuncType); ok {
+					for _, name := range x.Names {
+						note(name.Name, of, nil)
+					}
+				}
+			}
+			return true
+		})
+	}
+	return names
+}
+
+// takesAny reports whether a method takes a value of any type: of any, of an
+// interface written out, or of a type its receiver was given (generic).
+func takesAny(method *ast.FuncType, generic map[string]bool) (takes bool) {
+	ast.Inspect(method.Params, func(node ast.Node) bool {
+		switch x := node.(type) {
+		case *ast.InterfaceType:
+			takes = true
+		case *ast.Field:
+			for name := range identsIn(x.Type) {
+				takes = takes || name == "any" || generic[name]
+			}
+		}
+		return !takes
+	})
+	return takes
+}
+
+// identsIn are the names in an expression.
+func identsIn(e ast.Expr) map[string]bool {
+	names := map[string]bool{}
+	ast.Inspect(e, func(node ast.Node) bool {
+		if id, ok := node.(*ast.Ident); ok {
+			names[id.Name] = true
+		}
+		return true
+	})
+	return names
+}
+
+// source returns a Go file as the tests were recorded with it.
+func (r *routes) source(file string) []byte {
+	if r.was[file] {
+		return r.in.Source.Old(file)
+	}
+	return r.in.Source.New(file)
+}
+
+// routeFlow is the search for what a declaration does with what a route leads
+// it to.
+type routeFlow struct {
+	*routes
+	routeFunc
+	in     ast.Decl
+	parent map[ast.Node]ast.Node
+	// asked is what is known of its variables, by their names, and at the
+	// parameter that is followed, by its key in named.
+	asked map[string]bool
+	at    string
+}
+
+func (r *routes) flow(decl ast.Decl, imports descriptorImports, names bindings) *routeFlow {
+	f := &routeFlow{routes: r, in: decl, parent: map[ast.Node]ast.Node{}, asked: map[string]bool{}}
+	f.imports, f.names = imports, names
+	f.decl, _ = decl.(*ast.FuncDecl)
+	var within []ast.Node
+	ast.Inspect(decl, func(node ast.Node) bool {
+		if node == nil {
+			within = within[:len(within)-1]
+			return true
+		}
+		if len(within) > 0 {
+			f.parent[node] = within[len(within)-1]
+		}
+		within = append(within, node)
+		return true
+	})
+	return f
+}
+
+// meets says how a declaration of a file can meet what changed by a route, or
+// by the name of its Go type; "" where it cannot. reflects is set for a file
+// that imports the types of descriptors, and given where what is declared
+// outside the functions may be a value of that type for those that name it.
+func (r *routes) meets(decl ast.Decl, imports descriptorImports, names bindings, reflects bool) (how string, given bool) {
+	var f *routeFlow
+	ast.Inspect(decl, func(node ast.Node) bool {
+		x, ok := node.(*ast.SelectorExpr)
+		if !ok || how != "" {
+			return how == ""
+		}
+		q, ofPackage := names.imported(x.X)
+		named := ofPackage && (r.types[x.Sel.Name] || r.interfaces[x.Sel.Name]) && (imports.packages[q] == r.dir || strings.HasPrefix(imports.packages[q], r.dir+"/"))
+		if ofPackage && x.Sel.Name == "NewTypes" {
+			how = "makes messages of every type it has the descriptor of (NewTypes)"
+			return false
+		}
+		if !named && (ofPackage || !r.ways[x.Sel.Name]) {
+			return true
+		}
+		if f == nil {
+			f = r.flow(decl, imports, names)
+		}
+		switch {
+		case !named:
+			how = f.leads(x, reflects)
+		case f.decl != nil || r.types[x.Sel.Name] && f.gives(x):
+			how, given = "names "+x.Sel.Name+", which is generated for it", f.decl == nil
+		}
+		return how == ""
+	})
+	return how, given
+}
+
+// gives reports whether a declaration outside the functions that names a type
+// lets code that names the one hold a value of the other: a variable, a type
+// that is another name for it or a list of it, or a struct type with a field
+// that is one. A pointer to one is set where the type is named again.
+func (f *routeFlow) gives(x ast.Node) bool {
+	if d := f.in.(*ast.GenDecl); d.Tok != token.TYPE {
+		return d.Tok == token.VAR
+	}
+	value := true
+	for node := f.parent[x]; node != nil; node = f.parent[node] {
+		switch at := node.(type) {
+		case *ast.FuncType, *ast.InterfaceType:
+			return false
+		case *ast.StructType:
+			return value
+		case *ast.StarExpr, *ast.MapType, *ast.ChanType:
+			value = false
+		case *ast.ArrayType:
+			value = value && at.Len != nil
+		}
+	}
+	return true
+}
+
+// leads says how a selector that is named as a route leads to what changed, ""
+// where it does not, or where no more than a name is asked of what it leads
+// to.
+func (f *routeFlow) leads(x *ast.SelectorExpr, reflects bool) string {
+	name := x.Sel.Name
+	call, called := f.up(x).(*ast.CallExpr)
+	if !called || ast.Unparen(call.Fun) != x {
+		// A method that is handed on, or a field of that name.
+		if f.names.descriptor(x.X) || reflects && !f.isField(x) {
+			return "hands on what leads to it (" + name + ")"
+		}
+		return ""
+	}
+	if f.imports.std[f.names.origin(x.X)] {
+		// A method of a type of the standard library, as exec.Cmd's Output.
+		return ""
+	}
+	of, shown := f.lookedUp(x.X)
+	asks := len(call.Args) == 0
+	switch kind, finder := finders[name]; {
+	case finder:
+		asks = f.finds(call) && !f.only(call, kind)
+	case strings.HasPrefix(name, "Range"):
+		asks = true
+	case name == "Input" || name == "Output":
+		rpcs := map[string]map[string]bool{"Input": f.takes, "Output": f.returns}[name]
+		asks = asks && (!shown || rpcs[of]) && !f.only(call, aDescriptor)
+	case name == "Parent":
+		asks = asks && !f.only(call, aDescriptor)
+	default:
+		// The list of a service that did not change holds nothing that did.
+		asks = asks && !(name == "Methods" && shown && !f.changed[of]) && !f.only(call, aList)
+	}
+	if !asks {
+		return ""
+	}
+	return "asks more than its name of what it is led to (" + name + ")"
+}
+
+// finds reports whether the name a registry is asked for may be that of what
+// changed: not where the text shows another, nor where it is that of what an
+// rpc takes, or returns, and none of those changed.
+func (f *routeFlow) finds(call *ast.CallExpr) bool {
+	if len(call.Args) != 1 {
+		return false
+	}
+	if text, ok := literalName(call.Args[0]); ok {
+		return f.changed[text[strings.LastIndexAny(text, "./")+1:]]
+	}
+	name, ok := unconverted(call.Args[0]).(*ast.CallExpr)
+	if !ok {
+		return true
+	}
+	of, ok := name.Fun.(*ast.SelectorExpr)
+	if !ok || of.Sel.Name != "FullName" {
+		return true
+	}
+	end, ok := f.setTo(of.X).(*ast.CallExpr)
+	if !ok {
+		return true
+	}
+	route, ok := end.Fun.(*ast.SelectorExpr)
+	return !ok || !(route.Sel.Name == "Input" && len(f.takes) == 0 || route.Sel.Name == "Output" && len(f.returns) == 0)
+}
+
+// lookedUp returns the name that the member of a list was looked up by, where
+// the text shows it.
+func (f *routeFlow) lookedUp(e ast.Expr) (name string, shown bool) {
+	call, ok := f.setTo(e).(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return "", false
+	}
+	if by, ok := call.Fun.(*ast.SelectorExpr); !ok || by.Sel.Name != "ByName" {
+		return "", false
+	}
+	return literalName(call.Args[0])
+}
+
+// setTo returns what a variable of the declaration that is set in one place is
+// set to there, or the expression itself.
+func (f *routeFlow) setTo(e ast.Expr) ast.Expr {
+	e = ast.Unparen(e)
+	name, ok := e.(*ast.Ident)
+	if !ok {
+		return e
+	}
+	var values []ast.Expr
+	set := func(to ast.Expr, value ast.Expr) {
+		if id, ok := to.(*ast.Ident); ok && id.Name == name.Name {
+			values = append(values, value)
+		}
+	}
+	ast.Inspect(f.in, func(node ast.Node) bool {
+		switch x := node.(type) {
+		case *ast.AssignStmt:
+			for i, to := range x.Lhs {
+				switch {
+				case len(x.Lhs) == len(x.Rhs):
+					set(to, x.Rhs[i])
+				case i == 0:
+					set(to, x.Rhs[0])
+				default:
+					set(to, nil)
+				}
+			}
+		case *ast.ValueSpec:
+			for i, to := range x.Names {
+				if i < len(x.Values) {
+					set(to, x.Values[i])
+				} else {
+					set(to, nil)
+				}
+			}
+		case *ast.Field:
+			for _, to := range x.Names {
+				set(to, nil)
+			}
+		case *ast.RangeStmt:
+			set(x.Key, nil)
+			set(x.Value, nil)
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				set(x.X, nil)
+			}
+		}
+		return true
+	})
+	if len(values) != 1 || values[0] == nil {
+		return e
+	}
+	return ast.Unparen(values[0])
+}
+
+// unconverted returns what a conversion to one of the types of names converts,
+// or the expression itself.
+func unconverted(e ast.Expr) ast.Expr {
+	e = ast.Unparen(e)
+	if call, ok := e.(*ast.CallExpr); ok && len(call.Args) == 1 {
+		if to, ok := call.Fun.(*ast.SelectorExpr); ok && (to.Sel.Name == "FullName" || to.Sel.Name == "Name") {
+			return ast.Unparen(call.Args[0])
+		}
+	}
+	return e
+}
+
+// literalName returns the text of a string literal, converted to a name or
+// not.
+func literalName(e ast.Expr) (text string, ok bool) {
+	lit, ok := unconverted(e).(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", false
+	}
+	text, err := strconv.Unquote(lit.Value)
+	return text, err == nil
+}
+
+// up returns what a node stands in, its parentheses left out.
+func (f *routeFlow) up(node ast.Node) ast.Node {
+	at := f.parent[node]
+	for {
+		paren, ok := at.(*ast.ParenExpr)
+		if !ok {
+			return at
+		}
+		at = f.parent[paren]
+	}
+}
+
+// isField reports whether a selector that is not called is a field or a type,
+// and no method that is handed on: something is selected of it, it is indexed,
+// ranged over, compared or set, or it is the type of a literal.
+func (f *routeFlow) isField(x *ast.SelectorExpr) bool {
+	switch at := f.up(x).(type) {
+	case *ast.SelectorExpr, *ast.IndexExpr, *ast.BinaryExpr, *ast.RangeStmt:
+		return true
+	case *ast.CompositeLit:
+		return at.Type == x
+	case *ast.AssignStmt:
+		return slices.Contains(at.Lhs, ast.Expr(x))
+	}
+	return false
+}
+
+// only reports whether what is done with a value a route leads to asks no more
+// of it than a name, or makes a message of it, which executes the message's
+// code.
+func (f *routeFlow) only(e ast.Expr, kind routed) bool {
+	switch at := f.up(e).(type) {
+	case *ast.SelectorExpr:
+		call, ok := f.up(at).(*ast.CallExpr)
+		if !ok || ast.Unparen(call.Fun) != at {
+			return false
+		}
+		switch at.Sel.Name {
+		case "FullName", "Name":
+			return kind == aDescriptor
+		case "New":
+			return kind == aType
+		case "Descriptor":
+			return kind == aType && f.only(call, aDescriptor)
+		case "Len":
+			return kind == aList && !f.moved
+		case "ByName":
+			if kind != aList || len(call.Args) != 1 {
+				return false
+			}
+			if text, ok := literalName(call.Args[0]); ok {
+				return !f.changed[text]
+			}
+			return f.only(call, aDescriptor)
+		}
+		return false
+	case *ast.BinaryExpr:
+		// One descriptor is compared with another, or with nil.
+		return at.Op == token.EQL || at.Op == token.NEQ
+	case *ast.ExprStmt:
+		return true
+	case *ast.TypeAssertExpr:
+		// What was found is taken for no message and no enum.
+		to, ok := at.Type.(*ast.SelectorExpr)
+		return ok && (to.Sel.Name == "FileDescriptor" || !f.ways["Services"] && (to.Sel.Name == "ServiceDescriptor" || to.Sel.Name == "MethodDescriptor"))
+	case *ast.AssignStmt:
+		place := slices.Index(at.Rhs, e)
+		if place < 0 || at.Tok != token.DEFINE || len(at.Rhs) > 1 && len(at.Rhs) != len(at.Lhs) {
+			return false
+		}
+		name, ok := at.Lhs[place].(*ast.Ident)
+		return ok && f.variable(name.Name, kind)
+	case *ast.ValueSpec:
+		// One outside the functions may be read anywhere.
+		place := slices.Index(at.Values, e)
+		return f.decl != nil && place >= 0 && len(at.Values) == len(at.Names) && f.variable(at.Names[place].Name, kind)
+	case *ast.CallExpr:
+		return kind == aDescriptor && f.parameter(at, slices.Index(at.Args, e))
+	}
+	return false
+}
+
+// variable is only for every mention of a variable of the declaration, but for
+// those that set it.
+func (f *routeFlow) variable(name string, kind routed) bool {
+	// One may be set to itself, or to another that is set to it.
+	key := name + " " + strconv.Itoa(int(kind))
+	if known, had := f.asked[key]; had {
+		return known
+	}
+	f.asked[key] = true
+	ok := true
+	ast.Inspect(f.in, func(node ast.Node) bool {
+		id, isName := node.(*ast.Ident)
+		if !isName || id.Name != name || name == "_" {
+			return ok
+		}
+		switch at := f.parent[id].(type) {
+		case *ast.SelectorExpr:
+			if at.Sel == id {
+				return ok
+			}
+		case *ast.AssignStmt:
+			if slices.Contains(at.Lhs, ast.Expr(id)) {
+				return ok
+			}
+		case *ast.ValueSpec:
+			if slices.Contains(at.Names, id) {
+				return ok
+			}
+		case *ast.Field:
+			return ok
+		}
+		ok = ok && (f.only(id, kind) || kind == aType && f.madeBefore(id) || kind == aDescriptor && f.unregistered(id))
+		return ok
+	})
+	if !ok {
+		// What was taken for granted on the way may rest on this one.
+		for key := range f.asked {
+			f.asked[key] = false
+		}
+	}
+	return ok
+}
+
+// madeBefore reports whether a message of the type that a variable holds was
+// made before one of its mentions, by a statement of the function's own body
+// that every way to the mention runs: the message's code was executed then, and
+// whatever becomes of the type is seen by that.
+func (f *routeFlow) madeBefore(id *ast.Ident) bool {
+	if f.decl == nil || f.decl.Body == nil || jumps(f.decl) || f.setTo(id) == ast.Expr(id) {
+		return false
+	}
+	makes := func(node ast.Node) (made bool) {
+		if node == nil {
+			return false
+		}
+		ast.Inspect(node, func(node ast.Node) bool {
+			switch x := node.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.BinaryExpr:
+				// The right side of these may not run.
+				return x.Op != token.LAND && x.Op != token.LOR
+			case *ast.CallExpr:
+				if method, ok := x.Fun.(*ast.SelectorExpr); ok && method.Sel.Name == "New" && len(x.Args) == 0 {
+					of, ok := method.X.(*ast.Ident)
+					made = made || ok && of.Name == id.Name
+				}
+			}
+			return !made
+		})
+		return made
+	}
+	for _, statement := range f.decl.Body.List {
+		if id.Pos() < statement.End() {
+			return false
+		}
+		switch x := statement.(type) {
+		case *ast.AssignStmt, *ast.ExprStmt:
+			if makes(x) {
+				return true
+			}
+		case *ast.IfStmt:
+			if x.Init != nil && makes(x.Init) || makes(x.Cond) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// unregistered reports whether a mention of a descriptor is reached only where
+// the registry holds no message of its name: in the else of a search for it,
+// or after one that returned what it found. A test that is asked executed code
+// generated from the file, so what the test links has registered all that the
+// file declares.
+func (f *routeFlow) unregistered(id *ast.Ident) bool {
+	for node := ast.Node(id); f.parent[node] != nil; node = f.parent[node] {
+		switch at := f.parent[node].(type) {
+		case *ast.IfStmt:
+			if node == ast.Node(at.Else) && findsIt(at, id.Name) {
+				return true
+			}
+		case *ast.BlockStmt:
+			for _, statement := range at.List {
+				if statement.Pos() >= node.Pos() {
+					break
+				}
+				found, ok := statement.(*ast.IfStmt)
+				if ok && findsIt(found, id.Name) && len(found.Body.List) > 0 {
+					if _, returns := found.Body.List[len(found.Body.List)-1].(*ast.ReturnStmt); returns {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// findsIt reports whether an if statement asks the registry for the message
+// that a variable is the descriptor of, and runs its body where it has it:
+//
+//	if t, err := protoregistry.GlobalTypes.FindMessageByName(desc.FullName()); err == nil {
+func findsIt(is *ast.IfStmt, desc string) bool {
+	set, ok := is.Init.(*ast.AssignStmt)
+	if !ok || len(set.Lhs) != 2 || len(set.Rhs) != 1 {
+		return false
+	}
+	return types.ExprString(set.Rhs[0]) == "protoregistry.GlobalTypes.FindMessageByName("+desc+".FullName())" &&
+		types.ExprString(is.Cond) == types.ExprString(set.Lhs[1])+" == nil"
+}
+
+// parameter is only for what a call hands to a function of the workspace, by
+// its place among the arguments. A method is not followed, nor is a function
+// outside the workspace or one that the declaration makes itself.
+func (f *routeFlow) parameter(call *ast.CallExpr, place int) bool {
+	dir, name := f.imports.dir, ""
+	switch to := callee(call).(type) {
+	case *ast.Ident:
+		if _, own := f.names.own[to.Name]; !own {
+			name = to.Name
+		}
+	case *ast.SelectorExpr:
+		if q, ok := f.names.imported(to.X); ok && f.imports.packages[q] != "" {
+			dir, name = f.imports.packages[q], to.Sel.Name
+		}
+	}
+	key := dir + " " + name + " " + strconv.Itoa(place)
+	if key == f.at {
+		// One that hands it to itself asks no more of it there.
+		return true
+	}
+	if known, ok := f.named[key]; ok {
+		return known
+	}
+	// Two that hand it to each other are not told apart.
+	f.named[key] = false
+	fn := f.function(dir, name)
+	if fn == nil || fn.decl.Body == nil || place < 0 {
+		return false
+	}
+	at := 0
+	for _, field := range fn.decl.Type.Params.List {
+		if _, more := field.Type.(*ast.Ellipsis); more {
+			return false
+		}
+		for _, id := range field.Names {
+			if at == place {
+				inner := f.flow(fn.decl, fn.imports, fn.names)
+				inner.at = key
+				f.named[key] = inner.variable(id.Name, aDescriptor)
+				return f.named[key]
+			}
+			at++
+		}
+	}
+	return false
+}
+
+// function returns a function of the package in dir that is no method; nil for
+// one that two of its files declare, for two systems.
+func (r *routes) function(dir, name string) *routeFunc {
+	if funcs, ok := r.funcs[dir]; ok {
+		return funcs[name]
+	}
+	funcs := map[string]*routeFunc{}
+	r.funcs[dir] = funcs
+	n := newcomers{inner: r.in.Config.PackageDir, routes: r}
+	for _, file := range r.in.Source.GoFiles(dir) {
+		parsed, err := parser.ParseFile(token.NewFileSet(), "", r.source(file), parser.SkipObjectResolution)
+		if err != nil {
+			continue
+		}
+		imports := n.importsOf(dir, parsed)
+		for _, decl := range parsed.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil {
+				continue
+			}
+			if _, twice := funcs[fn.Name.Name]; twice {
+				funcs[fn.Name.Name] = nil
+				continue
+			}
+			funcs[fn.Name.Name] = &routeFunc{decl: fn, imports: imports, names: imports.bindings().of(fn)}
+		}
+	}
+	return funcs[name]
+}
+
+// reflects reports whether a file imports one of the packages of protobuf's
+// descriptors.
+func reflects(file *ast.File) bool {
+	return slices.ContainsFunc(file.Imports, func(spec *ast.ImportSpec) bool {
+		at, err := strconv.Unquote(spec.Path.Value)
+		return err == nil && path.Dir(at) == path.Dir(protoreflectPath)
+	})
+}

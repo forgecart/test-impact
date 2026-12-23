@@ -1,0 +1,404 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package protofile
+
+import (
+	"maps"
+	"slices"
+	"strings"
+)
+
+// Declared is a message, an enum, a service or an rpc that a file declares.
+type Declared struct {
+	// Kind is "message", "enum", "service" or "rpc".
+	Kind string
+	// Path is its name after those of the messages, or of the service, it
+	// stands in, outermost first.
+	Path []string
+	// Statement is all of it.
+	Statement Statement
+}
+
+// Name is its path as a proto file writes it, "Outer.Inner".
+func (d Declared) Name() string { return strings.Join(d.Path, ".") }
+
+// Declared returns what a file declares, each before what stands in it.
+func (f File) Declared() []Declared { return declaredIn(nil, f.Statements) }
+
+func declaredIn(within []string, statements []Statement) []Declared {
+	var out []Declared
+	for _, s := range statements {
+		kind, name := s.declares()
+		if kind == "" {
+			continue
+		}
+		at := append(slices.Clip(within), name)
+		out = append(out, Declared{Kind: kind, Path: at, Statement: s})
+		if kind == "message" || kind == "service" {
+			out = append(out, declaredIn(at, s.Body)...)
+		}
+	}
+	return out
+}
+
+// declares returns the kind and the name of what a statement declares, ""
+// for one that is no message, enum, service or rpc. An edition's word for
+// who may import a message or an enum ("export", "local") stands before its
+// kind.
+func (s Statement) declares() (kind, name string) {
+	tokens := s.Tokens
+	if tokens[0] == "export" || tokens[0] == "local" {
+		tokens = tokens[1:]
+	}
+	switch {
+	case s.Block && len(tokens) == 2 && slices.Contains([]string{"message", "enum", "service"}, tokens[0]),
+		len(tokens) > 2 && tokens[0] == "rpc" && tokens[2] == "(":
+		return tokens[0], tokens[1]
+	}
+	return "", ""
+}
+
+// Comparison is what differs between two versions of a file.
+type Comparison struct {
+	// Whole says why all that the file declares counts as changed, "" where
+	// only Changed does.
+	Whole string
+	// Changed are the messages, the enums and the services that came, that
+	// went, or of which a statement of their own differs, by Declared.Name. A
+	// message does not count for a message or an enum within it.
+	Changed map[string]bool
+	// Moved is set where one came or went: the place of another among its
+	// neighbours may be a different one then.
+	Moved bool
+	// Gone are the fields, the oneofs and the values of the old version that
+	// the updated one does not hold as they were, by the message or the enum
+	// they stand in.
+	Gone map[string][]string
+	// RPCs are the rpcs that came, went or differ, and all those of a service
+	// that differs in a statement of its own, by Declared.Name.
+	RPCs map[string]bool
+}
+
+// Same reports whether nothing differs but comments, spacing, and which of a
+// message and an enum stands first.
+func (c Comparison) Same() bool { return c.Whole == "" && len(c.Changed) == 0 }
+
+// Compare returns what differs between two versions of a file.
+//
+// All of a file counts where the change says something of all of it: its
+// syntax or edition, its package, an import, an option of the file, an
+// extension, whose message is another's. So it does where this package does
+// not follow a declaration by its name: two of one name, the declarations in
+// another order, and a group of proto2, which is a field and a message at
+// once.
+func Compare(old, updated File) Comparison {
+	c := Comparison{Changed: map[string]bool{}, Gone: map[string][]string{}, RPCs: map[string]bool{}}
+	was, is := settings(old.Statements), settings(updated.Statements)
+	for at := range max(len(was), len(is)) {
+		switch {
+		case at >= len(was):
+			c.Whole = `"` + is[at].head() + `" came`
+		case at >= len(is):
+			c.Whole = `"` + was[at].head() + `" went`
+		case !was[at].equal(is[at]):
+			c.Whole = `"` + was[at].head() + `" changed, or something came before it`
+		}
+		if c.Whole != "" {
+			return c
+		}
+	}
+	for _, f := range []File{old, updated} {
+		seen := map[string]bool{}
+		for _, d := range f.Declared() {
+			if seen[d.Name()] {
+				c.Whole = "it declares " + d.Name() + " twice"
+				return c
+			}
+			seen[d.Name()] = true
+		}
+		if grouped(f.Statements) {
+			c.Whole = "it holds a group"
+			return c
+		}
+	}
+	if !c.compare(nil, old.Statements, updated.Statements) {
+		c.Whole = "its declarations stand in another order"
+	}
+	return c
+}
+
+// settings are the statements of a file that no message, enum or service of
+// it answers for, the extensions within its messages among them.
+func settings(statements []Statement) []Statement {
+	var out []Statement
+	for _, s := range statements {
+		switch kind, _ := s.declares(); kind {
+		case "":
+			out = append(out, s)
+		case "message":
+			out = append(out, extensions(s.Body)...)
+		}
+	}
+	return out
+}
+
+// extensions are the extend statements among those of a message, and of the
+// messages within it.
+func extensions(statements []Statement) []Statement {
+	var out []Statement
+	for _, s := range statements {
+		if kind, _ := s.declares(); kind == "message" {
+			out = append(out, extensions(s.Body)...)
+		} else if s.extends() {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// extends reports whether a statement is an extension. A field whose type is
+// named so has no body.
+func (s Statement) extends() bool { return s.Block && s.Tokens[0] == "extend" }
+
+// grouped reports whether one of some statements is a group, or holds one:
+// a field with a body, "[optional|repeated|required] group <name> = <number>".
+func grouped(statements []Statement) bool {
+	return slices.ContainsFunc(statements, func(s Statement) bool {
+		return s.Block && slices.Contains(s.Tokens[:min(2, len(s.Tokens))], "group") && slices.Contains(s.Tokens, "=") || grouped(s.Body)
+	})
+}
+
+// compare notes what differs between two versions of the declarations of a
+// body: that of the file, or of the message within names. It reports whether
+// those that both hold stand in the same order, among their own kind: each
+// kind has a list of its own.
+func (c *Comparison) compare(within []string, old, updated []Statement) (ordered bool) {
+	was, is := declarations(old), declarations(updated)
+	for _, at := range slices.Sorted(maps.Keys(was)) {
+		s, now := was[at].Statement, is[at].Statement
+		if _, both := is[at]; !both {
+			c.whole(within, s)
+			continue
+		}
+		if s.equal(now) {
+			continue
+		}
+		path := append(slices.Clip(within), was[at].Path...)
+		before, after := s.own(), now.own()
+		changed := !slices.Equal(s.Tokens, now.Tokens) || !slices.EqualFunc(before, after, Statement.equal)
+		if was[at].Kind == "message" && !c.compare(path, s.Body, now.Body) {
+			changed = true
+		}
+		if changed {
+			name := strings.Join(path, ".")
+			c.Changed[name] = true
+			c.Gone[name] = gone(before, after)
+			if was[at].Kind == "service" {
+				c.rpcs(path, s, now)
+			}
+		}
+	}
+	for at, d := range is {
+		if _, both := was[at]; !both {
+			c.whole(within, d.Statement)
+		}
+	}
+	order := func(statements []Statement, other map[string]Declared) []string {
+		var names []string
+		for _, kind := range []string{"message", "enum", "service"} {
+			for _, d := range declaredIn(nil, statements) {
+				if at := d.Kind + " " + d.Name(); len(d.Path) == 1 && d.Kind == kind && other[at].Kind != "" {
+					names = append(names, at)
+				}
+			}
+		}
+		return names
+	}
+	return slices.Equal(order(old, is), order(updated, was))
+}
+
+// own are the statements of a declaration's body that say something of itself:
+// of a message, all but the declarations within it, which are compared by
+// themselves.
+func (s Statement) own() []Statement {
+	kind, _ := s.declares()
+	return slices.DeleteFunc(slices.Clone(s.Body), func(inner Statement) bool {
+		declared, _ := inner.declares()
+		return kind == "message" && declared != ""
+	})
+}
+
+// whole notes a declaration that came or went, and all that stands in it.
+func (c *Comparison) whole(within []string, s Statement) {
+	c.Moved = true
+	for _, d := range declaredIn(within, []Statement{s}) {
+		if d.Kind == "rpc" {
+			c.RPCs[d.Name()] = true
+		} else {
+			c.Changed[d.Name()] = true
+		}
+	}
+}
+
+// rpcs notes the rpcs of a service that one of its versions does not hold as
+// the other does, and all of them where something else of the service differs.
+func (c *Comparison) rpcs(path []string, old, updated Statement) {
+	isRPC := func(s Statement) bool { kind, _ := s.declares(); return kind == "rpc" }
+	other := func(s Statement) []Statement { return slices.DeleteFunc(slices.Clone(s.Body), isRPC) }
+	all := !slices.EqualFunc(other(old), other(updated), Statement.equal)
+	for _, versions := range [][2]Statement{{old, updated}, {updated, old}} {
+		for _, s := range versions[0].Body {
+			if isRPC(s) && (all || !slices.ContainsFunc(versions[1].Body, s.equal)) {
+				c.RPCs[strings.Join(path, ".")+"."+s.Tokens[1]] = true
+			}
+		}
+	}
+}
+
+// declarations are the messages, the enums and the services among some
+// statements, by their kind and name.
+func declarations(statements []Statement) map[string]Declared {
+	out := map[string]Declared{}
+	for _, s := range statements {
+		if kind, name := s.declares(); kind != "" && kind != "rpc" {
+			out[kind+" "+name] = Declared{Kind: kind, Path: []string{name}, Statement: s}
+		}
+	}
+	return out
+}
+
+// gone returns the names of the fields, the oneofs, or the values of an old
+// body that the updated one does not hold as they were.
+func gone(old, updated []Statement) []string {
+	var out []string
+	for _, s := range old {
+		if slices.ContainsFunc(updated, s.equal) {
+			continue
+		}
+		if s.Block && len(s.Tokens) == 2 && s.Tokens[0] == "oneof" {
+			at := slices.IndexFunc(updated, func(u Statement) bool { return u.Block && slices.Equal(u.Tokens, s.Tokens) })
+			var inner []Statement
+			if at >= 0 {
+				inner = updated[at].Body
+			}
+			out = append(append(out, s.Tokens[1]), gone(s.Body, inner)...)
+			continue
+		}
+		if at := slices.Index(s.Tokens, "="); at > 0 && s.Tokens[0] != "option" {
+			out = append(out, s.Tokens[at-1])
+		}
+	}
+	return out
+}
+
+// Holders returns the declarations of some files that hold one of the names,
+// directly or through others, by their file and Declared.Name: the messages
+// that name one, those one stands in, the enums of such a name, and the rpcs
+// that name one. files are the versions of each file, all of which count, and
+// names grows by the name of every message that is a holder.
+//
+// A name counts wherever it stands as a word: as the type of a field or of a
+// map's values, in a longer name, in an option. What it means there is not
+// asked: a message of another package that has the name of a changed one is
+// taken for it, and what holds it is a holder too many, never one too few.
+func Holders(files map[string][]File, names map[string]bool) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	declared := map[string][]Declared{}
+	for file, versions := range files {
+		out[file] = map[string]bool{}
+		for _, f := range versions {
+			declared[file] = append(declared[file], f.Declared()...)
+		}
+	}
+	for grew := true; grew; {
+		grew = false
+		for file, all := range declared {
+			for _, d := range all {
+				if d.Kind == "service" || out[file][d.Name()] || !d.Statement.holds(names) {
+					continue
+				}
+				out[file][d.Name()], grew = true, true
+				if d.Kind != "rpc" {
+					names[d.Path[len(d.Path)-1]] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// holds reports whether a statement, or one in its body, has one of the names
+// as a word.
+func (s Statement) holds(names map[string]bool) bool {
+	return slices.ContainsFunc(s.Tokens, func(token string) bool { return names[token] }) ||
+		slices.ContainsFunc(s.Body, func(inner Statement) bool { return inner.holds(names) })
+}
+
+// Extends reports whether an extension of the file has one of the names as a
+// word: what it extends, or the type of a field it adds.
+func (f File) Extends(names map[string]bool) bool {
+	return slices.ContainsFunc(settings(f.Statements), func(s Statement) bool { return s.extends() && s.holds(names) })
+}
+
+// Takes and Returns report whether an rpc's request, or its response, has one
+// of the names as a word. An option of the rpc counts for both.
+func (d Declared) Takes(names map[string]bool) bool {
+	request, _ := d.ends()
+	return Statement{Tokens: request, Body: d.Statement.Body}.holds(names)
+}
+
+func (d Declared) Returns(names map[string]bool) bool {
+	_, response := d.ends()
+	return Statement{Tokens: response, Body: d.Statement.Body}.holds(names)
+}
+
+// ends returns the words of an rpc's request and those of its response:
+// "rpc <name> ( [stream] <type> ) returns ( [stream] <type> )".
+func (d Declared) ends() (request, response []string) {
+	words := d.Statement.Tokens[2:]
+	at := slices.Index(words, ")") + 1
+	return words[:at], words[at:]
+}
+
+// Registers returns the full names that the code generated from the file
+// registers as a process starts, where no other file may register one: those
+// of what stands outside its messages, the values of an enum among them.
+func (f File) Registers() []string {
+	pkg := f.Package()
+	if pkg != "" {
+		pkg += "."
+	}
+	var out []string
+	for _, s := range f.Statements {
+		kind, name := s.declares()
+		if kind != "" {
+			out = append(out, pkg+name)
+		}
+		for _, inner := range s.Body {
+			if at := slices.Index(inner.Tokens, "="); at > 0 && (kind == "enum" || s.extends()) && inner.Tokens[0] != "option" {
+				out = append(out, pkg+inner.Tokens[at-1])
+			}
+		}
+	}
+	return out
+}
+
+// PassesOn reports whether a file that imports this one is handed what the
+// file of that name declares, by an "import public" of it.
+func (f File) PassesOn(name string) bool {
+	return slices.ContainsFunc(f.Statements, func(s Statement) bool {
+		return len(s.Tokens) > 2 && s.Tokens[0] == "import" && s.Tokens[1] == "public" && text(s.Tokens[2:]) == name
+	})
+}
+
+// Package is the package the file names in its package statement; "" for
+// none.
+func (f File) Package() string {
+	for _, s := range f.Statements {
+		if s.Tokens[0] == "package" {
+			return strings.Join(s.Tokens[1:], "")
+		}
+	}
+	return ""
+}

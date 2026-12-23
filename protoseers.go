@@ -135,6 +135,10 @@ type newcomers struct {
 	// descriptors.
 	inner func(importPath string) (dir string, ok bool)
 	code  descriptorCode
+	// routes are the ways to what was there and changed, which is asked for
+	// beside a newcomer or in its place (protoreach.go); nil for newcomers
+	// alone.
+	routes *routes
 }
 
 // newcomersOf gathers what the proto files gained. What the workspace's own
@@ -202,10 +206,12 @@ func (g gainedProto) grownTypes() (messages, services []string) {
 }
 
 // sighting is a declaration of a Go file that can see a newcomer, how, and
-// its text.
+// its text. given is set where those that name what it declares can, and not
+// what links it (routes.meets).
 type sighting struct {
 	decl      ast.Decl
 	how, text string
+	given     bool
 }
 
 // sighted is what sightings said of a Go file.
@@ -218,6 +224,9 @@ type sighted struct {
 // newcomer, by its words alone: nearly every file is told apart so, without
 // being parsed.
 func (n newcomers) near(dir string, src []byte) bool {
+	if n.routes != nil {
+		return n.routes.near(n, dir, src)
+	}
 	text, kept, members, member := string(src), n.code.kept[dir], n.code.members[dir], false
 	for start, end := range wordsIn(text) {
 		word := text[start:end]
@@ -316,8 +325,17 @@ func (n newcomers) sightings(dir string, src []byte) ([]sighting, bool) {
 		if d, ok := decl.(*ast.GenDecl); ok && d.Tok == token.IMPORT {
 			continue
 		}
-		if how := n.seenIn(decl, imports, names.of(decl)); how != "" {
-			out = append(out, sighting{decl, how, string(src[fset.Position(decl.Pos()).Offset:fset.Position(decl.End()).Offset])})
+		text := src[fset.Position(decl.Pos()).Offset:fset.Position(decl.End()).Offset]
+		if n.routes != nil && !n.near(dir, text) && !imports.readsIn(text) {
+			continue
+		}
+		bound, given := names.of(decl), false
+		how := n.seenIn(decl, imports, bound)
+		if how == "" && n.routes != nil {
+			how, given = n.routes.meets(decl, imports, bound, reflects(file))
+		}
+		if how != "" {
+			out = append(out, sighting{decl, how, string(text), given})
 		}
 	}
 	return out, true
@@ -484,7 +502,7 @@ func (n newcomers) named(literal string) string {
 		word := text[start:end]
 		written, field := n.fields[word]
 		switch {
-		case n.words[word], field && !sentence, written && strings.IndexAny(strings.TrimLeft(text[end:], " "), "\"'`:{\\") == 0:
+		case n.routes != nil && n.routes.changed[word] && (!sentence || start > 0 && strings.IndexByte("./", text[start-1]) >= 0), n.words[word], field && !sentence, written && strings.IndexAny(strings.TrimLeft(text[end:], " "), "\"'`:{\\") == 0:
 			return word
 		case generatedFiles[word] && start > 0 && text[start-1] == '.':
 			return "." + word
@@ -550,6 +568,11 @@ type descriptorImports struct {
 	// the file's own package, in dir, among them.
 	code descriptorCode
 	dir  string
+	// routes are those the file is asked for (newcomers.routes), and std the
+	// names of the packages of the standard library that show nothing of what
+	// they are handed (quietStd), where it is.
+	routes *routes
+	std    map[string]bool
 }
 
 // taker names what may list a descriptor that a declaration hands to a
@@ -560,6 +583,9 @@ type descriptorImports struct {
 // methods that takes a descriptor: where the text does not show whose a value
 // is, that is nearly always so, and a library's method of the same name is not
 // told apart. Such a method may hand the descriptor on to one of its own name.
+// Where what was there and changed is asked for, which most of the code that
+// reads descriptors may meet, the packages at hand are asked for the method
+// (routes.owns).
 func (d descriptorImports) taker(decl ast.Decl, to ast.Expr, names bindings) string {
 	q := names.origin(to)
 	method, ok := to.(*ast.SelectorExpr)
@@ -571,15 +597,32 @@ func (d descriptorImports) taker(decl ast.Decl, to ast.Expr, names bindings) str
 	}
 	name := method.Sel.Name
 	within, _ := decl.(*ast.FuncDecl)
-	if keepers[name] || !ast.IsExported(name) || d.code.takers[name] && (within == nil || within.Name.Name != name) {
+	// A method may hand it on to one of its own name, of any type.
+	alike := within != nil && within.Name.Name == name
+	own := !ast.IsExported(name) || d.code.takers[name] && !alike
+	if d.routes != nil {
+		own = !alike && d.routes.owns(d, name)
+	}
+	if keepers[name] || own {
 		return ""
 	}
 	return "the method " + name
 }
 
+// readsIn reports whether a declaration may name one of the packages whose
+// work is to read descriptors, or Go packages.
+func (d descriptorImports) readsIn(text []byte) bool {
+	for name := range d.readers {
+		if bytes.Contains(text, []byte(name+".")) {
+			return true
+		}
+	}
+	return false
+}
+
 // importsOf reads the imports of a file of the package in dir.
 func (n newcomers) importsOf(dir string, file *ast.File) descriptorImports {
-	out := descriptorImports{packages: map[string]string{}, readers: map[string]string{}, others: map[string]string{}, code: n.code, dir: dir}
+	out := descriptorImports{packages: map[string]string{}, readers: map[string]string{}, others: map[string]string{}, code: n.code, dir: dir, routes: n.routes, std: map[string]bool{}}
 	for _, spec := range file.Imports {
 		importPath, err := strconv.Unquote(spec.Path.Value)
 		if err != nil {
@@ -600,9 +643,14 @@ func (n newcomers) importsOf(dir string, file *ast.File) descriptorImports {
 		out.descriptors = out.descriptors || protobuf
 		kind := out.others
 		switch {
-		case goReaders[importPath], !slices.Contains([]string{"reflect", protoreflectPath, protoregistryPath}, importPath) && slices.ContainsFunc(descriptorPackages, func(part string) bool { return strings.Contains(importPath, part) }):
+		case goReaders[importPath], n.routes != nil && strings.HasPrefix(importPath, oldProtobuf), !slices.Contains([]string{"reflect", protoreflectPath, protoregistryPath}, importPath) && slices.ContainsFunc(descriptorPackages, func(part string) bool { return strings.Contains(importPath, part) }):
 			kind = out.readers
 		case protobuf, listNothing[versionless(importPath)]:
+			continue
+		case n.routes != nil && quietStd(importPath):
+			for _, name := range names {
+				out.std[name] = true
+			}
 			continue
 		}
 		for _, name := range names {
@@ -666,7 +714,7 @@ func (s *selection) protoSeers() *protoSeen {
 	if p.newcomers.lists == nil {
 		p.newcomers = newcomersOf(p.gained, s.in.Config.PackageDir)
 		s.generatedDirs(p)
-		s.readDescriptorCode(p)
+		s.readDescriptorCode(p, func(string) bool { return true })
 	}
 	if seen.problem = s.landedSight(p); seen.problem != "" {
 		return seen
@@ -767,6 +815,9 @@ func (s *selection) landedSight(p *protoSources) string {
 			continue
 		}
 		seen, ok := n.sightings(path.Dir(c.Path), s.in.Source.New(c.Path))
+		if ok && len(seen) == 0 {
+			continue
+		}
 		had, okBefore := n.sightings(path.Dir(c.Path), s.in.Source.Old(c.Path))
 		if !ok || !okBefore {
 			return c.Path + ", which landed since the map's commit, does not parse"
@@ -826,6 +877,11 @@ func (s *selection) seesIn(p *protoSources, dir, file string) {
 	}
 	for _, sight := range sightings {
 		fn, ok := sight.decl.(*ast.FuncDecl)
+		if sight.given {
+			named := slices.DeleteFunc(declaredKeys(sight.decl), func(name string) bool { return name == "_" })
+			s.users(dir, s.clauseOf(dir, false), named, nil, p.gained[0].file+" ("+file+" "+sight.how+")")
+			continue
+		}
 		if !ok {
 			s.pickLinks(dir, "its binary links the package "+dir+", and a declaration of "+file+" outside its functions "+sight.how)
 			continue

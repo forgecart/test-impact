@@ -292,7 +292,6 @@ func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {
 				vFile:      {lookups(""), newLookup},
 				ordersFile: {ordersProto, edited(ordersProto, "// Place places one.", "// Place places an order.")},
 			}},
-			want: []string{"e2e/a TestUses"},
 		},
 		{
 			name:      "the proto file gained the rpc and its messages",
@@ -302,7 +301,7 @@ func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {
 		{
 			name:      "the proto file gained a message, an enum and a service",
 			protoCase: protoCase{changed: map[string]fileEdit{vFile: {lookups(""), newLookup}, ordersFile: {ordersProto, withKinds}}},
-			want:      append([]string{"e2e/a TestUses"}, mocks...),
+			want:      mocks,
 		},
 		{
 			name:      "a message gained a field: a test that ran code of a file that imports it can see it",
@@ -873,7 +872,11 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 				change.more["libs/z/z.go"] = c.z
 			}
 			got, reasons, notes := change.plan(t)
-			want := []string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}
+			want := []string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/b TestQuick"}
+			if gained != withKinds {
+				// The change reaches the code it executed (protochange_test.go).
+				want = append(want, "e2e/a TestUses")
+			}
 			if gained == withField {
 				want = append(want, "e2e/a TestBills")
 			}
@@ -1202,7 +1205,7 @@ func TestATestThatLostAFunctionBesideOneThatSeesANewcomerKeepsRunning(t *testing
 // a descriptor does not.
 func TestACommentOfAProtoFileReachesTheTestsThatReadGeneratedFiles(t *testing.T) {
 	t.Parallel()
-	quiet := []string{"e2e/a TestFast", "e2e/a TestUses", "e2e/b TestQuick"}
+	quiet := []string{"e2e/a TestFast", "e2e/b TestQuick"}
 	for list, want := range map[string][]string{
 		"package list\n\nfunc See() string { return read(\"gen/orders/v1/orders.pb.go\") }\n":                                                                                               append([]string{"e2e/a TestLists"}, quiet...),
 		"package list\n\nfunc See() { run(ctx, \"go\", \"vet\", \"./...\") }\n":                                                                                                             append([]string{"e2e/a TestLists"}, quiet...),

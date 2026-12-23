@@ -1,0 +1,522 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package testimpact_test
+
+import (
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/forgecart/test-impact"
+)
+
+// The cases of this file change one proto file, deskFile, whose generated code
+// the tree does not hold. Each test of the fixture executed one part of that
+// code when it was recorded, so that the picks say which parts a change
+// reaches.
+
+const (
+	deskFile    = "proto/desk/v1/desk.proto"
+	billingFile = "proto/billing/v1/billing.proto"
+	seeFile     = "libs/see/see.go"
+	deskGen     = "gen/desk/v1"
+)
+
+// deskProto is that file at the map's commit.
+const deskProto = `syntax = "proto3";
+
+package desk.v1;
+
+option go_package = "example.com/repo/gen/desk/v1;deskv1";
+
+// OrderService takes orders.
+service OrderService {
+  // Place places one.
+  rpc Place(PlaceRequest) returns (PlaceResponse);
+  rpc Cancel(CancelRequest) returns (CancelResponse) {
+    option deprecated = true;
+  }
+}
+
+service ReturnService {
+  rpc Return(CancelRequest) returns (CancelResponse);
+}
+
+message PlaceRequest {
+  Order order = 1;
+}
+
+message PlaceResponse {
+  string id = 1;
+}
+
+message CancelRequest {
+  string id = 1;
+}
+
+message CancelResponse {}
+
+message Order {
+  string sku = 1;
+  Way way = 2;
+  oneof paid {
+    Card card = 3;
+    string voucher = 4;
+  }
+  map<string, Line> lines = 5;
+}
+
+message Card {
+  string number = 1;
+}
+
+message Line {
+  int64 count = 1;
+  Note note = 2;
+
+  message Note {
+    string text = 1;
+  }
+}
+
+message Shelf {
+  string name = 1;
+}
+
+message Rest {}
+
+enum Way {
+  WAY_UNSPECIFIED = 0;
+  WAY_SEA = 1;
+}
+
+enum Speed {
+  SPEED_UNSPECIFIED = 0;
+}
+`
+
+// billingProto is a file that imports it.
+const billingProto = `syntax = "proto3";
+
+package billing.v1;
+
+import "desk/v1/desk.proto";
+
+option go_package = "example.com/repo/gen/billing/v1;billingv1";
+
+service BillingService {
+  rpc Bill(Rate) returns (Invoice);
+  rpc Ask(Rate) returns (Rate);
+}
+
+message Invoice {
+  desk.v1.Order order = 1;
+}
+
+message Rate {
+  string id = 1;
+}
+`
+
+// deskTests are the tests of the package e2e/a by what each executed.
+var deskTests = map[string][]string{
+	"TestPlace":   {deskGen + "/desk.pb.go#PlaceRequest.ProtoReflect"},
+	"TestPlaced":  {deskGen + "/desk.pb.go#PlaceResponse.GetId"},
+	"TestCancel":  {deskGen + "/desk.pb.go#CancelRequest.GetId"},
+	"TestOrder":   {deskGen + "/desk.pb.go#Order.GetSku"},
+	"TestVoucher": {deskGen + "/desk.pb.go#Order_Voucher.isOrder_Paid"},
+	"TestCard":    {deskGen + "/desk.pb.go#Card.String"},
+	"TestLine":    {deskGen + "/desk.pb.go#Line.GetCount"},
+	"TestNote":    {deskGen + "/desk.pb.go#Line_Note.GetText"},
+	"TestShelf":   {deskGen + "/desk.pb.go#Shelf.GetName"},
+	"TestWay":     {deskGen + "/desk.pb.go#Way.String"},
+	"TestSpeed":   {deskGen + "/desk.pb.go#Speed.String"},
+	// Methods protobuf keeps for old callers, which hand out the raw
+	// descriptor of the whole file.
+	"TestRaw":     {deskGen + "/desk.pb.go#Rest.Descriptor", deskGen + "/desk.pb.go#file_desk_v1_desk_proto_rawDescGZIP"},
+	"TestService": {deskGen + "/deskv1connect/desk.connect.go#NewOrderServiceClient"},
+	"TestCancels": {deskGen + "/deskv1connect/desk.connect.go#orderServiceClient.Cancel"},
+	"TestReturns": {deskGen + "/deskv1connect/desk.connect.go#NewReturnServiceHandler"},
+	"TestInvoice": {"gen/billing/v1/billing.pb.go#Invoice.GetOrder"},
+	"TestRate":    {"gen/billing/v1/billing.pb.go#Rate.GetId"},
+	"TestBills":   {"gen/billing/v1/billingv1connect/billing.connect.go#billingServiceClient.Bill"},
+	"TestAsks":    {"gen/billing/v1/billingv1connect/billing.connect.go#billingServiceClient.Ask"},
+	// A message no case changes: these two are asked what else they can meet.
+	"TestIdle": {deskGen + "/desk.pb.go#Rest.ProtoReflect"},
+	"TestSees": {deskGen + "/desk.pb.go#Rest.ProtoReflect", seeFile + "#See", seeFile + "#book.Publish"},
+	// It executed none of the code generated from the file.
+	"TestApart": {seeFile + "#See", deskGen + "/desk.pb.go#init", deskGen + "/desk.pb.go#file_desk_v1_desk_proto_init"},
+}
+
+// ranDeskCode are those that executed code generated from the file, which
+// any change of it reached before it was told by message.
+var ranDeskCode = []string{
+	"TestCancel", "TestCancels", "TestCard", "TestIdle", "TestLine", "TestNote", "TestOrder", "TestPlace", "TestPlaced", "TestRaw", "TestReturns", "TestSees",
+	"TestService", "TestShelf", "TestSpeed", "TestVoucher", "TestWay",
+}
+
+// deskCase is a change of the fixture. desk is the file after it, more are
+// files of both trees beside the fixture's or in their place, changed the
+// other files of the change, and landed those that changed between the map's
+// commit and the change's base.
+type deskCase struct {
+	desk            string
+	more            map[string]string
+	changed, landed map[string]fileEdit
+	levels          testimpact.Levels
+	// change edits the input further.
+	change func(in *testimpact.Input)
+}
+
+// plan plans the case, and returns the names of the tests of e2e/a it picks.
+func (c deskCase) plan(t *testing.T) (picked []string, reasons map[string]string, plan testimpact.Plan) {
+	t.Helper()
+	cfg := fixtureConfig(t)
+	cfg.Generated.Proto.Root = protoRoot
+	old := map[string]string{
+		deskFile: deskProto, billingFile: billingProto,
+		"proto/stock/v1/stock.proto": "syntax = \"proto3\";\npackage stock.v1;\noption go_package = \"example.com/repo/gen/stock/v1;stockv1\";\nmessage Box {}\n",
+		seeFile:                      "package see\n\nfunc See() {}\n",
+		"e2e/a/a_test.go":            "package a\n",
+	}
+	maps.Copy(old, c.more)
+	updated := maps.Clone(old)
+	edits := maps.Clone(c.changed)
+	if c.desk != "" {
+		if edits == nil {
+			edits = map[string]fileEdit{}
+		}
+		edits[deskFile] = fileEdit{old[deskFile], c.desk}
+	}
+	diff := func(files map[string]fileEdit) []testimpact.Change {
+		var changes []testimpact.Change
+		for _, file := range slices.Sorted(maps.Keys(files)) {
+			change := testimpact.Change{Path: file, Status: 'M'}
+			for i, tree := range []map[string]string{old, updated} {
+				if delete(tree, file); files[file][i] != "" {
+					tree[file] = files[file][i]
+				} else {
+					change.Status = "AD"[i]
+				}
+			}
+			changes = append(changes, change)
+		}
+		return changes
+	}
+	var recorded []testimpact.Recorded
+	names := slices.Sorted(maps.Keys(deskTests))
+	for i, name := range names {
+		recorded = append(recorded, passedTest("e2e/a", name, int64(10+i), deskTests[name]))
+	}
+	linked := []string{deskGen, deskGen + "/deskv1connect", "gen/billing/v1", "libs/names", "libs/see"}
+	in := testimpact.Input{
+		Config: cfg, Levels: c.levels, BuildList: &testimpact.BuildList{},
+		Map: testimpact.Build("c0", "e2e", nil, recorded, map[string]testimpact.Package{
+			"e2e/a": {Imports: linked}, "libs/see": {Imports: linked[:4]}, "libs/names": {}, deskGen: {}, deskGen + "/deskv1connect": {Imports: linked[:1]}, "gen/billing/v1": {Imports: linked[:1]},
+		}),
+		Tests:   map[string][]string{"e2e/a": names},
+		Changes: diff(edits), Since: diff(c.landed),
+	}
+	in.Source = source{old: old, updated: updated}
+	if c.change != nil {
+		c.change(&in)
+	}
+	plan = selectPlan(t, in)
+	picked, reasons = picksOf(t, plan)
+	for i, id := range picked {
+		picked[i] = strings.TrimPrefix(id, "e2e/a ")
+	}
+	return picked, reasons, plan
+}
+
+// deskEdit is the file with some places changed, each held once.
+func deskEdit(pairs ...string) string {
+	text := deskProto
+	for i := 0; i < len(pairs); i += 2 {
+		text = edited(text, pairs[i], pairs[i+1])
+	}
+	return text
+}
+
+// A changed proto file reaches the tests that executed the code of what
+// changed in it, and of what holds that, to the end.
+func TestAProtoFileReachesTheTestsOfWhatChangedInIt(t *testing.T) {
+	t.Parallel()
+	// Of the raw descriptor every declaration of the file has a part.
+	holders := []string{"TestBills", "TestInvoice", "TestOrder", "TestPlace", "TestRaw", "TestVoucher"}
+	for _, c := range []struct {
+		name, desk string
+		want       []string
+	}{
+		{"a comment", deskEdit("// Place places one.", "// Place places an order."), nil},
+		{"spacing", strings.ReplaceAll(deskProto, "  ", "\t"), nil},
+
+		{"a field of a message that nothing holds", deskEdit("string name = 1;", "string name = 1;\n  string row = 2;"), []string{"TestRaw", "TestShelf"}},
+		{"a field's number", deskEdit("string name = 1;", "string name = 2;"), []string{"TestRaw", "TestShelf"}},
+		{"a field's type", deskEdit("string name = 1;", "bytes name = 1;"), []string{"TestRaw", "TestShelf"}},
+		{"a field's name in JSON", deskEdit("string name = 1;", "string name = 1 [json_name = \"title\"];"), []string{"TestRaw", "TestShelf"}},
+		{"a field's presence", deskEdit("string name = 1;", "optional string name = 1;"), []string{"TestRaw", "TestShelf"}},
+		{"a reserved number", deskEdit("string name = 1;", "string name = 1;\n  reserved 9;"), []string{"TestRaw", "TestShelf"}},
+		{"an option of a message", deskEdit("string name = 1;", "string name = 1;\n  option deprecated = true;"), []string{"TestRaw", "TestShelf"}},
+
+		{"what a response holds: the rpc that returns it", deskEdit("message PlaceResponse {\n  string id = 1;", "message PlaceResponse {\n  string id = 1;\n  string note = 2;"), []string{"TestPlaced", "TestRaw"}},
+		{"what a request holds: the rpcs that take it", deskEdit("message CancelRequest {\n  string id = 1;", "message CancelRequest {\n  string id = 1;\n  string note = 2;"), []string{"TestCancel", "TestCancels", "TestRaw"}},
+		{"a message of a oneof", deskEdit("string number = 1;", "string number = 1;\n  string name = 2;"), append([]string{"TestCard"}, holders...)},
+		{"a message of a map", deskEdit("int64 count = 1;", "int32 count = 1;"), append([]string{"TestLine"}, holders...)},
+		{"a message within one", deskEdit("string text = 1;", "string text = 1;\n    string by = 2;"), append([]string{"TestLine", "TestNote"}, holders...)},
+		{"a value of an enum: nothing calls code of an enum it reads", deskEdit("WAY_SEA = 1;", "WAY_SEA = 1;\n  WAY_AIR = 2;"), append([]string{"TestWay"}, holders...)},
+		{"a value of an enum that nothing holds", deskEdit("SPEED_UNSPECIFIED = 0;", "SPEED_UNSPECIFIED = 0;\n  SPEED_FAST = 1;"), []string{"TestRaw", "TestSpeed"}},
+		{"a value that is the default of a field", deskEdit("WAY_UNSPECIFIED = 0;", "WAY_NONE = 0;"), append([]string{"TestWay"}, holders...)},
+
+		{"a message that came", deskProto + "\nmessage Parcel {\n  string id = 1;\n}\n", []string{"TestRaw"}},
+		{"a message that came before the others", deskEdit("message PlaceRequest {", "message Parcel {}\n\nmessage PlaceRequest {"), []string{"TestRaw"}},
+		{"a message that went", deskEdit("message Shelf {\n  string name = 1;\n}\n\n", ""), []string{"TestRaw", "TestShelf"}},
+		{"a message that has another name", deskEdit("message Shelf {", "message Rack {"), []string{"TestRaw", "TestShelf"}},
+		{"a message that is one's own now", deskEdit("\n  message Note {\n    string text = 1;\n  }\n", "", "message Shelf {", "message Note {\n  string text = 1;\n}\n\nmessage Shelf {"), append([]string{"TestLine", "TestNote"}, holders...)},
+
+		{"an rpc that came", deskEdit("  // Place places one.\n", "  rpc Track(CancelRequest) returns (CancelResponse);\n"), []string{"TestCancels", "TestRaw", "TestService"}},
+		{"an option of an rpc", deskEdit("option deprecated = true;", "option deprecated = false;"), []string{"TestCancels", "TestRaw", "TestService"}},
+		{"an rpc of the other service", deskEdit("rpc Return(CancelRequest)", "rpc Return(PlaceResponse)"), []string{"TestRaw", "TestReturns"}},
+		{"a service that went", deskEdit("service ReturnService {\n  rpc Return(CancelRequest) returns (CancelResponse);\n}\n\n", ""), []string{"TestRaw", "TestReturns"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got, reasons, plan := deskCase{desk: c.desk}.plan(t)
+			if want := slices.Sorted(slices.Values(c.want)); !slices.Equal(got, want) {
+				t.Errorf("picked %q, want %q (reasons %q, notes %q)", got, want, reasons, plan.Notes)
+			}
+		})
+	}
+}
+
+// What the change says of the whole file, or what cannot be read, reaches
+// every test that executed code generated from it, as any change once did, and
+// the plan says why.
+func TestAProtoFileThatChangedAsAWholeReachesEveryTestOfItsCode(t *testing.T) {
+	t.Parallel()
+	shelf := deskEdit("string name = 1;", "string name = 1;\n  string row = 2;")
+	parcel := deskProto + "\nmessage Parcel {}\n"
+	const extending = "syntax = \"proto2\";\npackage more.v1;\nimport \"desk/v1/desk.proto\";\noption go_package = \"example.com/repo/gen/more/v1;morev1\";\nextend desk.v1.Shelf {\n  optional string note = 100;\n}\n"
+	for _, c := range []struct {
+		name string
+		deskCase
+		why string
+		// more are tests that other files of the change reach.
+		more []string
+	}{
+		{name: "its syntax", deskCase: deskCase{desk: deskEdit(`syntax = "proto3";`, `edition = "2023";`)}, why: `"syntax = "proto3"" changed, or something came before it`},
+		{name: "its package", deskCase: deskCase{desk: deskEdit("package desk.v1;", "package desk.v2;")}, why: `"package desk . v1" changed, or something came before it`},
+		{name: "an import", deskCase: deskCase{desk: deskEdit("package desk.v1;\n", "package desk.v1;\n\nimport \"stock/v1/stock.proto\";\n")}, why: `"option go_package = "example.com/repo/gen/desk/v1;deskv1"" changed, or something came before it`},
+		{name: "an option of the file", deskCase: deskCase{desk: deskProto + "option java_package = \"desk\";\n"}, why: `"option java_package = "desk"" came`},
+		{name: "an extension", deskCase: deskCase{desk: deskProto + "extend google.protobuf.FieldOptions {\n  bool secret = 51101;\n}\n"}, why: `"extend google . protobuf" came`},
+		{name: "the order of its messages", deskCase: deskCase{desk: deskEdit("message Rest {}\n\n", "", "message Card {", "message Rest {}\n\nmessage Card {")}, why: "its declarations stand in another order"},
+		{name: "a file that cannot be read", deskCase: deskCase{desk: deskEdit("message Rest {}", "message Rest {")}, why: "it cannot be read"},
+		{name: "a file that could not be read", deskCase: deskCase{more: map[string]string{deskFile: deskEdit("message Rest {}", "message Rest {")}, desk: deskProto}, why: "a version of it cannot be read"},
+		{name: "a file that is new since the map's commit", deskCase: deskCase{changed: map[string]fileEdit{deskFile: {"", deskProto}}}, why: "it is new since the map's commit"},
+		{name: "a file that went", deskCase: deskCase{changed: map[string]fileEdit{deskFile: {deskProto, ""}}}, why: "it is gone"},
+
+		{
+			name:     "a message that came with the name another file of the package has",
+			deskCase: deskCase{desk: parcel, more: map[string]string{"proto/desk/v1/more.proto": "syntax = \"proto3\";\npackage desk.v1;\noption go_package = \"example.com/repo/gen/desk/v1;deskv1\";\nmessage Parcel {}\n"}},
+			why:      "it came to declare desk.v1.Parcel, as proto/desk/v1/more.proto does",
+		},
+		{
+			name:     "an enum's value with the name another enum's has",
+			deskCase: deskCase{desk: deskEdit("WAY_SEA = 1;", "WAY_SEA = 1;\n  WAY_AIR = 2;"), more: map[string]string{"proto/desk/v1/more.proto": "syntax = \"proto3\";\npackage desk.v1;\noption go_package = \"example.com/repo/gen/desk/v1;deskv1\";\nenum Kind {\n  WAY_AIR = 0;\n}\n"}},
+			why:      "it came to declare desk.v1.WAY_AIR, as proto/desk/v1/more.proto does",
+		},
+		{name: "a message that is extended", deskCase: deskCase{desk: shelf, more: map[string]string{"proto/more/v1/more.proto": extending}}, why: "an extension of proto/more/v1/more.proto is of what changed, or holds it"},
+		{
+			name:     "a file that declares all of it again",
+			deskCase: deskCase{desk: shelf, more: map[string]string{billingFile: edited(billingProto, "import \"desk", "import public \"desk")}},
+			why:      billingFile + " declares all of it again (import public)",
+		},
+		{name: "a file that cannot be read may import it", deskCase: deskCase{desk: shelf, more: map[string]string{billingFile: billingProto + "message {"}}, why: billingFile + " cannot be read"},
+		{
+			name:     "a file that holds what changed, and whose code goes nowhere the config knows",
+			deskCase: deskCase{desk: deskEdit("string sku = 1;", "string sku = 1;\n  string note = 6;"), more: map[string]string{billingFile: edited(billingProto, "example.com/repo/", "example.org/")}},
+			why:      billingFile + ", which holds what changed, names no go_package of the workspace",
+		},
+		{name: "a tree whose files cannot be listed", deskCase: deskCase{desk: shelf, change: func(in *testimpact.Input) { in.Source = unlistedSource{in.Source.(source)} }}, why: "the files of the tree cannot be listed"},
+		{name: "a map whose tests run code no recording follows", deskCase: deskCase{desk: shelf, change: func(in *testimpact.Input) { in.Map.Imported = true }}, why: "the map is imported, and its tests run code no recording follows"},
+		{
+			name: "generated code that one test process builds for the others",
+			deskCase: deskCase{desk: shelf, change: func(in *testimpact.Input) {
+				in.Config.Shared = []testimpact.Share{{Paths: []string{deskGen + "/"}, Package: "libs/see", Entry: "See"}}
+			}},
+			why: deskGen + "/desk.pb.go, generated from " + deskFile + ", is part of what one test process builds for the others",
+		},
+		{
+			name:     "a landing changed it too, and nobody can read the change's base",
+			deskCase: deskCase{desk: shelf, change: func(in *testimpact.Input) { in.Since = in.Changes }},
+			why:      "it changed before the change too, and the change's base cannot be read",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got, _, plan := c.plan(t)
+			for _, name := range slices.Concat(ranDeskCode, c.more) {
+				if !slices.Contains(got, name) {
+					t.Errorf("%s is not picked (picked %q)", name, got)
+				}
+			}
+			if slices.Contains(got, "TestRate") {
+				t.Errorf("picked %q, a test of another file's code", got)
+			}
+			if note := deskFile + " changed: every test that executed code generated from it runs: " + c.why; !slices.Contains(plan.Notes, note) {
+				t.Errorf("notes %q, want %q", plan.Notes, note)
+			}
+		})
+	}
+}
+
+// A file that a landing changed before the change's base did is judged by both:
+// the records are of the map's commit, and what the change took back differs
+// from the base alone.
+func TestAProtoFileThatALandingChangedTooIsJudgedFromItsBaseAsWell(t *testing.T) {
+	t.Parallel()
+	const shelf, row, card, name = "string name = 1;", "string name = 1;\n  string row = 2;", "string number = 1;", "string number = 1;\n  string name = 2;"
+	holders := []string{"TestBills", "TestCard", "TestInvoice", "TestOrder", "TestPlace", "TestRaw", "TestVoucher"}
+	for _, c := range []struct {
+		name, base, desk string
+		want             []string
+	}{
+		{"the change does more", deskEdit(shelf, row), deskEdit(shelf, row, card, name), append([]string{"TestShelf"}, holders...)},
+		{"the change takes the landing back", deskEdit(shelf, row), deskProto, []string{"TestRaw", "TestShelf"}},
+		{"the change takes the landing back and does something else", deskEdit(shelf, row), deskEdit(card, name), append([]string{"TestShelf"}, holders...)},
+		{"the landing wrote a comment", deskEdit("// Place places one.", "// Place."), deskEdit("// Place places one.", "// Place.", card, name), holders},
+		{"the change writes a comment", deskEdit(shelf, row), deskEdit(shelf, row, "// Place places one.", "// Place."), []string{"TestRaw", "TestShelf"}},
+		{"the base cannot be read", deskEdit(shelf, "string"), deskEdit(shelf, row), ranDeskCode},
+		{"the base says something of the whole file", deskEdit("package desk.v1;", "package desk.v2;"), deskEdit(shelf, row), ranDeskCode},
+	} {
+		got, reasons, plan := deskCase{desk: c.desk, changed: map[string]fileEdit{}, change: func(in *testimpact.Input) {
+			trees := in.Source.(source)
+			base := maps.Clone(trees.old)
+			base[deskFile] = c.base
+			in.Source, in.Since = baseSource{trees, base}, in.Changes
+		}}.plan(t)
+		if want := slices.Sorted(slices.Values(c.want)); !slices.Equal(got, want) {
+			t.Errorf("%s: picked %q, want %q (reasons %q, notes %q)", c.name, got, want, reasons, plan.Notes)
+		}
+	}
+}
+
+// Which records are older than their code is not told by message: a landing of
+// a proto file marks every record that holds code of it, but for one that
+// changed comments alone.
+func TestALandingOfAProtoFileMarksTheRecordsOfItsCode(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, landed string
+		want         []string
+	}{
+		{"a field", deskEdit("string name = 1;", "string name = 1;\n  string row = 2;"), ranDeskCode},
+		{"a comment", deskEdit("// Place places one.", "// Place."), nil},
+	} {
+		// Every test whose record is old runs for a change of a package that
+		// came since the map's commit, which its record cannot show.
+		got, reasons, _ := deskCase{
+			landed:  map[string]fileEdit{deskFile: {deskProto, c.landed}, "libs/fresh/fresh.go": {"", "package fresh\n"}},
+			changed: map[string]fileEdit{"libs/fresh/more.go": {"", "package fresh\n"}},
+		}.plan(t)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, c.want, reasons)
+		}
+		for test, reason := range reasons {
+			if !strings.HasPrefix(reason, "its record is older than the code it runs (executed "+deskGen) {
+				t.Errorf("%s: %s runs for %q", c.name, test, reason)
+			}
+		}
+	}
+}
+
+// A function generated for what changed that a test executes in one run and
+// not in another may be executed by any test of the file's code the next time.
+func TestAGeneratedFunctionExecutedSometimesReachesTheTestsOfTheFile(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		levels testimpact.Levels
+		want   []string
+	}{
+		{testimpact.Levels{}, ranDeskCode},
+		{testimpact.Levels{Sometimes: "function"}, []string{"TestRaw", "TestShelf"}},
+	} {
+		got, reasons, _ := deskCase{desk: deskEdit("string name = 1;", "string name = 1;\n  string row = 2;"), levels: c.levels, change: func(in *testimpact.Input) {
+			in.Map.Sometimes = []int{slices.Index(in.Map.Funcs, deskGen+"/desk.pb.go#Shelf.GetName")}
+		}}.plan(t)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("sometimes=%s: picked %q, want %q (reasons %q)", c.levels.Sometimes, got, c.want, reasons)
+		}
+	}
+}
+
+// The code of other generators is told by the names of messages and services
+// too, and what they do not explain counts as changed.
+func TestCodeOfOtherGeneratorsIsToldByTheNamesInIt(t *testing.T) {
+	t.Parallel()
+	const pb, checks, stubs, gateway = deskGen + "/desk.pb.go#", deskGen + "/desk.pb.validate.go#", deskGen + "/desk_grpc.pb.go#", deskGen + "/desk.pb.gw.go#"
+	field := deskEdit("string name = 1;", "string name = 1;\n  string row = 2;")
+	service := deskEdit("option deprecated = true;", "option deprecated = false;")
+	response := deskEdit("message PlaceResponse {\n  string id = 1;", "message PlaceResponse {\n  string id = 1;\n  string note = 2;")
+	for _, c := range []struct {
+		name, desk, executed string
+		want                 bool
+	}{
+		{"a builder of a changed message", field, pb + "Shelf_builder.Build", true},
+		{"a type for the oneof of one that did not", field, pb + "case_Order_Paid.String", false},
+		{"a type no message explains", field, pb + "helper.Do", true},
+		{"a function beside the types", field, pb + "newHelper", true},
+		{"the check of a changed message", field, checks + "Shelf.Validate", true},
+		{"the check of another", field, checks + "Card.Validate", false},
+		{"a function of no message", field, checks + "matches", true},
+		{"a stub of a changed service", service, stubs + "_OrderService_Place_Handler", true},
+		{"a stub of another", service, stubs + "_ReturnService_Return_Handler", false},
+		{"a stub of an rpc that returns a changed message", response, stubs + "_OrderService_Place_Handler", true},
+		{"a stub of another rpc", response, stubs + "_OrderService_Cancel_Handler", false},
+		{"a gateway's function of the rpc", response, gateway + "request_OrderService_Place_0", true},
+		{"a file of a longer name", field, deskGen + "/desk_notes.pb.go#Note.GetText", false},
+	} {
+		got, reasons, _ := deskCase{desk: c.desk, more: map[string]string{"proto/desk/v1/desk_notes.proto": "syntax = \"proto3\";\npackage desk.v1;\noption go_package = \"example.com/repo/gen/desk/v1;deskv1\";\nmessage Memo {}\n"}, change: func(in *testimpact.Input) {
+			// TestRate's own code is of another file.
+			at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestRate" })
+			in.Map.Funcs = append(in.Map.Funcs, c.executed)
+			in.Map.Tests[at].Executed = append(in.Map.Tests[at].Executed, len(in.Map.Funcs)-1)
+		}}.plan(t)
+		if slices.Contains(got, "TestRate") != c.want {
+			t.Errorf("%s: a test that executed %s is picked = %v, want %v (reasons %q)", c.name, c.executed, !c.want, c.want, reasons)
+		}
+	}
+}
+
+// A comment is copied into the generated code, which reaches the tests that
+// read that as a text, and those of a generator that may write it into one.
+func TestACommentReachesTheTestsThatReadGeneratedCodeAsAText(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, opened, executed string
+		want                   bool
+	}{
+		{name: "nothing"},
+		{name: "a generated file", opened: deskGen + "/desk.pb.go", want: true},
+		{name: "a file of the tree", opened: seeFile},
+		{name: "a test's data", opened: "e2e/a/testdata/out.txt"},
+		{name: "code of another generator", executed: "gen/docs/docs.go#Page.Text", want: true},
+		{name: "code of typed queries", executed: "gen/queries/db.go#New"},
+	} {
+		got, reasons, _ := deskCase{desk: deskEdit("// Place places one.", "// Place."), change: func(in *testimpact.Input) {
+			at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestIdle" })
+			if c.opened != "" {
+				in.Map.Tests[at].Read = []string{c.opened}
+			}
+			if c.executed != "" {
+				in.Map.Funcs = append(in.Map.Funcs, c.executed, "gen/queries/orders.sql.go#Queries.Get")
+				in.Map.Tests[at].Executed = append(in.Map.Tests[at].Executed, len(in.Map.Funcs)-2)
+			}
+		}}.plan(t)
+		if want := map[bool][]string{true: {"TestIdle"}}[c.want]; !slices.Equal(got, want) {
+			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, want, reasons)
+		}
+	}
+}

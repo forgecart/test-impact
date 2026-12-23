@@ -1,0 +1,213 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package protofile_test
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/forgecart/test-impact/internal/protofile"
+)
+
+// sorted joins the names of a set.
+func sorted(names map[string]bool) string {
+	return strings.Join(slices.Sorted(maps.Keys(names)), " ")
+}
+
+func TestWhatDiffersBetweenTwoVersionsIsNamed(t *testing.T) {
+	t.Parallel()
+	edit := func(pairs ...string) string {
+		out := ordersFile
+		for i := 0; i < len(pairs); i += 2 {
+			if strings.Count(out, pairs[i]) != 1 {
+				t.Fatalf("the file does not hold %q once", pairs[i])
+			}
+			out = strings.Replace(out, pairs[i], pairs[i+1], 1)
+		}
+		return out
+	}
+	const placed = "message PlaceResponse {}\n"
+	for _, c := range []struct {
+		name, updated string
+		want          string // what changed, or why all of it did
+	}{
+		{"nothing", ordersFile, ""},
+		{"comments and spacing", strings.ReplaceAll(edit("// Orders takes orders.", "/* Orders. */"), "  ", "\t"), ""},
+
+		{"a field that came", edit("reserved 9;", "reserved 9; string note = 4;"), "PlaceRequest"},
+		{"a field's number", edit("string id = 1;", "string id = 2;"), "CancelRequest, gone id"},
+		{"a field's type", edit("string id = 1;", "bytes id = 1;"), "CancelRequest, gone id"},
+		{"a field's name", edit("string id = 1;", "string key = 1;"), "CancelRequest, gone id"},
+		{"a field's presence", edit("string id = 1;", "optional string id = 1;"), "CancelRequest, gone id"},
+		{"a field's option", edit("string id = 1;", "string id = 1 [json_name = \"key\"];"), "CancelRequest, gone id"},
+		{"a field that went", edit("string id = 1;", ""), "CancelRequest, gone id"},
+		{"a field of a oneof", edit("string code = 3;", "bytes code = 3;"), "PlaceRequest, gone price code"},
+		{"a oneof that went", edit("oneof price { money.v1.Money money = 2; string code = 3; }", ""), "PlaceRequest, gone price money code"},
+		{"a reserved number", edit("reserved 9;", "reserved 9, 10;"), "PlaceRequest"},
+		{"an option of a message", edit("reserved 9;", "reserved 9; option deprecated = true;"), "PlaceRequest"},
+		{"two fields that changed places", edit("string sku = 1;\n  bool has_stock = 7;", "bool has_stock = 7;\n  string sku = 1;"), "PlaceRequest"},
+
+		// What stands in a message is a declaration of its own.
+		{"a field of a message within one", edit("message Line { string sku = 1; }", "message Line { string sku = 1; int64 many = 2; }"), "PlaceRequest.Line"},
+		{"a value of an enum within one", edit("WAY_UNSPECIFIED = 0;", "WAY_UNSPECIFIED = 0; WAY_AIR = 1;"), "PlaceRequest.Way"},
+		{"a message that came within one", edit("reserved 9;", "reserved 9; message Part { message Bit {} }"), "PlaceRequest.Part PlaceRequest.Part.Bit, moved"},
+		{"a message that went from one", edit("message Line { string sku = 1; }", ""), "PlaceRequest.Line, moved"},
+
+		{"a value that came", edit("STATUS_OPEN = 1;", "STATUS_OPEN = 1; STATUS_SHUT = 2;"), "Status"},
+		{"a value's number", edit("STATUS_OPEN = 1;", "STATUS_OPEN = 2;"), "Status, gone STATUS_OPEN"},
+		{"a value that went", edit("STATUS_OPEN = 1;", ""), "Status, gone STATUS_OPEN"},
+
+		{"a message and an enum that came", ordersFile + "message Parcel {}\nenum Kind { KIND_UNSPECIFIED = 0; }\n", "Kind Parcel, moved"},
+		{"a message that went", edit(placed, ""), "PlaceResponse, moved"},
+		{"a message's name", edit("message CancelResponse {}", "message CancelAnswer {}"), "CancelAnswer CancelResponse, moved"},
+		{"a message that became an enum", edit("message PlaceResponse {}", "enum PlaceResponse { PLACE_RESPONSE_UNSPECIFIED = 0; }"), "PlaceResponse, moved"},
+		{"a message that an edition exports", edit("message CancelResponse {}", "export message CancelResponse {}"), "CancelResponse"},
+
+		{"an rpc that came", edit("IDEMPOTENT; }\n", "IDEMPOTENT; }\n  rpc Track(PlaceRequest) returns (PlaceResponse);\n"), "Orders, rpcs Orders.Track"},
+		{"an rpc that went", edit("  rpc Place(PlaceRequest) returns (PlaceResponse);\n", ""), "Orders, rpcs Orders.Place"},
+		{"an rpc's request", edit("rpc Place(PlaceRequest)", "rpc Place(CancelRequest)"), "Orders, rpcs Orders.Place"},
+		{"an rpc's option", edit("= IDEMPOTENT;", "= NO_SIDE_EFFECTS;"), "Orders, rpcs Orders.Cancel"},
+		{"an option of a service", edit("option deprecated = false;", "option deprecated = true;"), "Orders, rpcs Orders.Cancel Orders.Place"},
+		{"a service that came", ordersFile + "service Refunds { rpc Pay(PlaceRequest) returns (PlaceResponse); }\n", "Refunds, moved, rpcs Refunds.Pay"},
+
+		// What is said of the whole file.
+		{"the syntax", edit("proto3", "proto2"), `whole: "syntax = "proto3"" changed, or something came before it`},
+		{"the package", edit("package orders.v1;", "package orders.v2;"), `whole: "package orders . v1" changed, or something came before it`},
+		{"an import that came", edit("package orders.v1;", "package orders.v1;\nimport \"tax/v1/tax.proto\";"), `whole: "import "money/v1/money.proto"" changed, or something came before it`},
+		{"an import that went", edit("import \"money/v1/money.proto\";\n", ""), `whole: "import "money/v1/money.proto"" changed, or something came before it`},
+		{"an option of the file", ordersFile + "option java_package = \"a\";\n", `whole: "option java_package = "a"" came`},
+		{"an option of the file that went", edit("option go_package = \"example.com/repo/gen/orders/v1;ordersv1\";\n", ""), `whole: "option go_package = "example.com/repo/gen/orders/v1;ordersv1"" went`},
+		{"an extension", ordersFile + "extend google.protobuf.FieldOptions { bool secret = 51101; }\n", `whole: "extend google . protobuf" came`},
+		{"an extension within a message", edit("reserved 9;", "reserved 9; extend google.protobuf.FieldOptions { bool secret = 51101; }"), `whole: "extend google . protobuf" came`},
+		{"a group", edit("reserved 9;", "reserved 9; optional group Part = 4 { string note = 5; }"), "whole: it holds a group"},
+		{"a group of a oneof", edit("string code = 3;", "string code = 3; group Part = 4 { string note = 5; }"), "whole: it holds a group"},
+		{"a name declared twice", edit("message CancelResponse {}", "message CancelResponse {} message CancelResponse { string id = 1; }"), "whole: it declares CancelResponse twice"},
+		{"messages in another order", edit(placed, "", "message CancelResponse {}\n", "message CancelResponse {}\n"+placed), "whole: its declarations stand in another order"},
+		{"a message that came before another within one", edit("message Line { string sku = 1; }", "message Tail {} message Line { string sku = 1; }"), "PlaceRequest.Tail, moved"},
+	} {
+		got := protofile.Compare(parse(t, ordersFile), parse(t, c.updated))
+		if text := told(got); text != c.want {
+			t.Errorf("%s: %q, want %q", c.name, text, c.want)
+		}
+		if got.Same() != (c.want == "") {
+			t.Errorf("%s: the same = %v", c.name, got.Same())
+		}
+	}
+}
+
+func TestDeclarationsOfOneKindHaveAnOrder(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ old, updated, want string }{
+		{"service A {} service B {}", "service B {} service A {}", "whole: its declarations stand in another order"},
+		{"message A { message B {} message C {} }", "message A { message C {} message B {} }", "A"},
+		{"enum A { B = 0; } message C {}", "message C {} enum A { B = 0; }", ""},
+	} {
+		if got := told(protofile.Compare(parse(t, c.old), parse(t, c.updated))); got != c.want {
+			t.Errorf("%s: %q, want %q", c.updated, got, c.want)
+		}
+	}
+}
+
+// told is a comparison in words.
+func told(c protofile.Comparison) string {
+	if c.Whole != "" {
+		return "whole: " + c.Whole
+	}
+	text := sorted(c.Changed)
+	if c.Moved {
+		text += ", moved"
+	}
+	if len(c.RPCs) > 0 {
+		text += ", rpcs " + sorted(c.RPCs)
+	}
+	for _, at := range slices.Sorted(maps.Keys(c.Gone)) {
+		if len(c.Gone[at]) > 0 {
+			text += ", gone " + strings.Join(c.Gone[at], " ")
+		}
+	}
+	return text
+}
+
+func TestWhatHoldsAMessageIsFoundToTheEnd(t *testing.T) {
+	t.Parallel()
+	const importer = `syntax = "proto3";
+package billing.v1;
+import "orders/v1/orders.proto";
+message Invoice { map<string, orders.v1.PlaceRequest> orders = 1; }
+message Page { message Row { oneof of { Invoice invoice = 1; string note = 2; } } }
+message Rate { string id = 1; }
+service Billing {
+  rpc Bill(Rate) returns (stream Page);
+  rpc Ask(Rate) returns (Rate);
+}
+`
+	files := func(orders, billing string) map[string][]protofile.File {
+		return map[string][]protofile.File{"orders": {parse(t, orders)}, "billing": {parse(t, billing)}}
+	}
+	for _, c := range []struct {
+		name  string
+		files map[string][]protofile.File
+		of    []string
+		want  string
+	}{
+		{"nothing holds it", files(ordersFile, importer), []string{"CancelResponse"}, "orders: CancelResponse Orders.Cancel"},
+		{"a map, a oneof, the message one stands in, and an rpc", files(ordersFile, importer), []string{"PlaceRequest"}, "orders: Orders.Place PlaceRequest; billing: Billing.Bill Invoice Page Page.Row"},
+		{"what stands within one is no holder of it", files(ordersFile, importer), []string{"Way"}, "orders: Orders.Place PlaceRequest PlaceRequest.Way; billing: Billing.Bill Invoice Page Page.Row"},
+		{"a message held in the version before", map[string][]protofile.File{"orders": {parse(t, ordersFile), parse(t, strings.Replace(ordersFile, "message CancelRequest { string id = 1; }", "message CancelRequest { Status status = 1; }", 1))}}, []string{"Status"}, "orders: CancelRequest Orders.Cancel Status"},
+	} {
+		names := map[string]bool{}
+		for _, name := range c.of {
+			names[name] = true
+		}
+		held := protofile.Holders(c.files, names)
+		var got []string
+		for _, file := range []string{"orders", "billing"} {
+			if len(held[file]) > 0 {
+				got = append(got, file+": "+sorted(held[file]))
+			}
+		}
+		if text := strings.Join(got, "; "); text != c.want {
+			t.Errorf("%s: %q, want %q", c.name, text, c.want)
+		}
+	}
+}
+
+func TestWhatAFileSaysOfItsNamesIsRead(t *testing.T) {
+	t.Parallel()
+	file := parse(t, ordersFile+`
+extend google.protobuf.FieldOptions { PlaceRequest.Line secret = 51101; }
+import public "tax/v1/" "tax.proto";
+`)
+	if got, want := strings.Join(file.Registers(), " "), "orders.v1.Orders orders.v1.PlaceRequest orders.v1.PlaceResponse orders.v1.CancelRequest orders.v1.CancelResponse orders.v1.Status orders.v1.STATUS_UNSPECIFIED orders.v1.STATUS_OPEN orders.v1.secret"; got != want {
+		t.Errorf("registers %q, want %q", got, want)
+	}
+	for name, want := range map[string]bool{"Line": true, "FieldOptions": true, "secret": true, "PlaceResponse": false} {
+		if got := file.Extends(map[string]bool{name: true}); got != want {
+			t.Errorf("an extension holds %s = %v, want %v", name, got, want)
+		}
+	}
+	for name, want := range map[string]bool{"tax/v1/tax.proto": true, "money/v1/money.proto": false} {
+		if got := file.PassesOn(name); got != want {
+			t.Errorf("passes %s on = %v, want %v", name, got, want)
+		}
+	}
+	var ends []string
+	for _, d := range parse(t, strings.Replace(ordersFile, "rpc Place(PlaceRequest)", "rpc Place(stream .orders.v1.PlaceRequest)", 1)).Declared() {
+		if d.Kind == "rpc" {
+			for _, name := range []string{"PlaceRequest", "PlaceResponse", "CancelRequest", "IDEMPOTENT"} {
+				one := map[string]bool{name: true}
+				ends = append(ends, fmt.Sprint(d.Takes(one), d.Returns(one)))
+			}
+		}
+	}
+	if got, want := strings.Join(ends, ", "), "true false, false true, false false, false false, false false, false false, true false, true true"; got != want {
+		t.Errorf("takes and returns %q, want %q", got, want)
+	}
+	if got := parse(t, "message A {}").Registers(); !slices.Equal(got, []string{"A"}) {
+		t.Errorf("a file of no package registers %q", got)
+	}
+}
