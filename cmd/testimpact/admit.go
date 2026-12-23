@@ -319,7 +319,8 @@ func lanesFor(text string, l limits, most int) (int, error) {
 // the tests that run alone come first, while no test waits for them to end,
 // then the others, the longest first by what the map before says they took,
 // a test it holds no time of before those it does, and by name after that:
-// the short ones then fill the lanes the long ones leave.
+// the short ones then fill the lanes the long ones leave. While no profile of
+// the binary has been folded, the pool takes another than the first (first).
 func inOrder(names []string, costs func(name string) testimpact.Cost, l limits, lanes int) []string {
 	ordered := append([]string(nil), names...)
 	if lanes <= 1 {
