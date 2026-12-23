@@ -401,10 +401,11 @@ func wordByte(c byte) bool {
 // descriptorPackages are what the import path of a package holds whose work
 // is to read whole descriptors: a name with "reflect", but for Go's own and
 // those of the descriptors' types and their registry, whose lists are known
-// by name (memberLists). protodesc turns a descriptor into a message that
-// holds all of it, and its NewFile and NewFiles only make one from such a
-// message; vanguard serves every method of a service it is given by name.
-var descriptorPackages = []string{"reflect", "protodesc", "vanguard"}
+// by name (memberLists). Protobuf's protodesc, one of them, turns a
+// descriptor into a message that holds all of it, and its NewFile and
+// NewFiles only make one from such a message; vanguard serves every method of
+// a service it is given by name.
+var descriptorPackages = []string{"reflect", "vanguard"}
 
 // protoregistryPath is the import path of the registry of descriptors.
 const protoregistryPath = "google.golang.org/protobuf/reflect/protoregistry"
@@ -526,8 +527,8 @@ func descriptorNames(decl ast.Decl) map[string]bool {
 				bind(name, typed(x.Type) || i < len(x.Values) && isDescriptor(x.Values[i], held))
 			}
 		case *ast.AssignStmt:
-			for i, name := range x.Lhs {
-				bind(name, isDescriptor(x.Rhs[min(i, len(x.Rhs)-1)], held))
+			for i, value := range x.Rhs {
+				bind(x.Lhs[i], isDescriptor(value, held))
 			}
 		case *ast.RangeStmt:
 			bind(x.Value, isDescriptor(x.X, held))

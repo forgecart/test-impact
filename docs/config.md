@@ -555,7 +555,7 @@ It picks no more than the tests that read it and, where the lookup may fail, the
 Where the build makes the generated code and the tree does not hold it, the `.proto` file answers for that code, as long as every `.proto` file that changed since the map's commit only gained messages, enums, services, rpcs and fields.
 The lookup then always picks the cheapest test of each binary, and also the tests that can see what the `.proto` files gained: those that executed a function, or whose test files hold one, that
 
-- lists or counts what a descriptor, the registry of them or a Go type holds, or hands a descriptor to a library that does;
+- lists or counts what a descriptor, the registry of them or a Go type holds, or hands a descriptor to a package outside the workspace, which may;
 - has a name that came in a text;
 - names a message that gained a field, or the client or handler interface of a service that gained an rpc;
 - runs the go command on packages or loads them, or names a generated file or its package in a text;
