@@ -111,9 +111,8 @@ func (r *reach) generatedBy(file string) string {
 // code keeps every job: it may be the generator's own, a buf.yaml say, or a
 // go.mod that pins its plugins.
 func (r *reach) protoReach(file, dir string, built map[string]bool) string {
-	root := r.cfg.Generated.Proto.Root
 	if !r.cfg.ProtoSource(file) {
-		if root == "" || !strings.HasPrefix(file, root+"/") || strings.HasSuffix(file, ".go") || slices.Contains(strings.Split(path.Dir(file), "/"), "testdata") {
+		if !strings.HasPrefix(file, r.cfg.Generated.Proto.Root+"/") || strings.HasSuffix(file, ".go") || slices.Contains(strings.Split(path.Dir(file), "/"), "testdata") {
 			return ""
 		}
 		return "it lies beside the proto files code is generated from, and the generator may read it"

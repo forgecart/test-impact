@@ -86,10 +86,7 @@ func protoCode(cfg *testimpact.Config, body []byte) (dir string, imports []strin
 	if importPath == "" {
 		return "", nil, "names no go_package"
 	}
-	dir, ok = cfg.PackageDir(importPath)
-	if !ok {
-		dir = ""
-	}
+	dir, _ = cfg.PackageDir(importPath)
 	return dir, file.Imports, ""
 }
 
