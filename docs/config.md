@@ -591,6 +591,33 @@ generated:
     queriesPackage: {from: /store/queries/, to: /store/gen}
 ```
 
+**Lookups in a descriptor.** A package-level variable that looks a service, a method or a message up in a `.proto` file's descriptor by its constant name (`examplev1.File_example_proto.Services().ByName("Greeter")`) acts on nothing when a process starts.
+It picks no more than the tests that read it and, where the lookup may fail, the cheapest test of each binary that links its package.
+Where the build makes the generated code and the tree does not hold it, the `.proto` file answers for that code, as long as every `.proto` file that changed since the map's commit only gained messages, enums, services, rpcs and fields.
+What an earlier build left in the working tree, where git ignores it, makes no difference.
+The lookup then always picks the cheapest test of each binary, and also the tests that can see what the `.proto` files gained: those that executed a function, or whose test files hold one, that
+
+- lists or counts what a descriptor (gRPC's `ServiceDesc` too), the registry of them or a Go type holds;
+- hands a descriptor to a package outside the workspace, or to a method whose package its text does not show, or renders a template: each may list what the descriptor holds;
+- has a name that came in a text;
+- names a message that gained a field, or the client or handler interface of a service that gained an rpc;
+- runs the go command on packages or loads them, or names a generated file, its package or a directory of generated code in a text;
+
+those that stand on [shared](#shared) state such a function built;
+those that executed generated code the plan cannot read (another generator's, such as a mock or a `_grpc.pb.go` file), opened a `go.mod` file, as the go command does, or a directory the tree does not hold, or executed a package that embeds a file the tree does not hold, which may be generated too;
+and, for a message that gained a field, those that executed code generated from a `.proto` file that imports its file.
+
+A test that sees what came in a way no text shows is left out: through a library that lists the registry of its own accord, or that is handed a descriptor by code whose declarations do not say so, or by a method whose name one of the workspace's own has that takes a descriptor; by a name that is read from a file or put together from parts; or by the methods of a type that embeds `Unimplemented<Service>Handler`.
+
+Every test whose binary links the package is picked, as for an initialiser that may do anything, in any other case:
+
+- a `.proto` file changed in another way (a value of an enum, an import, an option, a field with options, a declaration that went, moved or changed), came, went or cannot be read;
+- what came has a name the files used before, or one that clashes in Go with that of a field beside it (`get_name` and `name`);
+- a `buf.*` file, a `go.mod` or `go.sum`, a file under `proto.root` that is no `.proto` file, or a Go file of the generated package changed;
+- code that can see what came landed after the map's commit.
+
+The plan's notes say which.
+
 ### `database`
 
 The files that make the tests' databases. These rules are shaped for PostgreSQL, and they need a test kit that writes the use lines of the [test-kit protocol](kit.md).

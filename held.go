@@ -33,15 +33,15 @@ import (
 // record: the kit promises that its holder executes what such a run
 // executes to make, migrate and remove the fixture (docs/kit.md).
 
-// pickShared picks the tests that a changed Go file of shared state
+// pickShared picks the tests that a change to a Go file of shared state
 // reaches (Share): those that executed its entry, where the map holds the
 // entry, whether or not a test executed it; only where it does not, every
 // test that executed a function of its package, and the reason says so. Of
 // a held fixture (Share.Held), a test whose package's holder the map holds
 // is picked only where the change touches what that holder executed
-// (holderReached).
-func (s *selection) pickShared(share Share, c Change) bool {
-	why := "executed the package " + share.Package + ", and " + c.Path + " changed: " + share.Why
+// (holderReached). what says for the reason what happened to the file.
+func (s *selection) pickShared(share Share, c Change, change GoChange, what string) bool {
+	why := "executed the package " + share.Package + ", and " + what + ": " + share.Why
 	var places []int
 	if at, ok := s.ix.place[share.Entry]; ok {
 		places = []int{at}
@@ -60,7 +60,6 @@ func (s *selection) pickShared(share Share, c Change) bool {
 	if len(holders) == 0 {
 		return s.pickFuncs(places, func(string) string { return why })
 	}
-	change := s.goChange(c, nil, nil)
 	type verdict struct {
 		reached bool
 		why     string
