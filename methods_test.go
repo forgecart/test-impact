@@ -782,8 +782,9 @@ func TestAGainedMethodMayReachNoTest(t *testing.T) {
 func TestMethodsAreReadFromTheCodeOutside(t *testing.T) {
 	t.Parallel()
 	const (
-		lists = "package x\n\nimport \"reflect\"\n\nfunc List(v any) int { return reflect.TypeOf(v).NumMethod() }\n"
-		knows = "package x\n\ntype T struct {\n\t*h.Handler\n\tPort\n\tBox[int]\n\th.Kind[int]\n\t*h.Pair[int, string]\n\tn Named\n}\n\ntype Again = (h.Other)\n\ntype Pointer = *h.Kept\n\ntype Table = map[string]int\n\ntype Own h.Defined\n\nfunc F(t T) { t.Render(); t.hidden() }\n"
+		lists  = "package x\n\nimport \"reflect\"\n\nfunc List(v any) int { return reflect.TypeOf(v).NumMethod() }\n"
+		ranges = "package x\n\nfunc F(v any) {\n\tfor range typeOf(v).Methods() {\n\t}\n}\n"
+		knows  = "package x\n\ntype T struct {\n\t*h.Handler\n\tPort\n\tBox[int]\n\th.Kind[int]\n\t*h.Pair[int, string]\n\tn Named\n}\n\ntype Again = (h.Other)\n\ntype Pointer = *h.Kept\n\ntype Table = map[string]int\n\ntype Own h.Defined\n\nfunc F(t T) { t.Render(); t.hidden() }\n"
 	)
 	cases := []struct {
 		name, path      string
@@ -800,11 +801,25 @@ func TestMethodsAreReadFromTheCodeOutside(t *testing.T) {
 		{name: "a template with signs of its own", path: "example.org/x", files: []string{"package x\n\nvar t = template.New(\"\").Delims(\"<<\", \">>\")\n", "package x\n\nconst page = \"<<.Title>>\"\n"}, embedded: []string{"<<.Body>> <<.note>>"}, want: testimpact.Methods{Names: []string{"Body", "Title"}}},
 		{name: "a file it embeds that is no template", path: "example.org/x", embedded: []string{"See x.Open."}},
 		{name: "a package that lists methods", path: "example.org/x", files: []string{lists}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
-		{name: "one that ranges over them without the import of reflect", path: "example.org/x", files: []string{"package x\n\nfunc F(v any) {\n\tfor range typeOf(v).Methods() {\n\t}\n}\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
-		{name: "one that reads the types of a source", path: "go/types", files: []string{"package types\n\nfunc F(t *Named) {\n\tfor range t.Methods() {\n\t}\n}\n"}},
+		{name: "one that ranges over them without the import of reflect", path: "example.org/x", files: []string{ranges}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
+		{name: "one that ranges over what a handler of its own has", path: "example.org/x", files: []string{ranges, "package x\n\ntype handler struct{}\n\nfunc (handler) Methods() map[string]bool { return nil }\n"}},
+		{name: "one that does by an interface type of its own", path: "example.org/x", files: []string{"package x\n\ntype handler interface{ Methods() map[string]bool }\n", ranges}, want: testimpact.Methods{Names: []string{"Methods"}}},
+		{name: "one that does and imports reflect", path: "example.org/x", files: []string{ranges, "package x\n\nimport _ \"reflect\"\n\ntype handler struct{}\n\nfunc (handler) Methods() map[string]bool { return nil }\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
+		{name: "one that a generator wrote", path: "example.org/x", files: []string{ranges}, knows: true, want: testimpact.Methods{Names: []string{"Methods"}, Listers: []string{"example.org/x"}}},
+		{name: "one that has another method of its own", path: "example.org/x", files: []string{ranges, "package x\n\ntype handler struct{}\n\nfunc (handler) Method() string { return \"\" }\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
+		{name: "one that has one of two, and takes the other's", path: "example.org/x", files: []string{ranges, "package x\n\ntype handler struct{}\n\nfunc (handler) Methods() map[string]bool { return typeOf(1).Method(0) }\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
+		{name: "one that reads the types of a source", path: "example.org/x", files: []string{"package x\n\nimport \"go/types\"\n\nfunc F(t *types.Named) {\n\tfor range t.Methods() {\n\t\tprintln(t.Method(0))\n\t}\n}\n"}},
+		{name: "one that does, with reflect", path: "example.org/x", files: []string{"package x\n\nimport (\n\t\"go/types\"\n\t\"reflect\"\n)\n\nfunc F(t *types.Named) {\n\tfor range reflect.TypeOf(t).Methods() {\n\t}\n}\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
+		{name: "one that loops over a descriptor's by their number", path: "example.org/x", files: []string{"package x\n\nfunc F(d Descriptor) {\n\tfor i, all := 0, d.Methods(); i < all.Len(); i++ {\n\t\tprintln(all.Get(i))\n\t}\n}\n"}},
+		{name: "one that names methods by texts", path: "example.org/x", files: []string{"package x\n\nconst get, put = \"GET\", \"PUT\"\n\nvar verb string\n\nfunc F(r Route, of string, v any) {\n\tr.Method(get).Method(verb).Method(of).Method(\"POST\").Method(string(v))\n}\n"}},
+		{name: "one that takes one by a number that has a name", path: "example.org/x", files: []string{"package x\n\nconst name, at = \"GET\", 1\n\nfunc F(v any) any { return typeOf(v).Method(at) }\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
+		{name: "one that takes one by a variable", path: "example.org/x", files: []string{"package x\n\nfunc F(v any) any {\n\tvar at int\n\treturn typeOf(v).Method(at)\n}\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
+		{name: "one that takes one by a parameter", path: "example.org/x", files: []string{"package x\n\nfunc F(v any, at int) any { return typeOf(v).Method(at) }\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
+		{name: "one that calls functions of a package", path: "example.org/x", files: []string{"package x\n\nimport (\n\t\"example.org/trace/v2\"\n\tother \"example.org/route\"\n)\n\nfunc F(v any) { println(trace.Method(v), other.Methods()) }\n"}},
+		{name: "one whose variable has the name of a package", path: "example.org/x", files: []string{"package x\n\nimport \"example.org/trace\"\n\nvar _ = trace.On\n\nfunc F(v any) {\n\ttrace := typeOf(v)\n\tprintln(trace.Method(0))\n}\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
+		{name: "one whose variable another file declares", path: "example.org/x", files: []string{"package x\n\nimport \"example.org/trace\"\n\nvar _ = trace.On\n\nfunc F() any { return typ.Method(0) }\n", "package x\n\nvar typ = typeOf(1)\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
+		{name: "one that no compiler takes", path: "example.org/x", files: []string{"package x\n\nfunc F(d Descriptor) {\n\ta := 1, d.Methods()\n\td.MethodByName()\n}\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
 		{name: "reflect", path: "reflect", files: []string{lists}},
-		{name: "what it stands on", path: "internal/reflectlite", files: []string{lists}},
-		{name: "what both stand on", path: "internal/abi", files: []string{lists}},
 		{name: "the templates", path: "text/template", files: []string{lists}},
 		{name: "a printer of descriptors", path: "google.golang.org/protobuf/internal/descfmt", files: []string{lists}},
 		{name: "code that knows no type of the repository", path: "example.org/x", files: []string{knows}},

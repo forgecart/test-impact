@@ -121,42 +121,31 @@ type MethodReader struct{ names, listers, shares, declares map[string]bool }
 // repository's.
 func (r *MethodReader) Add(importPath string, files, embedded [][]byte, knows bool) error {
 	r.note(&Methods{})
+	exported := func(names map[string]bool) {
+		for name := range names {
+			if ast.IsExported(name) {
+				r.names[name] = true
+			}
+		}
+	}
+	var read []methodAsks
 	var texts []string
-	own, delims := map[string]bool{}, false
-	// gives are the exported methods that the files declare, by the type.
-	gives := map[string][]string{}
+	delims := false
 	for _, src := range files {
 		file, err := parser.ParseFile(token.NewFileSet(), "", src, 0)
 		if err != nil {
 			return fmt.Errorf("a Go file of the package %s does not parse: %w", importPath, err)
 		}
 		asks := readMethodAsks(file)
-		texts, delims = append(texts, asks.texts...), delims || holdsWord(src, "Delims")
+		read, texts, delims = append(read, asks), append(texts, asks.texts...), delims || holdsWord(src, "Delims")
+		exported(asks.names)
 		if knows {
-			maps.Copy(asks.names, asks.selected)
+			exported(asks.selected)
 			for _, by := range asks.sharers {
 				for _, name := range by.types {
 					r.shares[strings.TrimPrefix(name, ".")] = true
 				}
 			}
-			for name := range asks.types {
-				own[name] = true
-			}
-			for receiver, methods := range asks.methods {
-				for name := range methods {
-					if ast.IsExported(name) {
-						gives[receiver] = append(gives[receiver], name)
-					}
-				}
-			}
-		}
-		for name := range asks.names {
-			if ast.IsExported(name) {
-				r.names[name] = true
-			}
-		}
-		if len(asks.listers) > 0 && !noLister[importPath] {
-			r.listers[importPath] = true
 		}
 	}
 	for _, text := range embedded {
@@ -174,10 +163,24 @@ func (r *MethodReader) Add(importPath string, files, embedded [][]byte, knows bo
 			})
 		}
 	}
-	for receiver, methods := range gives {
-		for _, name := range methods {
-			if !own[receiver] {
-				r.declares[receiver+"."+name] = true
+	anyFile := func(is func(methodAsks) bool) bool { return slices.ContainsFunc(read, is) }
+	reflects := anyFile(func(a methodAsks) bool { return a.imports["reflect"] != "" })
+	for _, asks := range read {
+		for _, l := range asks.listers {
+			// A package that imports reflect nowhere, and has a method of
+			// the name itself, means its own.
+			if !noLister[importPath] && (reflects || !anyFile(func(a methodAsks) bool { return a.has(l.by) })) {
+				r.listers[importPath] = true
+			}
+		}
+		for receiver, methods := range asks.methods {
+			if !knows || anyFile(func(a methodAsks) bool { return a.types[receiver] != nil }) {
+				continue
+			}
+			for name := range methods {
+				if ast.IsExported(name) {
+					r.declares[receiver+"."+name] = true
+				}
 			}
 		}
 	}
@@ -205,15 +208,11 @@ func (r *MethodReader) Methods() *Methods {
 }
 
 // noLister are the packages that hold what finds a type's methods and list
-// none of a type of the workspace of their own accord: reflect and what it
-// stands on, which do it for the code that calls them, where that code is what
-// is judged; the templates, for the names in their texts; a printer of
-// protobuf descriptors, whose services have methods too; and go/types, whose
-// types are those of a source it reads.
-var noLister = map[string]bool{
-	"reflect": true, "internal/reflectlite": true, "internal/abi": true, templatePackage: true,
-	"google.golang.org/protobuf/internal/descfmt": true, "go/types": true,
-}
+// none of a type of the workspace of their own accord: reflect, which does it
+// for the code that calls it, where that code is what is judged; the
+// templates, for the names in their texts; and a printer of protobuf
+// descriptors, whose services have methods too.
+var noLister = map[string]bool{"reflect": true, templatePackage: true, "google.golang.org/protobuf/internal/descfmt": true}
 
 // templatePackage is the package that renders every template of the
 // standard library, those of html/template too, which stands on it.
@@ -420,10 +419,9 @@ type methodAsks struct {
 	names map[string]bool
 	// texts are its string literals.
 	texts []string
-	// listers are its functions, as a recording names them, that may find
-	// the methods of a type by reflection without naming one; "" is code
-	// outside every function, which runs when a process starts.
-	listers []string
+	// listers are where it may find the methods of a type by reflection
+	// without naming one.
+	listers []lister
 	// selected are the names it selects on anything.
 	selected map[string]bool
 	// imports are the paths it imports, each with the name it gives it, "."
@@ -440,6 +438,11 @@ type methodAsks struct {
 	sharers []sharer
 	bases   []string
 }
+
+// lister is a function, as a recording names it, that may find the methods
+// of a type by reflection, "" for code outside every function, which runs
+// when a process starts; and the name by which it does.
+type lister struct{ fn, by string }
 
 // sharer is a type that has the methods of others: a struct type that
 // embeds them, or an alias, by which another struct may embed the type it
@@ -461,29 +464,54 @@ type sharer struct {
 // a place, its Methods, its MethodByName with a name made as the program
 // runs, and its StructOf, which takes the methods of the types it embeds.
 // They are found by their names, on a value of whatever type, in a file that
-// may not import reflect at all. A Method of a name in quotes is none of
-// them, nor is a Methods of whose result something is selected, at once or
-// through the variable that holds it: reflect's returns a function, which has
-// no member. A NumMethod compared with 0 asks whether a type has a method at
-// all, as code does before it asserts an interface: readGain sees to it that
-// the answer stays. The file is parsed with its local names resolved.
+// may not import reflect at all. None of them is
+//
+//   - a Method of a text: reflect's takes a number;
+//   - a Methods of whose result something is selected, at once or through the
+//     variable that holds it: reflect's returns a function, which has no
+//     member;
+//   - either as a function of a package, or in a file that imports go/types
+//     and not reflect, whose types have methods of these names too.
+//
+// A NumMethod compared with 0 asks whether a type has a method at all, as code
+// does before it asserts an interface: readGain sees to it that the answer
+// stays. The file is parsed with its local names resolved.
 func readMethodAsks(file *ast.File) methodAsks {
 	asks := methodAsks{
 		names: map[string]bool{}, selected: map[string]bool{}, imports: map[string]string{},
 		types: map[string]ast.Expr{}, aliases: map[string]bool{}, methods: map[string]map[string]bool{},
 	}
+	// packages are the names by which the file means what it imports.
+	packages := map[string]bool{}
 	for _, spec := range file.Imports {
-		if at, err := strconv.Unquote(spec.Path.Value); err == nil && asks.imports[at] != "." {
+		at, _ := strconv.Unquote(spec.Path.Value)
+		if asks.imports[at] != "." {
 			asks.imports[at] = spec.Name.String()
 		}
+		local := ""
+		if spec.Name != nil {
+			local = spec.Name.Name
+		}
+		for _, name := range importNames(local, at, nil) {
+			packages[name] = true
+		}
+	}
+	_, reflects := asks.imports["reflect"]
+	_, ofSource := asks.imports["go/types"]
+	// reflected reports whether an expression may be a type or a value as
+	// reflect has them: no package, and nothing in a file that may only mean
+	// a type of go/types.
+	reflected := func(e ast.Expr) bool {
+		x, named := e.(*ast.Ident)
+		return (reflects || !ofSource) && !(named && x.Obj == nil && packages[x.Name])
 	}
 	for _, decl := range file.Decls {
 		asks.declare(decl)
 		// lists are the places where the declaration may find methods without
-		// naming one, but for those of other: the expression around these
-		// shows them to be none of reflect's, or to ask nothing of what a new
-		// method changes.
-		lists, other := map[ast.Node]bool{}, map[ast.Node]bool{}
+		// naming one, each with the name that does, but for those of other:
+		// the expression around these shows them to be none of reflect's, or
+		// to ask nothing of what a new method changes.
+		lists, other := map[ast.Node]string{}, map[ast.Node]bool{}
 		// held are the variables that hold what a Methods returned, and
 		// members those of which something is selected.
 		held, members := map[*ast.Object]ast.Node{}, map[*ast.Object]bool{}
@@ -508,9 +536,9 @@ func readMethodAsks(file *ast.File) methodAsks {
 					}
 				}
 			case *ast.AssignStmt:
-				if to, ok := e.Lhs[0].(*ast.Ident); ok && to.Obj != nil {
-					if call := selectorOf(e.Rhs[0], "Methods"); call != nil {
-						held[to.Obj] = call
+				for i, value := range e.Rhs[:min(len(e.Rhs), len(e.Lhs))] {
+					if to, ok := e.Lhs[i].(*ast.Ident); ok && to.Obj != nil {
+						held[to.Obj] = selectorOf(value, "Methods")
 					}
 				}
 			case *ast.CallExpr:
@@ -518,20 +546,25 @@ func readMethodAsks(file *ast.File) methodAsks {
 				case *ast.Ident:
 					// Of reflect, where the file imports all its names.
 					if fun.Name == "StructOf" {
-						lists[fun] = true
+						lists[fun] = fun.Name
 					}
 				case *ast.SelectorExpr:
-					text := firstText(e.Args)
 					switch fun.Sel.Name {
 					case "MethodByName":
-						if text != nil {
-							name, _ := strconv.Unquote(text.Value)
-							asks.names[name], other[fun] = true, true
+						if len(e.Args) > 0 {
+							if text, ok := e.Args[0].(*ast.BasicLit); ok {
+								name, _ := strconv.Unquote(text.Value)
+								asks.names[name], other[fun] = true, true
+							}
 						}
 					case "Method":
-						lists[fun] = len(e.Args) == 1 && text == nil
+						if len(e.Args) == 1 && !isText(e.Args[0]) && reflected(fun.X) {
+							lists[fun] = fun.Sel.Name
+						}
 					case "Methods":
-						lists[fun] = len(e.Args) == 0
+						if len(e.Args) == 0 && reflected(fun.X) {
+							lists[fun] = fun.Sel.Name
+						}
 					}
 				}
 			case *ast.TypeSpec:
@@ -567,7 +600,7 @@ func readMethodAsks(file *ast.File) methodAsks {
 				}
 				switch e.Sel.Name {
 				case "NumMethod", "MethodByName", "StructOf":
-					lists[e] = true
+					lists[e] = e.Sel.Name
 				}
 			}
 			return true
@@ -577,18 +610,31 @@ func readMethodAsks(file *ast.File) methodAsks {
 				other[call] = true
 			}
 		}
-		for place, may := range lists {
-			if may && !other[place] {
-				name := ""
-				if fn, ok := decl.(*ast.FuncDecl); ok {
-					name = funcName(fn)
-				}
-				asks.listers = append(asks.listers, name)
-				break
+		by := map[string]bool{}
+		for place, name := range lists {
+			by[name] = by[name] || !other[place]
+		}
+		in := ""
+		if fn, ok := decl.(*ast.FuncDecl); ok {
+			in = funcName(fn)
+		}
+		for name, does := range by {
+			if does {
+				asks.listers = append(asks.listers, lister{in, name})
 			}
 		}
 	}
 	return asks
+}
+
+// has reports whether the file declares a method of a name, on whatever type.
+func (a *methodAsks) has(method string) bool {
+	for _, methods := range a.methods {
+		if _, declared := methods[method]; declared {
+			return true
+		}
+	}
+	return a.names[method]
 }
 
 // declare notes the types and the method that a declaration declares.
@@ -645,15 +691,28 @@ func selectorOf(e ast.Expr, name string) *ast.SelectorExpr {
 	return nil
 }
 
-// firstText returns the first argument of a call where it is a string
-// literal, else nil.
-func firstText(args []ast.Expr) *ast.BasicLit {
-	if len(args) > 0 {
-		if text, ok := args[0].(*ast.BasicLit); ok && text.Kind == token.STRING {
-			return text
+// isText reports whether an expression is known to be a text by what the file
+// says of it: a string literal, a conversion to a string, or a name that is
+// declared of that type or by such an expression.
+func isText(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		return x.Kind == token.STRING
+	case *ast.CallExpr:
+		return isText(x.Fun)
+	case *ast.Ident:
+		if x.Obj == nil {
+			return x.Name == "string"
+		}
+		switch by := x.Obj.Decl.(type) {
+		case *ast.Field:
+			return isText(by.Type)
+		case *ast.ValueSpec:
+			at := slices.IndexFunc(by.Names, func(n *ast.Ident) bool { return n.Obj == x.Obj })
+			return isText(by.Type) || at < len(by.Values) && isText(by.Values[at])
 		}
 	}
-	return nil
+	return false
 }
 
 // onlyGained reports whether a method, "Type.Method", that only the new
@@ -1259,15 +1318,15 @@ func (s *selection) listers() map[int]bool {
 			continue
 		}
 		test := strings.HasSuffix(f.path, "_test.go")
-		for _, fn := range asks.listers {
-			at, recorded := s.ix.place[FuncKey(f.path, fn)]
-			own, isTest := s.place[f.dir+" "+fn]
+		for _, l := range asks.listers {
+			at, recorded := s.ix.place[FuncKey(f.path, l.fn)]
+			own, isTest := s.place[f.dir+" "+l.fn]
 			switch {
 			case test && isTest:
 				tests[own] = true
 			case test:
 				add(s.testsIn(f.dir))
-			case !recorded || fn == "init":
+			case !recorded || l.fn == "init":
 				add(s.linking(f.dir))
 			case s.ix.sometimes[at]:
 				add(s.ix.testsOf(f.dir))
