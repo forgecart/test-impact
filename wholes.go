@@ -164,10 +164,14 @@ func (s *selection) fieldReaders(fields map[string][]string, origin string) (rea
 		}
 		asked[at] = true
 		dir := path.Dir(at.file)
+		if strings.HasSuffix(at.file, "_test.go") {
+			add(s.testsNaming(dir, at))
+			return
+		}
+		// One that lost a function of the package may execute this one now.
+		add(s.ix.lost[dir])
 		place, recorded := s.ix.place[FuncKey(at.file, at.fn)]
 		switch {
-		case strings.HasSuffix(at.file, "_test.go"):
-			add(s.testsNaming(dir, at))
 		case at.fn == "" || at.fn == "init":
 			add(s.ix.linkers[dir])
 		case recorded && s.ix.sometimes[place]:

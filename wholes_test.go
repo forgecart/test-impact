@@ -576,21 +576,32 @@ func TestAFieldReachesTheTestsOfEitherPackageOfADirectory(t *testing.T) {
 }
 
 // What runs as a process starts reads a value in every test whose binary
-// links the package, and what tests execute only sometimes may in every test
-// that executed the package: TestNames and TestUses have no such code in
+// links the package, what tests execute only sometimes may in every test that
+// executed the package, and what stands for a function that went may in every
+// test that executed that one: TestNames and TestUses have no such code in
 // their record.
 func TestAFieldReachesWhoMayRunCodeThatItsRecordDoesNotHold(t *testing.T) {
 	t.Parallel()
-	for name, c := range map[string]struct{ start, see string }{
-		"a variable of a package that a test links": {start: "var crate = show.Text(" + boxed + ")\n"},
-		"an init function of one":                   {start: "func init() { show.Text(" + boxed + ") }\n"},
-		"a function that a test executes sometimes": {see: "func See(b box.Box) string { return fmt.Sprint(b) }\n"},
+	const see = "func See(b box.Box) string { return fmt.Sprint(b) }\n"
+	for name, c := range map[string]struct {
+		start, see      string
+		sometimes, lost bool
+	}{
+		"a variable of a package that a test links":          {start: "var crate = show.Text(" + boxed + ")\n"},
+		"an init function of one":                            {start: "func init() { show.Text(" + boxed + ") }\n"},
+		"a function that a test executes sometimes":          {see: see, sometimes: true},
+		"a function that may be a new name of one that went": {see: see, lost: true},
 	} {
 		in := wholeInput(t, c.see, map[string]string{"libs/start/start.go": withImports("start", c.start)}, "init")
 		in.Map.Packages["e2e/x"] = testimpact.Package{Imports: []string{"libs/see", "libs/start"}}
 		in.Map.Packages["libs/start"] = testimpact.Package{Imports: []string{"libs/box", "libs/show"}}
-		if at := slices.Index(in.Map.Funcs, "libs/see/see.go#See"); at >= 0 {
-			in.Map.Sometimes = []int{at}
+		if c.sometimes {
+			in.Map.Sometimes = []int{slices.Index(in.Map.Funcs, "libs/see/see.go#See")}
+		}
+		if c.lost {
+			for at := range in.Map.Tests {
+				in.Map.Tests[at].Lost = []string{"libs/see"}
+			}
 		}
 		if got, plan := wholePicks(t, in); !slices.Contains(got, "TestNames") || !slices.Contains(got, "TestUses") {
 			t.Errorf("%s: picked %q, want TestNames and TestUses among them; the plan says %q", name, got, plan.Notes)
