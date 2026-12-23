@@ -132,12 +132,17 @@
 //     package, or of one that imports it, that may fail by what the import
 //     brought (mayFail);
 //   - it executed generated code whose source changed: the query of a
-//     changed .sql file, the code of a changed .proto file (one under
-//     testdata, or outside Generated.Proto.Root where the config names
-//     one, is a fixture that generates nothing: ProtoSource);
-//   - it reads the descriptor of a changed .proto file: its test function,
-//     or a test file of its package outside the test functions, names the
-//     variable the generated code declares for it;
+//     changed .sql file, or the code of what changed in a .proto file or
+//     holds that. One that executed other code of the .proto file is picked
+//     where it can meet the change without that (protochange.go has the rule
+//     and every fallback to all that executed code of the file). One under
+//     testdata, or outside Generated.Proto.Root where the config names one,
+//     is a fixture that generates nothing (ProtoSource);
+//   - it reads the descriptor of a changed .proto file: its test function
+//     names the variable the generated code declares for it, or a declaration
+//     of its package's test files that does, directly or through others;
+//   - it shows whether what a .proto file generates now, or a package that
+//     uses it, still compiles, where no other test does (compileProtos);
 //   - it executed a package that embeds a changed file or embeds from a
 //     directory above it, or that stands for a changed tool (Tooling). A
 //     changed file that an unexported //go:embed variable takes reaches

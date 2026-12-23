@@ -87,7 +87,7 @@ type protoChange struct {
 	same  bool
 	// change is what differs, names are the names of the messages and the enums
 	// that changed or hold one that did, and files the versions of the file and
-	// of those that import it, with the declarations of each that are among
+	// the ones that import it, with the declarations of each that are among
 	// them (protofile.Holders).
 	change protofile.Comparison
 	names  map[string]bool
@@ -169,7 +169,7 @@ func (s *selection) protoFile(c Change, plan *Plan) (reached, judged bool) {
 	reached = s.pickMeeting(of, every, what) || reached
 	reached = s.descriptorReaders(of) || reached
 	if ran := s.packagesThatRan(every); len(ran) > 0 {
-		s.compiles = append(s.compiles, protoCompile{of, ran})
+		s.protoCompiles = append(s.protoCompiles, protoCompile{of, ran})
 	}
 	return reached, judged
 }
@@ -177,13 +177,11 @@ func (s *selection) protoFile(c Change, plan *Plan) (reached, judged bool) {
 // protoChange works out what a changed proto file does to the code generated
 // from it, once for all the levels of a plan. The selection of stale, which
 // asks which records are older than their code, asks at the widest: every
-// record that holds code of the file is, unless comments alone changed.
+// record that holds code of the file is, unless comments alone changed. It asks
+// for no file that the change touches too (selectSince).
 func (s *selection) protoChange(file, dir, pkg string) *protoChange {
-	p, key := s.protoSources(), file
-	if s.sinceBase {
-		key = "since " + file
-	}
-	of := p.changes[key]
+	p := s.protoSources()
+	of := p.changes[file]
 	if of == nil {
 		of = &protoChange{file: file, dir: dir, pkg: pkg, names: map[string]bool{}, files: map[string][]protofile.File{}, dirs: map[string]string{}, holds: map[string]string{}, funcs: map[int]string{}}
 		of.whole = s.readProtoChange(of)
@@ -193,7 +191,7 @@ func (s *selection) protoChange(file, dir, pkg string) *protoChange {
 		if p.changes == nil {
 			p.changes = map[string]*protoChange{}
 		}
-		p.changes[key] = of
+		p.changes[file] = of
 	}
 	if of.whole != "" && !s.sinceBase {
 		s.note(file + " changed: every test that executed code generated from it runs: " + of.whole)
@@ -273,10 +271,10 @@ func (s *selection) readProtoChange(of *protoChange) (whole string) {
 }
 
 // readImporters reads the proto files that import the changed one, directly or
-// through others, as the tree under test has them and, where they changed, as
-// the map's commit had them. It says why what changed cannot be followed: one
-// that does not parse, or a name that came (is against before) that another
-// file has too.
+// through others, in the tree under test: what one held before, and no more, is
+// a change of its own. It says why what changed cannot be followed: one that
+// does not parse, or a name that came (is against before) that another file has
+// too.
 func (s *selection) readImporters(of *protoChange, is protofile.File, before []protofile.File) (whole string) {
 	lister, ok := s.in.Source.(ListSource)
 	var listed []string
@@ -285,14 +283,6 @@ func (s *selection) readImporters(of *protoChange, is protofile.File, before []p
 	}
 	if !ok {
 		return "the files of the tree cannot be listed"
-	}
-	changed := map[string]bool{}
-	files := map[string]bool{}
-	for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
-		changed[c.Path], files[c.Path] = true, true
-	}
-	for _, file := range listed {
-		files[file] = true
 	}
 	came := map[string]bool{}
 	for _, name := range is.Registers() {
@@ -303,54 +293,40 @@ func (s *selection) readImporters(of *protoChange, is protofile.File, before []p
 			delete(came, name)
 		}
 	}
-	versions := map[string][]protofile.File{of.file: of.files[of.file]}
-	of.every, of.dirs[of.file] = versions, of.dir
-	for _, file := range slices.Sorted(maps.Keys(files)) {
+	of.every, of.dirs[of.file] = map[string][]protofile.File{of.file: of.files[of.file]}, of.dir
+	for _, file := range slices.Sorted(slices.Values(listed)) {
 		if file == of.file || !s.in.Config.ProtoSource(file) {
 			continue
 		}
-		updated := s.in.Source.New(file)
-		texts := [][]byte{updated}
-		if changed[file] {
-			texts = append(texts, s.in.Source.Old(file))
+		src := s.in.Source.New(file)
+		f, ok := protofile.Parse(src)
+		if !ok {
+			return file + " cannot be read"
 		}
-		for _, src := range texts {
-			if src == nil {
-				continue
-			}
-			f, ok := protofile.Parse(src)
-			if !ok {
-				return file + " cannot be read"
-			}
-			versions[file] = append(versions[file], f)
-		}
-		if updated == nil {
-			continue
-		}
-		if dir, _, ok := goPackage(updated, s.in.Config); ok {
+		of.every[file] = []protofile.File{f}
+		if dir, _, ok := goPackage(src, s.in.Config); ok {
 			of.dirs[file] = dir
 		}
-		for _, name := range versions[file][0].Registers() {
+		for _, name := range f.Registers() {
 			if came[name] {
 				return "it came to declare " + name + ", as " + file + " does"
 			}
 		}
 	}
 	for queue := []string{of.file}; len(queue) > 0; queue = queue[1:] {
-		for _, file := range slices.Sorted(maps.Keys(versions)) {
-			for _, f := range versions[file] {
-				// A file is imported by its path from one of the directories the
-				// generator was given.
-				at := slices.IndexFunc(f.Imports, func(name string) bool { return strings.HasSuffix("/"+queue[0], "/"+name) })
-				if at < 0 {
-					continue
-				}
-				if f.PassesOn(f.Imports[at]) {
-					return file + " declares all of it again (import public)"
-				}
-				if of.files[file] == nil {
-					of.files[file], queue = versions[file], append(queue, file)
-				}
+		for _, file := range slices.Sorted(maps.Keys(of.every)) {
+			f := of.every[file][0]
+			// A file is imported by its path from one of the directories the
+			// generator was given.
+			at := slices.IndexFunc(f.Imports, func(name string) bool { return strings.HasSuffix("/"+queue[0], "/"+name) })
+			if at < 0 {
+				continue
+			}
+			if f.PassesOn(f.Imports[at]) {
+				return file + " declares all of it again (import public)"
+			}
+			if of.files[file] == nil {
+				of.files[file], queue = of.every[file], append(queue, file)
 			}
 		}
 	}
@@ -361,11 +337,7 @@ func (s *selection) readImporters(of *protoChange, is protofile.File, before []p
 // changed from those generated for anything else of a proto file, and says why
 // that is not enough.
 func (s *selection) generatedFor(of *protoChange, file string) (whole string) {
-	src := s.in.Source.New(file)
-	if src == nil {
-		src = s.in.Source.Old(file)
-	}
-	dir, pkg, ok := goPackage(src, s.in.Config)
+	dir, pkg, ok := goPackage(s.in.Source.New(file), s.in.Config)
 	holds := len(of.held[file]) > 0
 	switch {
 	case !ok && holds:
@@ -375,7 +347,6 @@ func (s *selection) generatedFor(of *protoChange, file string) (whole string) {
 	case holds:
 		of.holds[dir] = pkg
 	}
-	of.dirs[file] = dir
 	names := goNamesOf(of, file)
 	for _, name := range slices.Sorted(maps.Keys(s.ix.byFile)) {
 		by, ok := s.generatedFrom(name, dir, file)
@@ -552,15 +523,13 @@ type protoCompile struct {
 	ran map[string]bool
 }
 
-// packagesThatRan returns the packages of which a test of the tree executed one
-// of some functions.
+// packagesThatRan returns the packages of which a test executed one of some
+// functions.
 func (s *selection) packagesThatRan(funcs []int) map[string]bool {
 	ran := map[string]bool{}
 	for _, f := range funcs {
 		for _, at := range s.ix.byFunc[f] {
-			if s.held[at] {
-				ran[s.in.Map.Tests[at].Package] = true
-			}
+			ran[s.in.Map.Tests[at].Package] = true
 		}
 	}
 	return ran
@@ -576,7 +545,7 @@ func (s *selection) packagesThatRan(funcs []int) map[string]bool {
 // runs of each package of which some executed code generated from the file.
 // A narrower level takes a test that the widest one picks, where it picks any.
 func (s *selection) compileProtos() {
-	for _, c := range s.compiles {
+	for _, c := range s.protoCompiles {
 		shows := map[string][]int{}
 		why := "it is built with the code generated from " + c.of.file + ", which changed, and no other test that is runs"
 		if c.of.change.Lost {

@@ -669,7 +669,35 @@ Generated code and what it is generated from.
   `prune` reads their imports, to learn what the generated packages import and which jobs build with the code of a changed one. It needs the key for that: without it, or with `.`, which counts as not set, a changed `.proto` file keeps every job.
   `proto.importsEvery`: generated packages that import every package of proto code, or that hold code made from any `.proto` file.
 
-**Proto files.** A changed `.proto` file code is generated from picks the tests that executed its generated code (the package its `go_package` names, the registration every process runs left out) and the tests that read its descriptor.
+**Proto files.** A changed `.proto` file code is generated from is held against its version at the map's commit, declaration by declaration. It picks
+
+- the tests that executed the code generated for a message, an enum or a service that changed, came or went, or for what holds one, directly or through others, in this file or in one that imports it: a message by a field, a `oneof`, a map or a declaration within it, an rpc by its request or its response;
+- of the tests that executed other code generated from the file (the package its `go_package` names, the registration every process runs left out), those that can meet what changed without executing its code;
+- the tests that name the variable the generated code declares for the file's descriptor, directly or through the declarations of their test files;
+- one test more where code may not compile and none runs that would show it: one that links the generated code; and one of each package of which a test executed code of the file, where something of the file went or is another, or a service has other rpcs.
+
+A test can meet what changed without executing its code where it executed a function, or its test files hold one, that
+
+- lists what a descriptor or the registry of them holds, asks the registry for a name, or an rpc for what it takes or returns, and wants more of what it finds than its name;
+- hands a descriptor to a package outside the workspace, or to a method whose package its text does not show, or renders a template;
+- has the name of what changed or holds it in a text;
+- names its Go type, or a constant or a variable of the generated code that stands for something else now, or that no known generator writes (those of messages, of Connect's services and of gRPC's);
+- runs the go command on packages or loads them, or names a generated file, its package or a directory of generated code in a text;
+
+and where it opened a `go.mod` file, a file or a directory the tree does not hold, or executed generated code the plan cannot read.
+
+A change of comments and spacing picks only the tests that read files: those that opened the `.proto` file, and of those that executed code generated from it the ones that opened a file the tree does not hold, or executed or used what another generator wrote, which may copy a comment into a text.
+
+Every test that executed code generated from the file runs, and the plan's notes say why, where
+
+- the file came, went or does not parse, or the change says something of all of it: its syntax or edition, its package, an import, an option of the file, an extension, or its declarations in another order; or where it holds a group, or a name twice;
+- an extension is of what changed, or holds it, or a name that came is one that another file declares too;
+- another `.proto` file does not parse, or imports this one by an `import public`;
+- a landing changed the file too and the change's base cannot be read, or code that landed since the map's commit can meet what changed;
+- the generated code is [shared](#shared), or the map is imported.
+
+A test that meets what changed in a way no text shows is left out: through a library that reads the registry of its own accord, by a name that is read from a file or put together from parts, by reflection on a Go value of which no function it executed names the type, or in a program that no recording follows, such as a container.
+
 When its `go_package` names no directory of the workspace, nothing says which code it makes, and every test runs.
 A `.proto` file under a `testdata` directory is a fixture, which the go command leaves out, and so is, with `proto.root` set, a `.proto` file outside the root: no code is generated from either, whatever its `go_package` says.
 It is judged like any other file: it picks the tests that opened it, and with `otherFiles: full` a fixture outside the planned module runs every test unless `quiet` lists it.

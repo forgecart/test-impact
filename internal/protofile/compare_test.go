@@ -112,6 +112,31 @@ func TestDeclarationsOfOneKindHaveAnOrder(t *testing.T) {
 	}
 }
 
+// What differs from two versions is what differs from either.
+func TestComparisonsAddUp(t *testing.T) {
+	t.Parallel()
+	const now = "message A { string b = 1; } message C {} service S { rpc Do(A) returns (C); }"
+	for _, c := range []struct{ one, other, want string }{
+		{now, now, ""},
+		{"message A { string b = 2; } service S { rpc Do(A) returns (C); }", "message A { string c = 1; } message C {} service S {}", "A C S, moved, lost, rpcs S.Do, members b b c"},
+		{"package p; " + now, now, "whole: \"package p\" went"},
+	} {
+		for _, versions := range [][]string{{c.one, c.other}, {c.other, c.one}} {
+			sum := protofile.NewComparison()
+			for _, version := range versions {
+				sum.Add(protofile.Compare(parse(t, version), parse(t, now)))
+			}
+			for name, members := range sum.Members {
+				slices.Sort(members)
+				sum.Members[name] = members
+			}
+			if got, want := told(sum), c.want; got != want {
+				t.Errorf("%q: %q, want %q", versions, got, want)
+			}
+		}
+	}
+}
+
 // told is a comparison in words.
 func told(c protofile.Comparison) string {
 	if c.Whole != "" {
@@ -184,6 +209,7 @@ func TestWhatAFileSaysOfItsNamesIsRead(t *testing.T) {
 	file := parse(t, ordersFile+`
 extend google.protobuf.FieldOptions { PlaceRequest.Line secret = 51101; }
 import public "tax/v1/" "tax.proto";
+import weak "old/v1/old.proto";
 `)
 	if got, want := strings.Join(file.Registers(), " "), "orders.v1.Orders orders.v1.PlaceRequest orders.v1.PlaceResponse orders.v1.CancelRequest orders.v1.CancelResponse orders.v1.Status orders.v1.STATUS_UNSPECIFIED orders.v1.STATUS_OPEN orders.v1.secret"; got != want {
 		t.Errorf("registers %q, want %q", got, want)
@@ -193,7 +219,7 @@ import public "tax/v1/" "tax.proto";
 			t.Errorf("an extension holds %s = %v, want %v", name, got, want)
 		}
 	}
-	for name, want := range map[string]bool{"tax/v1/tax.proto": true, "money/v1/money.proto": false} {
+	for name, want := range map[string]bool{"tax/v1/tax.proto": true, "old/v1/old.proto": false, "money/v1/money.proto": false} {
 		if got := file.PassesOn(name); got != want {
 			t.Errorf("passes %s on = %v, want %v", name, got, want)
 		}

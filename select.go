@@ -597,9 +597,9 @@ type selection struct {
 	// stale pass follows the members to the tests whose record is old.
 	gone []goneMembers
 	only map[int]*Pick
-	// compiles are the changed proto files whose code the compiler alone may
-	// refuse (compileProtos).
-	compiles []protoCompile
+	// protoCompiles are the changed proto files whose code the compiler alone
+	// may refuse (compileProtos).
+	protoCompiles []protoCompile
 }
 
 // goneMembers are the members of types that went from the package pkg in

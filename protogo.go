@@ -99,14 +99,11 @@ func goNamesOf(of *protoChange, file string) goNames {
 				if names.rpcs[service] == nil {
 					names.rpcs[service] = map[string]bool{}
 				}
-				names.services[service] = names.services[service] || file == of.file && of.change.Changed[d.Name()]
+				names.services[service] = file == of.file && of.change.Changed[d.Name()]
 			case "rpc":
-				rpcs := names.rpcs[strings.ToLower(goTypeName(d.Path[:1]))]
-				rpc := strings.ToLower(goTypeName(d.Path[1:]))
-				rpcs[rpc] = rpcs[rpc] || held
+				names.rpcs[strings.ToLower(goTypeName(d.Path[:1]))][strings.ToLower(goTypeName(d.Path[1:]))] = held
 			default:
-				name := goTypeName(d.Path)
-				names.types[name] = goType{enum: d.Kind == "enum", held: names.types[name].held || held}
+				names.types[goTypeName(d.Path)] = goType{enum: d.Kind == "enum", held: held}
 			}
 		}
 	}
@@ -115,13 +112,10 @@ func goNamesOf(of *protoChange, file string) goNames {
 
 // changed reports whether a function of a generated file is one of what
 // changed, or may be: of a message or an enum that did or that holds one, of an
-// rpc that takes or returns one, or of a service that changed; one that hands
-// out the raw descriptor of the whole file; or one that belongs to nothing the
-// file declares.
+// rpc that takes or returns one, or of a service that changed; a method that
+// hands out the raw descriptor of the whole file; or one that belongs to
+// nothing the file declares, as the function they have that from does.
 func (n goNames) changed(by generator, fn string) bool {
-	if strings.HasPrefix(fn, "file_") {
-		return true
-	}
 	recv, method, isMethod := strings.Cut(fn, ".")
 	known := false
 	if by == messageGenerator || isMethod {
@@ -206,7 +200,7 @@ type generatedUses struct {
 // the names that code of the workspace takes from it and that may stand for
 // something else now, or whose meaning nobody knows. A constant or a variable
 // is read without executing anything of the generated code, so no record says
-// who did.
+// who did, as one does of a function.
 func (s *selection) dataUses(of *protoChange) []generatedUses {
 	p := s.protoSources()
 	var out []generatedUses
@@ -216,6 +210,20 @@ func (s *selection) dataUses(of *protoChange) []generatedUses {
 			continue
 		}
 		used := map[string]bool{}
+		know := func(name string) {
+			if _, known := same[name]; !known {
+				same[name] = true
+			}
+		}
+		for file, funcs := range s.ix.byFile {
+			for _, at := range funcs {
+				if path.Dir(file) == dir {
+					_, fn := splitKey(s.in.Map.Funcs[at])
+					name, _, _ := strings.Cut(fn, ".")
+					know(name)
+				}
+			}
+		}
 		for _, file := range s.in.Source.GoFiles(dir) {
 			if !p.tree[file] {
 				continue
@@ -228,9 +236,7 @@ func (s *selection) dataUses(of *protoChange) []generatedUses {
 			}
 			for _, decl := range parsed.Decls {
 				for _, name := range declaredKeys(decl) {
-					if _, known := same[name]; !known {
-						same[name] = true
-					}
+					know(name)
 				}
 			}
 			namesAfter(src, "", func(name string) {
@@ -267,12 +273,16 @@ func (s *selection) dataUses(of *protoChange) []generatedUses {
 // that changed or holds what did. A type counts as the same: whoever names one
 // is found by that (routes.meets).
 func (s *selection) namesIn(of *protoChange, dir string) (names map[string]bool, pkg string) {
+	made := map[string]bool{".": true}
+	for _, at := range of.dirs {
+		made[at] = true
+	}
 	// The code of services goes to a directory below that of messages.
 	at := dir
-	for at != "." && of.holds[at] == "" {
+	for !made[at] {
 		at = path.Dir(at)
 	}
-	if at == "." {
+	if of.holds[at] == "" {
 		return nil, ""
 	}
 	if pkg = path.Base(dir); at == dir {
@@ -333,7 +343,7 @@ func (s *selection) namesIn(of *protoChange, dir string) (names map[string]bool,
 // of importPath, whose clause says pkg: every one the file holds where it
 // imports the package with a ".".
 func takenFrom(src []byte, importPath, pkg string, take func(name string)) {
-	if !bytes.Contains(src, []byte(strconv.Quote(importPath))) {
+	if !bytes.Contains(src, []byte(importPath)) {
 		return
 	}
 	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.ImportsOnly)

@@ -308,6 +308,13 @@ func TestAProtoFileThatChangedAsAWholeReachesEveryTestOfItsCode(t *testing.T) {
 	}{
 		{name: "its syntax", deskCase: deskCase{desk: deskEdit(`syntax = "proto3";`, `edition = "2023";`)}, why: `"syntax = "proto3"" changed, or something came before it`},
 		{name: "its package", deskCase: deskCase{desk: deskEdit("package desk.v1;", "package desk.v2;")}, why: `"package desk . v1" changed, or something came before it`},
+		{
+			name: "its package, and a test reads its descriptor alone",
+			deskCase: deskCase{desk: deskEdit("package desk.v1;", "package desk.v2;"), more: map[string]string{
+				"e2e/a/a_test.go": "package a\n\nimport deskv1 \"example.com/repo/gen/desk/v1\"\n\nfunc TestApart(t *testing.T) { _ = deskv1.File_desk_v1_desk_proto.Path() }\n",
+			}},
+			why: `"package desk . v1" changed, or something came before it`, more: []string{"TestApart"},
+		},
 		{name: "an import", deskCase: deskCase{desk: deskEdit("package desk.v1;\n", "package desk.v1;\n\nimport \"stock/v1/stock.proto\";\n")}, why: `"option go_package = "example.com/repo/gen/desk/v1;deskv1"" changed, or something came before it`},
 		{name: "an option of the file", deskCase: deskCase{desk: deskProto + "option java_package = \"desk\";\n"}, why: `"option java_package = "desk"" came`},
 		{name: "an extension", deskCase: deskCase{desk: deskProto + "extend google.protobuf.FieldOptions {\n  bool secret = 51101;\n}\n"}, why: `"extend google . protobuf" came`},
@@ -468,6 +475,11 @@ func TestCodeOfOtherGeneratorsIsToldByTheNamesInIt(t *testing.T) {
 		{"a type for the oneof of one that did not", field, pb + "case_Order_Paid.String", false},
 		{"a type no message explains", field, pb + "helper.Do", true},
 		{"a function beside the types", field, pb + "newHelper", true},
+		{"the raw descriptor of the file", field, pb + "file_desk_v1_desk_proto_rawDescGZIP", true},
+		{"a method that hands it out", field, pb + "Rest.Descriptor", true},
+		{"one of an enum", field, pb + "Speed.EnumDescriptor", true},
+		{"the descriptor of an enum alone", field, pb + "Speed.Descriptor", false},
+		{"a file that is named another way", field, deskGen + "/desktop.go#Open", false},
 		{"the check of a changed message", field, checks + "Shelf.Validate", true},
 		{"the check of another", field, checks + "Card.Validate", false},
 		{"a function of no message", field, checks + "matches", true},
@@ -499,6 +511,7 @@ func TestACommentReachesTheTestsThatReadGeneratedCodeAsAText(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name, opened, executed, see string
+		landed                      map[string]fileEdit
 		want                        bool
 	}{
 		{name: "nothing"},
@@ -507,13 +520,14 @@ func TestACommentReachesTheTestsThatReadGeneratedCodeAsAText(t *testing.T) {
 		{name: "a test's data", opened: "e2e/a/testdata/out.txt"},
 		{name: "code of another generator", executed: "gen/docs/docs.go#Page.Text", want: true},
 		{name: "code of typed queries", executed: "gen/queries/db.go#New"},
+		{name: "one that the tree holds since", opened: "gen/docs/desk.json", landed: map[string]fileEdit{"gen/docs/desk.json": {"", "{}"}}},
 		{name: "what another generator wrote beside the messages", see: "fmt.Sprint(deskv1.ShelfNotes)", want: true},
 		{name: "a value of an enum", see: "fmt.Sprint(deskv1.Way_WAY_SEA)"},
 	} {
 		if c.see != "" {
 			c.executed = seeFile + "#See"
 		}
-		got, reasons, _ := deskCase{desk: deskEdit("// Place places one.", "// Place."), more: map[string]string{seeFile: seeing(c.see)}, change: func(in *testimpact.Input) {
+		got, reasons, _ := deskCase{desk: deskEdit("// Place places one.", "// Place."), more: map[string]string{seeFile: seeing(c.see)}, landed: c.landed, change: func(in *testimpact.Input) {
 			at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestIdle" })
 			if c.opened != "" {
 				in.Map.Tests[at].Read = []string{c.opened}
@@ -554,6 +568,7 @@ func TestOneTestShowsWhatOnlyTheCompilerTells(t *testing.T) {
 		{name: "an rpc that came", desk: deskEdit("  // Place places one.\n", "  rpc Track(CancelRequest) returns (CancelResponse);\n"), want: map[string]string{"TestQuick": used, "e2e/b TestRest": used, "e2e/c TestRest": used}},
 		{name: "an rpc's option", desk: deskEdit("option deprecated = true;", "option deprecated = false;"), want: map[string]string{"TestQuick": built}},
 		{name: "a value that is another, of a file whose code none executed", desk: deskEdit("SPEED_UNSPECIFIED = 0;", "SPEED_NONE = 0;"), none: true},
+		{name: "one that came to such a file", desk: speedier, none: true},
 		{name: "a level takes one that the widest picks", desk: went, sometimes: true, levels: testimpact.Levels{Sometimes: "function"}, want: map[string]string{"TestRest": used, "e2e/b TestShelf": "", "e2e/c TestRest": used}},
 	} {
 		got, reasons, _ := deskCase{desk: c.desk, levels: c.levels, change: func(in *testimpact.Input) {
@@ -588,5 +603,24 @@ func TestOneTestShowsWhatOnlyTheCompilerTells(t *testing.T) {
 				t.Errorf("%s: %s is picked for %q, want %q", c.name, id, reasons[id], why)
 			}
 		}
+	}
+}
+
+// What holds a changed message in a file that imports one that imports its file
+// is reached too, and a name that two files have had all along is no reason for
+// more.
+func TestAMessageIsHeldThroughFilesAndFiles(t *testing.T) {
+	t.Parallel()
+	const report = "gen/report/v1/report.pb.go#Report.GetInvoices"
+	got, reasons, plan := deskCase{desk: deskEdit("string number = 1;", "string number = 1;\n  string name = 2;"), more: map[string]string{
+		"proto/report/v1/report.proto": "syntax = \"proto3\";\npackage report.v1;\nimport \"billing/v1/billing.proto\";\noption go_package = \"example.com/repo/gen/report/v1;reportv1\";\nmessage Report { repeated billing.v1.Invoice invoices = 1; }\n",
+		"proto/desk/v2/desk.proto":     "syntax = \"proto3\";\npackage desk.v1;\noption go_package = \"example.com/repo/gen/desk/v2;deskv2\";\nmessage Card {}\n",
+	}, change: func(in *testimpact.Input) {
+		at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestRate" })
+		in.Map.Funcs = append(in.Map.Funcs, report)
+		in.Map.Tests[at].Executed = append(in.Map.Tests[at].Executed, len(in.Map.Funcs)-1)
+	}}.plan(t)
+	if want := []string{"TestBills", "TestCard", "TestInvoice", "TestOrder", "TestPlace", "TestRate", "TestRaw", "TestVoucher"}; !slices.Equal(got, want) {
+		t.Errorf("picked %q, want %q (reasons %q, notes %q)", got, want, reasons, plan.Notes)
 	}
 }

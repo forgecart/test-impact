@@ -129,6 +129,10 @@ func TestCodeThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 		{"it finds one by its type's address", shelf, seeing("t, _ := types.FindMessageByURL(name); t.Descriptor().Fields()"), "it is led to (FindMessageByURL)"},
 		{"it finds one and makes a message, which executes its code", shelf, seeing("t, _ := types.FindMessageByName(name); m := t.New(); t.Descriptor().Fields(); m.Descriptor()"), ""},
 		{"it may make none", shelf, seeing("t, _ := types.FindMessageByName(name); if ok { t.New() }; t.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
+		{"it may make none, by a condition's second half", shelf, seeing("t, _ := types.FindMessageByName(name); if ok && t.New() != nil {}; t.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
+		{"it makes one in a condition", shelf, seeing("t, _ := types.FindMessageByName(name); if t.New() != nil {}; t.Descriptor().Fields()"), ""},
+		{"it makes one in a function that may not run", shelf, seeing("t, _ := types.FindMessageByName(name); f := func() { t.New() }; t.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
+		{"it makes one afterwards", shelf, seeing("t, _ := types.FindMessageByName(name); t.Descriptor().Fields(); t.New()"), "it is led to (FindMessageByName)"},
 		{"it makes one of another type", shelf, seeing("t, _ := types.FindMessageByName(name); u, _ := types.FindMessageByName(name); u.New(); t.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
 		{"it hands the type on to a name that another type has too", shelf, seeing("t, _ := types.FindMessageByName(name); t.New(); { u := t; u.Descriptor().Fields() }; u, _ := types.FindMessageByName(name); u.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
 		{"it finds another after it made one", shelf, seeing("t, _ := types.FindMessageByName(name); t.New(); t, err := types.FindMessageByName(name); t.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
@@ -137,8 +141,11 @@ func TestCodeThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 		{"it makes messages of every type of the registry", shelf, seeing("read(dynamicpb.NewTypes(protoregistry.GlobalFiles))"), "makes messages of every type it has the descriptor of (NewTypes)"},
 		{"it finds what an rpc takes, which did not change", response, seeing("t, _ := types.FindMessageByName(method.Input().FullName()); t.Descriptor().Fields()"), ""},
 		{"it finds what an rpc returns", response, seeing("t, _ := types.FindMessageByName(method.Output().FullName()); t.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
+		{"it finds what a variable holds that is set twice", response, seeing("t, _ := types.FindMessageByName(message.FullName()); message = method.Input(); t.Descriptor().Fields()"), "it is led to (FindMessageByName)"},
 		{"it takes what it finds for a service", shelf, seeing("d, _ := types.FindDescriptorByName(name); s := d.(protoreflect.ServiceDescriptor); s.Methods()"), ""},
 		{"it takes what it finds for a service, and one changed", option, seeing("d, _ := types.FindDescriptorByName(name); s := d.(protoreflect.ServiceDescriptor); s.Options()"), "it is led to (FindDescriptorByName)"},
+		{"it takes what it finds for a file, and asks for its path", shelf, seeing("d, _ := types.FindDescriptorByName(name); f := d.(protoreflect.FileDescriptor); fmt.Sprint(f.Path())"), ""},
+		{"it takes what it finds for a file, and prints it", shelf, seeing("d, _ := types.FindDescriptorByName(name); f := d.(protoreflect.FileDescriptor); fmt.Sprint(f)"), "hands a descriptor to fmt"},
 		{"it takes what it finds for a message", shelf, seeing("d, _ := types.FindDescriptorByName(name); m := d.(protoreflect.MessageDescriptor); m.Fields()"), "it is led to (FindDescriptorByName)"},
 
 		// A message of a name the registry does not know is none of the file's.
@@ -177,6 +184,8 @@ func TestCodeThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 		{"it hands it to one that takes what its type was given", shelf, seeing("to.Publish(file)", "func (book[T]) Publish(of T) { docs.Write(of) }"), "hands a descriptor to the method Publish"},
 		{"it hands it to a method of another package of the workspace", shelf, seeing("to.Print(file)"), ""},
 		{"a method hands it to one of its own name", shelf, seeing("var b book; b.Publish(file)", "func (b book) Publish(of protoreflect.FileDescriptor) { b.next.Publish(of) }"), "hands a descriptor to the method Publish"},
+		{"it hands it to one that takes what has a path", shelf, seeing("to.Publish(file)", "func (page) Publish(of interface{ Path() string }) { docs.Write(of) }"), "hands a descriptor to the method Publish"},
+		{"it hands it to one of two, of which the first takes anything", shelf, seeing("to.Publish(file)", "func (book) Publish(of ...any) { docs.Write(of) }", "func (page) Publish(of protoreflect.FileDescriptor) {}"), "hands a descriptor to the method Publish"},
 		{"it hands it to one of two that takes anything", shelf, seeing("to.Publish(file)", "func (page) Publish(of protoreflect.FileDescriptor) {}", "func (book) Publish(of ...any) { docs.Write(of) }"), "hands a descriptor to the method Publish"},
 		{"it asks protobuf's first module", shelf, strings.Replace(seeing("proto.MessageType(string(name))"), `"example.com/other/docs"`, `"github.com/golang/protobuf/proto"`, 1), "hands descriptors to github.com/golang/protobuf/proto"},
 		{"it renders a template", shelf, seeing("to.Execute(nil, names.All)"), "renders a template (Execute)"},
@@ -246,6 +255,7 @@ func TestADeclarationThatCanMeetWhatChangedReachesTheTestsThatNameIt(t *testing.
 		{"a struct with some", "type rack struct{ of [2]deskv1.Shelf }", "var r rack; _ = r.of[0].Name", []string{"TestSees"}},
 		{"another name of that", "type Rack = deskv1.Shelf\n\ntype Racks []Rack", "_ = Racks{{Name: name}}", []string{"TestSees"}},
 		{"a variable", "var first = &deskv1.Shelf{}", "_ = first.Name", []string{"TestSees"}},
+		{"a constant with its size", "const size = unsafe.Sizeof(deskv1.Shelf{})", "_ = size", []string{"TestSees"}},
 		{"nobody names it", "type Rack = deskv1.Shelf", "_ = 1", nil},
 		{"a struct with a pointer to one", "type rack struct{ of *deskv1.Shelf }", "var r rack; _ = r.of", nil},
 		{"a struct that has its fields and methods", "type rack struct{ *deskv1.Shelf }", "var r rack; _ = r.Label", []string{"TestSees"}},
@@ -291,6 +301,161 @@ func TestCodeInTheGeneratedPackageCanMeetWhatChanged(t *testing.T) {
 	}
 }
 
+// A file is only read whole where a word of it says that it may meet a change:
+// each way has such words, in a file that holds nothing else.
+func TestAWayIsFoundByItsWordsAlone(t *testing.T) {
+	t.Parallel()
+	const (
+		kept  = "libs/see/kept.go"
+		names = "libs/names/names.go"
+	)
+	keeps := map[string]string{
+		kept:  "package see\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nfunc schema() protoreflect.FileDescriptor { return nil }\n\ntype page struct{ schema protoreflect.FileDescriptor }\n",
+		names: "package names\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nvar Schema protoreflect.FileDescriptor\n\ntype Page struct{ Of protoreflect.FileDescriptor }\n\nvar text protoreflect.Name\n",
+	}
+	for _, c := range []struct{ name, before, imports, body, how string }{
+		{name: "nothing", imports: `"fmt"`, body: "fmt.Sprint(1)"},
+		{name: "a list", body: "of.Messages().Get(0)", how: "(Messages)"},
+		{name: "a list that is handed on", imports: `"google.golang.org/protobuf/reflect/protoreflect"`, body: "defer ask(of.Messages)", how: "(Messages)"},
+		{name: "a field of that name", imports: `"fmt"`, body: "fmt.Sprint(of.Messages == nil)"},
+		{name: "a finder", body: "of.FindMessageByName(name).Descriptor().Fields()", how: "(FindMessageByName)"},
+		{name: "a template", body: "of.Execute(nil, name)", how: "renders a template (Execute)"},
+		{name: "every type of a file", imports: `"google.golang.org/protobuf/types/dynamicpb"`, body: "ask(dynamicpb.NewTypes(of))", how: "(NewTypes)"},
+		{name: "the type", imports: `deskv1 "example.com/repo/gen/desk/v1"`, body: "ask(deskv1.Shelf{})", how: "names Shelf"},
+		{name: "its name", body: `ask("desk.v1.Shelf")`, how: "holds the name Shelf"},
+		{name: "the go command", imports: `"os/exec"`, body: `exec.Command("go", "vet")`, how: "runs the go command"},
+		{name: "a package that reads Go packages", imports: `"go/build"`, body: `build.Import(name, "", 0)`, how: "reads Go packages by go/build"},
+		{name: "one that reads descriptors", imports: `"connectrpc.com/grpcreflect"`, body: "grpcreflect.NewStaticReflector(name)", how: "hands descriptors to connectrpc.com/grpcreflect"},
+		{name: "one below a comment that has a line as code has", before: "/*\nPackage see sees\ntype by type.\n*/\n", imports: `"connectrpc.com/grpcreflect"`, body: "grpcreflect.NewStaticReflector(name)", how: "hands descriptors to connectrpc.com/grpcreflect"},
+		{name: "protobuf's first module", imports: `"github.com/golang/protobuf/proto"`, body: "proto.MessageType(name)", how: "hands descriptors to github.com/golang/protobuf/proto"},
+		{name: "a directory of generated code", body: `ask("gen/desk")`, how: "holds the name gen/desk"},
+		{name: "one beside a comment with a pattern", before: "// Package see is one of libs/*.\n", body: `ask("gen/desk")`, how: "holds the name gen/desk"},
+		{name: "an import of generated code alone", imports: `_ "example.com/repo/gen/desk/v1"`, body: "ask(1)"},
+		{name: "the variable of a descriptor", imports: "\"fmt\"\n\tdeskv1 \"example.com/repo/gen/desk/v1\"", body: "fmt.Sprint(deskv1.File_desk_v1_desk_proto)", how: "hands a descriptor to fmt"},
+		{name: "a function of the package that returns one", imports: `"fmt"`, body: "fmt.Sprint(schema())", how: "hands a descriptor to fmt"},
+		{name: "a field that holds one", imports: `"fmt"`, body: "fmt.Sprint(of.schema)", how: "hands a descriptor to fmt"},
+		{name: "a variable of another package that holds one", imports: "\"fmt\"\n\t\"example.com/repo/libs/names\"", body: "fmt.Sprint(names.Schema)", how: "hands a descriptor to fmt"},
+		{name: "a field of a type of another package", imports: "\"fmt\"\n\t\"example.com/repo/libs/names\"", body: "fmt.Sprint(names.One.Of)", how: "hands a descriptor to fmt"},
+		{name: "a name that another package keeps to itself", imports: "\"fmt\"\n\t\"example.com/repo/libs/names\"", body: "fmt.Sprint(names.One.text)"},
+	} {
+		see := c.before + "package see\n\n"
+		if c.imports != "" {
+			see += "import (\n\t" + c.imports + "\n)\n\n"
+		}
+		_, reasons, _ := deskCase{desk: shelf, more: map[string]string{seeFile: see + "func See() { " + c.body + " }\n", kept: keeps[kept], names: keeps[names]}}.plan(t)
+		if reason := reasons["e2e/a TestSees"]; (reason != "") != (c.how != "") || !strings.Contains(reason, c.how) {
+			t.Errorf("%s: TestSees is picked for %q, want %q", c.name, reason, c.how)
+		}
+	}
+}
+
+// Whether a method takes a descriptor is asked of every file and package at
+// hand: one of that name that takes anything is enough to doubt it.
+func TestAMethodOfOneNameIsAskedEverywhere(t *testing.T) {
+	t.Parallel()
+	const typed, anything, imports = "func (page) Publish(of protoreflect.FileDescriptor) {}\n", "func (book) Publish(of any) {}\n", "\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nvar _ protoreflect.Name\n\n"
+	for _, c := range []struct {
+		name string
+		more map[string]string
+		want bool
+	}{
+		{"both say what they take", map[string]string{"libs/see/a.go": "package see" + imports + typed, "libs/names/names.go": "package names" + imports + typed}, false},
+		{"one of two files does not", map[string]string{"libs/see/a.go": "package see" + imports + typed, "libs/see/b.go": "package see\n\n" + anything}, true},
+		{"the first of two does not", map[string]string{"libs/see/a.go": "package see\n\n" + anything, "libs/see/b.go": "package see" + imports + typed}, true},
+		{"one of two packages does not", map[string]string{"libs/see/a.go": "package see" + imports + typed, "libs/names/names.go": "package names\n\n" + anything}, true},
+		{"the package itself does not", map[string]string{"libs/see/a.go": "package see\n\n" + anything, "libs/names/names.go": "package names" + imports + typed}, true},
+		{"a field that holds a function says it", map[string]string{"libs/see/a.go": "package see" + imports + "type page struct{ Publish func(protoreflect.FileDescriptor) }\n"}, false},
+		{"a field that holds one does not", map[string]string{"libs/see/a.go": "package see\n\ntype page struct{ Publish func(any) }\n"}, true},
+		{"a package nobody imports says it", map[string]string{"libs/other/other.go": "package other" + imports + typed}, false},
+	} {
+		files := maps.Clone(c.more)
+		files[seeFile] = seeing("to.Publish(file)")
+		_, reasons, _ := deskCase{desk: shelf, more: files, change: func(in *testimpact.Input) { in.Map.Packages["libs/other"] = testimpact.Package{} }}.plan(t)
+		if reason := reasons["e2e/a TestSees"]; (reason != "") != c.want {
+			t.Errorf("%s: TestSees is picked for %q, want one = %v", c.name, reason, c.want)
+		}
+	}
+}
+
+// A function, or a method, is only asked what it does where it is the one that
+// the tests executed.
+func TestAFunctionThatMayBeAnotherIsNotFollowed(t *testing.T) {
+	t.Parallel()
+	const (
+		head   = "package see\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\n"
+		name   = head + "func text(of protoreflect.MessageDescriptor) string { return string(of.FullName()) }\n"
+		fields = head + "func text(of protoreflect.MessageDescriptor) int { return of.Fields().Len() }\n"
+		typed  = head + "func (page) Publish(of protoreflect.FileDescriptor) {}\n"
+		calls  = "text(method.Output())"
+		hands  = "to.Publish(file)"
+		file   = "libs/see/text.go"
+	)
+	for _, c := range []struct {
+		name, see       string
+		more            map[string]string
+		changed, landed map[string]fileEdit
+		how             string
+	}{
+		{name: "a function that asks for its name", see: calls, more: map[string]string{file: name}},
+		{name: "one that another file declares too, for another system", see: calls, more: map[string]string{file: name, "libs/see/text_windows.go": fields}, how: "it is led to (Output)"},
+		{name: "one that another file declares too, which stands before it", see: calls, more: map[string]string{file: name, "libs/see/other.go": fields}, how: "it is led to (Output)"},
+		{name: "one that the change changed", see: calls, changed: map[string]fileEdit{file: {fields, name}}, how: "it is led to (Output)"},
+		{name: "one that a landing changed", see: calls, landed: map[string]fileEdit{file: {fields, name}}, how: "it is led to (Output)"},
+		{name: "one that changed, and that another file declares", see: calls, more: map[string]string{file: name}, changed: map[string]fileEdit{"libs/see/other.go": {name, name + "\n"}}, how: "it is led to (Output)"},
+		{name: "a method that takes a descriptor", see: hands, more: map[string]string{file: typed}},
+		{name: "one that a landing changed", see: hands, landed: map[string]fileEdit{file: {strings.Replace(typed, "protoreflect.FileDescriptor", "any", 1), typed}}, how: "hands a descriptor to the method Publish"},
+	} {
+		more := map[string]string{seeFile: seeing(c.see)}
+		maps.Copy(more, c.more)
+		_, reasons, _ := deskCase{desk: response, more: more, changed: c.changed, landed: c.landed}.plan(t)
+		if reason := reasons["e2e/a TestSees"]; (reason != "") != (c.how != "") || !strings.Contains(reason, c.how) {
+			t.Errorf("%s: TestSees is picked for %q, want %q", c.name, reason, c.how)
+		}
+	}
+}
+
+// The values of an enum within a message are named after the message.
+func TestTheValuesOfAnEnumWithinAMessageAreKnown(t *testing.T) {
+	t.Parallel()
+	shelf := deskEdit("string name = 1;", "string name = 1;\n  enum Wood { WOOD_OAK = 0; WOOD_ASH = 1; }")
+	for value, want := range map[string]string{"Shelf_WOOD_OAK": "", "Shelf_WOOD_ASH": "which uses Shelf_WOOD_ASH, changed in " + deskFile, "Shelf_Wood_name": "which uses Shelf_Wood_name, changed in " + deskFile} {
+		_, reasons, _ := deskCase{desk: edited(shelf, "WOOD_ASH = 1;", "WOOD_ASH = 2;"), more: map[string]string{deskFile: shelf, seeFile: seeing("fmt.Sprint(deskv1." + value + ")")}}.plan(t)
+		if reason := reasons["e2e/a TestSees"]; (reason != "") != (want != "") || !strings.Contains(reason, want) {
+			t.Errorf("%s: TestSees is picked for %q, want %q", value, reason, want)
+		}
+	}
+}
+
+// A name of generated code is known where another proto file, or a function that
+// the map holds, explains it.
+func TestNamesOfGeneratedCodeThatAreExplainedReachNobody(t *testing.T) {
+	t.Parallel()
+	const below = deskGen + "/more"
+	for _, c := range []struct{ name, see, how string }{
+		{"a value of another file's enum", "fmt.Sprint(deskv1.Mood_MOOD_GOOD)", ""},
+		{"a value of an enum of a package below", "fmt.Sprint(docs.Kind_KIND_BIG)", ""},
+		{"a function another generator wrote", "deskv1connect.Mount(to)", ""},
+		{"a type another generator wrote", "fmt.Sprint(deskv1connect.Mounter{})", ""},
+		{"a variable another generator wrote", "fmt.Sprint(deskv1connect.Mounts)", "which uses Mounts, changed in " + deskFile},
+	} {
+		got, reasons, _ := deskCase{desk: shelf, more: map[string]string{
+			seeFile:                    strings.Replace(seeing(c.see), `"example.com/other/docs"`, `docs "example.com/repo/`+below+`"`, 1),
+			"proto/desk/v1/mood.proto": "syntax = \"proto3\";\npackage desk.v1;\noption go_package = \"example.com/repo/gen/desk/v1;deskv1\";\nenum Mood { MOOD_GOOD = 0; }\n",
+			"proto/desk/v1/kind.proto": "syntax = \"proto3\";\npackage kind.v1;\noption go_package = \"example.com/repo/" + below + ";kindv1\";\nenum Kind { KIND_BIG = 0; }\n",
+		}, change: func(in *testimpact.Input) {
+			in.Map.Packages[below] = testimpact.Package{}
+			see := in.Map.Packages["libs/see"]
+			see.Imports = append(slices.Clone(see.Imports), below, deskGen+"/deskv1connect")
+			in.Map.Packages["libs/see"] = see
+			in.Map.Funcs = append(in.Map.Funcs, deskGen+"/deskv1connect/desk.mount.go#Mount", deskGen+"/deskv1connect/desk.mount.go#Mounter.Do")
+		}}.plan(t)
+		reason := reasons["e2e/a TestSees"]
+		if picked := slices.Contains(got, "TestSees"); picked != (c.how != "") || !strings.Contains(reason, c.how) {
+			t.Errorf("%s: TestSees is picked = %v for %q, want %q", c.name, picked, reason, c.how)
+		}
+	}
+}
+
 // A test file can meet what changed too: its test, and those that reference a
 // declaration of it that can.
 func TestATestFileThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
@@ -307,6 +472,8 @@ func TestATestFileThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 		{"a variable, which is set as the process starts", "var output = place.Output()\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) {}\n", []string{"TestIdle", "TestSees"}},
 		{"what else runs then", "func TestMain(m *testing.M) { place.Output().Fields() }\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) {}\n", []string{"TestIdle", "TestSees"}},
 		{"a file that does not parse", "func TestSees(t *testing.T) { place.Output()\n", []string{"TestIdle", "TestSees"}},
+		{"a method of a test file, which takes a descriptor", "func (page) Publish(of protoreflect.FileDescriptor) {}\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) { page{}.Publish(place.ParentFile()) }\n", nil},
+		{"one that takes anything", "func (page) Publish(of any) {}\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) { page{}.Publish(place.ParentFile()) }\n", []string{"TestSees"}},
 	} {
 		got, reasons, _ := deskCase{desk: response, more: map[string]string{"e2e/a/a_test.go": head + c.tests}}.plan(t)
 		got = slices.DeleteFunc(got, func(name string) bool { return name != "TestIdle" && name != "TestSees" })

@@ -55,8 +55,8 @@ import (
 // executes the message's code, and is seen by that (madeBefore). What is done
 // where the registry does not hold what the file declares is done by no test
 // that is asked (unregistered). Whatever this does not follow counts: a method
-// it is handed to, a function that two files declare, a variable outside the
-// functions.
+// it is handed to, a function that two files declare or whose file changed, a
+// variable outside the functions.
 //
 // As for a newcomer, the code asked is that of the map's commit, which the
 // tests were recorded with, each test answers for the functions it executed,
@@ -72,10 +72,8 @@ type routes struct {
 	// one that did, of the values, the services and the rpcs that did, and
 	// takes and returns the rpcs that take, or return, such a message.
 	changed, takes, returns map[string]bool
-	// ways are the names of the methods that can lead to it, and moved is set
-	// where a declaration may stand in another place of its list.
-	ways  map[string]bool
-	moved bool
+	// ways are the names of the methods that can lead to it.
+	ways map[string]bool
 	// types are the names that generated Go code gives the messages that
 	// changed or hold one that did, by the package's directory, interfaces
 	// those of a service that changed, in dir or below it, and enums those of
@@ -95,10 +93,10 @@ type routes struct {
 	starts  [256]uint32
 	places  []string
 	visible map[string]map[string]bool
-	// was are the files that differ from the map's commit, funcs the functions
-	// of a package that a descriptor was handed to, named what is known of
-	// their parameters, and methods the names of the methods in a file.
-	was     map[string]bool
+	// differs are the files that changed since the map's commit, funcs the
+	// functions of a package that a descriptor was handed to, named what is
+	// known of their parameters, and methods the names of the methods in a file.
+	differs map[string]bool
 	funcs   map[string]map[string]*routeFunc
 	named   map[string]bool
 	methods map[string]map[string]bool
@@ -150,7 +148,7 @@ func (s *selection) pickMeeting(of *protoChange, every []int, what string) bool 
 	}
 	for _, f := range every {
 		for _, at := range s.ix.byFunc[f] {
-			if !executed[at] && s.head[s.in.Map.Tests[at].ID()] {
+			if !executed[at] {
 				left[at] = true
 			}
 		}
@@ -261,8 +259,8 @@ func (s *selection) meetingSources(of *protoChange) *protoSources {
 	}
 	r := &routes{
 		in: s.in, dir: of.dir, changed: maps.Clone(of.names), takes: map[string]bool{}, returns: map[string]bool{}, types: map[string]map[string]bool{}, interfaces: map[string]bool{}, enums: map[string]bool{},
-		uses: s.dataUses(of), moved: of.change.Moved, ways: map[string]bool{"Messages": true, "Enums": true, "RangeMessages": true, "RangeEnums": true},
-		visible: map[string]map[string]bool{}, was: p.changed, funcs: map[string]map[string]*routeFunc{}, named: map[string]bool{}, methods: map[string]map[string]bool{},
+		uses: s.dataUses(of), ways: map[string]bool{"Messages": true, "Enums": true, "RangeMessages": true, "RangeEnums": true},
+		visible: map[string]map[string]bool{}, differs: p.changed, funcs: map[string]map[string]*routeFunc{}, named: map[string]bool{}, methods: map[string]map[string]bool{},
 	}
 	n := newcomersOf(p.gained, s.in.Config.PackageDir)
 	n.came, n.routes = true, r
@@ -283,7 +281,7 @@ func (s *selection) meetingSources(of *protoChange) *protoSources {
 			}
 		}
 	}
-	if r.moved {
+	if of.change.Moved {
 		list("message", "enum")
 		n.lists["Index"] = true
 	}
@@ -431,8 +429,7 @@ func (r *routes) near(n newcomers, dir string, src []byte) bool {
 			at++
 		}
 		word := src[start:at]
-		escaped := start > 0 && src[start-1] == '\\'
-		if !escaped && r.starts[word[0]]&(1<<min(len(word), 31)) == 0 && !(len(word) > 9 && descriptorEnds[word[len(word)-1]]) {
+		if r.starts[word[0]]&(1<<min(len(word), 31)) == 0 && !(len(word) > 9 && descriptorEnds[word[len(word)-1]]) {
 			continue
 		}
 		dotted, as := start > 0 && src[start-1] == '.', r.marks[string(word)]
@@ -442,9 +439,6 @@ func (r *routes) near(n newcomers, dir string, src []byte) bool {
 		case as&markQuoted != 0 && start > 0 && at < len(src) && src[at] == '"' && src[start-1] == '"':
 			return true
 		case (as&markAsked != 0 && dotted || as&markHeld != 0 && (kept[string(word)] || dotted && visible[string(word)])) && handsOn(src[at:]):
-			return true
-		case escaped && r.marks[string(word[1:])]&markWord != 0:
-			// The letter behind a "\" may be the sign's.
 			return true
 		}
 	}
@@ -604,14 +598,15 @@ func (r *routes) methodOf(dir, name string, tests bool) (typed, found bool) {
 }
 
 // methodsIn returns the names of the methods and of the fields that hold a
-// function in a Go file, each with whether all of that name say what they take;
-// nil for one that does not hold the name asked for.
+// function in a Go file, each with whether all of that name say what they take,
+// as none does in a file that changed since the map's commit; nil for one that
+// does not hold the name asked for.
 func (r *routes) methodsIn(file, name string) map[string]bool {
 	names, read := r.methods[file]
 	if read {
 		return names
 	}
-	src := r.source(file)
+	src := r.in.Source.New(file)
 	if !bytes.Contains(src, []byte(name)) {
 		return nil
 	}
@@ -619,7 +614,7 @@ func (r *routes) methodsIn(file, name string) map[string]bool {
 	r.methods[file] = names
 	note := func(method string, of *ast.FuncType, generic map[string]bool) {
 		typed, had := names[method]
-		names[method] = (typed || !had) && !takesAny(of, generic)
+		names[method] = (typed || !had) && !takesAny(of, generic) && !r.differs[file]
 	}
 	parsed, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
 	if err != nil {
@@ -673,14 +668,6 @@ func identsIn(e ast.Expr) map[string]bool {
 	return names
 }
 
-// source returns a Go file as the tests were recorded with it.
-func (r *routes) source(file string) []byte {
-	if r.was[file] {
-		return r.in.Source.Old(file)
-	}
-	return r.in.Source.New(file)
-}
-
 // routeFlow is the search for what a declaration does with what a route leads
 // it to.
 type routeFlow struct {
@@ -688,8 +675,8 @@ type routeFlow struct {
 	routeFunc
 	in     ast.Decl
 	parent map[ast.Node]ast.Node
-	// asked is what is known of its variables, by their names, and at the
-	// parameter that is followed, by its key in named.
+	// asked are its variables that are asked about, by their names, and at is
+	// the parameter that is followed, by its key in named.
 	asked map[string]bool
 	at    string
 }
@@ -763,13 +750,14 @@ func (r *routes) meets(decl ast.Decl, imports descriptorImports, names bindings,
 }
 
 // gives reports whether a declaration outside the functions that names a type
-// lets code that names the one hold a value of the other: a variable, a type
-// that is another name for it or a list of it, or a struct type with a field
-// that is one. A pointer to one is set where the type is named again, but for
-// a struct that embeds it, which has its fields and methods too.
+// lets code that names the one hold a value of the other, or a measure of it: a
+// variable, a constant, a type that is another name for it or a list of it, or a
+// struct type with a field that is one. A pointer to one is set where the type
+// is named again, but for a struct that embeds it, which has its fields and
+// methods too.
 func (f *routeFlow) gives(x ast.Node) bool {
-	if d := f.in.(*ast.GenDecl); d.Tok != token.TYPE {
-		return d.Tok == token.VAR
+	if f.in.(*ast.GenDecl).Tok != token.TYPE {
+		return true
 	}
 	value := true
 	for node := f.parent[x]; node != nil; node = f.parent[node] {
@@ -819,8 +807,7 @@ func (f *routeFlow) leads(x *ast.SelectorExpr, reflects bool) string {
 	case name == "Parent":
 		asks = asks && !f.only(call, aDescriptor)
 	default:
-		// The list of a service that did not change holds nothing that did.
-		asks = asks && !(name == "Methods" && shown && !f.changed[of]) && !f.only(call, aList)
+		asks = asks && !f.only(call, aList)
 	}
 	if !asks {
 		return ""
@@ -829,14 +816,15 @@ func (f *routeFlow) leads(x *ast.SelectorExpr, reflects bool) string {
 }
 
 // finds reports whether the name a registry is asked for may be that of what
-// changed: not where the text shows another, nor where it is that of what an
+// changed: not where the text shows it, for a text that holds the name of what
+// changed counts by itself (newcomers.named), nor where it is that of what an
 // rpc takes, or returns, and none of those changed.
 func (f *routeFlow) finds(call *ast.CallExpr) bool {
 	if len(call.Args) != 1 {
 		return false
 	}
-	if text, ok := literalName(call.Args[0]); ok {
-		return f.changed[text[strings.LastIndexAny(text, "./")+1:]]
+	if _, shown := literalName(call.Args[0]); shown {
+		return false
 	}
 	name, ok := unconverted(call.Args[0]).(*ast.CallExpr)
 	if !ok {
@@ -990,15 +978,15 @@ func (f *routeFlow) only(e ast.Expr, kind routed) bool {
 		case "Descriptor":
 			return kind == aType && f.only(call, aDescriptor)
 		case "Len":
-			return kind == aList && !f.moved
+			// Where one came or went, a list is one whatever it is asked for
+			// (memberLists).
+			return kind == aList
 		case "ByName":
 			if kind != aList || len(call.Args) != 1 {
 				return false
 			}
-			if text, ok := literalName(call.Args[0]); ok {
-				return !f.changed[text]
-			}
-			return f.only(call, aDescriptor)
+			_, shown := literalName(call.Args[0])
+			return shown || f.only(call, aDescriptor)
 		}
 		return false
 	case *ast.BinaryExpr:
@@ -1032,10 +1020,11 @@ func (f *routeFlow) only(e ast.Expr, kind routed) bool {
 func (f *routeFlow) variable(name string, kind routed) bool {
 	// One may be set to itself, or to another that is set to it.
 	key := name + " " + strconv.Itoa(int(kind))
-	if known, had := f.asked[key]; had {
-		return known
+	if f.asked[key] {
+		return true
 	}
 	f.asked[key] = true
+	defer delete(f.asked, key)
 	ok := true
 	ast.Inspect(f.in, func(node ast.Node) bool {
 		id, isName := node.(*ast.Ident)
@@ -1061,12 +1050,6 @@ func (f *routeFlow) variable(name string, kind routed) bool {
 		ok = ok && (f.only(id, kind) || kind == aType && f.madeBefore(id) || kind == aDescriptor && f.unregistered(id))
 		return ok
 	})
-	if !ok {
-		// What was taken for granted on the way may rest on this one.
-		for key := range f.asked {
-			f.asked[key] = false
-		}
-	}
 	return ok
 }
 
@@ -1207,7 +1190,9 @@ func (f *routeFlow) parameter(call *ast.CallExpr, place int) bool {
 }
 
 // function returns a function of the package in dir that is no method; nil for
-// one that two of its files declare, for two systems.
+// one that two of its files declare, for two systems, and for one of a file
+// that changed since the map's commit: a test executed what it was, and executes
+// what it is.
 func (r *routes) function(dir, name string) *routeFunc {
 	if funcs, ok := r.funcs[dir]; ok {
 		return funcs[name]
@@ -1216,7 +1201,7 @@ func (r *routes) function(dir, name string) *routeFunc {
 	r.funcs[dir] = funcs
 	n := newcomers{inner: r.in.Config.PackageDir, routes: r}
 	for _, file := range r.in.Source.GoFiles(dir) {
-		parsed, err := parser.ParseFile(token.NewFileSet(), "", r.source(file), parser.SkipObjectResolution)
+		parsed, err := parser.ParseFile(token.NewFileSet(), "", r.in.Source.New(file), parser.SkipObjectResolution)
 		if err != nil {
 			continue
 		}
@@ -1226,7 +1211,7 @@ func (r *routes) function(dir, name string) *routeFunc {
 			if !ok || fn.Recv != nil {
 				continue
 			}
-			if _, twice := funcs[fn.Name.Name]; twice {
+			if _, twice := funcs[fn.Name.Name]; twice || r.differs[file] {
 				funcs[fn.Name.Name] = nil
 				continue
 			}
