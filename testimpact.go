@@ -80,8 +80,8 @@
 //     test function that names one is its test, anything else of a test
 //     file its package's tests. Of the tests that a struct type reaches so
 //     which only gained or lost fields, those stay that executed code which
-//     may read a value of the type whole, and one of each package
-//     (wholes.go);
+//     may read a value of the type whole, and one of each package of which
+//     none runs anyway (wholes.go);
 //   - its binary links a package whose init functions came, changed or
 //     went in a file, that has a new or changed variable whose initialiser
 //     calls or receives (inert), or a //go: directive or a build

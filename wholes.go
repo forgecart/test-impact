@@ -42,9 +42,9 @@ import (
 // reaches (users), those stay that executed such a function for the type, or
 // for one that holds it (fieldReaders).
 //
-// And one of them stays in each package. A literal without keys, a conversion
-// between two struct types or a comparison may compile no more: any test of
-// the package shows that.
+// And one test runs of each package that they reach (compile). A literal
+// without keys, a conversion between two struct types or a comparison may
+// compile no more: any test of the package shows that.
 
 // fieldsChange picks the tests that may tell that struct types of the package
 // in dir gained or lost fields in the file origin, and changed in nothing
