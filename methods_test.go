@@ -769,7 +769,7 @@ func TestWhatWasThereBeforeAMethodCame(t *testing.T) {
 		}{
 			{"libs/w/port.go", "package w\n", halver, users}, {"libs/w/port.go", halver, "package w\n", users},
 			{"proto/x.proto", "", rpc, users}, {"proto/x.proto", rpc, "", users},
-			{"libs/page.tmpl", "", "{{.Half}}", seen}, {"libs/page.tmpl", "{{.Half}}", "", seen},
+			{"libs/page.tmpl", "Half", "{{.Half}}", seen}, {"libs/page.tmpl", "{{.Half}}", "Half", seen},
 		} {
 			m, tests, old := gainFixture()
 			old[c.file] = c.old
