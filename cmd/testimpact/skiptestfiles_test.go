@@ -128,6 +128,7 @@ func TestAChangedTestFileKeepsItsOwnModulesJobAlone(t *testing.T) {
 				c.symlinks = []string{"libs/a/x/rows.json", "libs/a/b"}
 				c.add("libs/a/x/rows.json", "../../b/x/rows.json")
 				c.add("libs/a/b", "../b/x")
+				c.add("libs/a/x/name.txt", "../../b/x/x_test.go") // no link: a file that says so
 				changeTest(c)
 			},
 		},
