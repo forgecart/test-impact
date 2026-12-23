@@ -471,13 +471,19 @@ Generated code and what it is generated from.
   Generated code must be in place before `record`.
 - `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file code is generated from always counts.
   When a module version moves in the same change, such a file makes the plan full: code generated from it may link a module no recording has seen.
-- `proto.root`: the directory of the `.proto` files code is generated from; `prune` reads their imports, to learn what the generated packages import.
+- `proto.root`: the directory of the `.proto` files code is generated from; `prune` reads their imports, to learn what the generated packages import and which jobs build with the code of a changed one.
   `proto.importsEvery`: generated packages that import every package of proto code.
 
 **Proto files.** A changed `.proto` file code is generated from picks the tests that executed its generated code (the package its `go_package` names, the registration every process runs left out) and the tests that read its descriptor.
 When its `go_package` names no directory of the workspace, nothing says which code it makes, and every test runs.
 A `.proto` file under a `testdata` directory is a fixture, which the go command leaves out, and so is, with `proto.root` set, a `.proto` file outside the root: no code is generated from either, whatever its `go_package` says.
 It is judged like any other file: it picks the tests that opened it, and with `otherFiles: full` a fixture outside the planned module runs every test unless `quiet` lists it.
+
+For `prune`, a changed `.proto` file code is generated from keeps the job of every module that builds with a package generated from it: the one its `go_package` names, at the base or at the head, with its service package, those of the `.proto` files that import it, directly or through others, and those of `proto.importsEvery`.
+A module builds with a package that its own packages or their tests import, directly or through others, in a file that a build constraint leaves out too.
+The other jobs may be left out, so `nx.jobInputs` needs no entry for these files.
+Every job stays where this cannot be told: a `.proto` file under the root that does not parse or names no `go_package`, a changed one whose `go_package` lies outside the workspace, or whose code nothing in the workspace builds with (no job would show that it can still be generated), and a changed file under the root that is neither a `.proto` file nor a Go file, such as a `buf.yaml`.
+A module that builds with a generated package no rule of this section answers for keeps its job.
 
 `generated.sqlc` describes typed queries made by sqlc. It names sqlc's own config files, or gives a fixed layout, or both:
 
@@ -691,6 +697,7 @@ The section is absent by default: a project file is then an ordinary file, and `
 - `projectFile`: the base name of a project's file, usually `project.json`.
   A changed project file runs every test of the planned module when it is the root's, the module's own, one of a directory the module lies under, or one inside the module.
 - `jobInputs`: files that every Go job reads beside the code, such as Nx's named inputs. For `prune`, a change to one keeps every job.
+  The `.proto` files code is generated from are judged by who builds with that code ([`generated`](#generated)); list them here only when a Go job reads them otherwise, such as a linter that opens them.
 - `judgedInputs`: named inputs of `nx.json` whose files `prune` already judges, such as `goModule` or `goWorkspace`.
 - `implicitDependencies`: projects a module may name in its project file's `implicitDependencies` without keeping its job.
 - `testsOnly`: the jobs of the matrix, by their `project` field, whose only work is tests run by a plan. Only these can be left out when their plan picks no test.

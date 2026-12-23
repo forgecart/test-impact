@@ -7,9 +7,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"go/parser"
+	"go/token"
+	"maps"
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/mod/modfile"
@@ -31,7 +35,8 @@ import (
 //
 //  1. no file of the module changed;
 //  2. no file changed in or under a package the module's packages import,
-//     test files' imports among them, directly or through others;
+//     test files' imports among them, directly or through others, nor one
+//     such a package is generated from (generatedBy, protoReach);
 //  3. no file changed that every Go job reads (jobInputs, and the files
 //     that run every test, testimpact.FullRun), no project file of a
 //     directory the module lies under (testimpact.ProjectOf; the module's
@@ -65,6 +70,93 @@ func (r *reach) generatedBy(file string) string {
 	}
 	if at := strings.Index(file, sqlc.QueriesPackage.From); at >= 0 {
 		return file[:at] + sqlc.QueriesPackage.To
+	}
+	return ""
+}
+
+// protoReach says why the job of the module at dir, which builds with the
+// packages built, stays when file changed: a proto file code is generated
+// from (testimpact.ProtoSource), or a file beside such files. It returns ""
+// for any other file, and for a proto file that reaches none of the module's
+// code.
+//
+// Why no job is missed. A Go job generates the code before it lints, builds
+// and tests, so a proto file reaches it through the Go code made from it,
+// and through nothing else (a test that reads the proto file itself when it
+// runs is in the map, and its plan picks it). A change to a file changes the
+// code of three kinds of packages, and a module that holds or builds with
+// any of them keeps its job:
+//
+//   - the package its go_package names, and the service package under it,
+//     which imports it. The go_package is read at the base and at the head,
+//     so a file that came, went or moved counts at both ends. The module the
+//     package lies in builds it whether or not anything imports it;
+//   - a package made from every proto file (generated.proto.importsEvery);
+//   - the packages of the proto files that import it, directly or through
+//     others: a type that became another kind of type, or a file that is
+//     imported publicly, changes their code too. Every import of a proto
+//     file is one of its package (gen.go), so a module that builds with one
+//     of them builds with the package of the changed file as well, and is
+//     kept for that. An import the change took away needs no rule of its
+//     own: the file, or the Go file, that held it changed too, and lies on
+//     the way from the module to the package it no longer reaches.
+//
+// Whatever could leave one of them out of sight keeps the job: a version of
+// the file that cannot be read or names no package of the workspace, any
+// other proto file that cannot be read for certain (generated.problem), and
+// a package the module builds with that is neither there nor made by a rule
+// of gen.go, which may come from this very file. So does a file whose code
+// nothing in the workspace builds with: were every job left out, none would
+// show that the code can still be generated. And a file beside the proto
+// files that is neither one nor Go code keeps every job: it may be the
+// generator's own, a buf.yaml say.
+func (r *reach) protoReach(file, dir string, built map[string]bool) string {
+	root := r.cfg.Generated.Proto.Root
+	if !r.cfg.ProtoSource(file) {
+		if root == "" || !strings.HasPrefix(file, root+"/") || strings.HasSuffix(file, ".go") || slices.Contains(strings.Split(path.Dir(file), "/"), "testdata") {
+			return ""
+		}
+		return "it lies beside the proto files code is generated from, and the generator may read it"
+	}
+	if r.gen.problem != "" {
+		return "code is generated from it, and which cannot be told: " + r.gen.problem
+	}
+	made := slices.Clone(r.cfg.Generated.Proto.ImportsEvery)
+	for at, body := range [][]byte{r.src.Old(file), r.src.New(file)} {
+		if body == nil {
+			continue
+		}
+		pkg, _, why := protoCode(r.cfg, body)
+		if why == "" && pkg == "" {
+			why = "names no package of the workspace"
+		}
+		if why == "" && at == 1 && root != "" && r.gen.protoPackage[file] != pkg {
+			why = "was not among the proto files listed"
+		}
+		if why != "" {
+			return "code is generated from it, and which cannot be told: " + file + " " + why
+		}
+		made = append(made, pkg)
+	}
+	used := false
+	for _, pkg := range made {
+		module := r.moduleOf(pkg)
+		if built[pkg] || module == dir {
+			return "the code of " + pkg + ", which the module builds with, is generated from it"
+		}
+		_, reached := r.imports[pkg]
+		used = used || reached || module != ""
+	}
+	if !used {
+		return "nothing in the workspace builds with the code generated from it, so no other job would show that it can still be generated"
+	}
+	for _, pkg := range slices.Sorted(maps.Keys(built)) {
+		if _, listed := r.imports[pkg]; listed {
+			continue
+		}
+		if _, answered := r.gen.importsOf(pkg); !answered {
+			return "the module builds with " + pkg + ", which is not there when the matrix is made and may be generated from it: no rule of generated code answers for that package (gen.go)"
+		}
 	}
 	return ""
 }
@@ -128,6 +220,8 @@ type reach struct {
 	// packages and not those of the packages it depends on.
 	imports map[string][]string
 	tests   map[string][]string
+	// gen is what the generated packages are made of.
+	gen generated
 	// modules are the directories of the workspace's modules.
 	modules []string
 	// problem says why nothing can be told: every job stays.
@@ -140,6 +234,8 @@ type listedPackage struct {
 	Imports      []string
 	TestImports  []string
 	XTestImports []string
+	// IgnoredGoFiles are its Go files a build constraint leaves out.
+	IgnoredGoFiles []string
 }
 
 // newReach reads the change between base and head and the packages of the
@@ -163,11 +259,12 @@ func newReach(cfg *testimpact.Config, g *git, root, base, head, maps string) *re
 	// "work": every package of the workspace's modules. -e: a package
 	// that imports generated code not there yet is listed all the same,
 	// with the import by its name.
-	out, err := g.programs.output(g.ctx, root, false, "env", "GOFLAGS=", "go", "list", "-e", "-json=ImportPath,Imports,TestImports,XTestImports", "work")
+	out, err := g.programs.output(g.ctx, root, false, "env", "GOFLAGS=", "go", "list", "-e", "-json=ImportPath,Imports,TestImports,XTestImports,IgnoredGoFiles", "work")
 	if err != nil {
 		r.problem = "the packages of the workspace could not be listed"
 		return r
 	}
+	var constrained []string
 	decoder := json.NewDecoder(bytes.NewReader(out))
 	for decoder.More() {
 		var p listedPackage
@@ -179,47 +276,123 @@ func newReach(cfg *testimpact.Config, g *git, root, base, head, maps string) *re
 		if !ok {
 			continue
 		}
-		inner := func(paths []string) []string {
-			dirs := []string{}
-			for _, imported := range paths {
-				if d, ok := cfg.PackageDir(imported); ok && d != dir && !contains(dirs, d) {
-					dirs = append(dirs, d)
-				}
-			}
-			return dirs
+		r.imports[dir] = r.inner(nil, dir, p.Imports)
+		r.tests[dir] = r.inner(nil, dir, append(p.TestImports, p.XTestImports...))
+		for _, file := range p.IgnoredGoFiles {
+			constrained = append(constrained, dir+"/"+file)
 		}
-		r.imports[dir] = inner(p.Imports)
-		r.tests[dir] = inner(append(p.TestImports, p.XTestImports...))
 	}
 	if len(r.imports) == 0 {
 		r.problem = "the packages of the workspace could not be listed"
 		return r
 	}
-	r.addGenerated(readGenerated(r.src))
+	r.addConstrained(constrained)
+	r.gen = readGenerated(r.src)
+	r.addGenerated()
 	return r
+}
+
+// inner adds the packages of the workspace among the import paths of the
+// package in dir to dirs, each once.
+func (r *reach) inner(dirs []string, dir string, paths []string) []string {
+	if dirs == nil {
+		dirs = []string{}
+	}
+	for _, imported := range paths {
+		if d, ok := r.cfg.PackageDir(imported); ok && d != dir && !contains(dirs, d) {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
+}
+
+// addConstrained adds what the Go files import that a build constraint
+// leaves out of the listing, files among them and every file of a directory
+// go list names no package of: it answers for this system and without tags,
+// while a job may lint, build or test with others.
+func (r *reach) addConstrained(files []string) {
+	every, ok := r.src.List()
+	if !ok {
+		r.problem = "the files of the workspace could not be listed"
+		return
+	}
+	// used says of each directory with a go.mod whether go.work uses it: a
+	// module it does not use is no part of the workspace.
+	used := map[string]bool{}
+	for _, file := range every {
+		if dir := path.Dir(file); path.Base(file) == "go.mod" {
+			used[dir] = slices.Contains(r.modules, dir)
+		}
+	}
+	inWorkspace := func(dir string) bool {
+		for ; ; dir = path.Dir(dir) {
+			if in, module := used[dir]; module || dir == "." {
+				return in
+			}
+		}
+	}
+	for _, file := range every {
+		dir := path.Dir(file)
+		if _, listed := r.imports[dir]; listed || !strings.HasSuffix(file, ".go") || !inWorkspace(dir) {
+			continue
+		}
+		if !slices.ContainsFunc(strings.Split(file, "/"), func(part string) bool {
+			return part == "testdata" || strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_")
+		}) {
+			files = append(files, file)
+		}
+	}
+	for _, file := range files {
+		parsed, err := parser.ParseFile(token.NewFileSet(), "", r.src.New(file), parser.ImportsOnly)
+		if err != nil {
+			r.problem = "what " + file + " imports, which a build constraint leaves out of the listing, could not be read"
+			return
+		}
+		var paths []string
+		for _, spec := range parsed.Imports {
+			if imported, err := strconv.Unquote(spec.Path.Value); err == nil {
+				paths = append(paths, imported)
+			}
+		}
+		dir := path.Dir(file)
+		if strings.HasSuffix(file, "_test.go") {
+			r.tests[dir] = r.inner(r.tests[dir], dir, paths)
+			paths = nil
+		}
+		r.imports[dir] = r.inner(r.imports[dir], dir, paths)
+	}
 }
 
 // addGenerated gives the generated packages the listed ones import, which
 // are not there when the matrix is made, the imports their sources say
-// (gen.go), and so on through what those import. One no rule answers for
-// stays out of imports: a module that builds with it keeps its job.
-func (r *reach) addGenerated(gen generated) {
-	var queue []string
+// (gen.go), and so on through what those import. A listed package some of
+// whose files are generated has theirs beside its own. One no rule answers
+// for stays out of imports: a module that builds with it keeps its job.
+func (r *reach) addGenerated() {
+	queue := slices.Collect(maps.Keys(r.imports))
 	for _, lists := range []map[string][]string{r.imports, r.tests} {
 		for _, imported := range lists {
 			queue = append(queue, imported...)
 		}
 	}
+	asked := map[string]bool{}
 	for ; len(queue) > 0; queue = queue[1:] {
 		dir := queue[0]
-		if _, listed := r.imports[dir]; listed {
+		if asked[dir] {
 			continue
 		}
-		imports, ok := gen.importsOf(dir)
+		asked[dir] = true
+		imports, ok := r.gen.importsOf(dir)
 		if !ok {
 			continue
 		}
-		r.imports[dir] = imports
+		known := slices.Clone(r.imports[dir])
+		for _, imported := range imports {
+			if !contains(known, imported) {
+				known = append(known, imported)
+			}
+		}
+		r.imports[dir] = known
 		queue = append(queue, imports...)
 	}
 }
@@ -349,6 +522,9 @@ func (r *reach) unreached(dir string, strict bool) (packages int, stays string) 
 		}
 		if gen := r.generatedBy(c.Path); gen != "" && built[gen] {
 			return 0, c.Path + " changed: the typed queries of " + gen + ", which the module builds with, are generated from it"
+		}
+		if why := r.protoReach(c.Path, dir, built); why != "" {
+			return 0, c.Path + " changed: " + why
 		}
 		for _, start := range named {
 			if strings.HasPrefix(c.Path, start) {
