@@ -144,10 +144,6 @@ type testEmbed struct {
 // //go:embed variable v of <file>".
 type testReader struct{ test, way string }
 
-// testData is a changed data file that a test file of the package in dir embeds:
-// that it is opened by its name, the records of the package's tests alone say.
-type testData struct{ dir, file string }
-
 // embedVar is one //go:embed variable of a package.
 type embedVar struct {
 	name     string
@@ -334,8 +330,8 @@ func (s *selection) pickTestEmbedded(dir string, c Change, embeds []*testEmbed) 
 			return s.pickPackage(dir, links(e)+" (every test of the package stands for it: "+e.problem+")")
 		}
 	}
-	if data {
-		s.testData = append(s.testData, testData{dir, c.Path})
+	if data && s.testData[dir] == "" {
+		s.testData[dir] = c.Path
 	}
 	reached := false
 	for _, e := range embeds {

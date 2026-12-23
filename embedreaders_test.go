@@ -1191,8 +1191,9 @@ func TestAFileATestFileEmbedsRunsTheTestsOfItsPackageWhoseRecordIsOld(t *testing
 		status, landed byte
 		files          map[string]string
 		// before are the other files that the landing changed, as the map's
-		// commit had them.
+		// commit had them, and also is another file that the change changes.
 		before map[string]string
+		also   string
 		levels testimpact.Levels
 		// idle are the tests that ran none of the package's code.
 		idle []string
@@ -1200,30 +1201,35 @@ func TestAFileATestFileEmbedsRunsTheTestsOfItsPackageWhoseRecordIsOld(t *testing
 		// where that test is not picked.
 		want, old string
 	}{
-		{"it changed", "golden.txt", 'M', 0, nil, test, testimpact.Levels{}, nil, apart + readers, own},
-		{"it changed, at the level that trusts older records", "golden.txt", 'M', 0, nil, test, came, nil, apart + readers, own},
-		{"it went", "golden.txt", 'D', 0, nil, test, testimpact.Levels{}, nil, apart + readers, own},
-		{"the landing changed it too", "golden.txt", 'M', 'M', nil, test, testimpact.Levels{}, nil, apart + readers, own},
-		{"the landing brought it, and the change takes it away", "golden.txt", 'M', 'A', nil, test, testimpact.Levels{}, nil, apart + readers, own},
-		{"the landing took it away, and the change brings it back", "golden.txt", 'M', 'D', nil, test, testimpact.Levels{}, nil, apart + readers, own},
-		{"the landing changed it alone", "golden.txt", 'M', 'M', nil, nil, testimpact.Levels{}, nil, readers, ""},
+		{"it changed", "golden.txt", 'M', 0, nil, test, "", testimpact.Levels{}, nil, apart + readers, own},
+		{"it changed, at the level that trusts older records", "golden.txt", 'M', 0, nil, test, "", came, nil, apart + readers, own},
+		{"it went", "golden.txt", 'D', 0, nil, test, "", testimpact.Levels{}, nil, apart + readers, own},
+		{"the landing changed it too", "golden.txt", 'M', 'M', nil, test, "", testimpact.Levels{}, nil, apart + readers, own},
+		{"the landing brought it, and the change takes it away", "golden.txt", 'M', 'A', nil, test, "", testimpact.Levels{}, nil, apart + readers, own},
+		{"the landing took it away, and the change brings it back", "golden.txt", 'M', 'D', nil, test, "", testimpact.Levels{}, nil, apart + readers, own},
+		{"the landing changed it alone", "golden.txt", 'M', 'M', nil, nil, "", testimpact.Levels{}, nil, readers, ""},
 		{
-			"the landing changed what a test runs, and one of another package", "golden.txt", 'M', 0, nil, code, testimpact.Levels{},
+			"it stands for another file of the package", "golden.txt", 'M', 0,
+			map[string]string{"kit/more_test.go": embedsMore("more.txt"), "kit/more.txt": "one\n"}, test, "more.txt", testimpact.Levels{}, nil,
+			apart + readers + ", kit TestMore", own,
+		},
+		{
+			"the landing changed what a test runs, and one of another package", "golden.txt", 'M', 0, nil, code, "", testimpact.Levels{},
 			[]string{"TestDirect", "TestThrough"}, apart + readers, ran,
 		},
 		{
 			"the package's own code embeds it too, and no test ran any", "golden.txt", 'M', 0,
-			map[string]string{"kit/own.go": "package kit\n\nimport _ \"embed\"\n\n//go:embed golden.txt\nvar own string\n"}, test, testimpact.Levels{},
+			map[string]string{"kit/own.go": "package kit\n\nimport _ \"embed\"\n\n//go:embed golden.txt\nvar own string\n"}, test, "", testimpact.Levels{},
 			[]string{"TestApart", "TestDirect", "TestRun", "TestThrough"}, apart + readers, own,
 		},
 		{
 			"a Go file in testdata", "testdata/more.go", 'M', 0,
-			map[string]string{"kit/more_test.go": embedsMore("testdata"), "kit/testdata/more.go": "package more\n"}, test, testimpact.Levels{}, nil,
+			map[string]string{"kit/more_test.go": embedsMore("testdata"), "kit/testdata/more.go": "package more\n"}, test, "", testimpact.Levels{}, nil,
 			apart + "kit TestMore", own,
 		},
 		{
 			"a Go file of the package", "more.go", 'M', 0,
-			map[string]string{"kit/more_test.go": embedsMore("*.go"), "kit/more.go": "package kit\n"}, test, testimpact.Levels{}, nil,
+			map[string]string{"kit/more_test.go": embedsMore("*.go"), "kit/more.go": "package kit\n"}, test, "", testimpact.Levels{}, nil,
 			"kit TestMore", "",
 		},
 	}
@@ -1239,6 +1245,10 @@ func TestAFileATestFileEmbedsRunsTheTestsOfItsPackageWhoseRecordIsOld(t *testing
 			}
 			if c.landed != 0 {
 				in.Since = append(in.Since, testimpact.Change{Path: "libs/kit/" + c.file, Status: c.landed})
+			}
+			if c.also != "" {
+				trees.old["libs/kit/"+c.also] = "another text\n"
+				in.Changes = append(in.Changes, testimpact.Change{Path: "libs/kit/" + c.also, Status: 'M'})
 			}
 			if strings.HasSuffix(c.file, ".go") {
 				trees.old["libs/kit/"+c.file] = trees.updated["libs/kit/"+c.file] + "\nconst before = 1\n"

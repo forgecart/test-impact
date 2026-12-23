@@ -548,9 +548,9 @@ type selection struct {
 	// embedded is what the source of each package says of its //go:embed
 	// variables, read when a file it embeds first changes (embedreaders.go).
 	embedded map[string]*embedSource
-	// testData are the changed data files that test files embed, which reach
-	// the tests with an older record too (stale).
-	testData []testData
+	// testData is the first changed data file that a test file embeds, by the
+	// package: such a file reaches the tests with an older record too (stale).
+	testData map[string]string
 	// testDecls is what the test files of each package directory declare
 	// and name, read when a test file of it first changes outside its test
 	// functions (testrefs.go).
@@ -1117,12 +1117,13 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	// A data file that a test file embeds reaches the tests of the package that
 	// name the variable (pickTestEmbedded), and those that opened it, and an older
 	// record does not say what its test opens now. At stale=came too: where names
-	// do not tell who reads the variable, every test of the package runs.
-	for _, d := range s.testData {
-		of := func(at int) bool { return s.in.Map.Tests[at].Package == d.dir }
+	// do not tell who reads the variable, every test of the package runs. One file
+	// stands for all of the package.
+	for _, dir := range slices.Sorted(maps.Keys(s.testData)) {
+		of := func(at int) bool { return s.in.Map.Tests[at].Package == dir }
 		for _, at := range stale {
 			if of(at) {
-				pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+d.file+", which reaches a test by what its record says it opened")
+				pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+s.testData[dir]+", which reaches a test by what its record says it opened")
 			}
 		}
 		relay(of)

@@ -480,7 +480,7 @@ A Go file outside `testdata` is code, and an older record is trusted for it.
 All this holds for a file that was removed as well; it does not for an imported map, or where a Go file of the package does not parse, which leave the rule as below.
 Every test of the package is picked instead, with a reason that ends `(every test of the package stands for it: <why>)`, when:
 
-- the file is new, and no Go file outside `testdata`: a test may have looked for it in vain when it was recorded, as a fuzz target does for its first corpus file or a test for a file it can do without, and no recording shows that.
+- the file is new, unless it is a Go file outside `testdata`: a test may have looked for it in vain when it was recorded, as a fuzz target does for its first corpus file or a test for a file it can do without, and no recording shows that.
   Once these tests are recorded with the file, the map knows which of them open it;
 - the directive stands before no variable of its own, before a blank one or before an exported one;
 - a Go file of the package that is no test file names the variable, or a declaration of the test files that reads it: any test may run that code, which builds together with the test files alone;
