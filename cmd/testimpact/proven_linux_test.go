@@ -35,6 +35,7 @@ const (
 const provenRules = `version: 1
 fullRun:
   - {path: .github/workflows/, why: "the workflows run the tests", once: true}
+  - {path: .github/workflows/images.yml, why: "it builds what the tests run on"}
   - {path: tools/gate/, why: "the gate's own code", once: true}
   - {path: tools/pins/, why: "a pinned tool's version", once: true}
   - {path: tools/gen.sh, why: "it generates code"}
@@ -214,6 +215,8 @@ func TestAProvenFileRunsEveryTestOnce(t *testing.T) {
 		head        *step
 		// proven is the commit handed over, the earlier head by default.
 		proven func(h *provenHistory) string
+		// config is the workspace's config file, by default provenConfig.
+		config string
 		// noted are the files the plan notes; full the reasons of a plan of
 		// every test, else TestA alone is picked where picked is set.
 		noted, full []string
@@ -262,6 +265,14 @@ func TestAProvenFileRunsEveryTestOnce(t *testing.T) {
 			full: []string{runsEvery(provenConfig, "the selector's config decides every rule")},
 		},
 		{
+			name: "a config of another name", first: files("ci/selector.yaml", provenRules), own: on("ci/selector.yaml", provenRules+"quiet: [docs/]\n"),
+			config: "ci/selector.yaml", noted: []string{"ci/selector.yaml"},
+		},
+		{
+			name: "a second rule, not marked once", own: on(".github/workflows/images.yml", "jobs: one\n"),
+			full: []string{runsEvery(".github/workflows/images.yml", "it builds what the tests run on")},
+		},
+		{
 			name: "a rule the change marked once", first: files(provenConfig, unmarked), own: on(provenConfig, provenRules, provenScript, "echo two\n"),
 			noted: []string{provenConfig, provenScript},
 		},
@@ -290,6 +301,18 @@ func TestAProvenFileRunsEveryTestOnce(t *testing.T) {
 			landed: on("tools/gate/gate.go", strings.Replace(run, "return 1", "return 2", 1)), full: []string{runsEvery("tools/gate/gate.go", gate)},
 		},
 		{name: "a pinned tool", own: on(provenPin, strings.Replace(provenFiles[provenPin], "v1.0.0", "v1.1.0", 1)), noted: []string{provenPin}},
+		{
+			// Its versions are not compared: the others alone would fail to
+			// resolve.
+			name: "a pinned tool, beside a module of versions that are not at hand", first: files("libs/go.mod", provenFiles["libs/go.mod"]+"\nrequire example.com/absent v1.0.0\n"),
+			own: on(provenPin, strings.Replace(provenFiles[provenPin], "v1.0.0", "v1.1.0", 1)), noted: []string{provenPin},
+		},
+		{
+			// The versions of the workspace answer for it, whatever ran.
+			name: "a module of the workspace under a rule marked once", first: files(provenConfig, strings.Replace(provenRules, "tools/pins/", "apps/", 1)),
+			own: on("apps/p/go.mod", "module "+fixturePrefix+"apps/p\n\ngo 1.26\n"), noted: []string{"apps/p/go.mod"},
+			full: []string{runsEvery("apps/p/go.mod", "more than its requirements: the go or toolchain line, a replace of anything but a module of the workspace by its own directory, an exclude, a retract, a godebug line, a comment")},
+		},
 		{name: "a new pinned tool", own: on("tools/pins/fmt/go.mod", "module example.com/pins/fmt\n"), noted: []string{"tools/pins/fmt/go.mod"}},
 		{
 			name: "a pinned tool that changed since", own: on(provenPin, strings.Replace(provenFiles[provenPin], "v1.0.0", "v1.1.0", 1)),
@@ -310,7 +333,11 @@ func TestAProvenFileRunsEveryTestOnce(t *testing.T) {
 			if c.proven != nil {
 				h.earlier = c.proven(h)
 			}
-			plan, printed := h.plan()
+			var more []string
+			if c.config != "" {
+				more = []string{"-config", filepath.Join(h.root, filepath.FromSlash(c.config))}
+			}
+			plan, printed := h.plan(more...)
 			var want []string
 			for _, file := range slices.Sorted(slices.Values(c.noted)) {
 				want = append(want, "-proven "+h.earlier+": "+file+" changed, but every test ran and passed at that commit with the file as it is now, which is enough for it (once): it is judged as any other file")
@@ -334,7 +361,7 @@ func TestAProvenFileRunsEveryTestOnce(t *testing.T) {
 				t.Errorf("mode %s, picks %+v; want %s, TestA picked: %t", plan.Mode, plan.Picks, mode, c.picked)
 			}
 			// Without the earlier run each file of a rule runs every test.
-			if without, _ := h.plan("-proven", ""); without.Mode != testimpact.ModeFull || len(without.Notes) > 0 {
+			if without, _ := h.plan(append(more, "-proven", "")...); without.Mode != testimpact.ModeFull || len(without.Notes) > 0 {
 				t.Errorf("without -proven: %s, notes %q; want every test and no note", without.Mode, without.Notes)
 			}
 		})
@@ -390,7 +417,7 @@ func TestACommitThatCannotBeReadIsNotUsed(t *testing.T) {
 		},
 		{
 			name: "a config with a key this version does not know", own: with(provenConfig, provenRules+"onlyLater: true\n"), head: &step{files: own},
-			why: "the commit's config is not one this version reads: entry.usage: the config .testimpact.yaml is refused: onlyLater, line 8: field onlyLater not found in type config.fileKeys",
+			why: "the commit's config is not one this version reads: entry.usage: the config .testimpact.yaml is refused: onlyLater, line 9: field onlyLater not found in type config.fileKeys",
 		},
 		{
 			name: "no config yet", first: map[string]string{provenConfig: ""}, head: func() *step { s := with(provenConfig, provenRules); return &s }(),
@@ -411,7 +438,7 @@ func TestACommitThatCannotBeReadIsNotUsed(t *testing.T) {
 				h.earlier = h.git("commit-tree", "-m", "of its own", h.earlier+"^{tree}")
 				return ""
 			},
-			why: "the commit has no one merge base with trunk in this clone, so its own change is not known",
+			why: "the commit has no single merge base with trunk in this clone, so its own change is not known",
 		},
 		{
 			// The trunk took the change's first commit, and the change the
@@ -422,11 +449,11 @@ func TestACommitThatCannotBeReadIsNotUsed(t *testing.T) {
 				h.earlier = h.git("commit-tree", "-m", "merged", "-p", first, "-p", landed, first+"^{tree}")
 				return ""
 			},
-			why: "the commit has no one merge base with trunk in this clone, so its own change is not known",
+			why: "the commit has no single merge base with trunk in this clone, so its own change is not known",
 		},
 		{
 			name: "a trunk the clone does not hold", more: func(*provenHistory) []string { return []string{"-trunk", "origin/none"} },
-			why: "the commit has no one merge base with origin/none in this clone, so its own change is not known",
+			why: "the commit has no single merge base with origin/none in this clone, so its own change is not known",
 		},
 		{
 			name: "git does not say what the commit changed", change: func(h *provenHistory) string { return h.fork + " " + h.earlier },
@@ -593,6 +620,10 @@ func TestPruneLeavesOutAJobThatOnlyProvenFilesReach(t *testing.T) {
 			noted: []string{provenWorkflow}, stays: runsEvery(provenGen, "it generates code"),
 		},
 		{
+			name: "a second rule, not marked once", own: map[string]string{".github/workflows/images.yml": "jobs: one\n"},
+			stays: runsEvery(".github/workflows/images.yml", "the workflows run the tests"),
+		},
+		{
 			name: "code of one module", own: map[string]string{provenWorkflow: "jobs: two\n", "apps/p/p.go": "package p\n\nconst P = 1\n"},
 			left: []string{"libs"}, noted: []string{provenWorkflow}, stays: "apps/p/p.go changed, a file of the module",
 		},
@@ -657,6 +688,16 @@ func TestPruneLeavesOutAJobThatOnlyProvenFilesReach(t *testing.T) {
 		}
 		if stdout, stderr := candidates("-proven", ""); stdout != "" || stderr != "" {
 			t.Errorf("without -proven: printed %q and %q, want nothing", stdout, stderr)
+		}
+		// Without a base, and in shadow, the change judges no job.
+		for _, more := range [][]string{{"-base", ""}, {"-mode", "shadow"}} {
+			want := "testimpact: -proven " + h.earlier + " is not used: no job here is judged by the change (-base, -head and -mode on)\n"
+			if stdout, stderr := candidates(more...); stdout != "" || stderr != want {
+				t.Errorf("%q: printed %q and %q, want nothing and %q", more, stdout, stderr, want)
+			}
+			if stdout, stderr := candidates(append(more, "-proven", "")...); stdout != "" || stderr != "" {
+				t.Errorf("%q, without -proven: printed %q and %q, want nothing", more, stdout, stderr)
+			}
 		}
 		h.earlier = strings.Repeat("0", 40)
 		if stdout, stderr := candidates(); stdout != "" || stderr != "testimpact: -proven "+h.earlier+" is not used: the commit is not in this clone\n" {

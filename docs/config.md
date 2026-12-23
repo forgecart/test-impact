@@ -153,7 +153,7 @@ These built-in rules always come first, and no config removes them:
 | `.testimpact.yaml`, and the `-config` file when it lies under the root | the selector's config decides every rule |
 
 A changed `go.mod` or `go.sum` is judged by the module versions the two trees resolve to, when those can be worked out; only when they cannot does every test run.
-A `go.mod` under one of your own `fullRun` paths always runs every test, unless the rule's `except` leaves it out.
+A `go.mod` under one of your own `fullRun` paths always runs every test, unless the rule's `except` leaves it out or the rule is marked `once` and an earlier run is enough.
 
 Your rules are read after the built-in ones, in the order you list them.
 The first rule that matches gives the reason.
@@ -212,7 +212,8 @@ A rule marked `once` then says nothing of a changed file when all of this holds:
 - the commit's own change touched it: the file differs between the commit and its merge base with `-trunk` (by default `-base`);
 - the commit's own config ran every test for it, by a rule marked `once` or not. A rule that landed since does not count.
 
-Every test has then passed with the file as it is now, and the file is judged like any other: it picks the tests that opened it, and a Go file the tests that executed what changed.
+Every test there was has then passed with the file as it is now.
+So the file is judged like any other: it picks the tests that opened it, and a Go file the tests that executed what changed.
 `otherFiles: full` does not take it.
 The plan's notes, which its log prints, name each such file and the commit.
 
@@ -231,8 +232,8 @@ What such a file does depends on the code it meets.
 A workflow that gives the tests less memory, say, may be green with the code of its day and give too little for a test that landed since.
 The recording of every test after the landing shows that (`backstop`); the gate does not.
 
-**Which commit to name.** testimpact takes your word that the commit was green: that the gate ran all that its plans asked for, in every module, and that all of it passed.
-Those plans may have rested on an earlier commit of the change themselves.
+**Which commit to name.** testimpact takes your word that the commit was green: that the gate judged it from its merge base with the trunk, ran all that its plans asked for, in every module, and that all of it passed.
+Those plans may themselves have been made with `-proven`.
 In a merge group, name the pull request's head once the gate's check of it has passed (the job needs `checks: read` and `pull-requests: read`):
 
 ```sh
@@ -253,7 +254,7 @@ A commit answers for the files of its own pull request alone.
 In a group of several, judge each pull request from the group's parent commit (`-base` at `merge_group.base_sha`), so that the files of the others are no part of the change.
 
 An empty `-proven` names no commit.
-A commit is not used where the clone does not hold it, where it has no config this version reads or not one merge base with the trunk, and in a plan without `-base` (the plan of a recording).
+A commit is not used where the clone does not hold it, where it has no config this version reads or no single merge base with the trunk, and in a plan without `-base` (the plan of a recording).
 The plan is then as without the flag, and a note says why: that is never an error.
 
 ### `tooling`

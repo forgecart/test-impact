@@ -193,6 +193,36 @@ func TestAFileARunOfEveryTestAnswersForRunsNoTestByARuleMarkedOnce(t *testing.T)
 	}
 }
 
+// A file is spared where the run answers for it, a rule of every test takes
+// it in the plan of a change, and each such rule is marked once.
+func TestAFileIsSparedWhereEachRuleThatTakesItIsMarkedOnce(t *testing.T) {
+	t.Parallel()
+	cfg := onceConfig()
+	cfg.FullRun = append(cfg.FullRun, testimpact.Rule{Pattern: "tools/record.sh", Why: "it records the map", RecordingOnly: true})
+	for file, want := range map[string]bool{
+		".github/workflows/ci.yml":     true,
+		".github/workflows/record.yml": true, // the second rule is the recording's alone
+		".github/workflows/images.yml": false,
+		"tools/gen.sh":                 false,
+		"tools/record.sh":              false,
+		"tools/steps/steps.go":         true,
+		"tools/steps/doc.go":           false,
+		"tools/pins/lint/go.mod":       true, // the versions answer for the built-in rule
+		"libs/a/go.mod":                false,
+		"go.work":                      false,
+		"docs/a.md":                    false,
+		testimpact.DefaultConfigFile:   true,
+	} {
+		proven := &testimpact.Proven{Commit: earlier, Files: map[string]bool{file: true}}
+		if got := cfg.Spared(proven, file); got != want {
+			t.Errorf("Spared(%s) = %t, want %t", file, got, want)
+		}
+		if other := (&testimpact.Proven{Commit: earlier, Files: map[string]bool{"b": true}}); cfg.Spared(nil, file) || cfg.Spared(other, file) {
+			t.Errorf("%s is spared without a run that answers for it", file)
+		}
+	}
+}
+
 // A commit that is not used changes no plan, and every plan says why.
 func TestACommitThatIsNotUsedChangesNoPlan(t *testing.T) {
 	t.Parallel()

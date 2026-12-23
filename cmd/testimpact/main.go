@@ -3415,6 +3415,20 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 		}
 	}
 	kept, names, left := []json.RawMessage{}, []string{}, []string{}
+	// note prints what became of -proven. The candidates stand alone on the
+	// standard output.
+	note := func(notes []string) {
+		log := stdout
+		if *candidates {
+			log = stderr
+		}
+		for _, line := range notes {
+			_, _ = fmt.Fprintln(log, "testimpact: "+line)
+		}
+	}
+	if *proven != "" && len(dirs) == 0 {
+		note((&testimpact.Proven{Commit: *proven, Problem: "no job here is judged by the change (-base, -head and -mode on)"}).Notes())
+	}
 	for i, job := range jobs {
 		named := all[i]
 		if why := nothingToRun(cfg, named.Project, named.Dir, *plans, *mode); why != "" {
@@ -3431,13 +3445,7 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 					return err
 				}
 				reached = newReach(cfg, g, *root, *base, *head, *maps, dirs)
-				log := stdout
-				if *candidates {
-					log = stderr
-				}
-				for _, note := range reached.after(provenBy(g, cfg, *proven, *trunk, *base, *head)) {
-					_, _ = fmt.Fprintln(log, "testimpact: "+note)
-				}
+				note(reached.after(provenBy(g, cfg, *proven, *trunk, *base, *head)))
 			}
 			if *candidates {
 				if _, stays := reached.unreached(named.Dir, false); stays == "" {

@@ -802,6 +802,8 @@ func (r *reach) unreached(dir string, strict bool) (packages int, stays string) 
 		if c.Path == dir || strings.HasPrefix(c.Path, dir+"/") {
 			return 0, c.Path + " changed, a file of the module"
 		}
+		// A go.mod or go.sum was judged by its versions (r.build), but for one
+		// an earlier run answers for: a job may still read it.
 		if why := r.jobInput(c.Path); why != "" && (!isModuleFile(c.Path) || r.cfg.Spared(r.src.proven, c.Path)) {
 			return 0, c.Path + " changed: " + why
 		}
@@ -837,8 +839,7 @@ func (r *reach) unreached(dir string, strict bool) (packages int, stays string) 
 }
 
 // isModuleFile reports whether file is a go.mod or go.sum: judged by the
-// versions they resolve to, not as a file, but where an earlier run answers
-// for one, whose versions nobody then compares (buildList).
+// versions they resolve to, not as a file.
 func isModuleFile(file string) bool {
 	base := path.Base(file)
 	return base == "go.mod" || base == "go.sum"

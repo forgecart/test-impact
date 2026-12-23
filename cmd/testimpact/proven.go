@@ -57,10 +57,11 @@ func provenBy(g *git, cfg *testimpact.Config, commit, trunk, base, head string) 
 		return unused("the commit's config is not one this version reads: " + firstLine(err))
 	}
 	then.File = cfg.File
-	out, err := asked.output("merge-base", "--all", commit, trunk)
+	// Where git fails, out is empty.
+	out, _ := asked.output("merge-base", "--all", commit, trunk)
 	forks := strings.Fields(string(out))
-	if err != nil || len(forks) != 1 {
-		return unused("the commit has no one merge base with " + trunk + " in this clone, so its own change is not known")
+	if len(forks) != 1 {
+		return unused("the commit has no single merge base with " + trunk + " in this clone, so its own change is not known")
 	}
 	own, ownErr := asked.changes(forks[0], commit)
 	since, sinceErr := asked.changes(commit, head)
