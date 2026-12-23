@@ -931,70 +931,6 @@ func selectReached(in Input) (Plan, map[string]bool) {
 	return plan, reached
 }
 
-// selectSince makes the selection of the stale pass: what the files since
-// the map's commit reach, by the rules of a change, and the directories of the
-// packages that came after that commit. It is the same at every level of the
-// plan (readSince).
-func (s *selection) selectSince(changes []Change) (old *selection, came map[string]bool) {
-	touched := map[string]bool{}
-	for _, c := range changes {
-		touched[c.Path] = true
-	}
-	old = s.read.selection(s.in)
-	old.landings, old.sinceBase = s.landings, true
-	// A record is older than its code by the function, as before: which
-	// tests the landings since the map reach is not narrowed by blocks, nor
-	// by levels.
-	old.in.Blocks = false
-	old.in.Levels = Levels{}
-	since := append([]Change(nil), s.in.Since...)
-	sort.Slice(since, func(i, j int) bool { return since[i].Path < since[j].Path })
-	// came are the directories of Go packages that came after the map's
-	// commit: a Go file was added to the directory since, the map does not
-	// know its package, and the repository held no Go file of it, test
-	// files left out, at the map's commit (heldGo). That the map does not know a package says
-	// nothing of when it came: the map's packages are those the module's
-	// tests build with, and a package of the repository that no test of
-	// the module builds with, as an application package beside a library
-	// module, is one the map does not know however long it stood.
-	came = map[string]bool{}
-	var scratch Plan
-	for _, c := range since {
-		if dir := path.Dir(c.Path); c.Status == 'A' && strings.HasSuffix(c.Path, ".go") && len(s.ix.linkers[dir]) == 0 && !came[dir] {
-			if _, known := s.in.Map.Packages[dir]; !known && !s.heldGo(dir) {
-				came[dir] = true
-			}
-		}
-		if touched[c.Path] && s.landings[c.Path] == nil {
-			// The change's own file, judged from the map's commit already,
-			// what landed in it with the change. One the change judged by
-			// what it did to it alone (landedOf) is judged here by what
-			// landed in it.
-			continue
-		}
-		if tool, ok := s.in.Config.toolOf(c.Path); ok {
-			old.pickFuncs(s.ix.packageFuncs(tool.Package), func(string) string { return "executed the package " + tool.Package + ", and " + c.Path + " changed" })
-			continue
-		}
-		if _, ok := s.in.Config.FullRule(c.Path); ok || s.in.Config.IsProjectFile(c.Path) || s.unlisted(c.Path) {
-			continue
-		}
-		full := len(scratch.Full)
-		old.change(c, &scratch)
-		if s.in.Config.dbKind(c.Path) != "" && len(scratch.Full) > full {
-			// A migration or a fixture that changes how every test runs
-			// (dbuse.go): every record is older than it.
-			for at := range s.in.Map.Tests {
-				old.pick(at, scratch.Full[len(scratch.Full)-1])
-			}
-		}
-	}
-	// Seed's stand-in of the landings since the map is chosen once their
-	// every other rule, and the change's, has picked.
-	old.resolveSeeds(func(at int) bool { return s.codeReached[at] || old.codeReached[at] }, &scratch)
-	return old, came
-}
-
 // stale picks the tests whose record is older than the code they now run:
 // those the files of Input.Since reach by the rules of a change (FullRun,
 // Tooling and the module files left out: they decide how every test runs,
@@ -1165,6 +1101,70 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		}
 	}
 	plan.Unreached = unreached
+}
+
+// selectSince makes the selection of the stale pass: what the files since
+// the map's commit reach, by the rules of a change, and the directories of the
+// packages that came after that commit. It is the same at every level of the
+// plan (readSince).
+func (s *selection) selectSince(changes []Change) (old *selection, came map[string]bool) {
+	touched := map[string]bool{}
+	for _, c := range changes {
+		touched[c.Path] = true
+	}
+	old = s.read.selection(s.in)
+	old.landings, old.sinceBase = s.landings, true
+	// A record is older than its code by the function, as before: which
+	// tests the landings since the map reach is not narrowed by blocks, nor
+	// by levels.
+	old.in.Blocks = false
+	old.in.Levels = Levels{}
+	since := append([]Change(nil), s.in.Since...)
+	sort.Slice(since, func(i, j int) bool { return since[i].Path < since[j].Path })
+	// came are the directories of Go packages that came after the map's
+	// commit: a Go file was added to the directory since, the map does not
+	// know its package, and the repository held no Go file of it, test
+	// files left out, at the map's commit (heldGo). That the map does not know a package says
+	// nothing of when it came: the map's packages are those the module's
+	// tests build with, and a package of the repository that no test of
+	// the module builds with, as an application package beside a library
+	// module, is one the map does not know however long it stood.
+	came = map[string]bool{}
+	var scratch Plan
+	for _, c := range since {
+		if dir := path.Dir(c.Path); c.Status == 'A' && strings.HasSuffix(c.Path, ".go") && len(s.ix.linkers[dir]) == 0 && !came[dir] {
+			if _, known := s.in.Map.Packages[dir]; !known && !s.heldGo(dir) {
+				came[dir] = true
+			}
+		}
+		if touched[c.Path] && s.landings[c.Path] == nil {
+			// The change's own file, judged from the map's commit already,
+			// what landed in it with the change. One the change judged by
+			// what it did to it alone (landedOf) is judged here by what
+			// landed in it.
+			continue
+		}
+		if tool, ok := s.in.Config.toolOf(c.Path); ok {
+			old.pickFuncs(s.ix.packageFuncs(tool.Package), func(string) string { return "executed the package " + tool.Package + ", and " + c.Path + " changed" })
+			continue
+		}
+		if _, ok := s.in.Config.FullRule(c.Path); ok || s.in.Config.IsProjectFile(c.Path) || s.unlisted(c.Path) {
+			continue
+		}
+		full := len(scratch.Full)
+		old.change(c, &scratch)
+		if s.in.Config.dbKind(c.Path) != "" && len(scratch.Full) > full {
+			// A migration or a fixture that changes how every test runs
+			// (dbuse.go): every record is older than it.
+			for at := range s.in.Map.Tests {
+				old.pick(at, scratch.Full[len(scratch.Full)-1])
+			}
+		}
+	}
+	// Seed's stand-in of the landings since the map is chosen once their
+	// every other rule, and the change's, has picked.
+	old.resolveSeeds(func(at int) bool { return s.codeReached[at] || old.codeReached[at] }, &scratch)
+	return old, came
 }
 
 // heldGo reports whether the map's commit has a Go file, test files left
