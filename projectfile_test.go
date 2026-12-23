@@ -295,6 +295,31 @@ func TestAProjectFileThatChangedItsInputsRunsTheTestsThatReadIt(t *testing.T) {
 	}
 }
 
+// Where no recorded test opened it, such a file runs none, also in a
+// package with tests or under one. Any other file there runs the package's
+// tests, for it may be test data with a reader that no record names, and so
+// does a project file in a testdata directory.
+func TestAProjectFileThatNoTestOpenedRunsNone(t *testing.T) {
+	t.Parallel()
+	newInput := edit(t, projectText, `"{workspaceRoot}/schemas/a.json"`, `"{workspaceRoot}/schemas/b.json"`)
+	m := testimpact.Build("c0", "e2e/a", nil, []testimpact.Recorded{passedTest("e2e/a", "TestRuns", 10, nil)}, nil)
+	for file, mode := range map[string]string{
+		"e2e/a/project.json":               testimpact.ModeEmpty,
+		"e2e/a/web/project.json":           testimpact.ModeEmpty,
+		"e2e/a/shop.json":                  testimpact.ModePicked,
+		"e2e/a/testdata/shop/project.json": testimpact.ModePicked,
+	} {
+		plan := selectPlan(t, testimpact.Input{
+			Config: exampleConfig(t), Map: m, Tests: map[string][]string{"e2e/a": {"TestRuns"}},
+			Source:  source{old: map[string]string{file: projectText}, updated: map[string]string{file: newInput}},
+			Changes: []testimpact.Change{{Path: file, Status: 'M'}},
+		})
+		if plan.Mode != mode || (mode == testimpact.ModeEmpty) != slices.Equal(plan.Unreached, []string{file}) {
+			t.Errorf("%s: mode %q (%q), picked %+v, unreached %q, want mode %q", file, plan.Mode, plan.Full, plan.Picks, plan.Unreached, mode)
+		}
+	}
+}
+
 // Every change that may change a run runs every test, as one that adds the
 // file or takes it away does, and any change of a file under fullRun.
 func TestAProjectFileThatMayChangeARunRunsEveryTest(t *testing.T) {

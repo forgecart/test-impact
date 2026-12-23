@@ -803,7 +803,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 				plan.Full = append(plan.Full, c.Path+" changed: "+why)
 				continue
 			}
-			s.notes = append(s.notes, c.Path+" changed, but not how its targets run (the inputs of test or lint, or a comment alone): it is judged as any other file")
+			s.notes = append(s.notes, c.Path+" changed, but not how its targets run (the inputs of test or lint, or a comment alone): it runs no test by itself")
 		}
 		if s.unlisted(c.Path) {
 			plan.Full = append(plan.Full, c.Path+" changed: no rule of the config says what it reaches (otherFiles: full)")
@@ -1411,7 +1411,11 @@ func (s *selection) change(c Change, plan *Plan) bool {
 			break
 		}
 	}
-	if !strings.HasSuffix(c.Path, ".go") && inModule && !reached && !s.in.Map.Imported && !moduleFile(c.Path) {
+	// A project file gets here only where its targets run as before
+	// (sameRuns). Outside testdata it is the task runner's and no test data:
+	// it reaches the tests that opened it alone.
+	projectFile := s.in.Config.IsProjectFile(c.Path) && !inTestdata(c.Path)
+	if !strings.HasSuffix(c.Path, ".go") && inModule && !reached && !s.in.Map.Imported && !moduleFile(c.Path) && !projectFile {
 		// A file under a test package that no recorded test opened: test
 		// data the recording could not attribute, or new. Not for an
 		// imported map (Map.Imported): its tests' own files are not Go's
