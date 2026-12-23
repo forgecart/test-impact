@@ -63,7 +63,8 @@
 // a reason that names it:
 //
 //   - it executed a function the change edits or removes (every function of
-//     a file one of whose imports went or changed). Where the change is
+//     a file one of whose imports went or changed, or took a name of the
+//     package). Where the change is
 //     judged from its base (Input.Blocks) and the map holds the blocks the
 //     test executed of the function (format 3, blocks.go), a change inside
 //     the function's body reaches the test only through a block it
@@ -79,9 +80,11 @@
 //   - its binary links a package whose init functions came, changed or
 //     went in a file, that has a new or changed variable whose initialiser
 //     calls or receives (inert), or a //go: directive or a build
-//     constraint that changed or acts on something else, or a file with an
-//     init function that lost or swapped an import: each runs, or decides
-//     what runs, when a process starts, whatever the test executes after.
+//     constraint that changed or acts on something else, or a file that
+//     lost or swapped an import, or had one take a name of the package, and
+//     has an init function or such a variable, changed or not: each runs, or
+//     decides what runs, when a process starts, whatever the test executes
+//     after.
 //     Such an initialiser that is pure in both versions (pure.go: literals,
 //     constants, conversions that cannot fail, composite literals, the
 //     calls of a short list of the standard library with constant
@@ -120,12 +123,12 @@
 //     or lost since the map's commit, or a file of it that came with a
 //     //go: directive other than an embed pattern or that is linked and is
 //     not Go (edgeRule); every such binary where the map does not list
-//     what it links;
-//   - it is the cheapest test of a binary that an import of the change
-//     links a package into anew, and no other rule picks any test: what
-//     the binaries link is read with a recording, and a landing that
-//     records no test would leave the next map with the old list (relink,
-//     startup.go);
+//     what it links; but where the code the initialisers run is the listed
+//     calls of a pure one, which act on nothing else, and no package moves in
+//     that order, only the cheapest test of each binary, and none where they
+//     cannot fail (besideListed), but for an initialiser of the importing
+//     package, or of one that imports it, that may fail by what the import
+//     brought (mayFail);
 //   - it executed generated code whose source changed: the query of a
 //     changed .sql file, the code of a changed .proto file (one under
 //     testdata, or outside Generated.Proto.Root where the config names
@@ -150,7 +153,10 @@
 //     function that names the key or one that reads every key, and those
 //     of a package whose test files name it (keyed.go);
 //   - it opened a changed file, or the nearest directory above a file that
-//     was added or removed;
+//     was added or removed, or the directory of a package a Go file of which,
+//     no test file, imports what it did not: asked what a package imports,
+//     the go command lists the directory and may answer from its index,
+//     without opening a file;
 //   - a changed migration or fixture touches what it used of its database
 //     (dbuse.go): what its statements scanned, wrote or name, or what
 //     depends on that. Seed is a use of every test that seeds its database,
@@ -170,8 +176,10 @@
 //     binary, one that enters it with something to run at start, one that
 //     may change the order the packages start in (testImport, testLeft,
 //     startup.go), a directive, a build constraint, a method of a type of
-//     the package's own code, a //go:linkname directive or cgo); or a file
-//     under its package no test opened;
+//     the package's own code, a //go:linkname directive or cgo); it is the
+//     cheapest of its package, a test file of which gained an import and has
+//     a variable that may fail at start by it; or a file under its package no
+//     test opened;
 //   - a changed Go file is part of what one test process builds for the
 //     others (Shared: the database template, the pool, the migrator): it
 //     reaches every test that stands on what was built, whichever test's
@@ -215,7 +223,16 @@
 // the same selection, function by function and never block by block, and
 // carries the others from the map before (Carry): every test that executed
 // a function the landing changed is recorded on the function's new text,
-// so no carried record holds blocks of a text the tree no longer has.
+// so no carried record holds blocks of a text the tree no longer has. A
+// carried record must also say all that the test executes from then on, and
+// the map all that its binary links. So the plan of such a recording
+// (Input.Carries) picks tests that the landing does not reach yet, but whose
+// process runs more of the workspace at start than it did: every test whose
+// binary runs an initialiser that calls a function of the workspace, pure as
+// it may be, where the initialiser or what it names is new or changed, or an
+// init function, new or changed, that registers into a listed registry; and
+// one test where a binary links a package anew and nothing else is recorded
+// (relink).
 // Every test is recorded together when the selection says every test, and
 // again when that was last done too long ago (FullAt). A test recorded
 // again keeps what it was seen to execute before: what a test executes
@@ -240,6 +257,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"io"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -1058,9 +1076,13 @@ func joinPackage(a, b Package) Package {
 // Carry makes the map of a landing from the map before it and a recording
 // made on the landing's commit (fresh). A recording of the tests the
 // landing reaches carries every other test of the map before as it was:
-// that holds because of what a selection claims, that a test it did not
-// pick executes after the landing what it executed before. A recording of
-// every test (all) carries no test.
+// that holds because of what the plan of such a recording claims
+// (Input.Carries), that a test it did not pick executes after the landing
+// what its record says. What each binary links is the recording's, which
+// lists every binary of the module however few tests it is of; one of no
+// test claims that the map before's lists still hold. Imported tests all
+// run against one program: what a recording of some says it links holds for
+// the carried ones. A recording of every test (all) carries no test.
 //
 // A test recorded again keeps what the map before says it executed and
 // opened, beside what it did this time: a test does not execute the same
@@ -1292,9 +1314,36 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		tests = append(tests, rec)
 	}
 	tests = append(tests, carryHolders(previous, fresh, all, head, kept)...)
-	packages := fresh.Packages
+	packages, links := fresh.Packages, fresh.links()
 	if len(packages) == 0 {
 		packages = previous.Packages
+	}
+	if len(links) == 0 {
+		links = previous.links()
+	}
+	if fresh.Imported {
+		// The recording notes the program its tests ran against, and what
+		// that links, for the packages of those tests alone (testimpact
+		// import). The tests carried in other packages run against it too.
+		var program Package
+		var linked []string
+		own := map[string]bool{}
+		for _, t := range fresh.Tests {
+			if !own[t.Package] {
+				own[t.Package] = true
+				program, linked = joinPackage(program, packages[t.Package]), append(linked, links[t.Package]...)
+			}
+		}
+		packages = maps.Clone(packages)
+		for _, t := range tests {
+			if own[t.Package] {
+				continue
+			}
+			packages[t.Package] = program
+			if len(linked) > 0 {
+				links[t.Package] = linked
+			}
+		}
 	}
 	for key, set := range varying {
 		layout := layouts[key]
@@ -1331,10 +1380,6 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		}
 	}
 	slices.Sort(m.Sometimes)
-	links := fresh.links()
-	if len(links) == 0 {
-		links = previous.links()
-	}
 	m.SetLinked(links)
 	// What each test used of its database rides with the test (Test.DB).
 	// The catalog is the recording's, where it holds one: it is of the

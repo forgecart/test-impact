@@ -270,6 +270,12 @@ type Plan struct {
 	// testimpact backstop). Sorted.
 	SeedStandIns []string `json:"seedStandIns,omitempty"`
 	SeedDropped  []string `json:"seedDropped,omitempty"`
+	// Relinked are the test packages, by directory, whose binary the
+	// changes link a package into anew without picking their tests for it,
+	// in the plan of a recording that carries tests (Input.Carries). What
+	// they link now is read with the recording: where every shard of it was
+	// lost, testimpact merge carries none of their tests. Sorted.
+	Relinked []string `json:"relinked,omitempty"`
 	// Shards numbers the shards a recording of the plan is dealt over
 	// (testimpact plan -shards).
 	Shards []int `json:"shards,omitempty"`
@@ -362,6 +368,21 @@ type Input struct {
 	// says why). Being the gate's question, it also leaves out the paths of
 	// FullRun only the recording runs (recordingOnly).
 	Blocks bool
+	// Carries is set for the plan of a recording that carries the tests it
+	// does not pick from the map before (Carry). A carried record stands for
+	// the landing's commit: the test must execute no more than it says, and
+	// its binary link no more than the map lists, or a later change of what
+	// came would not reach the test. So a landing that has a process run a
+	// function of the workspace at start picks every test of the binary,
+	// though none sees it yet: an initialiser that calls one is not pure
+	// (workspaceCall), and an init function that registers runs the writers
+	// of the registry (registryOnly). And where a binary links a package
+	// anew one test is picked, for what the binaries link is read with a
+	// recording (relink). It is not set for a recording of every test, which
+	// carries none, and Select drops it where a file runs every test: what
+	// the failures of such a recording are held against (Plan.Instead) is
+	// what the gate's rules pick.
+	Carries bool
 	// Levels narrows the rules that have levels (levels.go): the zero
 	// value is every rule at its widest, the selection as it always was. A
 	// reason that only a narrower level gives ends with
@@ -487,6 +508,10 @@ type selection struct {
 	// start is what the startup rules read of the trees (startup.go),
 	// shared with the selection of stale.
 	start *startState
+	// relinked are the tests, by their places, whose binary an import of the
+	// change links a package into anew without picking them, each with the
+	// import (linksAnew).
+	relinked map[int]string
 	// inDB is set while the rules of a migration or fixture pick
 	// (dbChange); codeReached are the tests any other rule picked, which
 	// no stand-in for Seed may be (resolveSeeds).
@@ -504,10 +529,6 @@ type selection struct {
 	// hold code of a landing that names a key of one (landed).
 	keyed    map[string]*keyReach
 	landedIn []string
-	// relinked are the tests, by their places, whose binary an import of the
-	// change links a package into anew without picking them, each with the
-	// import (linksAnew).
-	relinked map[int]string
 	// builders is what the builders of each share reach, by the share's
 	// builders (builderReachOf); values the names each package directory
 	// names as values (valuesIn), nil for one whose file does not parse.
@@ -867,9 +888,14 @@ func selectReached(in Input) (Plan, map[string]bool) {
 	// later file or the stale pass picks is no stand-in.
 	s.resolveSeeds(func(at int) bool { return s.codeReached[at] || s.staleReached[at] }, &plan)
 	s.seedAnswers(&plan)
-	s.relink()
+	s.relink(&plan)
 
 	full := len(plan.Full) > 0
+	if full && in.Carries {
+		// Every test is recorded: none is carried.
+		in.Carries = false
+		return selectReached(in)
+	}
 	for at, p := range s.picks {
 		t := in.Map.Tests[at]
 		p.Package, p.Name, p.Millis = t.Package, t.Name, t.Millis
@@ -1566,6 +1592,9 @@ func (s *selection) testFileCode(c Change) bool {
 	}
 	if !onlyTests {
 		reached, why := s.testFileDecls(c, dir)
+		if why == "" && s.takesName(c, dir) {
+			why = "an import of it takes a name that the package declared, and what kept its text may read the import now"
+		}
 		if why == "" {
 			return reached
 		}
@@ -1576,6 +1605,17 @@ func (s *selection) testFileCode(c Change) bool {
 		reached = s.pickTest(dir, name, "its test function changed in "+c.Path) || reached
 	}
 	return reached
+}
+
+// takesName reports whether an import that came to a changed test file takes
+// a name that the file held and its package declared at the map's commit
+// (importTakes).
+func (s *selection) takesName(c Change, dir string) bool {
+	was, had := readGo(s.in.Source.Old(c.Path), nil)
+	is, has := readGo(s.in.Source.New(c.Path), nil)
+	return had && has && slices.ContainsFunc(is.imports, func(spec string) bool {
+		return !slices.Contains(was.imports, spec) && importTakes(spec, was, s.resolver(dir, true), s.resolver(dir, false))
+	})
 }
 
 // headChanged reports whether the change took an import from a test file, or
@@ -1777,14 +1817,19 @@ func (s *selection) goFile(c Change) bool {
 		reached = s.initChange(c, change) || reached
 	}
 	if change.File && change.HasInit && !change.Directives && !change.Constraints {
-		// An import went or changed, or a new one takes a predeclared name
-		// or is a dot import, in a file with an init function: what the
-		// init function runs may differ, and a record carried after a
-		// narrowed landing (registryOnly) need not hold the init function.
+		// An import went or changed, or a new one takes a name of the package
+		// or a predeclared one or is a dot import, in a file with an init
+		// function: what the init function runs may differ, and a record
+		// carried after a narrowed landing (registryOnly) need not hold the
+		// init function.
 		reached = s.pickStart(dir, "its binary links the package "+dir+", whose file "+c.Path+" has an init function and an import that went, changed or takes a predeclared name") || reached
 	}
 	if change.Live {
-		reached = s.pickLive(dir, "its binary links the package "+dir+", and the initialiser of "+strings.Join(change.Vars, ", ")+" in "+c.Path+" changed or is new", change.Impure, change.Probe, change.FromProto, protos) || reached
+		how := " changed or is new"
+		if change.File && !change.Directives && !change.Constraints {
+			how = " changed, is new, or stands under an import that did"
+		}
+		reached = s.pickLive(dir, "its binary links the package "+dir+", and the initialiser of "+strings.Join(change.Vars, ", ")+" in "+c.Path+how, change.Impure, change.Probe, change.FromProto, protos) || reached
 	}
 	if change.Directives {
 		reached = s.pickStart(dir, "its binary links the package "+dir+", and a //go: directive of "+c.Path+" changed") || reached
@@ -1794,6 +1839,14 @@ func (s *selection) goFile(c Change) bool {
 	}
 	for _, imported := range change.Imports {
 		reached = s.newImport(c.Path, imported) || reached
+	}
+	if len(change.Imports) > 0 {
+		// A test may ask the go command what the package imports. That lists
+		// the package's directory and opens none of the files the go command
+		// has in its index: the test's record holds the directory alone.
+		for _, at := range s.ix.readers[dir+"/"] {
+			reached = s.pick(at, s.ix.opened(at, dir+"/")+", whose file "+c.Path+" imports "+strings.Join(change.Imports, ", ")+", which it did not") || reached
+		}
 	}
 	if len(change.Names)+len(change.Members) > 0 {
 		reached = s.users(dir, change.Package, change.Names, change.Members, c.Path) || reached
@@ -2082,6 +2135,7 @@ func (s *selection) structIn(dir string, old bool) func(string) bool {
 func (s *selection) resolver(dir string, old bool) *typeResolver {
 	cfg := s.in.Config
 	return &typeResolver{
+		carries:  s.in.Carries && !old,
 		dirOf:    cfg.PackageDir,
 		declares: s.declaredIn(dir, old),
 		structs:  s.structIn(dir, old),
@@ -2251,8 +2305,9 @@ func (s *selection) readInterfaces(dir string, old bool, read func(string) []byt
 
 // declaredIn answers whether the package in dir declares a name at package
 // level in one of its files, test files among them, in the map's commit
-// when old is true, else in the tree under test. A file that does not
-// parse may declare any name.
+// when old is true, else in the tree under test. The map's commit has the
+// files too that the tree under test has no more (Changes, Since). A file
+// that does not parse may declare any name.
 func (s *selection) declaredIn(dir string, old bool) func(string) bool {
 	key, read := "new "+dir, s.in.Source.New
 	if old {
@@ -2262,7 +2317,15 @@ func (s *selection) declaredIn(dir string, old bool) func(string) bool {
 		names, ok := s.declared[key]
 		if !ok {
 			names = map[string]bool{}
-			for _, file := range append(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)...) {
+			files := append(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)...)
+			if old {
+				for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
+					if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !slices.Contains(files, c.Path) {
+						files = append(files, c.Path)
+					}
+				}
+			}
+			for _, file := range files {
 				src := read(file)
 				if src == nil {
 					continue

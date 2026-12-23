@@ -5,6 +5,9 @@ package testimpact_test
 
 import (
 	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +23,11 @@ import (
 
 // mp is the start of every import path of the workspace.
 const mp = testimpact.FixturePrefix
+
+// started gives a package that does nothing a test could see a place in the
+// order the packages start in: the compiler fills the map in a function of
+// its own that runs when a process starts.
+const started = "\nvar started = map[string]int{\"a\": 1}\n"
 
 // every is each test of the startup fixture: all three binaries' tests.
 var every = []string{"e2e/a TestA", "e2e/a TestB", "e2e/b TestC"}
@@ -135,7 +143,7 @@ func TestAFirstTimeImportOfAPackageThatDoesNothingAtStartPicksNoTest(t *testing.
 	if len(got) != 0 {
 		t.Errorf("picked %q (%q), want none: libs/f does nothing at start and starts before libs/i", got, reasonsOf(plan))
 	}
-	want := "libs/i/a.go imports " + mp + "libs/f for the first time: what that links anew does nothing when a process starts (no init function, no initialiser that can run code or fail, no link directive, no cgo, no file but Go), and no package starts in another order (" +
+	want := "libs/i/a.go imports " + mp + "libs/f for the first time: what that links anew does nothing when a process starts (no init function, no initialiser that can act or fail, no link directive, no cgo, no file but Go), and no package starts in another order (" +
 		mp + "libs/f starts before libs/i in the linker's order, and libs/i waits for every import of " + mp + "libs/f): no test is picked for it in 2 of the 2 binaries that link libs/i"
 	if !slices.Equal(plan.Notes, []string{want}) {
 		t.Errorf("notes = %q, want %q", plan.Notes, []string{want})
@@ -303,6 +311,138 @@ func TestAFirstTimeImportIsQuietOnlyWithInertInitialisers(t *testing.T) {
 	}
 }
 
+// The calls a package may make at start and still reach no more than one
+// test of a binary are the listed ones of a pure initialiser (pure.go): each
+// acts on nothing but the value it makes, and where it may fail it fails
+// alike in every test of the binary, so that the cheapest shows it. Any
+// other keeps every test: one the lists do not hold, one whose argument is
+// no constant, and a listed one a function of the workspace makes, which
+// every test of the binary would execute at start without a record that
+// says so.
+func TestAFirstTimeImportWhoseOnlyStartWorkIsAListedCallPicksOneTestOfEachBinary(t *testing.T) {
+	t.Parallel()
+	const (
+		pattern = "var shape = regexp.MustCompile(\"^[a-z]+$\")\n"
+		canRun  = "the initialiser of shape in libs/f/f.go can run code or fail at start"
+	)
+	probes := []string{"e2e/a TestB", "e2e/b TestC"}
+	cases := []struct {
+		name, imports, decls string
+		extra                map[string]string
+		want                 []string
+		// why ends the reason of the picks that are no probes.
+		why string
+	}{
+		{name: "a pattern", imports: "regexp", decls: pattern, want: probes},
+		{name: "a pattern a constant names", imports: "regexp", decls: "const text = \"^[a-z]+$\"\n\nvar shape = regexp.MustCompile(text)\n", want: probes},
+		{name: "patterns in a map", imports: "regexp", decls: "var shape = map[string]*regexp.Regexp{\"a\": regexp.MustCompile(\"^a$\")}\n", want: probes},
+		{name: "an error", imports: "errors", decls: "var errGone = errors.New(\"gone\")\n"},
+		{name: "the name of a type", imports: "reflect", decls: "type T struct{}\n\nvar name = reflect.TypeFor[T]().Name()\n"},
+		{
+			name: "a pattern beside an error", imports: "regexp", decls: pattern,
+			extra: map[string]string{"libs/f/g.go": "package f\n\nimport \"errors\"\n\nvar errGone = errors.New(\"gone\")\n"}, want: probes,
+		},
+		{name: "a pattern above a value that cannot fail", imports: "regexp", decls: pattern + "\ntype word string\n\nvar first = word(\"a\")\n", want: probes},
+		{name: "a pattern a variable holds", imports: "regexp", decls: "var text = \"^[a-z]+$\"\n\nvar shape = regexp.MustCompile(text)\n", want: every, why: canRun},
+		{name: "a call no list holds", imports: "os", decls: "var shape = os.Getenv(\"SHAPE\")\n", want: every, why: canRun},
+		{name: "a method of a pattern", imports: "regexp", decls: "var shape = regexp.MustCompile(\"^a$\").String()\n", want: every, why: canRun},
+		{name: "a function of the package that makes the listed call", imports: "regexp", decls: "func made() *regexp.Regexp { return regexp.MustCompile(\"^a$\") }\n\nvar shape = made()\n", want: every, why: canRun},
+		{name: "a function of another package of the workspace", imports: mp + "libs/q", decls: "var shape = q.One()\n", want: every, why: canRun},
+		{name: "a pattern beside an init function", imports: "regexp", decls: pattern + "\nfunc init() { println() }\n", want: every, why: "libs/f/f.go has an init function"},
+		{
+			name: "a pattern beside a call no list holds", imports: "regexp", decls: pattern,
+			extra: map[string]string{"libs/f/g.go": "package f\n\nimport \"os\"\n\nvar home = os.Getenv(\"HOME\")\n"},
+			want:  every, why: "the initialiser of home in libs/f/g.go can run code or fail at start",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			src, changes := listedCall("libs/f", "package f\n\nimport \""+c.imports+"\"\n\n"+c.decls, c.extra)
+			got, plan := startupPicks(t, fixtureConfig(t), src, listedLinked, changes)
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("picked %q (%q), want %q", got, reasonsOf(plan), c.want)
+			}
+			why := c.why
+			if why == "" {
+				why = listedProbe
+			}
+			for _, reason := range reasonsOf(plan) {
+				if want := "its binary links the package libs/i, which imports " + mp + "libs/f for the first time in libs/i/a.go: " + why; reason != want {
+					t.Errorf("reason %q, want %q", reason, want)
+				}
+			}
+			if quiet := len(plan.Notes) == 1 && strings.Contains(plan.Notes[0], ": no test is picked for it in 2 of the 2 binaries"); quiet != (len(c.want) == 0) {
+				t.Errorf("notes %q for the picks %q", plan.Notes, got)
+			}
+		})
+	}
+}
+
+// listedProbe ends the reason of the one test of a binary that a first-time
+// import of a package picks whose only start work are listed calls.
+const listedProbe = "what that links anew makes its values at start by calls that act on nothing else, and that may fail there alike in every test of the binary: the cheapest test of its binary"
+
+// listedLinked is what both binaries link where libs/i waits for what the
+// packages of the listed calls import.
+var listedLinked = append(slices.Clone(startupLinked), "errors", "os", "reflect", "regexp")
+
+// listedCall is a change that makes libs/i/a.go import the package in dir
+// for the first time, whose one file has the body (and which the files of
+// extra join): libs/i waits for the packages of listedLinked.
+func listedCall(dir, body string, extra map[string]string) (source, []testimpact.Change) {
+	files := map[string]string{
+		dir + "/f.go":    body,
+		"libs/i/std.go":  "package i\n\nimport (\n\t_ \"errors\"\n\t_ \"os\"\n\t_ \"reflect\"\n\t_ \"regexp\"\n)\n",
+		"libs/q/made.go": "package q\n\nfunc One() int { return 1 }\n",
+	}
+	maps.Copy(files, extra)
+	src, changes := firstImport(files, mp+dir)
+	src.old["libs/i/std.go"], src.old["libs/q/made.go"] = files["libs/i/std.go"], files["libs/q/made.go"]
+	return src, changes
+}
+
+// The one test a binary shows a failure at start by is asked for only where
+// nothing else of the import keeps every test: what the package waits for
+// is linked already, and the order the packages start in is kept.
+func TestAListedCallThatAFirstTimeImportBringsKeepsTheOtherQuestions(t *testing.T) {
+	t.Parallel()
+	const reason = "its binary links the package libs/i, which imports " + mp
+	f := "package f\n\nimport \"regexp\"\n\nvar shape = regexp.MustCompile(\"^a$\")\n"
+
+	// The tests of e2e/b, whose binary does not link regexp yet, all run.
+	m := startupMap(listedLinked)
+	m.SetLinked(map[string][]string{"e2e/a": listedLinked, "e2e/b": startupLinked})
+	src, changes := listedCall("libs/f", f, nil)
+	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
+		Map: m, Tests: map[string][]string{"e2e/a": {"TestA", "TestB"}, "e2e/b": {"TestC"}}, Source: src, Changes: changes,
+	})
+	want := []string{
+		reason + "libs/f for the first time in libs/i/a.go: " + listedProbe,
+		reason + "libs/f for the first time in libs/i/a.go: regexp is no package of the workspace, and the binary does not link it yet",
+	}
+	if got := reasonsOf(plan); len(plan.Picks) != 2 || plan.Picks[0].Name != "TestB" || plan.Picks[1].Name != "TestC" || !slices.Equal(got, want) {
+		t.Errorf("a binary that does not link regexp yet: picked %+v (%q), want TestB and TestC for %q", plan.Picks, got, want)
+	}
+
+	// The one test of a binary is its cheapest, wherever the map lists it.
+	m = startupMap(listedLinked)
+	m.Tests[0].Millis = 5
+	plan = selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
+		Map: m, Tests: map[string][]string{"e2e/a": {"TestA", "TestB"}, "e2e/b": {"TestC"}}, Source: src, Changes: changes,
+	})
+	if len(plan.Picks) != 2 || plan.Picks[0].Name != "TestA" || plan.Picks[1].Name != "TestC" {
+		t.Errorf("a binary whose first test is its cheapest: picked %+v, want TestA and TestC", plan.Picks)
+	}
+
+	// libs/p sorts after every package libs/i waits for.
+	src, changes = listedCall("libs/p", strings.Replace(f, "package f", "package p", 1), nil)
+	got, plan := startupPicks(t, fixtureConfig(t), src, listedLinked, changes)
+	if want := reason + "libs/p for the first time in libs/i/a.go: the packages may start in another order: "; !slices.Equal(got, every) || !strings.HasPrefix(reasonsOf(plan)[0], want) {
+		t.Errorf("a package that may move another in the order: picked %q (%q), want %q for %q", got, reasonsOf(plan), every, want)
+	}
+}
+
 // The order the packages start in: the cases where no package the
 // importer waits for can show that the new one leaves it as it was.
 func TestAFirstTimeImportThatMayMoveAPackageInTheStartOrderPicksEveryLinker(t *testing.T) {
@@ -318,7 +458,7 @@ func TestAFirstTimeImportThatMayMoveAPackageInTheStartOrderPicksEveryLinker(t *t
 		{
 			"the new package sorts after every package the importer waits for",
 			map[string]string{"libs/i/i.go": "package i\n\nimport _ \"example.com/repo/libs/k\"\n", "libs/k/k.go": "package k\n\nfunc init() { println() }\n"},
-			map[string]string{"libs/p/p.go": "package p\n"},
+			map[string]string{"libs/p/p.go": "package p\n" + started},
 			"libs/p",
 			[]string{mp + "libs/i", mp + "libs/k"},
 			order,
@@ -332,7 +472,7 @@ func TestAFirstTimeImportThatMayMoveAPackageInTheStartOrderPicksEveryLinker(t *t
 		{
 			"the only init function of the importer's closure in one build",
 			map[string]string{"libs/i/i.go": "package i\n\nimport _ \"example.com/repo/libs/k\"\n", "libs/k/k.go": "package k\n", "libs/k/k_linux.go": "//go:build linux\n\npackage k\n\nfunc init() { println() }\n"},
-			map[string]string{"libs/f/f.go": "package f\n"},
+			map[string]string{"libs/f/f.go": "package f\n" + started},
 			"libs/f",
 			[]string{mp + "libs/i", mp + "libs/k"},
 			order,
@@ -342,7 +482,7 @@ func TestAFirstTimeImportThatMayMoveAPackageInTheStartOrderPicksEveryLinker(t *t
 			// build with the race detector.
 			"the only init function of the importer's closure under a tag",
 			map[string]string{"libs/i/i.go": "package i\n\nimport _ \"example.com/repo/libs/k\"\n", "libs/k/k.go": "package k\n", "libs/k/norace.go": "//go:build !race\n\npackage k\n\nfunc init() { println() }\n"},
-			map[string]string{"libs/f/f.go": "package f\n"},
+			map[string]string{"libs/f/f.go": "package f\n" + started},
 			"libs/f",
 			[]string{mp + "libs/i", mp + "libs/k"},
 			order,
@@ -360,7 +500,7 @@ func TestAFirstTimeImportThatMayMoveAPackageInTheStartOrderPicksEveryLinker(t *t
 			// sort libs/x-y..inittask before libs/x..inittask.
 			"the importer sorts before the new package by the linker's key alone",
 			map[string]string{"libs/x-y/i.go": "package i\n\nimport _ \"example.com/repo/libs/k\"\n", "libs/k/k.go": "package k\n\nfunc init() { println() }\n"},
-			map[string]string{"libs/x/x.go": "package x\n"},
+			map[string]string{"libs/x/x.go": "package x\n" + started},
 			"libs/x",
 			[]string{mp + "libs/x-y", mp + "libs/k"},
 			": the packages may start in another order: no package that libs/x-y waits for starts after ",
@@ -369,7 +509,7 @@ func TestAFirstTimeImportThatMayMoveAPackageInTheStartOrderPicksEveryLinker(t *t
 			// libs/x.v2 sorts after libs/x by path and before it by key.
 			"the only candidate sorts after the new package by path alone",
 			map[string]string{"libs/i/i.go": "package i\n\nimport _ \"example.com/repo/libs/x.v2\"\n", "libs/x.v2/v.go": "package v2\n\nfunc init() { println() }\n"},
-			map[string]string{"libs/x/x.go": "package x\n"},
+			map[string]string{"libs/x/x.go": "package x\n" + started},
 			"libs/x",
 			[]string{mp + "libs/i", mp + "libs/x.v2"},
 			order,
@@ -415,11 +555,115 @@ func TestANewPackageThatSortsBeforeTheImporterByTheLinkersKeyIsKeptInOrder(t *te
 		"libs/x/a.go": "package x\n",
 	}
 	updated := maps.Clone(old)
-	updated["libs/x-y/y.go"] = "package y\n"
+	updated["libs/x-y/y.go"] = "package y\n" + started
 	updated["libs/x/a.go"] = "package x\n\nimport _ \"" + mp + "libs/x-y\"\n"
 	got, plan := startupPicks(t, fixtureConfig(t), source{old: old, updated: updated}, []string{mp + "libs/x", mp + "libs/k"}, []testimpact.Change{{Path: "libs/x/a.go", Status: 'M'}})
 	if len(got) != 0 {
 		t.Errorf("picked %q (%q), want none", got, reasonsOf(plan))
+	}
+}
+
+// A package that imports nothing, declares no init function and gives no
+// variable a value gets no inittask from the compiler, and so has no place
+// in the order the packages start in: its first import moves none, wherever
+// it sorts and whatever the importer waits for. One import or one value
+// gives it a place, for all the text shows, in whatever build its file is.
+func TestAFirstTimeImportOfAPackageWithoutAnInittaskMovesNoPackageWhereverItSorts(t *testing.T) {
+	t.Parallel()
+	const p = "package p\n\nconst P = 1\n\ntype T struct{ a int }\n\nvar last T\n\nfunc Last() T { return last }\n"
+	order := "the packages may start in another order: no package that libs/i waits for starts after libs/p in the linker's order and waits for every import of it"
+	cases := []struct {
+		name  string
+		files map[string]string
+		why   string
+	}{
+		{"constants, a type, a function and a variable without a value", map[string]string{"libs/p/p.go": p}, ""},
+		{"the same in a file of one system", map[string]string{"libs/p/p.go": "package p\n", "libs/p/p_linux.go": p}, ""},
+		{"a value a function of the compiler makes", map[string]string{"libs/p/a.go": "package p\n" + started, "libs/p/p.go": p}, order},
+		{"a value the compiler may lay out itself", map[string]string{"libs/p/p.go": p + "\nvar one = 1\n"}, order},
+		{"a value of a variable without a name", map[string]string{"libs/p/p.go": p + "\nvar _ = last\n"}, order},
+		{"a value in a file of one system", map[string]string{"libs/p/p.go": p, "libs/p/p_linux.go": "package p\n" + started}, order},
+		{"an import", map[string]string{"libs/p/p.go": p, "libs/p/q.go": "package p\n\nimport _ \"example.com/repo/libs/q\"\n"}, order},
+		{"an import in the first of two files", map[string]string{"libs/p/a.go": "package p\n\nimport _ \"example.com/repo/libs/q\"\n", "libs/p/p.go": p}, order},
+		{"an import in a file of one system", map[string]string{"libs/p/p.go": p, "libs/p/p_linux.go": "package p\n\nimport _ \"example.com/repo/libs/q\"\n"}, order},
+		{"an init function", map[string]string{"libs/p/p.go": p + "\nfunc init() { println() }\n"}, "libs/p/p.go has an init function"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			// Nothing libs/i waits for starts after libs/p, and libs/i itself
+			// has no inittask.
+			old := map[string]string{
+				"libs/i/i.go": "package i\n\nimport _ \"example.com/repo/libs/q\"\n", "libs/i/a.go": "package i\n\nfunc A() int { return 1 }\n",
+				"libs/q/q.go": "package q\n",
+			}
+			updated := maps.Clone(old)
+			maps.Copy(updated, c.files)
+			updated["libs/i/a.go"] = importing(mp + "libs/p")
+			got, plan := startupPicks(t, fixtureConfig(t), source{old: old, updated: updated}, []string{mp + "libs/i", mp + "libs/q"}, []testimpact.Change{{Path: "libs/i/a.go", Status: 'M'}})
+			if c.why == "" {
+				want := "libs/i/a.go imports " + mp + "libs/p for the first time: what that links anew does nothing when a process starts (no init function, no initialiser that can act or fail, no link directive, no cgo, no file but Go), and no package starts in another order (" +
+					mp + "libs/p imports nothing and gives no variable a value, so it has no place in the linker's order): no test is picked for it in 2 of the 2 binaries that link libs/i"
+				if len(got) != 0 || !slices.Equal(plan.Notes, []string{want}) {
+					t.Errorf("picked %q (%q), notes %q; want no pick and %q", got, reasonsOf(plan), plan.Notes, want)
+				}
+				return
+			}
+			want := "its binary links the package libs/i, which imports " + mp + "libs/p for the first time in libs/i/a.go: " + c.why
+			if !slices.Equal(got, every) || reasonsOf(plan)[0] != want {
+				t.Errorf("picked %q (%q), want %q for %q", got, reasonsOf(plan), every, want)
+			}
+		})
+	}
+}
+
+// The toolchain itself starts the packages so (cmd/compile's pkginit and
+// cmd/link's inittask). A program imports the packages i and m, each of
+// which says that it starts. Once i imports p, which sorts after both, m
+// starts before i where p has something to run at start, and nothing moves
+// where it has not. The same goes for z between the two, which has nothing to
+// start itself until it makes a map of what p declares.
+func TestTheToolchainGivesAPackageWithNothingToStartNoPlaceInTheOrder(t *testing.T) {
+	t.Parallel()
+	const p = "package p\n\nconst P = 1\n\ntype T struct{ a int }\n\nvar last T\n\nfunc Last() T { return last }\n"
+	const (
+		toZ = "package i\n\nimport \"example.com/order/z\"\n\nfunc init() { println(\"i\"); _ = z.Z }\n"
+		z   = "package z\n\nimport \"example.com/order/p\"\n\nconst Z = p.P\n"
+	)
+	for _, c := range []struct{ name, i, p, z, want string }{
+		{"i imports nothing", "package i\n\nfunc init() { println(\"i\") }\n", p, z, "i\nm\n"},
+		{"i imports a package with nothing to start", "package i\n\nimport \"example.com/order/p\"\n\nfunc init() { println(\"i\"); _ = p.Last() }\n", p, z, "i\nm\n"},
+		{"i imports a package whose map is filled at start", "package i\n\nimport \"example.com/order/p\"\n\nfunc init() { println(\"i\"); _ = p.Last() }\n", p + started, z, "m\ni\n"},
+		{"i imports a package that imports one with nothing to start", toZ, p, z, "i\nm\n"},
+		{"that package makes a map of its constants", toZ, p, z + "\nvar Table = map[string]int{\"one\": p.P}\n", "m\ni\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			for name, text := range map[string]string{
+				"go.mod":  "module example.com/order\n\ngo 1.27\n",
+				"main.go": "package main\n\nimport (\n\t_ \"example.com/order/i\"\n\t_ \"example.com/order/m\"\n)\n\nfunc main() {}\n",
+				"i/i.go":  c.i,
+				"m/m.go":  "package m\n\nfunc init() { println(\"m\") }\n",
+				"p/p.go":  c.p,
+				"z/z.go":  c.z,
+			} {
+				file := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+					t.Fatalf("write the program: %v", err)
+				}
+				if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+					t.Fatalf("write the program: %v", err)
+				}
+			}
+			run := exec.CommandContext(t.Context(), "go", "run", ".")
+			run.Dir = dir
+			run.Env = append(os.Environ(), "CGO_ENABLED=0", "GOPROXY=off", "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local", "GODEBUG=")
+			out, err := run.CombinedOutput()
+			if got := string(out); err != nil || got != c.want {
+				t.Errorf("the packages started as %q (%v), want %q", got, err, c.want)
+			}
+		})
 	}
 }
 
@@ -516,6 +760,7 @@ func TestAnEdgeAnotherFileOfTheImporterGainsOrLosesKeepsTheFirstTimeImportBroad(
 		importsZ  = "package i\n\nimport _ \"example.com/repo/libs/z\"\n"
 		linkname  = "package i\n\nimport _ \"unsafe\"\n\n//go:linkname now runtime.nanotime\nfunc now() int64\n"
 		gainsZ    = "libs/i/b.go also imports " + mp + "libs/z for the first time, and libs/i may then start at another point"
+		gainsY    = "libs/i/b.go also imports " + mp + "libs/y for the first time, and libs/i may then start at another point"
 		losesZ    = "libs/i/b.go no longer imports " + mp + "libs/z, which libs/i may then no longer wait for: it may start at another point, or a binary may no longer link " + mp + "libs/z"
 		directive = " is new and has a //go:linkname directive, which no rule reads in a file that came"
 	)
@@ -526,7 +771,9 @@ func TestAnEdgeAnotherFileOfTheImporterGainsOrLosesKeepsTheFirstTimeImportBroad(
 	base["libs/i/i.go"] = "package i\n\nimport (\n\t_ \"unsafe\"\n\n\t\"example.com/repo/libs/k\"\n\t\"example.com/repo/libs/q\"\n)\n\nfunc I() int { return q.Const + k.K }\n"
 	base["libs/i/b.go"] = "package i\n"
 	base["libs/z/z.go"] = z
-	linked := append(slices.Clone(startupLinked), mp+"libs/z", "unsafe")
+	base["libs/y/y.go"] = "package y\n\nfunc init() { println() }\n"
+	base["libs/n/n.go"] = "package n\n"
+	linked := append(slices.Clone(startupLinked), mp+"libs/n", mp+"libs/y", mp+"libs/z", "unsafe")
 	cases := []struct {
 		name         string
 		old, updated map[string]string
@@ -540,6 +787,13 @@ func TestAnEdgeAnotherFileOfTheImporterGainsOrLosesKeepsTheFirstTimeImportBroad(
 			map[string]string{"libs/i/b.go": importsZ},
 			[]testimpact.Change{{Path: "libs/i/a.go", Status: 'M'}, {Path: "libs/i/b.go", Status: 'M'}},
 			nil, gainsZ,
+		},
+		{
+			"another file gains an edge to a package with an init function and no import",
+			nil,
+			map[string]string{"libs/i/b.go": "package i\n\nimport _ \"example.com/repo/libs/y\"\n"},
+			[]testimpact.Change{{Path: "libs/i/a.go", Status: 'M'}, {Path: "libs/i/b.go", Status: 'M'}},
+			nil, gainsY,
 		},
 		{
 			"another file gained the edge in a landing since the map's commit",
@@ -607,8 +861,9 @@ func TestAnEdgeAnotherFileOfTheImporterGainsOrLosesKeepsTheFirstTimeImportBroad(
 			}
 		})
 	}
-	// The control: an edge one file loses that another file of the
-	// importer keeps on G0 moves nothing.
+	// The controls: an edge one file loses that another file of the
+	// importer keeps on G0 moves nothing, and neither does one a file gains
+	// to a package without an inittask.
 	old := maps.Clone(base)
 	old["libs/i/b.go"], old["libs/i/c.go"] = importsZ, importsZ
 	updated := maps.Clone(old)
@@ -618,6 +873,10 @@ func TestAnEdgeAnotherFileOfTheImporterGainsOrLosesKeepsTheFirstTimeImportBroad(
 	changes := []testimpact.Change{{Path: "libs/i/a.go", Status: 'M'}, {Path: "libs/i/b.go", Status: 'M'}}
 	if got, plan := startupPicks(t, fixtureConfig(t), source{old: old, updated: updated}, linked, changes); len(got) != 0 {
 		t.Errorf("an edge another file keeps: picked %q (%q), want none", got, reasonsOf(plan))
+	}
+	updated["libs/i/b.go"] = "package i\n\nimport _ \"example.com/repo/libs/n\"\n"
+	if got, plan := startupPicks(t, fixtureConfig(t), source{old: old, updated: updated}, linked, changes); len(got) != 0 {
+		t.Errorf("an edge to a package without an inittask: picked %q (%q), want none", got, reasonsOf(plan))
 	}
 }
 
@@ -646,6 +905,14 @@ func TestAQuietFirstTimeImportSinceTheMapMakesNoRecordStale(t *testing.T) {
 			reasonsOf(plan)[0] != "its record is older than the code it runs ("+inner+", since the map's commit), and the change touches "+olderProbe+", which reaches a test by what its record says it used of its database" {
 			t.Errorf("reason %q, want the stale reason around %q", reasonsOf(plan)[0], inner)
 		}
+	}
+	// One whose only start work is a listed call makes no other record older
+	// than that of the test each binary shows it by.
+	src, _ := listedCall("libs/f", "package f\n\nimport \"regexp\"\n\nvar shape = regexp.MustCompile(\"^a$\")\n", nil)
+	src.updated[olderProbe] = "CREATE TABLE marks (id int PRIMARY KEY);\n"
+	got, plan := startupPicks(t, cfg, src, listedLinked, []testimpact.Change{{Path: olderProbe, Status: 'A'}}, testimpact.Change{Path: "libs/i/a.go", Status: 'M'})
+	if want := []string{"e2e/a TestB", "e2e/b TestC"}; !slices.Equal(got, want) {
+		t.Errorf("a listed call in libs/f: picked %q (%q), want %q", got, reasonsOf(plan), want)
 	}
 }
 
@@ -1007,7 +1274,7 @@ func TestAnEdgeAnotherFileOfThePackageGainsOrLosesKeepsARegistryInitBroad(t *tes
 		{"another file gains an edge", "package i\n", importsZ},
 		{"another file loses an edge", importsZ, "package i\n"},
 	} {
-		old := registryTree(map[string]string{"libs/z/z.go": "package z\n", "libs/i/c.go": c.before})
+		old := registryTree(map[string]string{"libs/z/z.go": "package z\n" + started, "libs/i/c.go": c.before})
 		updated := maps.Clone(old)
 		updated["libs/i/w.go"] = registering("", "", pass)
 		updated["libs/i/c.go"] = c.after
@@ -1045,7 +1312,7 @@ func TestAnInitFunctionTheCompilerDropsProvesNoInittask(t *testing.T) {
 	t.Parallel()
 	for _, body := range []string{"{}", "{ if false { println() } }", "{\n\tconst c = 1\n}"} {
 		k := "package k\n\nconst K = 1\n\nfunc init() " + body + "\n"
-		src, changes := firstImport(map[string]string{"libs/f/f.go": "package f\n"}, mp+"libs/f")
+		src, changes := firstImport(map[string]string{"libs/f/f.go": "package f\n" + started}, mp+"libs/f")
 		src.old["libs/k/k.go"], src.updated["libs/k/k.go"] = k, k
 		got, plan := startupPicks(t, fixtureConfig(t), src, startupLinked, changes)
 		const why = ": the packages may start in another order: no package that libs/i waits for starts after libs/f in the linker's order"

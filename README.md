@@ -115,17 +115,19 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | a function's body | the tests that executed the function; with `-base`, where the map holds blocks, only those that executed a block the change touches |
 | a constant, variable, type, field or method | the tests that executed code naming it, followed through declarations that name it in turn |
 | a package-level initialiser or an `init` function | every test whose binary links the package: it runs at start |
+| an import swapped for another package under the same name, or one that takes the name of a declaration that went | the same as a change to every function and declaration of the file, those that kept their text included |
 | a `//go:` directive or a build constraint, or what it acts on (a `//go:embed` that moved to another variable) | every test whose binary links the package |
 | a pure initialiser, such as a `regexp.MustCompile` of a constant or a lookup of a service or method by its constant name in a generated protobuf descriptor | the tests that read its variable, and the cheapest test of each binary that links the package, where the call may still panic |
 | such a lookup where the tree does not hold the generated code, for the build makes it | the same, and the tests that can see what the `.proto` files gained, where all they did is gain declarations; else every test whose binary links the package |
 | a test function | that test |
 | a test file outside its test functions (a helper, a variable) | the tests that name what changed, directly or through other declarations of the test files; else every test of the package |
-| an import that a test file gained or lost | no more than the code that uses it does, where what it links anew into the test binary runs nothing at start (no `init` function, no initialiser that is not pure or that calls a function of the workspace), what it named is still linked, and no package starts in another order; else every test of the package |
+| an import that a test file gained or lost | no more than the code that uses it does, where what it links anew into the test binary runs nothing at start (no `init` function, no initialiser that is not pure or that calls a function of the workspace), what it named is still linked, and no package starts in another order; and the cheapest test of the package, where a variable of its test files may fail at start by what an import brought (`var third = sizes.All[2]`); else every test of the package |
 | a file a test opened at run time | the tests that opened it (where tests were recorded side by side, every test running then is counted, see [Limitations](#limitations)); a file outside the planned module needs `otherFiles: reached` or a `quiet` entry, else every test runs |
 | a file added to or removed from a directory a test listed | the tests that listed the nearest such directory |
 | a file a `//go:embed` pattern takes | the tests that executed the embedding package, or only those that executed a reader of an unexported variable; for JSON the config lists as keyed, those whose code names a key that came, went or changed its value |
 | a `.proto` file code is generated from | the tests that executed its generated code, or whose test files name its descriptor; under `testdata` it is a fixture, judged by the tests that opened it |
 | `go.mod` or `go.sum` | the tests whose binary links a module whose version moved |
+| a package's first import of another package | where no package starts in another order for it: no more than the code that uses it does, if what it links anew does nothing at start, and the cheapest test of each binary that links the package, if all that does is a call such as `regexp.MustCompile` of a constant, or if a variable of the importing package, or of one that imports that, may fail at start by what it brought (`var third = sizes.All[2]`); else every test whose binary links the package; and the tests that opened the package's directory, as one does that asks `go list` what the package imports |
 | a migration, fixture or roles file, with a test kit | the tests that used an object the file touches, or one that depends on it |
 | an sqlc query file (`generated.sqlc`) | the tests that executed the changed `Queries.<name>` methods |
 | a Go file's comments alone (not a test file) | no test for its code, and no `fullRun` rule takes it; the tests that opened it still run |
@@ -135,8 +137,8 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 Three cases are about the map rather than the change:
 
 - A test the map does not hold, new or never recorded, always runs.
+- A recording may carry from the map before every test it does not pick (`plan` without `-base`, `merge -previous -plan`). Its plan also picks the tests whose record would no longer say all they run at start: every test whose binary runs a pure initialiser that calls a function of the workspace, or an `init` function that registers into a listed registry, where one is new or changed. And it picks the cheapest test where a binary links a package for the first time and nothing else is recorded: what the binaries link is read with a recording.
 - Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, or a package that came after the map's commit, or a key of a keyed file that such a package, or a function a landing added, names, or, for the tests that read the file, any key that came or went (level `stale`); the backstop names what such a record misses.
-- What the test binaries link is read with a recording. Where an import brings a package into a test binary for the first time and no rule picks any test, the cheapest test of such a binary runs all the same: a landing that records no test would leave the next map with the old list.
 
 ## Install
 
@@ -375,6 +377,7 @@ Notes:
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.
 - A pass with other build tags or environment variables is seen only where the config declares it as a variant.
 - Generated code must be in place before `record`. `record` refuses `-race` and coverage flags in `GOFLAGS`, since it sets the coverage of the test binaries itself.
+- The order the packages start in is judged for tests built without `-coverpkg` and `-asan`: with either, the compiler makes a package run code at start that it does not run otherwise.
 - The database rules are shaped for PostgreSQL, and need a test kit that writes use lines ([docs/kit.md](docs/kit.md)).
 - `fetch`, `selections` and `prlevels` speak to GitHub's REST API and read GitHub Actions artifacts only.
   `backstop` and `levels` judge a landing by its merge-queue run (`merge_group`): without a GitHub merge queue, their failures are not judged and no level narrows.

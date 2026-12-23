@@ -72,9 +72,17 @@ import (
 // name of a package whose files do not parse. A variable whose initialiser
 // did not change but names a declaration that did (FindUses) is judged in
 // the tree under test alone: a function of the workspace it calls whose
-// body changed is a changed function, which reaches every test that
-// executed it, and every test of a binary whose initialiser calls it
-// executed it as the binary started.
+// body changed is a changed function, which reaches every test whose record
+// holds it.
+//
+// Every test of a binary whose initialiser calls a function of the
+// workspace executes it as the binary starts, and so says each record made
+// since the call came. A record from before it does not, and a recording
+// that carries tests would carry it on: a later change that has the
+// function act would not reach the test. So no call of a function of the
+// workspace is pure for the plan of such a recording (Input.Carries), and
+// the landing that brings the call has every test of those binaries
+// recorded.
 //
 // A read of a protobuf descriptor is pure too (descriptorRead): a chain of
 // methods of descriptorReads, each called with constant arguments, on a
@@ -393,8 +401,12 @@ func (sc initScope) pureCall(call *ast.CallExpr) (why string, fails bool) {
 // for names that hold pure values, no constants: what the expression does
 // with them, the function does with the arguments. A function of another
 // shape (returned), one the judgement is within already and one more than
-// pureDepth calls deep are not pure.
+// pureDepth calls deep are not pure, and none is for a plan that carries
+// tests (Input.Carries).
 func (sc initScope) workspaceCall(call *ast.CallExpr, name string, fn pureFunc) (why string, fails bool) {
+	if sc.types.carries {
+		return "it calls " + name + ", which every test of the binary executes from now on: a record carried to the next map would not say so", false
+	}
 	result, params, ok := returned(fn.decl)
 	if !ok || call.Ellipsis.IsValid() || len(call.Args) != len(params) || len(sc.calls) >= pureDepth {
 		return "it calls " + name + ", which is not known to act on its arguments alone", false

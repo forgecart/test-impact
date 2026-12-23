@@ -65,7 +65,8 @@
 // tests the plan picks are recorded. merge folds the shards into the map;
 // with -previous it carries every test the shards do not hold from the map
 // before (the recording after a landing), but for one the plan picked and
-// no shard holds.
+// no shard holds, and, without any shard, for those whose binary links a
+// package it did not (testimpact.Plan.Relinked).
 //
 // fetch downloads the newest map published as the artifact
 // test-impact-map-<module>, with the token in GH_TOKEN, and takes it only
@@ -382,6 +383,12 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		m, problem = nil, "the change's base "+*base+" is not in this clone"
 	}
 	in.Map, in.MapProblem = m, problem
+	// due says why a recording records every test whatever the rules pick,
+	// -every aside: the map's last recording of every test is too old.
+	due := ""
+	if m != nil && *fullAfter > 0 {
+		due = stale(m, w.clock.Now(), *fullAfter-phase(in.Module, *fullSpread))
+	}
 	src := &trees{git: g, root: *root, base: from, head: *head, changeBase: *base, cfg: cfg}
 	src.proven = in.Proven
 	// The config's module prefix holds for the tree under test, or is
@@ -406,8 +413,10 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		in.Source = src
 		// A change judged from its base is judged block by block where the
 		// map holds blocks; the recording after a landing (no base) records
-		// every test that executed a changed function (testimpact.Carry).
+		// every test that executed a changed function, and carries the
+		// others where it is not of every test (testimpact.Carry).
 		in.Blocks = *base != ""
+		in.Carries = *base == "" && !*every && due == ""
 		in.BuildList = selectorBuildList(g, src, w, in.Changes)
 		if in.BuildList != nil && in.BuildList.Problem == "" {
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: module files changed; of the versions the workspace is built from, %d moved\n", in.Module, len(in.BuildList.Moved))
@@ -438,13 +447,11 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	if *every && m != nil {
 		whole = wholeRecording(g, m, &result)
 	}
-	if m != nil && *fullAfter > 0 && result.Mode != testimpact.ModeFull {
-		if why := stale(m, w.clock.Now(), *fullAfter-phase(in.Module, *fullSpread)); why != "" {
-			// What the plan would have been is kept: the recording of
-			// every test is then held against it (backstop).
-			result.Stead()
-			result.Full = []string{why}
-		}
+	if due != "" && result.Mode != testimpact.ModeFull {
+		// What the plan would have been is kept: the recording of every
+		// test is then held against it (backstop).
+		result.Stead()
+		result.Full = []string{due}
 	}
 	// The impact levels judge the gate's question alone, a change from its
 	// base, once every reason to run every test is known. In shadow the
@@ -1124,7 +1131,11 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 			}
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: the map before is of %s, which is not in this clone: nothing is kept from it\n", m.Module, before.Commit)
 		case before != nil:
-			carried, err := carry(cfg, g, *root, before, m, all, picked, *testsFile)
+			var relinked []string
+			if p != nil {
+				relinked = p.Relinked
+			}
+			carried, err := carry(cfg, g, *root, before, m, all, picked, relinked, *testsFile)
 			if err != nil {
 				return err
 			}
@@ -1459,7 +1470,11 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 // shards do not hold (its shard was lost) is not carried: what the map
 // before says of it is what the landing changed. The map then does not hold
 // it, and a test the map does not hold is always selected.
-func carry(cfg *testimpact.Config, g *git, root string, before, fresh *testimpact.Map, all bool, picked map[string][]string, testsFile string) (*testimpact.Map, error) {
+//
+// relinked are the test packages whose binaries link more than the map
+// before lists (testimpact.Plan.Relinked). Where no shard says what the
+// binaries link now, no test of these packages is carried either.
+func carry(cfg *testimpact.Config, g *git, root string, before, fresh *testimpact.Map, all bool, picked map[string][]string, relinked []string, testsFile string) (*testimpact.Map, error) {
 	src := &trees{git: g, root: root, base: before.Commit, cfg: cfg}
 	head, err := src.testsOrGiven(fresh.Module, testsFile)
 	if err != nil {
@@ -1467,6 +1482,11 @@ func carry(cfg *testimpact.Config, g *git, root string, before, fresh *testimpac
 	}
 	for dir, names := range picked {
 		head[dir] = slices.DeleteFunc(head[dir], func(name string) bool { return contains(names, name) })
+	}
+	if len(fresh.Linked) == 0 {
+		for _, dir := range relinked {
+			delete(head, dir)
+		}
 	}
 	changes, err := g.changes(before.Commit, "")
 	if err != nil {
