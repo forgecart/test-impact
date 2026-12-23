@@ -48,9 +48,10 @@ func (s countedSource) TestFiles(dir string) []string {
 
 // readingFixture is a change behind many landings: libs/l0 to libs/l19 landed
 // since the map's commit, each a body and a constant that a package beside it
-// names; the change edits libs/a, whose constant twenty packages name, and
-// libs/b, which a landing changed too. It also gives a list of nx.json, which
-// runs every test for any other change, one more input.
+// names; the change edits libs/a, whose constant twenty packages name, libs/b,
+// which a landing changed too, and libs/c with a file that only its test file
+// embeds. It also gives a list of nx.json, which runs every test for any other
+// change, one more input.
 func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 	t.Helper()
 	old, base, updated := map[string]string{}, map[string]string{}, map[string]string{}
@@ -80,9 +81,16 @@ func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 	}
 	put("libs/b/b.go", both(1, 1), both(2, 1), both(2, 2))
 	in.Since = append(in.Since, testimpact.Change{Path: "libs/b/b.go", Status: 'M'})
+	put("libs/c/c.go", "package c\n\nconst C = 1\n", "package c\n\nconst C = 1\n", "package c\n\nconst C = 2\n")
+	put("libs/c/c.txt", "one\n", "one\n", "two\n")
+	const embeds = "package c\n\nimport _ \"embed\"\n\n//go:embed c.txt\nvar text string\n"
+	put("libs/c/c_test.go", embeds, embeds, embeds)
+	packages["libs/c"] = testimpact.Package{Patterns: []string{"c.txt"}}
 	put("nx.json", workspaceText, workspaceText, edit(t, workspaceText, `tools/check.sh"]`, `tools/check.sh", "{workspaceRoot}/libs/u0"]`))
 	in.Config.FullRun = append(in.Config.FullRun, testimpact.Rule{Pattern: "nx.json", Why: "how every task runs"})
-	in.Changes = []testimpact.Change{{Path: "libs/a/a.go", Status: 'M'}, {Path: "libs/b/b.go", Status: 'M'}, {Path: "nx.json", Status: 'M'}}
+	for _, file := range []string{"libs/a/a.go", "libs/b/b.go", "libs/c/c.go", "libs/c/c.txt", "nx.json"} {
+		in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: 'M'})
+	}
 	funcs = append(funcs, "libs/a/a.go#A", "libs/b/b.go#First", "libs/b/b.go#Second")
 	recorded := []testimpact.Recorded{passedTest("e2e/a", "TestEvery", 10, funcs)}
 	names := []string{"TestEvery"}

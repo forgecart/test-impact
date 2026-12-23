@@ -40,10 +40,11 @@
 // than the code they now run, and such a test is picked for that only
 // where a file of the change says what no record can answer: a migration,
 // a fixture or the roles, which reach a test by what its record says it
-// used of its database, a file of the task runner that would run every test
-// did its targets not run as before (SameRuns, onlyGrew), which reaches one
-// by what its record says it opened (nx.json, or the file of a project the
-// module is none of, only where a recorded test of the module opened it),
+// used of its database, a file of the task runner that would run every test did
+// its targets not run as before (SameRuns, onlyGrew; nx.json, or the file of a
+// project the module is none of, only where a recorded test of the module opened
+// it), or a data file that a test file of the test's package embeds
+// (embedreaders.go), which reach one by what its record says it opened,
 // or a file in or under a package that came between
 // M and B, which the map does not know and of which M holds no Go file but
 // test files (a file of the change in such a package is reached through
@@ -153,7 +154,17 @@
 //     removed, an exported or escaping variable, an init function or an
 //     initialiser that reads it, reflection, a test file that names it or
 //     embeds the file, code of the package that changed since the map's
-//     commit, a map without the package's functions). Of a JSON file the
+//     commit, a map without the package's functions). One that a test file
+//     of the package embeds reaches the package's own tests that name the
+//     variable, directly or through other declarations of its test files, or
+//     the cheapest of them where none does, and no other test where only
+//     test files embed it. A new data file reaches all of them, for one may
+//     have looked for it in vain when it was recorded (testEmbedReaders has
+//     every other fallback to all of them). It does not see what a test reads
+//     in a child process that it starts without -test.run, or by a function of
+//     another package that holds that flag, nor by another package that uses an
+//     exported declaration of the test files, or names one in a //go:linkname
+//     directive (embedreaders.go has every such way). Of a JSON file the
 //     config lists as keyed (KeyedEmbeds), a key that came, went or
 //     changed its value reaches only the readers' tests that may have
 //     asked for it: those of the embedding package, those that executed a

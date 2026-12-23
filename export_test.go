@@ -5,6 +5,7 @@ package testimpact
 
 import (
 	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -114,13 +115,15 @@ func DiffFromBase(old, base, updated []byte) (change GoChange, landed []string) 
 // that went where the binary still links it. It returns the test functions
 // the change reaches, each with why, or why it cannot tell.
 func ReachOfTestFile(files map[string]string, file, old string) (map[string]string, string) {
-	tests, others, all := map[string][]byte{}, map[string][]byte{}, map[string][]byte{}
-	for name, body := range files {
-		all[name] = []byte(body)
+	var tests, others []parsedFile
+	all := map[string][]byte{}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		all[name] = []byte(files[name])
+		f, _ := parseForEmbeds(name, all[name])
 		if strings.HasSuffix(name, "_test.go") {
-			tests[name] = []byte(body)
+			tests = append(tests, f)
 		} else {
-			others[name] = []byte(body)
+			others = append(others, f)
 		}
 	}
 	elsewhere := importedElsewhere(file, all)
