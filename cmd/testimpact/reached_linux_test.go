@@ -132,12 +132,18 @@ func (w *realWorkspace) record() string {
 	return file
 }
 
-// picks plans what differs between the commit base and the last one, and
-// returns the tests it picks, each "<package> <test>", sorted.
+// picks plans what differs between the commit base and the last one, as a
+// gate does, and returns the tests it picks, each "<package> <test>", sorted.
+// Where base is "" it plans as a recording does: what differs since the map's
+// commit.
 func (w *realWorkspace) picks(recorded, base string) []string {
 	w.t.Helper()
 	file := filepath.Join(w.dir, "plan.json")
-	w.run("plan", "-config", filepath.Join(w.root, reachedConfig), "-module", reachedLibs, "-map", recorded, "-base", base, "-head", "HEAD", "-out", file)
+	args := []string{"-config", filepath.Join(w.root, reachedConfig), "-module", reachedLibs, "-map", recorded, "-head", "HEAD", "-out", file}
+	if base != "" {
+		args = append(args, "-base", base)
+	}
+	w.run("plan", args...)
 	data, err := os.ReadFile(file)
 	if err != nil {
 		w.t.Fatalf("read the plan: %v", err)
@@ -157,14 +163,14 @@ func (w *realWorkspace) picks(recorded, base string) []string {
 	return picks
 }
 
-// land makes a change to the workspace as a landing on the commit base, and
-// the next map as a trunk's recording does: the tests that a plan of the
-// change over the map recorded picks are recorded, and every other is
-// carried. It returns the map's file and the picks.
-func (w *realWorkspace) land(change map[string]string, recorded, base string) (next string, picks []string) {
+// land makes a change to the workspace as a landing on the commit of the map
+// recorded, and the next map as a trunk's recording does: the tests that a
+// plan of the change picks are recorded, and every other is carried. It
+// returns the map's file and the picks.
+func (w *realWorkspace) land(change map[string]string, recorded string) (next string, picks []string) {
 	w.t.Helper()
 	w.commit(change)
-	picks = w.picks(recorded, base)
+	picks = w.picks(recorded, "")
 	next = filepath.Join(w.dir, "next.json.gz")
 	plan, shard := filepath.Join(w.dir, "plan.json"), filepath.Join(w.dir, "shard.json.gz")
 	merge := []string{"-config", filepath.Join(w.root, reachedConfig), "-previous", recorded, "-plan", plan, "-out", next}
@@ -499,7 +505,7 @@ func TestWhatALandingBringsIntoABinaryReachesItsTestsWithTheNext(t *testing.T) {
 			ofTill, 2,
 		},
 	} {
-		next, picks := w.land(c.first, recorded, base)
+		next, picks := w.land(c.first, recorded)
 		if len(picks) != c.lands || slices.ContainsFunc(picks, func(test string) bool { return !slices.Contains(c.breaks, test) }) {
 			t.Errorf("%s: the plan of the first landing picks %q, want %d of %q", c.name, picks, c.lands, c.breaks)
 		}
