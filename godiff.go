@@ -19,8 +19,8 @@ import (
 
 // GoChange is what differs between two versions of a Go file, in the terms
 // a recording knows: functions by name, declarations by name. Comments
-// (but for //go: directives), blank lines and where a declaration stands in
-// the file do not count.
+// (but for //go: directives and build constraints), blank lines and where a
+// declaration stands in the file do not count.
 type GoChange struct {
 	// Package is the name in the file's package clause.
 	Package string
@@ -77,8 +77,8 @@ type GoChange struct {
 	Imports []string
 	// File is true when the file as a whole changed its meaning: an import
 	// changed what a name of the file stands for (importRebinds), a //go:
-	// directive changed (a build constraint, an embed pattern), or a
-	// version does not parse. Every function and every declaration of the
+	// directive or a build constraint changed (Directives, Constraints), or
+	// a version does not parse. Every function and every declaration of the
 	// file then counts as changed. Go refuses a file that imports a package
 	// it does not use, and a use of a package the file does not import: an
 	// import that went took its uses along, and one that came brings only
@@ -87,9 +87,15 @@ type GoChange struct {
 	// takes a predeclared name or is a dot import; and one that went none,
 	// unless importRebinds says it does.
 	File bool
-	// Directives is true when a //go: directive changed: the file may have
-	// joined or left the build, or embed other files.
+	// Directives is true when a //go: directive changed or acts on
+	// something else (sameDirectives): the file may have joined or left the
+	// build, embed other files or into another variable, or not compile.
 	Directives bool
+	// Constraints is true when an old build constraint (// +build) changed,
+	// came or went, or go vet began or ceased to refuse a comment that
+	// names one (sameConstraints): the file may have joined or left the
+	// build, or the package's tests not run.
+	Constraints bool
 	// Unreadable is true when a version does not parse.
 	Unreadable bool
 }
@@ -120,9 +126,16 @@ type goFile struct {
 	impure map[string]string
 	probe  map[string]bool
 	// imports are the import specs, "name path"; directives the //go:
-	// comment lines.
+	// comment lines, and actsOn those that act on what they stand before,
+	// by what that is (readDirectives).
 	imports    []string
 	directives []string
+	actsOn     map[string]string
+	// constraints are the old build constraints, and refused is true where
+	// go vet stops the package's tests for a comment that names one
+	// elsewhere (oldConstraints).
+	constraints []string
+	refused     bool
 	// idents are the names the file's declarations hold, used or
 	// declared, but for those that follow a selector's dot and those of
 	// its imports: the names that may stand for an import.
@@ -166,15 +179,10 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 	out := &goFile{
 		pkg: file.Name.Name, funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{},
 		decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{},
-		impure: map[string]string{}, probe: map[string]bool{}, idents: map[string]bool{},
+		impure: map[string]string{}, probe: map[string]bool{}, idents: map[string]bool{}, actsOn: map[string]string{},
 	}
-	for _, group := range file.Comments {
-		for _, comment := range group.List {
-			if strings.HasPrefix(comment.Text, "//go:") {
-				out.directives = append(out.directives, strings.TrimSpace(comment.Text))
-			}
-		}
-	}
+	out.readDirectives(src, file, tokens)
+	out.constraints, out.refused = oldConstraints(src, file)
 	for _, spec := range file.Imports {
 		name := ""
 		if spec.Name != nil {
@@ -214,6 +222,98 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 		}
 	}
 	return out, true
+}
+
+// What a //go: directive may act on beside a declaration (goFile.actsOn):
+// the file, right before its package clause; and nothing, which the
+// compiler refuses.
+const (
+	onFile    = "package"
+	onNothing = ""
+)
+
+// readDirectives reads the //go: directives of a file. Most act on what they
+// stand right before alone: the package clause, a function, or the one name
+// of a variable's declaration, by itself or within a group. One that shares
+// its line with code, or stands before anything else (a group, an import, a
+// type, a statement, the end of the file) acts on nothing. A generator's
+// call and a link name act wherever they stand on a line of their own.
+func (f *goFile) readDirectives(src []byte, file *ast.File, tokens tokens) {
+	offset := func(pos token.Pos) int { return int(pos - file.FileStart) }
+	on := map[int]string{offset(file.Package): onFile}
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			on[offset(d.Pos())] = funcName(d)
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				start := d.Pos()
+				if d.Lparen.IsValid() {
+					start = spec.Pos()
+				}
+				if s, ok := spec.(*ast.ValueSpec); ok && len(s.Names) == 1 {
+					on[offset(start)] = s.Names[0].Name
+				}
+			}
+		}
+	}
+	for _, group := range file.Comments {
+		for _, comment := range group.List {
+			if !strings.HasPrefix(comment.Text, "//go:") {
+				continue
+			}
+			text, at := strings.TrimSpace(comment.Text), offset(comment.Pos())
+			f.directives = append(f.directives, text)
+			target := onNothing
+			if placeOf(src, at) != afterCode {
+				switch strings.Fields(text)[0] {
+				case "//go:generate", "//go:linkname":
+					continue
+				}
+				if next := sort.SearchInts(tokens.offsets, at); next < len(tokens.offsets) {
+					target = on[tokens.offsets[next]]
+				}
+			}
+			f.actsOn[target] += text + "\n"
+		}
+	}
+}
+
+// declares reports whether a file has what a directive may act on
+// (readDirectives): every file has a package clause, and room for one that
+// acts on nothing.
+func (f *goFile) declares(target string) bool {
+	_, fn := f.funcs[target]
+	_, decl := f.decls[target]
+	return fn || decl || target == onFile || target == onNothing
+}
+
+// sameDirectives reports whether two versions of a file, was and is, hold
+// the same //go: directives, by their text and by what each acts on. One
+// before a declaration that only one version has came, went or was renamed
+// with it, and the declaration answers for both.
+func sameDirectives(was, is *goFile) bool {
+	if !slices.Equal(was.directives, is.directives) {
+		return false
+	}
+	for _, targets := range []map[string]string{was.actsOn, is.actsOn} {
+		for target := range targets {
+			if was.actsOn[target] != is.actsOn[target] && was.declares(target) && is.declares(target) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// sameConstraints reports whether the old build constraints of two versions
+// of a file, was and is, come to the same, for the go command and for go
+// vet. Beside a //go:build line the go command reads none of them, and go
+// vet asks alone that both say the same: those that went from there change
+// nothing.
+func sameConstraints(was, is *goFile) bool {
+	spare := len(is.constraints) == 0 && strings.Contains(is.actsOn[onFile], "//go:build")
+	return was.refused == is.refused && (spare || slices.Equal(was.constraints, is.constraints))
 }
 
 func readGenDecl(out *goFile, d *ast.GenDecl, text func(ast.Node) string, scope initScope) {
@@ -664,9 +764,9 @@ func DiffGo(old, updated []byte) GoChange {
 // a package-level declaration the change left as the base has it (the
 // same text, or none in either: same) landed before the change, whatever
 // differs from the map's commit there; so did an import the base holds as
-// written, and //go: directives the base holds as they are. One the change
-// touched is compared from the map's commit, as any is: what a landing did
-// to it too counts with the change's own.
+// written, and //go: directives and build constraints the base holds as
+// they are. One the change touched is compared from the map's commit, as
+// any is: what a landing did to it too counts with the change's own.
 func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile) GoChange {
 	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}, impure: map[string]string{}, probe: map[string]bool{}}
 	before, after := empty, empty
@@ -787,8 +887,10 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 			change.File = true
 		}
 	}
-	if old != nil && updated != nil && !slices.Equal(before.directives, after.directives) && (base == nil || !slices.Equal(base.directives, after.directives)) {
-		change.File, change.Directives = true, true
+	if old != nil && updated != nil {
+		change.Directives = !sameDirectives(before, after) && (base == nil || !sameDirectives(base, after))
+		change.Constraints = !sameConstraints(before, after) && (base == nil || !sameConstraints(base, after))
+		change.File = change.File || change.Directives || change.Constraints
 	}
 
 	pure := pureJudge{change: &change}
@@ -888,9 +990,9 @@ func same(a, b map[string]string, name string) bool {
 // landedOnly names what differs between two versions of a file, old and
 // updated, only as the change's base has it (base, see diffGo): the
 // functions, the package-level declarations (a blank variable as "_"),
-// the imports, each "import <spec>", and the //go: directives. It is what
-// landed before the base and is no part of the change. Sorted; nil where a
-// version does not parse.
+// the imports, each "import <spec>", the //go: directives and the build
+// constraints. It is what landed before the base and is no part of the
+// change. Sorted; nil where a version does not parse.
 func landedOnly(old, updated []byte, base *goFile) []string {
 	versions := [2]*goFile{{}, {}}
 	for at, src := range [][]byte{old, updated} {
@@ -919,8 +1021,11 @@ func landedOnly(old, updated []byte, base *goFile) []string {
 			names["import "+strings.TrimSpace(spec)] = true
 		}
 	}
-	if !slices.Equal(before.directives, after.directives) && slices.Equal(base.directives, after.directives) {
+	if !sameDirectives(before, after) && sameDirectives(base, after) {
 		names["its //go: directives"] = true
+	}
+	if !sameConstraints(before, after) && sameConstraints(base, after) {
+		names["its build constraints"] = true
 	}
 	return slices.Sorted(maps.Keys(names))
 }
