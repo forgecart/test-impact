@@ -13,7 +13,8 @@ import (
 )
 
 // projectText is a project file at the change's base: a target that runs
-// the tests, one that generates code before it, and one that lints.
+// the tests, one that generates code before it, one that builds and names no
+// outputs, and one that lints.
 const projectText = `{
   "$schema": "../node_modules/nx/schemas/project-schema.json",
   "name": "orders",
@@ -22,6 +23,7 @@ const projectText = `{
   "implicitDependencies": ["rules"],
   "namedInputs": {"source": ["{projectRoot}/**/*.go"]},
   "targets": {
+    "build": {"inputs": ["^source"]},
     "codegen": {
       "executor": "nx:run-commands",
       "options": {"command": "go run ./gen", "cwd": "orders"},
@@ -94,52 +96,60 @@ func TestProjectFilesWithoutTargetsAreComparedToo(t *testing.T) {
 	}
 }
 
-// A target may leave files though its own keys name no outputs: a default of
-// nx.json names them, or a plugin of the task runner gives them, and then
-// another target runs it first. Its inputs count.
+// A target may leave files though the project file names no outputs of it,
+// and its inputs count then. Only test and lint are taken to leave none, but
+// where a default of nx.json names outputs for them, or another target runs
+// them first.
 func TestTheInputsOfATargetThatMayLeaveFilesCount(t *testing.T) {
 	t.Parallel()
 	const byExecutor = `{"targetDefaults": {"nx:run-commands": {"outputs": ["{projectRoot}/gen"]}}}`
 	for _, c := range []struct {
 		name string
-		// gen are the keys of the target whose inputs change, test those of
-		// another, and nx is nx.json, "" for none.
-		gen, test, nx string
+		// target is the one whose inputs change, and keys are its other keys;
+		// beside are the keys of another target, and nx is nx.json, "" for
+		// none.
+		target, keys, beside, nx string
 		// same is true where the inputs do not count.
 		same bool
 	}{
-		{"no nx.json", ``, ``, ``, true},
-		{"an nx.json without defaults", ``, ``, `{"namedInputs": {"default": ["{projectRoot}/**/*"]}}`, true},
-		{"a default without outputs", ``, ``, `{"targetDefaults": {"gen": {"cache": true, "inputs": ["default"]}, "test": {"dependsOn": ["^build"]}}}`, true},
-		{"outputs of its name's default", ``, ``, `{"targetDefaults": {"gen": {"outputs": ["{projectRoot}/gen"]}}}`, false},
-		{"outputs of another name's default", ``, ``, `{"targetDefaults": {"regen": {"outputs": ["{projectRoot}/gen"]}}}`, true},
-		{"outputs of its executor's default", `"executor": "nx:run-commands"`, ``, byExecutor, false},
-		{"outputs of another executor's default", `"executor": "nx:run-script"`, ``, byExecutor, true},
-		{"outputs of a default for an executor, and it names none", ``, ``, byExecutor, false},
-		{"outputs of a pattern's default", ``, ``, `{"targetDefaults": {"g*": {"outputs": ["{projectRoot}/gen"]}}}`, false},
-		{"outputs of a default for some projects", ``, ``, `{"targetDefaults": {"gen": [{"cache": true}, {"projects": ["orders"], "outputs": ["{projectRoot}/gen"]}]}}`, false},
-		{"a target that runs it first", ``, `"dependsOn": ["lint", "gen"]`, ``, false},
-		{"a target that runs it first in the projects it depends on", ``, `"dependsOn": ["^gen"]`, ``, false},
-		{"a target that runs a project's first", ``, `"dependsOn": ["orders:gen"]`, ``, false},
-		{"a target that runs it first, written as an object", ``, `"dependsOn": [{"target": "gen", "projects": ["orders"]}]`, ``, false},
-		{"a target that runs first what a pattern names", ``, `"dependsOn": ["g*"]`, ``, false},
-		{"a target that runs first what cannot be read", ``, `"dependsOn": [["lint"]]`, ``, false},
-		{"a target that runs others first", ``, `"dependsOn": ["lint", "^regen", "gen:lint", {"target": "lint", "projects": ["gen"]}]`, ``, true},
-		{"a default that runs it first", ``, ``, `{"targetDefaults": {"test": {"dependsOn": ["gen"]}}}`, false},
-		{"a default for some projects that runs it first", ``, ``, `{"targetDefaults": {"test": [{"dependsOn": ["lint"]}, {"projects": ["orders"], "dependsOn": ["gen"]}]}}`, false},
-		{"a dependsOn that is no list", ``, `"dependsOn": "lint"`, ``, false},
-		{"an nx.json that does not parse", ``, ``, `{"targetDefaults": {}`, false},
-		{"defaults that are no object", ``, ``, `{"targetDefaults": ["gen"]}`, false},
-		{"a default that is no object", ``, ``, `{"targetDefaults": {"lint": "gen"}}`, false},
+		{"a test", "test", ``, ``, ``, true},
+		{"a lint", "lint", ``, ``, ``, true},
+		{"a build, whose outputs a plugin gives or Nx itself", "build", ``, ``, ``, false},
+		{"a prepare, whose outputs Nx itself gives", "prepare", ``, ``, ``, false},
+		{"a cached generator without outputs", "go-generate", `"cache": true`, ``, ``, false},
+		{"a target whose option outputPath names its outputs", "codegen", `"options": {"outputPath": "orders/gen"}`, ``, ``, false},
+		{"a target whose name only starts as test does", "test:data", ``, ``, ``, false},
+		{"an nx.json without defaults", "lint", ``, ``, `{"namedInputs": {"default": ["{projectRoot}/**/*"]}}`, true},
+		{"a default without outputs", "lint", ``, ``, `{"targetDefaults": {"lint": {"cache": true, "inputs": ["default"]}, "test": {"dependsOn": ["^build"]}}}`, true},
+		{"outputs of its name's default", "lint", ``, ``, `{"targetDefaults": {"lint": {"outputs": ["{projectRoot}/gen"]}}}`, false},
+		{"outputs of another name's default", "lint", ``, ``, `{"targetDefaults": {"relint": {"outputs": ["{projectRoot}/gen"]}}}`, true},
+		{"outputs of its executor's default", "lint", `"executor": "nx:run-commands"`, ``, byExecutor, false},
+		{"outputs of another executor's default", "lint", `"executor": "nx:run-script"`, ``, byExecutor, true},
+		{"outputs of a default for an executor, and it names none", "lint", ``, ``, byExecutor, false},
+		{"outputs of a pattern's default", "lint", ``, ``, `{"targetDefaults": {"l*": {"outputs": ["{projectRoot}/gen"]}}}`, false},
+		{"outputs of a default for some projects", "lint", ``, ``, `{"targetDefaults": {"lint": [{"cache": true}, {"projects": ["orders"], "outputs": ["{projectRoot}/gen"]}]}}`, false},
+		{"a target that runs it first", "lint", ``, `"dependsOn": ["build", "lint"]`, ``, false},
+		{"a target that runs it first in the projects it depends on", "lint", ``, `"dependsOn": ["^lint"]`, ``, false},
+		{"a target that runs a project's first", "lint", ``, `"dependsOn": ["orders:lint"]`, ``, false},
+		{"a target that runs it first, written as an object", "lint", ``, `"dependsOn": [{"target": "lint", "projects": ["orders"]}]`, ``, false},
+		{"a target that runs first what a pattern names", "lint", ``, `"dependsOn": ["l*"]`, ``, false},
+		{"a target that runs first what cannot be read", "lint", ``, `"dependsOn": [["build"]]`, ``, false},
+		{"a target that runs others first", "lint", ``, `"dependsOn": ["build", "^relint", "lint:build", {"target": "build", "projects": ["lint"]}]`, ``, true},
+		{"a default that runs it first", "lint", ``, ``, `{"targetDefaults": {"test": {"dependsOn": ["lint"]}}}`, false},
+		{"a default for some projects that runs it first", "lint", ``, ``, `{"targetDefaults": {"test": [{"dependsOn": ["build"]}, {"projects": ["orders"], "dependsOn": ["lint"]}]}}`, false},
+		{"a dependsOn that is no list", "lint", ``, `"dependsOn": "build"`, ``, false},
+		{"an nx.json that does not parse", "lint", ``, ``, `{"targetDefaults": {}`, false},
+		{"defaults that are no object", "lint", ``, ``, `{"targetDefaults": ["lint"]}`, false},
+		{"a default that is no object", "lint", ``, ``, `{"targetDefaults": {"build": "lint"}}`, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			file := func(inputs string) []byte {
-				gen := `"inputs": [` + inputs + `]`
-				if c.gen != "" {
-					gen += ", " + c.gen
+				keys := `"inputs": [` + inputs + `]`
+				if c.keys != "" {
+					keys += ", " + c.keys
 				}
-				return []byte(`{"name": "orders", "targets": {"gen": {` + gen + `}, "test": {` + c.test + `}}}`)
+				return []byte(`{"name": "orders", "targets": {"` + c.target + `": {` + keys + `}, "e2e": {` + c.beside + `}}}`)
 			}
 			var nx []byte
 			if c.nx != "" {
@@ -153,7 +163,7 @@ func TestTheInputsOfATargetThatMayLeaveFilesCount(t *testing.T) {
 			}
 			// What may leave files counts however little of it is there.
 			for _, more := range []string{`"outputs": []`, `"outputs": null`} {
-				c.gen = more
+				c.keys = more
 				if testimpact.SameRuns(file(`"default"`), file(`"default", "schema"`), nx) {
 					t.Errorf("with %s the inputs are left out", more)
 				}
@@ -182,6 +192,7 @@ func projectChanges(t *testing.T) map[string]string {
 		"an input more of a target with outputs":  with(`"inputs": ["{projectRoot}/schema/**/*"]`, `"inputs": ["{projectRoot}/schema/**/*", "source"]`),
 		"an input fewer of a target with outputs": with(`"inputs": ["{projectRoot}/schema/**/*"]`, `"inputs": []`),
 		"no inputs of a target with outputs":      with(`"inputs": ["{projectRoot}/schema/**/*"],`, ``),
+		"an input more of the build":              with(`["^source"]`, `["^source", "source"]`),
 		"inputs that move to one with outputs":    with(`"inputs": ["source", "{workspaceRoot}/schemas/a.json"],`, ``, `"inputs": ["{projectRoot}/schema/**/*"]`, `"inputs": ["source", "{workspaceRoot}/schemas/a.json"]`),
 		"the named inputs":                        with(`"namedInputs": {"source": ["{projectRoot}/**/*.go"]}`, `"namedInputs": {"source": ["{projectRoot}/**/*"]}`),
 		"no named inputs any more":                with(`"namedInputs": {"source": ["{projectRoot}/**/*.go"]},`, ``),
@@ -202,6 +213,7 @@ func projectChanges(t *testing.T) map[string]string {
 		"its name":                                with(`"name": "orders"`, `"name": "order"`),
 		"its schema":                              with(`schemas/project-schema.json`, `schemas/other.json`),
 		"a key the rule does not know":            with(`"tags"`, `"generators": {}, "tags"`),
+		"a key that starts with one slash":        with(`"tags"`, `"/": "x", "tags"`),
 		"targets that are no object":              with(`"targets": {`, `"targets": [], "was": {`),
 		"targets that are null":                   with(`"targets": {`, `"targets": null, "was": {`),
 		"a target that is no object":              with(`"lint": {}`, `"lint": []`),

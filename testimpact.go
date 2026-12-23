@@ -197,7 +197,7 @@
 // (project.json) runs every test of the module it is the project of, or
 // lies above or inside, and of no other module (ProjectOf): its targets
 // decide how its own tests run. So it does not where the change leaves how
-// they run as it was (SameRuns), as a new line of their inputs does. A
+// they run as it was (SameRuns), as a new input of its target test does. A
 // project file the config lists under fullRun runs every test everywhere.
 //
 // The recording after a landing records the tests the landing reaches, by

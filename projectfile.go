@@ -18,9 +18,9 @@ import (
 //
 // Only these keys may differ:
 //
-//   - the inputs of a target that leaves no files: by them the runner knows
-//     that a result it holds is of the same files, and may be used again. A
-//     target that runs, runs the same;
+//   - the inputs of the targets test and lint, where these leave no files:
+//     by them the runner knows that a result it holds is of the same files,
+//     and may be used again. A target that runs, runs the same;
 //   - a key that starts with "//", of the project or of a target, the
 //     comment of a format that has none.
 //
@@ -115,11 +115,17 @@ func (d *nxDefaults) UnmarshalJSON(text []byte) error {
 }
 
 // leaves reports whether the target of a name may leave files for the
-// tests, as a code generator does: it names outputs, or a default that may
-// be its own does. And where a target of the file, or a default, runs it
-// first (dependsOn): a plugin of the runner may give it outputs, which
-// neither file names.
+// tests, as a code generator does. Only test and lint are taken to leave
+// none, where neither the project file nor nx.json names outputs for them
+// or has another target run them first (dependsOn).
 func leaves(name string, targets map[string]nxTarget, defaults map[string]nxDefaults) bool {
+	if name != "test" && name != "lint" {
+		// These two files need not tell of its outputs: the runner takes
+		// them from a plugin too, from a package.json beside the project
+		// file and from the option outputPath, and has its own for build
+		// and prepare. And a cached generator may name none at all.
+		return true
+	}
 	own := targets[name]
 	if own.Outputs != nil {
 		return true

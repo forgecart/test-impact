@@ -803,7 +803,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 				plan.Full = append(plan.Full, c.Path+" changed: "+why)
 				continue
 			}
-			s.notes = append(s.notes, c.Path+" changed, but not how its targets run (its inputs or its comments alone): it is judged as any other file")
+			s.notes = append(s.notes, c.Path+" changed, but not how its targets run (the inputs of test or lint, or a comment alone): it is judged as any other file")
 		}
 		if s.unlisted(c.Path) {
 			plan.Full = append(plan.Full, c.Path+" changed: no rule of the config says what it reaches (otherFiles: full)")
