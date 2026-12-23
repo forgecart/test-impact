@@ -435,6 +435,10 @@ func runRest(ctx context.Context, w world, cfg *testimpact.Config, f restFlags, 
 	if cfg, err = forVariant(cfg, f.variant, "run", w.getenv, true); err != nil {
 		return err
 	}
+	// go test names a package by its import path, the plan by its directory.
+	if err := needPrefix(cfg, f.root); err != nil {
+		return err
+	}
 	if err := p.checkRest(f.root); err != nil {
 		return err
 	}

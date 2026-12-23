@@ -260,6 +260,11 @@ func attribute(ctx context.Context, args []string, w world, stdout, stderr io.Wr
 	}
 	if done.Rest != nil {
 		a.plain = done.Rest.Failed
+		// A test that failed plainly runs again beside others too, where go
+		// test names its package by the import path (goTestBeside).
+		if err := needPrefix(cfg, abs); err != nil {
+			return err
+		}
 	}
 	a.candidates, a.cut, a.problem = candidatesOf(*selectionsFile, dir, done.Commit)
 	if a.scratch, err = os.MkdirTemp("", "testimpact-attribute"); err != nil {

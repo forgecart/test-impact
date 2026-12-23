@@ -351,6 +351,48 @@ func TestAttributeRunsAPlainFailureAgainTheWayItFailed(t *testing.T) {
 	}
 }
 
+// A config need not name the module prefix: attribute derives it from go.work,
+// and so knows what go test says of the package it runs the test in beside the
+// others. A recording of every test needs none.
+func TestAttributeDerivesTheModulePrefix(t *testing.T) {
+	t.Parallel()
+	head := landingCommit(1)
+	without := func(r *attributionRun) {
+		text := string(mustRead(t, r.config))
+		bare := strings.Replace(text, "module:\n  prefix: "+fixturePrefix+"\n", "", 1)
+		if bare == text {
+			t.Fatalf("the config names no prefix:\n%s", text)
+		}
+		r.config = filepath.Join(t.TempDir(), "bare.testimpact.yaml")
+		if err := os.WriteFile(r.config, []byte(bare), 0o600); err != nil {
+			t.Fatalf("write the config: %v", err)
+		}
+	}
+	r := newAttributionRun(t, 2)
+	r.ranPlainly(plainFailure{Skip: []string{"TestPasses"}})
+	without(r)
+	for file, body := range map[string]string{"go.work": "go 1.27\n\nuse ./e2e\n", "e2e/go.mod": "module " + fixturePrefix + "e2e\n\ngo 1.27\n"} {
+		if err := os.WriteFile(filepath.Join(r.w.root, file), []byte(body), 0o600); err != nil {
+			t.Fatalf("write the workspace: %v", err)
+		}
+	}
+	// It passes alone, and fails beside TestPasses since the last landing.
+	r.w.atHead[broken] = rerunPasses
+	r.w.beside = besideRuns{short(landingCommit(0)): rerunPasses}
+	want := []rerunDone{{head, byGoTest, endPassed}, {head, byGoTestBeside, endFailed}, {landingCommit(0), byGoTestBeside, endPassed}}
+	if got := r.one(); got.Class != testimpact.ClassRuleGap || got.Landing != head || !slices.Equal(got.Reruns, want) {
+		t.Errorf("without module.prefix: attributed %+v, want a gap of the rules by the last landing after the runs %+v\n%s", got, want, r.stdout)
+	}
+
+	// A recorded failure, in a root whose go.work is not even there.
+	r = newAttributionRun(t, 2)
+	without(r)
+	r.w.recorder[broken], r.w.redFrom[broken] = []string{rerunFails}, head
+	if got := r.one(); got.Class != testimpact.ClassRuleGap || got.Landing != head {
+		t.Errorf("a recorded failure: attributed %+v, want a gap of the rules by the last landing\n%s", got, r.stdout)
+	}
+}
+
 // A package that failed as a whole runs again once for all of its tests: at
 // the head, and at each landing the search asks for. A test that failed when
 // it was recorded is not kept waiting by it, and takes its turn first.

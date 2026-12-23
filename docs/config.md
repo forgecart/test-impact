@@ -101,7 +101,7 @@ These are refused, by `plan`, `record` and `import`, and by `prune` for the modu
 - a module whose path is not the prefix plus its directory, and that `module.paths` does not name.
 
 The check matters: coverage of code outside the prefix and the modules of `module.paths` is not recorded, so a wrong prefix would hide a whole module from every map.
-`compare` derives the prefix when the config gives none.
+`compare`, `verdict`, `run -rest` and, for a test that failed there, `attribute` derive the prefix too when the config gives none.
 
 ### `module.paths`
 

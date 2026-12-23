@@ -260,6 +260,8 @@ func TestALandingThatBreaksATestThePlanLeavesOutIsSeen(t *testing.T) {
 	t.Parallel()
 	const asks, sums = "libs/asks TestAFileIsThere", "libs/sum TestSum"
 	files := reachedModule("")
+	// The config names no module prefix: each command derives it.
+	files[reachedConfig] = strings.Replace(files[reachedConfig], "module:\n  prefix: "+fixturePrefix+"\n", "", 1)
 	files["libs/asks/asks.go"] = "package asks\n\nimport \"os\"\n\nfunc There(name string) bool {\n\t_, err := os.Stat(name)\n\treturn err == nil\n}\n"
 	files["libs/asks/asks_test.go"] = "package asks\n\nimport \"testing\"\n\nfunc TestAFileIsThere(t *testing.T) {\n\tif !There(\"../../data/flag\") {\n\t\tt.Error(\"the flag is gone\")\n\t}\n}\n\nfunc TestNoFileIsThere(t *testing.T) {\n\tif There(\"nothing\") {\n\t\tt.Error(\"nothing is there\")\n\t}\n}\n"
 	files["data/flag"] = "on\n"

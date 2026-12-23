@@ -974,6 +974,33 @@ func TestRunRestOfNamedPackagesInAVariant(t *testing.T) {
 	}
 }
 
+// A config need not name the module prefix: run -rest derives it from go.work,
+// as plan does, for go test names a package by its import path. Where none can
+// be derived nothing runs.
+func TestRunRestDerivesTheModulePrefix(t *testing.T) {
+	t.Parallel()
+	w := newRestWorld(t, nil, map[string][]string{"libs/a": {"TestA", "TestB"}})
+	write := func(file, body string) {
+		if err := os.WriteFile(filepath.Join(w.root, file), []byte(body), 0o600); err != nil {
+			t.Fatalf("write the workspace: %v", err)
+		}
+	}
+	write(restConfig, "version: 1\n")
+	w.programs.ends["libs/a TestB"] = "fail"
+	ran, printed, err := w.run(t.Context())
+	if !fail.Has(err, codeFailed) || !strings.Contains(err.Error(), "1 of 2 tests failed when they ran plainly: libs/a TestB") {
+		t.Errorf("run -rest without module.prefix: %v, want it to fail for TestB alone\n%s", err, printed)
+	}
+	if ends := endsOf(ran); !maps.Equal(ends, map[string]string{"libs/a TestA": ranPassed, "libs/a TestB": ranFailed}) {
+		t.Errorf("the tests ended as %v", ends)
+	}
+	write("libs/go.mod", "module example.com/elsewhere\n\ngo 1.27\n")
+	w.programs.calls = nil
+	if _, _, err := w.run(t.Context()); !fail.Has(err, entry.CodeUsage) || !strings.Contains(err.Error(), "no module prefix fits") || len(w.programs.calls) != 0 {
+		t.Errorf("run -rest of a module that has no prefix: %v after the calls %q, want a refusal", err, w.programs.calls)
+	}
+}
+
 // Nothing to run is said, and written to a file, where the plan says so.
 // Where the plan says nothing of a rest, or something that cannot be, the
 // command refuses: a job that ran nothing must not look like one that had
