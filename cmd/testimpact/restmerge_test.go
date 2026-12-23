@@ -288,6 +288,12 @@ func TestRecordOfAShardOfTheRestAloneRecordsNothing(t *testing.T) {
 			t.Errorf("record -shard %s of a plan of two: %v, want %s", shard, err, entry.CodeUsage)
 		}
 	}
+	// Packages that are named, as for a variant's pass, are of no shard: they
+	// are built whatever the plan's shards are.
+	r.calls = nil
+	if err := r.do(io.Discard, "record", "-root", r.root, "-plan", plan, "-packages", "e2e/a", "-out", out); err != nil || !slices.ContainsFunc(r.calls, func(call string) bool { return strings.HasPrefix(call, "go test -c ") }) {
+		t.Errorf("record -packages of a plan of two shards: %v after %q, want the package built", err, r.calls)
+	}
 }
 
 // matrix weighs a shard by what it records and what it runs plainly, and a
