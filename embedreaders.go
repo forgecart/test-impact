@@ -42,9 +42,14 @@ import (
 // the variable, directly or through other declarations of the test files
 // (testEmbedReaders): only code that names it hands on what it holds. Where a
 // directive of the package's other Go files takes the file as well, it
-// reaches these tests, and beside them those that its own rule says. A file
-// that the map's commit does not hold reaches every test of the package, for
-// one may have looked for it in vain when it was recorded (lookedFor).
+// reaches these tests, and beside them those that its own rule says.
+//
+// A test may open the file by its name as well: its record says so, as for any
+// file. It does not say that the test looked in vain for a file that was not
+// there, so a new file reaches every test of the package. Nor does a record that
+// is older than the code its test runs say what the test opens now, so every
+// other file reaches the tests of the package that have one (stale). Neither
+// holds for a Go file outside testdata: that is code, and judged as such.
 //
 // Names and recordings do not show every way to a file that a test file embeds,
 // and a test that breaks in one of these is left out:
@@ -60,8 +65,8 @@ import (
 //     variable, or a declaration that reads it;
 //   - it only asks after the file with os.Stat, which opens nothing, and the
 //     file went or has another size;
-//   - it looks for a Go file by its name, outside testdata, that was not there
-//     when it was recorded.
+//   - it opens a Go file outside testdata by its name, and did not when it was
+//     recorded, for the file was not there or a landing changed the test since.
 //
 // Every test that executed the package is picked, as before, where that
 // cannot be shown (embedReaders): for a file added or removed (a pattern
@@ -138,6 +143,10 @@ type testEmbed struct {
 // a test file, and the way it comes to it: "references h, which references the
 // //go:embed variable v of <file>".
 type testReader struct{ test, way string }
+
+// testData is a changed data file that a test file of the package in dir embeds:
+// that it is opened by its name, the records of the package's tests alone say.
+type testData struct{ dir, file string }
 
 // embedVar is one //go:embed variable of a package.
 type embedVar struct {
@@ -295,10 +304,10 @@ func (s *selection) tookBefore(dir string, src *embedSource, takes func(pattern 
 
 // pickTestEmbedded picks, for a changed file that the directives embeds of
 // the package's test files take, the tests that read one of their variables,
-// or every test of the package where those cannot be told, or where one may
-// have looked for the file (lookedFor). What a file that no test reads can break
-// is the build of the test binary, where it came, went or is no regular file any
-// more: any test shows that, so the cheapest runs.
+// or every test of the package where those cannot be told or the file is new.
+// What a file that no test reads can break is the build of the test binary,
+// where it came, went or is no regular file any more: any test shows that, so
+// the cheapest runs.
 func (s *selection) pickTestEmbedded(dir string, c Change, embeds []*testEmbed) bool {
 	links := func(e *testEmbed) string {
 		of := "the //go:embed directive of " + e.file
@@ -307,8 +316,14 @@ func (s *selection) pickTestEmbedded(dir string, c Change, embeds []*testEmbed) 
 		}
 		return "a test of " + dir + ", whose test binary alone links " + of + ", whose patterns take " + c.Path + ", which changed"
 	}
-	if s.lookedFor(c) {
-		return s.pickPackage(dir, links(embeds[0])+" (every test of the package stands for it: the map's commit does not hold the file, and a test may have looked for it when it was recorded)")
+	// A Go file outside testdata is code, and judged as such.
+	data := !strings.HasSuffix(c.Path, ".go") || inTestdata(c.Path)
+	if data && c.Status == 'A' {
+		// A test may have looked for the file in vain, as a fuzz target does for
+		// its first corpus file, or a test for a file it can do without. No
+		// recording shows that, and the next map would not know the file either:
+		// it takes the record of a test that a plan leaves out from the map before.
+		return s.pickPackage(dir, links(embeds[0])+" (every test of the package stands for it: the file is new, and a test may have looked for it when it was recorded)")
 	}
 	for _, e := range embeds {
 		if !e.followed {
@@ -318,6 +333,9 @@ func (s *selection) pickTestEmbedded(dir string, c Change, embeds []*testEmbed) 
 		if e.problem != "" {
 			return s.pickPackage(dir, links(e)+" (every test of the package stands for it: "+e.problem+")")
 		}
+	}
+	if data {
+		s.testData = append(s.testData, testData{dir, c.Path})
 	}
 	reached := false
 	for _, e := range embeds {
@@ -339,21 +357,6 @@ func (s *selection) pickTestEmbedded(dir string, c Change, embeds []*testEmbed) 
 	}
 	// Tests the map does not hold are picked already (extra).
 	return len(s.in.Tests[dir]) > 0
-}
-
-// lookedFor reports whether a test may have looked for a changed file in vain
-// when it was recorded, as a fuzz target does for its first corpus file, or a
-// test for a file it can do without. No recording shows that, and the next map
-// would not know the file either: it takes the record of a test that a plan
-// leaves out from the map before. That is any file that the map's commit does
-// not hold: one that came, or one that a landing brought since, with a test that
-// needs it perhaps, and the change took away. A Go file is code, and judged as
-// such, unless it lies in testdata.
-func (s *selection) lookedFor(c Change) bool {
-	if strings.HasSuffix(c.Path, ".go") && !inTestdata(c.Path) {
-		return false
-	}
-	return c.Status == 'A' || slices.Contains(s.in.Since, Change{Path: c.Path, Status: 'A'})
 }
 
 // testEmbedReaders returns the tests that can read the variable of the

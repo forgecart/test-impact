@@ -40,7 +40,8 @@ const (
 	RuleSometimes RuleID = "sometimes"
 	// RuleStale is a record older than the code it runs: at its widest it
 	// is picked again for a changed migration, fixture or roles file, for a
-	// keyed file it read and of which a key came or went, and for a file in
+	// keyed file it read and of which a key came or went, for a data file
+	// that a test file of its package embeds, and for a file in
 	// a package that came after the map's commit (one of which the
 	// repository held no Go file but test files at the map's commit).
 	RuleStale RuleID = "stale"
@@ -93,7 +94,8 @@ const (
 	// sometimes reaches the tests that executed it, of any block (pickKey).
 	levelFunction = "function"
 	// levelCame: an older record is picked again only for a file in or
-	// under a package that came after the map's commit, and for a keyed file
+	// under a package that came after the map's commit, for a data file that a
+	// test file of its package embeds, and for a keyed file
 	// a changed key of which code that came since names (stale).
 	levelCame = "came"
 	// levelReaders: an init function that only registers reaches the

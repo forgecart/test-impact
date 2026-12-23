@@ -466,12 +466,14 @@ Where only `//go:embed` directives of the package's test files take it, and no d
 Of the package's tests it picks those that name the variable, directly or through other declarations of the test files, with the reason `references <helper>, which references the //go:embed variable <variable> of <file>, ...`.
 Where no test does, all that the file can break is the build of the test binary, and the cheapest test of the package is picked, which shows it as any other would.
 Where a directive of the package's other Go files takes the file as well, it picks these tests, and beside them the ones below.
-That holds for a file that was removed as well; it does not for an imported map, or where a Go file of the package does not parse, which leave the rule as below.
+A test that opens the file by its name is picked for what its record says, as for any file.
+A record that is older than the code its test runs, for a landing changed that code after the map's commit, does not say what the test opens now: such a test of the package is picked too, at every level of `stale` ([levels](levels.md)).
+A Go file outside `testdata` is code, and an older record is trusted for it.
+All this holds for a file that was removed as well; it does not for an imported map, or where a Go file of the package does not parse, which leave the rule as below.
 Every test of the package is picked instead, with a reason that ends `(every test of the package stands for it: <why>)`, when:
 
-- the map's commit does not hold the file, for it was added since: a test may have looked for it in vain when it was recorded, as a fuzz target does for its first corpus file or a test for a file it can do without, and no recording shows that.
-  Once these tests are recorded with the file, the map knows which of them open it.
-  A Go file that was added outside `testdata` is code, and no reason to run every test;
+- the file is new, and no Go file outside `testdata`: a test may have looked for it in vain when it was recorded, as a fuzz target does for its first corpus file or a test for a file it can do without, and no recording shows that.
+  Once these tests are recorded with the file, the map knows which of them open it;
 - the directive stands before no variable of its own, before a blank one or before an exported one;
 - a Go file of the package that is no test file names the variable, or a declaration of the test files that reads it: any test may run that code, which builds together with the test files alone;
 - `TestMain`, an `init` function of a test file, or the initialiser of a variable that calls, receives or may fail reads the variable: each runs when every test starts;
@@ -489,7 +491,7 @@ A test that breaks in one of these is missed:
 - it runs code of another package that uses an exported declaration of the test files, and so builds within this test binary alone;
 - it runs code of another package whose `//go:linkname` directive names the variable, or a declaration that reads it;
 - it only asks after the file with `os.Stat` and never opens it, which the recording does not see, and the file was removed or has another size;
-- it looks for a Go file by its name, outside `testdata`, that was not there when it was recorded.
+- it opens a Go file outside `testdata` by its name, and did not when it was recorded: the file was not there, or a landing changed the test since.
 
 Where the pattern stands before an unexported variable, the package's own source can say which functions read it, and the file picks only the tests that executed one of them:
 a function that names the variable (one that returns it or hands it to another function among them), a function that names a package-level variable initialised from it without a call (`var sources = []fs.FS{files}`), and a function literal of such a variable.
@@ -1021,7 +1023,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | rule | ladder, widest first | the narrower level |
 |---|---|---|
 | `sometimes` | `package`, `function` | a changed function that a test executes only sometimes picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came`, `came` | an older record is picked again only for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit, not merely one the module's map does not know) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles, nor for a keyed file of which any key came or went |
+| `stale` | `db+came`, `came` | an older record is picked again only for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles, nor for a keyed file of which any key came or went |
 | `registration` | `readers+probe`, `readers` | an init function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker`, `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive`, `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |

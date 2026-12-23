@@ -750,13 +750,14 @@ func TestParent(t *testing.T) {
 	}, before, recorded, base, of("own", "TestNoPanic"), all(of("own", "TestNoPanic"), of("gone", "TestData"), of("pace", "TestApart")))
 }
 
-// No recording sees a test look for a file that is not there. Here such a file
-// comes: the first corpus file of a fuzz target, a text file that a test can do
-// without, and a Go file in testdata. A test file of each package embeds the
-// package's testdata, which one other test reads. The next map knows who opened
-// the file. And where the change takes away what a landing brought since the map,
-// the map holds neither the file nor which test needs it.
-func TestAFileATestLookedForInVainPicksItWhenItComes(t *testing.T) {
+// A recording sees which files a test opens, but not that it looks for one that is
+// not there. Here such a file comes: the first corpus file of a fuzz target, a text
+// file that a test can do without, and a Go file in testdata. A test file of each
+// package embeds the package's testdata, which one other test reads. The next map
+// knows who opened the file. No map knows what a test opens since a landing after
+// it changed the test: here a file that came with the landing and goes again, and
+// one that was there before and changes.
+func TestAFilePicksTheTestsWhoseRecordCannotSayThatTheyOpenIt(t *testing.T) {
 	t.Parallel()
 	// source is a test file that embeds the package's testdata, with a test that
 	// reads the variable, and the code given.
@@ -767,10 +768,10 @@ func TestAFileATestLookedForInVainPicksItWhenItComes(t *testing.T) {
 		}
 		return text + ")\n\n//go:embed testdata\nvar data embed.FS\n\nfunc TestData(t *testing.T) { _ = data }\n" + code
 	}
-	// asks is a test that fails where the error of reading the file is as said,
-	// and one that does nothing.
-	asks := func(file, is string) string {
-		return "\nfunc TestMore(t *testing.T) {\n\tif _, err := os.ReadFile(\"testdata/" + file + "\"); err " + is + " {\n\t\tt.Fatal(err)\n\t}\n}\n\nfunc TestApart(t *testing.T) {}\n"
+	// asks is a test that fails where the error of reading the file, and its text,
+	// are as said, and one that does nothing.
+	asks := func(file, are string) string {
+		return "\nfunc TestMore(t *testing.T) {\n\tif body, err := os.ReadFile(\"testdata/" + file + "\"); err " + are + " {\n\t\tt.Fatal(string(body), err)\n\t}\n}\n\nfunc TestApart(t *testing.T) {}\n"
 	}
 	corpus := func(text string) map[string]string {
 		return map[string]string{"libs/parse/testdata/fuzz/FuzzParse/first": "go test fuzz v1\nstring(\"" + text + "\")\n"}
@@ -803,7 +804,12 @@ func TestAFileATestLookedForInVainPicksItWhenItComes(t *testing.T) {
 		[]string{"libs/parse FuzzParse"}, []string{"libs/parse FuzzParse", "libs/parse TestData"})
 
 	w.git("reset", "-q", "--hard", base)
-	landed := w.commit(map[string]string{"libs/text/testdata/more.txt": "one\n", "libs/text/text_test.go": source("text", asks("more.txt", "!= nil"), "os")})
-	w.holds("a file went that came with a landing since the map", map[string]string{"libs/text/testdata/more.txt": ""}, w.results(), recorded, landed,
-		[]string{"libs/text TestMore"}, []string{"libs/text TestApart", "libs/text TestData", "libs/text TestMore"})
+	landed := w.commit(map[string]string{
+		"libs/text/testdata/more.txt": "one\n",
+		"libs/text/text_test.go":      source("text", asks("more.txt", "!= nil"), "os"),
+		"libs/code/code_test.go":      source("code", asks("kept.txt", "== nil && string(body) == \"two\\n\""), "os"),
+	})
+	w.holds("files that tests open only since a landing", map[string]string{"libs/text/testdata/more.txt": "", "libs/code/testdata/kept.txt": "two\n"}, w.results(), recorded, landed,
+		[]string{"libs/code TestMore", "libs/text TestMore"},
+		[]string{"libs/code TestData", "libs/code TestMore", "libs/text TestData", "libs/text TestMore"})
 }

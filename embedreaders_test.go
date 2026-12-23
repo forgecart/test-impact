@@ -678,7 +678,14 @@ func TestApart(t *testing.T) { New() }
 func seenInput(cfg *testimpact.Config, files map[string]string, file string, status byte, idle ...string) testimpact.Input {
 	old, updated, tests := maps.Clone(files), maps.Clone(files), map[string][]string{}
 	var recorded []testimpact.Recorded
+	// The map knows the patterns of the package's directives.
+	patterns := []string{"*.txt"}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
+		for line := range strings.Lines(files[name]) {
+			if of, ok := strings.CutPrefix(line, "//go:embed "); ok && path.Dir(name) == "libs/kit" {
+				patterns = append(patterns, strings.Fields(of)...)
+			}
+		}
 		if !strings.HasSuffix(name, "_test.go") || !cfg.Built(name, []byte(files[name])) {
 			continue
 		}
@@ -710,7 +717,7 @@ func seenInput(cfg *testimpact.Config, files map[string]string, file string, sta
 		Config: cfg,
 		Map: testimpact.Build("c0", "libs", nil, recorded, map[string]testimpact.Package{
 			"libs/app": {Imports: []string{"libs/kit"}},
-			"libs/kit": {Patterns: []string{"*.go", "*.txt", "testdata"}},
+			"libs/kit": {Patterns: patterns},
 		}),
 		Tests: tests, Source: source{old: old, updated: updated},
 		Changes: []testimpact.Change{{Path: "libs/kit/" + file, Status: status}},
@@ -1087,23 +1094,24 @@ func TestAFileThatThePackageAndATestFileEmbedReachesTheReadersOfBoth(t *testing.
 	}
 }
 
-// A test may have looked for a file that the map's commit does not hold, and a
-// recording does not see one that finds nothing: such a file reaches every test
-// of the package, whoever reads the variable. It is one that came, or one that a
-// landing brought since and the change took away; one that a landing changed is
-// none. A Go file is code, and reaches the readers alone, unless it lies in
-// testdata.
-func TestAFileTheMapDoesNotHoldReachesEveryTestOfThePackageThatEmbedsIt(t *testing.T) {
+// embedsMore is a test file of libs/kit whose test TestMore reads the files that
+// the pattern takes.
+func embedsMore(pattern string) string {
+	return "package kit\n\nimport (\n\t\"embed\"\n\t\"testing\"\n)\n\n//go:embed " + pattern + "\nvar more embed.FS\n\nfunc TestMore(t *testing.T) { _ = more }\n"
+}
+
+// A test may have looked for a new file when it was recorded, and a recording does
+// not see one that finds nothing: the file reaches every test of the package,
+// whoever reads the variable. A Go file is code, and reaches the readers alone,
+// unless it lies in testdata.
+func TestANewFileThatATestFileEmbedsReachesEveryTestOfItsPackage(t *testing.T) {
 	t.Parallel()
 	const every, readers = "kit TestApart, kit TestDirect, kit TestThrough", "kit TestDirect, kit TestThrough"
 	const text, more = "text of libs/kit/kit_test.go", "more of libs/kit/more_test.go"
-	embeds := func(pattern string) string {
-		return "package kit\n\nimport (\n\t\"embed\"\n\t\"testing\"\n)\n\n//go:embed " + pattern + "\nvar more embed.FS\n\nfunc TestMore(t *testing.T) { _ = more }\n"
-	}
 	cases := []struct {
 		name string
-		// file has the status given as from the map's commit, and landed the
-		// one that a landing since left it with, 0 for none.
+		// file has the status given as from the map's commit, and landed the one
+		// that a landing since left it with, 0 for none.
 		file           string
 		status, landed byte
 		files          map[string]string
@@ -1115,8 +1123,7 @@ func TestAFileTheMapDoesNotHoldReachesEveryTestOfThePackageThatEmbedsIt(t *testi
 	}{
 		{"it came", "golden.txt", 'A', 0, nil, nil, every, text},
 		{"it came with a landing, and the change edits it", "golden.txt", 'A', 'A', nil, nil, every, text},
-		{"it came with a landing, and the change takes it away", "golden.txt", 'M', 'A', nil, nil, every, text},
-		{"a landing changed it too", "golden.txt", 'M', 'M', nil, nil, readers, ""},
+		{"it is not new", "golden.txt", 'M', 'M', nil, nil, readers, ""},
 		{
 			"no test reads the variable", "golden.txt", 'A', 0,
 			map[string]string{"kit/kit_test.go": strings.NewReplacer("_ = text", "", "check(t)", "").Replace(seenTest)}, nil, every, text,
@@ -1128,17 +1135,17 @@ func TestAFileTheMapDoesNotHoldReachesEveryTestOfThePackageThatEmbedsIt(t *testi
 		},
 		{
 			"a corpus file", "testdata/fuzz/FuzzKit/one", 'A', 0,
-			map[string]string{"kit/more_test.go": embeds("testdata"), "kit/testdata/fuzz/FuzzKit/one": "go test fuzz v1\n"},
+			map[string]string{"kit/more_test.go": embedsMore("testdata"), "kit/testdata/fuzz/FuzzKit/one": "go test fuzz v1\n"},
 			nil, every + ", kit TestMore", more,
 		},
 		{
 			"a Go file in testdata", "testdata/more.go", 'A', 0,
-			map[string]string{"kit/more_test.go": embeds("testdata"), "kit/testdata/more.go": "package more\n"},
+			map[string]string{"kit/more_test.go": embedsMore("testdata"), "kit/testdata/more.go": "package more\n"},
 			nil, every + ", kit TestMore", more,
 		},
 		{
 			"a Go file of the package", "more.go", 'A', 0,
-			map[string]string{"kit/more_test.go": embeds("*.go"), "kit/more.go": "package kit\n"}, nil, "kit TestMore", "",
+			map[string]string{"kit/more_test.go": embedsMore("*.go"), "kit/more.go": "package kit\n"}, nil, "kit TestMore", "",
 		},
 	}
 	for _, c := range cases {
@@ -1148,8 +1155,95 @@ func TestAFileTheMapDoesNotHoldReachesEveryTestOfThePackageThatEmbedsIt(t *testi
 			if c.landed != 0 {
 				in.Since = []testimpact.Change{{Path: "libs/kit/" + c.file, Status: c.landed}}
 			}
+			got, reasons := selectSeen(t, in)
+			if want := slices.Sorted(strings.SplitSeq(c.want, ", ")); !slices.Equal(got, want) {
+				t.Errorf("picked %q, want %q", got, want)
+			}
+			why := ""
+			if c.of != "" {
+				why = "a test of libs/kit, whose test binary alone links " + c.of + ", whose patterns take libs/kit/" + c.file + ", which changed (every test of the package stands for it: the file is new, and a test may have looked for it when it was recorded)"
+			}
+			if reasons["kit TestApart"] != why {
+				t.Errorf("the reasons of TestApart = %q, want %q", reasons["kit TestApart"], why)
+			}
+		})
+	}
+}
+
+// Which tests open a file by its name, their records say, and one that is older
+// than the code its test runs does not say it of the test as it is now. So such a
+// test runs for a file that a test file of its package embeds, at every level. A
+// Go file is code, and an older record is trusted for it, unless it lies in
+// testdata.
+func TestAFileATestFileEmbedsRunsTheTestsOfItsPackageWhoseRecordIsOld(t *testing.T) {
+	t.Parallel()
+	const readers, apart = "kit TestDirect, kit TestThrough", "kit TestApart, "
+	// Before the landing TestApart did nothing.
+	test := map[string]string{"kit/kit_test.go": strings.Replace(seenTest, "{ New() }", "{}", 1)}
+	code := map[string]string{"kit/kit.go": "package kit\n\ntype Kit struct{ size int }\n\nfunc New() *Kit { return &Kit{size: 2} }\n"}
+	const own, ran = "its test function changed in libs/kit/kit_test.go", "executed libs/kit/kit.go New, which changed"
+	came := testimpact.Levels{Stale: "came"}
+	cases := []struct {
+		name string
+		// file has the status given as from the map's commit, and landed the one
+		// that a landing since left it with, 0 for none.
+		file           string
+		status, landed byte
+		files          map[string]string
+		// before are the other files that the landing changed, as the map's
+		// commit had them.
+		before map[string]string
+		levels testimpact.Levels
+		// idle are the tests that ran none of the package's code.
+		idle []string
+		// want are the picks, and old says why the record of TestApart is old, ""
+		// where that test is not picked.
+		want, old string
+	}{
+		{"it changed", "golden.txt", 'M', 0, nil, test, testimpact.Levels{}, nil, apart + readers, own},
+		{"it changed, at the level that trusts older records", "golden.txt", 'M', 0, nil, test, came, nil, apart + readers, own},
+		{"it went", "golden.txt", 'D', 0, nil, test, testimpact.Levels{}, nil, apart + readers, own},
+		{"the landing changed it too", "golden.txt", 'M', 'M', nil, test, testimpact.Levels{}, nil, apart + readers, own},
+		{"the landing brought it, and the change takes it away", "golden.txt", 'M', 'A', nil, test, testimpact.Levels{}, nil, apart + readers, own},
+		{"the landing took it away, and the change brings it back", "golden.txt", 'M', 'D', nil, test, testimpact.Levels{}, nil, apart + readers, own},
+		{"the landing changed it alone", "golden.txt", 'M', 'M', nil, nil, testimpact.Levels{}, nil, readers, ""},
+		{
+			"the landing changed what a test runs, and one of another package", "golden.txt", 'M', 0, nil, code, testimpact.Levels{},
+			[]string{"TestDirect", "TestThrough"}, apart + readers, ran,
+		},
+		{
+			"the package's own code embeds it too, and no test ran any", "golden.txt", 'M', 0,
+			map[string]string{"kit/own.go": "package kit\n\nimport _ \"embed\"\n\n//go:embed golden.txt\nvar own string\n"}, test, testimpact.Levels{},
+			[]string{"TestApart", "TestDirect", "TestRun", "TestThrough"}, apart + readers, own,
+		},
+		{
+			"a Go file in testdata", "testdata/more.go", 'M', 0,
+			map[string]string{"kit/more_test.go": embedsMore("testdata"), "kit/testdata/more.go": "package more\n"}, test, testimpact.Levels{}, nil,
+			apart + "kit TestMore", own,
+		},
+		{
+			"a Go file of the package", "more.go", 'M', 0,
+			map[string]string{"kit/more_test.go": embedsMore("*.go"), "kit/more.go": "package kit\n"}, test, testimpact.Levels{}, nil,
+			"kit TestMore", "",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			in := seenInput(fixtureConfig(t), seenPackage(c.files), c.file, c.status, c.idle...)
+			in.Levels = c.levels
+			trees := in.Source.(source)
+			for file, body := range c.before {
+				trees.old["libs/"+file] = body
+				in.Since = append(in.Since, testimpact.Change{Path: "libs/" + file, Status: 'M'})
+			}
+			if c.landed != 0 {
+				in.Since = append(in.Since, testimpact.Change{Path: "libs/kit/" + c.file, Status: c.landed})
+			}
+			if strings.HasSuffix(c.file, ".go") {
+				trees.old["libs/kit/"+c.file] = trees.updated["libs/kit/"+c.file] + "\nconst before = 1\n"
+			}
 			if c.status == 'M' && c.landed == 'A' {
-				trees := in.Source.(source)
 				delete(trees.old, "libs/kit/"+c.file)
 				delete(trees.updated, "libs/kit/"+c.file)
 			}
@@ -1158,8 +1252,8 @@ func TestAFileTheMapDoesNotHoldReachesEveryTestOfThePackageThatEmbedsIt(t *testi
 				t.Errorf("picked %q, want %q", got, want)
 			}
 			why := ""
-			if c.of != "" {
-				why = "a test of libs/kit, whose test binary alone links " + c.of + ", whose patterns take libs/kit/" + c.file + ", which changed (every test of the package stands for it: the map's commit does not hold the file, and a test may have looked for it when it was recorded)"
+			if c.old != "" {
+				why = "its record is older than the code it runs (" + c.old + ", since the map's commit), and the change touches libs/kit/" + c.file + ", which reaches a test by what its record says it opened"
 			}
 			if reasons["kit TestApart"] != why {
 				t.Errorf("the reasons of TestApart = %q, want %q", reasons["kit TestApart"], why)
