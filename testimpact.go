@@ -222,6 +222,12 @@
 // as nx.json there does, but where the change is in comments and in inputs
 // that only grew (onlyGrew).
 //
+// For a file that decides merely how the tests run, one green run of every
+// test is enough (Rule.Once): where an earlier commit of the change was tested
+// in full for the file, and all that this commit changed is still as it was
+// there, or where a later run of the change is of every test before it lands
+// (Input.Proven), the file is judged as any file is.
+//
 // The recording after a landing records the tests the landing reaches, by
 // the same selection, function by function and never block by block, and
 // carries the others from the map before (Carry): every test that executed

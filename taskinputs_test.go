@@ -506,6 +506,38 @@ func TestAnotherRuleMayStillTakeATaskFileWhoseInputsGrew(t *testing.T) {
 	}
 }
 
+// No run is of every test for a file whose inputs only grew. So where a rule
+// marked once lists the file, a plan leaves none to a later run and says so of
+// no file, and an earlier run answers for none (EveryTest).
+func TestNoOtherRunAnswersForATaskFileWhoseInputsGrew(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		file  string
+		edits []string
+		grew  bool
+	}{
+		{"nx.json", []string{`"none": []`, `"none": ["{workspaceRoot}/go.sum"]`}, true},
+		{"nx.json", []string{`"-short"`, `"-v"`}, false},
+		{"proto/project.json", []string{`["checks", `, `["checks", "{workspaceRoot}/buf.yaml", `}, true},
+		{"proto/project.json", []string{`tools/codegen.sh`, `tools/gen.sh`}, false},
+	} {
+		cfg := exampleConfig(t)
+		for i := range cfg.FullRun {
+			cfg.FullRun[i].Once = true
+		}
+		m, tests := oneTestMap()
+		changes := []testimpact.Change{{Path: c.file, Status: 'M'}}
+		src := source{old: taskTree(), updated: taskTree(c.file, edit(t, taskTree()[c.file], c.edits...))}
+		plan := selectPlan(t, testimpact.Input{Config: cfg, Map: m, Tests: tests, Source: src, Changes: changes, Proven: &testimpact.Proven{Later: true}})
+		if left := slices.Contains(plan.Notes, leftLater(c.file)); plan.Mode != testimpact.ModeEmpty || left == c.grew {
+			t.Errorf("%s with %q for %q: mode %q (%q), left to a later run: %t (notes %q)", c.file, c.edits[1], c.edits[0], plan.Mode, plan.Full, left, plan.Notes)
+		}
+		if every := cfg.EveryTest(changes, src); every[c.file] == c.grew {
+			t.Errorf("%s with %q for %q: EveryTest = %v", c.file, c.edits[1], c.edits[0], every)
+		}
+	}
+}
+
 // nxFile is a file of the task runner with nothing in it but its named sets
 // and the inputs of its targets, or of its defaults.
 type nxFile struct{ sets, inputs map[string][]any }
