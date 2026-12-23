@@ -16,15 +16,17 @@ import (
 	"github.com/forgecart/test-impact"
 )
 
-// The cases of this file are test files of one module that change, and the
-// jobs of the modules that build with their package: libs/a imports the package
-// libs/b/x, libs/u imports libs/a, and libs/t imports libs/b/x in a test alone.
+// The cases of this file are Go files of one module that change and are no code
+// of the package libs/b/x, a test file of it or a file in a directory below, and
+// the jobs of the modules that build with that package: libs/a imports it, libs/u
+// imports libs/a, and libs/t imports it in a test alone.
 
 // testOfB is the test file of libs/b/x, which every commit holds.
 const testOfB = "libs/b/x/x_test.go"
 
 // testFileWorkspace is protoWorkspace with those imports. packages changes what
-// go list says, as there.
+// go list says, as there; of libs/b/x it says that the go command builds x.go,
+// where a case says nothing of the package's code.
 func testFileWorkspace(t *testing.T, packages map[string]listedPackage) *clone {
 	t.Helper()
 	listed := map[string]listedPackage{
@@ -33,6 +35,10 @@ func testFileWorkspace(t *testing.T, packages map[string]listedPackage) *clone {
 		"libs/t/x": {TestImports: []string{"libs/b/x"}},
 	}
 	maps.Copy(listed, packages)
+	if p := listed["libs/b/x"]; len(p.GoFiles)+len(p.CgoFiles)+len(p.IgnoredGoFiles) == 0 {
+		p.GoFiles = []string{"x.go"}
+		listed["libs/b/x"] = p
+	}
 	c := protoWorkspace(t, listed)
 	c.add(testOfB, "package x\n")
 	return c
@@ -41,9 +47,20 @@ func testFileWorkspace(t *testing.T, packages map[string]listedPackage) *clone {
 // changeTest changes the test file of libs/b/x.
 func changeTest(c *clone) { c.change(testOfB, "package x\n\nfunc helper() {}\n") }
 
-// The go command builds a test file into the test binary of its own directory
-// alone, so a changed one keeps the job of its own module and no other.
-func TestAChangedTestFileKeepsItsOwnModulesJobAlone(t *testing.T) {
+// importing is a Go file of package x that imports the paths.
+func importing(paths ...string) string {
+	return "package x\n\nimport (\n\t\"" + strings.Join(paths, "\"\n\t\"") + "\"\n)\n"
+}
+
+// replacing makes the go.mod of libs/a replace the module libs/b by what is given.
+func replacing(c *clone, by string) {
+	c.add("libs/a/go.mod", "module "+fixturePrefix+"libs/a\n\ngo 1.27\n\nrequire "+fixturePrefix+"libs/b v0.0.0\n\nreplace "+fixturePrefix+"libs/b => "+by+"\n")
+}
+
+// The go command builds a package from the Go files of its own directory, and a
+// test file into the test binary of that directory alone. So a changed one of
+// these keeps the job of its own module and no other.
+func TestAChangedGoFileThatIsNoCodeOfThePackageKeepsItsOwnModulesJobAlone(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name     string
@@ -81,6 +98,11 @@ func TestAChangedTestFileKeepsItsOwnModulesJobAlone(t *testing.T) {
 			edit:     func(c *clone) { c.change("libs/b/x/e2e/flow_test.go", "package e2e\n") },
 		},
 		{
+			name:     "one of a package whose code calls C, and holds a file for another system",
+			packages: map[string]listedPackage{"libs/b/x": {CgoFiles: []string{"x.go"}, IgnoredGoFiles: []string{"x_windows.go"}, TestGoFiles: []string{"x_test.go"}}},
+			edit:     func(c *clone) { c.add("libs/b/x/x_windows.go", "package x\n"); changeTest(c) },
+		},
+		{
 			name: "one that went from there, and its package with it",
 			edit: func(c *clone) {
 				c.add("libs/b/x/e2e/flow_test.go", "package e2e\n")
@@ -103,6 +125,41 @@ func TestAChangedTestFileKeepsItsOwnModulesJobAlone(t *testing.T) {
 			want:     []string{"libs/b", "libs/c"},
 		},
 		{
+			name: "one of a directory below the package that holds code too", packages: map[string]listedPackage{"libs/b/x/cases": {GoFiles: []string{"cases.go"}, TestGoFiles: []string{"one_test.go"}}},
+			edit: func(c *clone) {
+				c.add("libs/b/x/cases/cases.go", "package cases\n")
+				c.add("libs/b/x/cases/one_test.go", "package cases\n")
+				c.change("libs/b/x/cases/one_test.go", "package cases\n\nvar more int\n")
+			},
+		},
+		{
+			name: "code of a package below", packages: map[string]listedPackage{"libs/b/x/cases": {GoFiles: []string{"cases.go"}}},
+			edit: func(c *clone) {
+				c.add("libs/b/x/cases/cases.go", "package cases\n")
+				c.change("libs/b/x/cases/cases.go", "package cases\n\nvar more int\n")
+			},
+		},
+		{name: "code of a new package below", packages: map[string]listedPackage{"libs/b/x/cases": {GoFiles: []string{"cases.go"}}}, edit: func(c *clone) { c.change("libs/b/x/cases/cases.go", "package cases\n") }},
+		{
+			name: "code of a package below that went",
+			edit: func(c *clone) {
+				c.add("libs/b/x/cases/cases.go", "package cases\n")
+				c.change("libs/b/x/cases/cases.go", "")
+			},
+		},
+		// The go command passes over these directories, and no package is built
+		// from what lies in them.
+		{name: "a test file in testdata", edit: func(c *clone) { c.change("libs/b/x/testdata/case_test.go", "package x\n") }},
+		{name: "code in testdata", edit: func(c *clone) { c.change("libs/b/x/testdata/src/case.go", "package {{.Name}}\n") }},
+		{name: "one in a directory whose name starts with an underscore", edit: func(c *clone) { c.change("libs/b/x/_old/x_test.go", "package x\n") }},
+		{name: "one in a directory whose name starts with a dot", edit: func(c *clone) { c.change("libs/b/x/.old/x.go", "package x\n") }},
+		{
+			// Its own package breaks with it, and no other: the module of the
+			// file shows it.
+			name: "a template in a directory below", packages: map[string]listedPackage{"libs/b/x/cases": {TestGoFiles: []string{"one_test.go"}, Error: &struct{ Err string }{"expected 'IDENT', found '{'"}}},
+			edit: func(c *clone) { c.change("libs/b/x/cases/one_test.go", "package {{.Name}}\n") },
+		},
+		{
 			name: "one that a test file of the package embeds",
 			edit: func(c *clone) {
 				c.add("libs/b/x/sources_test.go", "package x\n\nimport \"embed\"\n\n//go:embed *_test.go\nvar sources embed.FS\n")
@@ -120,6 +177,33 @@ func TestAChangedTestFileKeepsItsOwnModulesJobAlone(t *testing.T) {
 			name: "one that names a generator's call and holds none",
 			edit: func(c *clone) {
 				c.change(testOfB, "package x\n\n// The line //go:generate mockgen stands in tools.go.\n")
+			},
+		},
+		{
+			// It holds the line in the commit of the maps, and no longer before the change.
+			name: "one of a repository that ran a generator once",
+			edit: func(c *clone) {
+				c.went("libs/c/x/doc.go", "package x\n\n//go:generate mockgen\n")
+				c.add("docs/generate.md", "//go:generate mockgen\n") // no Go file
+				c.add("docs/more.md", "//go:generate mockgen\n")
+				c.change("docs/more.md", "none\n")
+				changeTest(c)
+			},
+		},
+		// go mod tidy reads of another module what a replace of the go.mod
+		// names, and of a Go file what it imports from other modules.
+		{name: "one that imports another module than before, of a module that no go.mod replaces", edit: func(c *clone) { c.change(testOfB, importing("golang.org/x/mod/semver")) }},
+		{name: "the same, where a go.mod replaces its module by a version", edit: func(c *clone) {
+			replacing(c, "example.com/fork v1.0.0")
+			c.change(testOfB, importing("golang.org/x/mod/semver"))
+		}},
+		{name: "the same, where a go.mod replaces its module by another directory", edit: func(c *clone) { replacing(c, "../c"); c.change(testOfB, importing("golang.org/x/mod/semver")) }},
+		{
+			name: "one that imports the same modules as before, and another package of the standard library",
+			edit: func(c *clone) {
+				replacing(c, "../b")
+				c.add(testOfB, importing("golang.org/x/mod/semver", "strings"))
+				c.change(testOfB, importing("os", "golang.org/x/mod/semver", "golang.org/x/mod/semver"))
 			},
 		},
 		{
@@ -149,17 +233,18 @@ func TestAChangedTestFileKeepsItsOwnModulesJobAlone(t *testing.T) {
 	}
 }
 
-// A test file that something reads as more than a test of its package, or may,
-// keeps the jobs of the modules that build with the package, as any other file
-// in or under it does.
-func TestATestFileThatIsMoreThanATestKeepsTheJobsThatBuildWithItsPackage(t *testing.T) {
+// One that more than its own package takes, or may, keeps the jobs of the modules
+// that build with the package, as any other file in or under it does.
+func TestAGoFileThatMoreThanItsOwnPackageTakesKeepsTheJobsThatBuildWithThePackage(t *testing.T) {
 	t.Parallel()
 	const (
 		stays    = " changed, in the package libs/b/x that the module builds with"
-		noTest   = stays + ": go list names it as no test file of a package that loads"
+		noTest   = stays + ": go list names it as no test file of a package whose code loads"
 		wasNone  = stays + ": it was no test file of a package"
 		embeds   = stays + ": the package embeds it (//go:embed "
 		generate = "//go:generate go run ../gen -in x_test.go -out made.go\n"
+		reads    = " has a //go:generate line, which may read it"
+		tidies   = stays + ": it imports other packages than before, which go mod tidy of the module reads: its go.mod replaces libs/b"
 	)
 	// embed is a Go file of libs/b/x with a //go:embed directive.
 	embed := func(patterns string) string {
@@ -194,7 +279,7 @@ func TestATestFileThatIsMoreThanATestKeepsTheJobsThatBuildWithItsPackage(t *test
 			name: "a package above its own embeds it, and the module builds with both",
 			packages: map[string]listedPackage{
 				"libs/a/x":       {Imports: []string{"libs/b/x", "libs/b/x/cases"}},
-				"libs/b/x/cases": {TestGoFiles: []string{"one_test.go"}},
+				"libs/b/x/cases": {GoFiles: []string{"cases.go"}, TestGoFiles: []string{"one_test.go"}},
 			},
 			edit: func(c *clone) {
 				c.add("libs/b/x/x.go", embed("cases"))
@@ -203,12 +288,25 @@ func TestATestFileThatIsMoreThanATestKeepsTheJobsThatBuildWithItsPackage(t *test
 			}, why: below + embeds + "cases)",
 		},
 		{
+			name: "the package embeds the directory of a package below, whose code changed", packages: map[string]listedPackage{"libs/b/x/cases": {GoFiles: []string{"cases.go"}}},
+			edit: func(c *clone) {
+				c.add("libs/b/x/x.go", embed("cases"))
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			}, why: "libs/b/x/cases/cases.go" + embeds + "cases)",
+		},
+		{
+			name: "the package embeds its testdata", edit: func(c *clone) {
+				c.add("libs/b/x/x.go", embed("testdata/*"))
+				c.change("libs/b/x/testdata/case.go", "package x\n")
+			}, why: embeds + "testdata/*)",
+		},
+		{
 			name: "a new one that the package embeds", packages: maps.Clone(withBelow),
 			edit: func(c *clone) { c.add("libs/b/x/x.go", embed("*/*.go")); c.change(below, "package cases\n") }, why: embeds + "*/*.go)",
 		},
 		{name: "one that went, which the package still asks for", packages: map[string]listedPackage{"libs/b/x": {}}, edit: func(c *clone) { c.add("libs/b/x/x.go", embed("x_test.go")); c.change(testOfB, "") }, why: embeds + "x_test.go)"},
 		{
-			name: "the package embeds it under a build constraint", packages: map[string]listedPackage{"libs/b/x": {TestGoFiles: []string{"x_test.go"}, IgnoredGoFiles: []string{"slow.go"}}},
+			name: "the package embeds it under a build constraint", packages: map[string]listedPackage{"libs/b/x": {GoFiles: []string{"x.go"}, IgnoredGoFiles: []string{"slow.go"}, TestGoFiles: []string{"x_test.go"}}},
 			edit: func(c *clone) { c.add("libs/b/x/slow.go", "//go:build slow\n\n"+embed("*.go")); changeTest(c) }, why: embeds + "*.go)",
 		},
 		{
@@ -218,16 +316,13 @@ func TestATestFileThatIsMoreThanATestKeepsTheJobsThatBuildWithItsPackage(t *test
 		{
 			name:     "the package is generated, so what it embeds is not known",
 			packages: map[string]listedPackage{"libs/a/x": {Imports: []string{"libs/b/made"}}, "libs/b/made": {TestGoFiles: []string{"made_test.go"}}},
-			edit: func(c *clone) {
-				c.add("libs/b/made/made_test.go", "package made\n")
-				c.change("libs/b/made/made_test.go", "package made\n\nvar more int\n")
-			},
-			want: []string{"libs/a", "libs/b", "libs/u"},
-			why:  "libs/b/made/made_test.go changed, in the package libs/b/made that the module builds with: the package may embed it: none of its code is in the tree",
+			edit:     func(c *clone) { c.change("libs/b/made/cases/cases.go", "package cases\n") },
+			want:     []string{"libs/a", "libs/b", "libs/u"},
+			why:      "libs/b/made/cases/cases.go changed, in the package libs/b/made that the module builds with: the package may embed it: none of its code is in the tree",
 		},
 		{
 			name:     "a part of the package may be generated",
-			packages: map[string]listedPackage{"libs/a/x": {Imports: []string{"libs/b/gen"}}, "libs/b/gen": {TestGoFiles: []string{"gen_test.go"}}},
+			packages: map[string]listedPackage{"libs/a/x": {Imports: []string{"libs/b/gen"}}, "libs/b/gen": {GoFiles: []string{"doc.go"}, TestGoFiles: []string{"gen_test.go"}}},
 			edit: func(c *clone) {
 				c.add("libs/b/gen/doc.go", "package gen\n")
 				c.change("libs/b/gen/gen_test.go", "package gen\n")
@@ -237,34 +332,30 @@ func TestATestFileThatIsMoreThanATestKeepsTheJobsThatBuildWithItsPackage(t *test
 		},
 
 		// Named so, and no test file the go command builds.
-		{name: "one in testdata", edit: func(c *clone) { c.change("libs/b/x/testdata/case_test.go", "package x\n") }, why: noTest},
-		{name: "one in a directory whose name starts with an underscore", edit: func(c *clone) { c.change("libs/b/x/_old/x_test.go", "package x\n") }, why: noTest},
-		{name: "one in a directory whose name starts with a dot", edit: func(c *clone) { c.change("libs/b/x/.old/x_test.go", "package x\n") }, why: noTest},
 		{name: "one whose name starts with an underscore", edit: func(c *clone) { c.change("libs/b/x/_x_test.go", "package x\n") }, why: noTest},
 		{
-			name: "one that a build constraint leaves out", packages: map[string]listedPackage{"libs/b/x": {TestGoFiles: []string{"x_test.go"}, IgnoredGoFiles: []string{"slow_test.go"}}},
+			name: "one that a build constraint leaves out", packages: map[string]listedPackage{"libs/b/x": {GoFiles: []string{"x.go"}, IgnoredGoFiles: []string{"slow_test.go"}, TestGoFiles: []string{"x_test.go"}}},
 			edit: func(c *clone) { c.change("libs/b/x/slow_test.go", "//go:build slow\n\npackage x\n") }, why: noTest,
 		},
-		{
-			// It has a directory of its own, which go list names for it.
-			name: "a template", packages: map[string]listedPackage{"libs/b/x/cases": {TestGoFiles: []string{"one_test.go"}, Error: &struct{ Err string }{"expected 'IDENT', found '{'"}}},
-			edit: func(c *clone) { c.change(below, "package {{.Name}}\n") }, why: noTest,
-		},
-		{name: "one that went from testdata", edit: func(c *clone) {
-			c.add("libs/b/x/testdata/case_test.go", "package x\n")
-			c.change("libs/b/x/testdata/case_test.go", "")
-		}, why: wasNone},
-		{name: "a template that went", edit: func(c *clone) { c.add(below, "package {{.Name}}\n"); c.change(below, "") }, why: wasNone},
-		{
-			name: "a template that became a test file", packages: maps.Clone(withBelow),
-			edit: func(c *clone) { c.add(below, "package {{.Name}}\n"); c.change(below, "package cases\n") }, why: wasNone,
-		},
+		{name: "one that went, whose name starts with an underscore", edit: func(c *clone) { c.add("libs/b/x/_x_test.go", "package x\n"); c.change("libs/b/x/_x_test.go", "") }, why: wasNone},
+		{name: "a template that became a test file", edit: func(c *clone) { c.add(testOfB, "package {{.Name}}\n"); c.change(testOfB, "package x\n") }, why: wasNone},
+		{name: "a template that went", packages: map[string]listedPackage{"libs/b/x": {}}, edit: func(c *clone) { c.add(testOfB, "package {{.Name}}\n"); c.change(testOfB, "") }, why: wasNone},
 
 		// The go command reads the head of every test file of a package it loads.
 		{
 			name:     "one of another package, with which no importer builds",
 			packages: map[string]listedPackage{"libs/b/x": {TestGoFiles: []string{"x_test.go"}, Error: &struct{ Err string }{"found packages x (x.go) and y (x_test.go) in libs/b/x"}}},
 			edit:     func(c *clone) { c.change(testOfB, "package y\n") }, why: testOfB + noTest,
+		},
+		{
+			// go list says nothing of that package clause: the code it does not
+			// fit is built with a tag or for another system.
+			name:     "one of a package all of whose code lies behind a build constraint",
+			packages: map[string]listedPackage{"libs/b/x": {TestGoFiles: []string{"x_test.go"}, IgnoredGoFiles: []string{"more_test.go", "x.go"}}},
+			edit: func(c *clone) {
+				c.add("libs/b/x/more_test.go", "//go:build slow\n\npackage x\n")
+				c.change(testOfB, "package y\n")
+			}, why: testOfB + noTest,
 		},
 
 		// A renamed file is the change of both its names.
@@ -286,16 +377,60 @@ func TestATestFileThatIsMoreThanATestKeepsTheJobsThatBuildWithItsPackage(t *test
 			name: "one the config names as what code is generated from", packages: map[string]listedPackage{"libs/b/x/internal/store/queries": {TestGoFiles: []string{"rows_test.go"}}},
 			edit: func(c *clone) { c.change("libs/b/x/internal/store/queries/rows_test.go", "package queries\n") }, why: stays + ": the config says that code is generated from it",
 		},
-		{name: "a generator runs in its package", edit: func(c *clone) { c.add("libs/b/x/x.go", "package x\n\n"+generate); changeTest(c) }, why: stays + ": a //go:generate line of libs/b/x/x.go may read it"},
-		{name: "it runs a generator", edit: func(c *clone) { c.change(testOfB, "package x\n\n"+generate) }, why: "a //go:generate line of " + testOfB + " may read it"},
-		{name: "it ran a generator", edit: func(c *clone) { c.add(testOfB, "package x\n\n"+generate); changeTest(c) }, why: "a //go:generate line of " + testOfB + " may read it"},
+		{name: "a generator runs in its package", edit: func(c *clone) { c.add("libs/b/x/x.go", "package x\n\n"+generate); changeTest(c) }, why: testOfB + stays + ": libs/b/x/x.go" + reads},
+		{name: "it runs a generator", edit: func(c *clone) { c.change(testOfB, "package x\n\n"+generate) }, why: stays + ": " + testOfB + reads},
+		{name: "it ran a generator", edit: func(c *clone) { c.add(testOfB, "package x\n\n"+generate); changeTest(c) }, why: stays + ": " + testOfB + reads},
+		{name: "a generator runs in another module", edit: func(c *clone) { c.add("libs/c/x/doc.go", "package x\n\n"+generate); changeTest(c) }, why: stays + ": libs/c/x/doc.go" + reads},
+		{name: "a generator runs behind a build constraint", edit: func(c *clone) {
+			c.add("libs/c/x/doc.go", "//go:build generate\n\npackage x\n\n"+generate)
+			changeTest(c)
+		}, why: stays + ": libs/c/x/doc.go" + reads},
 		{
-			name: "a generator runs in its directory, below the package", packages: maps.Clone(withBelow),
-			edit: func(c *clone) { c.add("libs/b/x/cases/doc.go", "package cases\n\n"+generate); changeBelow(c) }, why: "a //go:generate line of libs/b/x/cases/doc.go may read it",
+			name: "a generator ran in another module, and its line went with the change",
+			edit: func(c *clone) {
+				c.add("libs/c/x/doc.go", "package x\n\n"+generate)
+				c.change("libs/c/x/doc.go", "package x\n")
+				changeTest(c)
+			}, want: []string{"libs/a", "libs/b", "libs/c", "libs/t", "libs/u"}, why: stays + ": libs/c/x/doc.go" + reads,
 		},
 		{
-			name: "a generator runs in the package, above its directory", packages: maps.Clone(withBelow),
-			edit: func(c *clone) { c.add("libs/b/x/x.go", "package x\n\n"+generate); changeBelow(c) }, why: "a //go:generate line of libs/b/x/x.go may read it",
+			name: "a generator runs somewhere, and code of a package below changed",
+			edit: func(c *clone) {
+				c.add("libs/c/x/doc.go", "package x\n\n"+generate)
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			},
+			why: "libs/b/x/cases/cases.go" + stays + ": libs/c/x/doc.go" + reads,
+		},
+		{name: "git does not search the tree", edit: func(c *clone) { c.brokenGrep = true; changeTest(c) }, why: stays + ": the tree could not be searched for a //go:generate line, which may read it"},
+
+		// go mod tidy of a module that takes libs/b from its directory counts
+		// what the test files there import.
+		{
+			name: "it imports another module, and a go.mod replaces its own",
+			edit: func(c *clone) { replacing(c, "../b"); c.change(testOfB, importing("golang.org/x/mod/semver")) }, want: []string{"libs/a", "libs/b"}, why: testOfB + tidies,
+		},
+		{
+			name: "it imports another module no longer",
+			edit: func(c *clone) {
+				replacing(c, "../b")
+				c.add(testOfB, importing("os", "golang.org/x/mod/semver"))
+				c.change(testOfB, importing("os"))
+			}, want: []string{"libs/a", "libs/b"}, why: testOfB + tidies,
+		},
+		{
+			name: "it went, and what it imported with it", packages: map[string]listedPackage{"libs/b/x": {}},
+			edit: func(c *clone) {
+				replacing(c, "../b")
+				c.add(testOfB, importing("golang.org/x/mod/semver"))
+				c.change(testOfB, "")
+			}, want: []string{"libs/a", "libs/b"}, why: testOfB + tidies,
+		},
+		{
+			name: "code of a package below, which a test of the package may import, imports another module",
+			edit: func(c *clone) {
+				replacing(c, "../b")
+				c.change("libs/b/x/cases/cases.go", importing("golang.org/x/mod/semver"))
+			}, want: []string{"libs/a", "libs/b"}, why: "libs/b/x/cases/cases.go" + tidies,
 		},
 
 		// It is a file of another package too, or an input of another module.
@@ -308,6 +443,25 @@ func TestATestFileThatIsMoreThanATestKeepsTheJobsThatBuildWithItsPackage(t *test
 			}, why: stays + ": the symbolic link libs/a/x/shared_test.go may lead to it",
 		},
 		{
+			// Its last name alone says so: the path it holds goes through
+			// libs/a/shared.
+			name: "a symbolic link leads to it through another one",
+			edit: func(c *clone) {
+				c.symlinks = []string{"libs/a/shared", "libs/a/x/shared_test.go"}
+				c.add("libs/a/shared", "../b")
+				c.add("libs/a/x/shared_test.go", "../shared/x/x_test.go")
+				changeTest(c)
+			}, why: stays + ": the symbolic link libs/a/x/shared_test.go may lead to it",
+		},
+		{
+			name: "a symbolic link leads to code of a package below",
+			edit: func(c *clone) {
+				c.symlinks = []string{"libs/a/x/cases.go"}
+				c.add("libs/a/x/cases.go", "../../b/x/cases/cases.go")
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			}, why: "libs/b/x/cases/cases.go" + stays + ": the symbolic link libs/a/x/cases.go may lead to it",
+		},
+		{
 			name: "git does not list the symbolic links",
 			edit: func(c *clone) { c.brokenTree = "-z " + secondCommit; changeTest(c) }, why: stays + ": the symbolic links of the tree could not be listed",
 		},
@@ -318,6 +472,11 @@ func TestATestFileThatIsMoreThanATestKeepsTheJobsThatBuildWithItsPackage(t *test
 				changeTest(c)
 			}, want: []string{"libs/a", "libs/b"}, why: testOfB + " changed, an input its project file names",
 		},
+		{
+			name: "the module builds with the package below too", packages: map[string]listedPackage{"libs/a/x": {Imports: []string{"libs/b/x", "libs/b/x/cases"}}, "libs/b/x/cases": {GoFiles: []string{"cases.go"}}},
+			edit: func(c *clone) { c.change("libs/b/x/cases/cases.go", "package cases\n") }, want: []string{"libs/a", "libs/b", "libs/u"}, why: "libs/b/x/cases/cases.go changed, in the package libs/b/x/cases that the module builds with",
+		},
+		{name: "a file below the package that is no Go file", edit: func(c *clone) { c.change("libs/b/x/cases/rows.json", "{}\n") }, why: "libs/b/x/cases/rows.json" + stays},
 		{
 			name: "a Go file of the package changed too",
 			edit: func(c *clone) { changeTest(c); c.change("libs/b/x/x.go", "package x\n\nvar more int\n") }, why: "libs/b/x/x.go" + stays,
@@ -340,6 +499,22 @@ func TestATestFileThatIsMoreThanATestKeepsTheJobsThatBuildWithItsPackage(t *test
 				t.Errorf("the job of libs/a stays with %q, want it to end with %q", log["libs/a"], c.why)
 			}
 		})
+	}
+}
+
+// What a Go file imports from outside the standard library: by a domain, or a
+// package of the workspace, whose paths need not start with one.
+func TestWhatAGoFileImportsFromOutsideTheStandardLibrary(t *testing.T) {
+	t.Parallel()
+	r := &reach{cfg: &testimpact.Config{ModulePrefix: "shop/"}}
+	body := importing("testing", "shop/libs/a", "net/http", "golang.org/x/mod/semver", "C", "golang.org/x/mod/semver")
+	if got, want := r.outside([]byte(body)), []string{"golang.org/x/mod/semver", "shop/libs/a"}; !slices.Equal(got, want) {
+		t.Errorf("the packages are %q, want %q", got, want)
+	}
+	for _, body := range []string{"", "package {{.Name}}\n", importing("testing")} {
+		if got := r.outside([]byte(body)); len(got) > 0 {
+			t.Errorf("the packages of %q are %q, want none", body, got)
+		}
 	}
 }
 

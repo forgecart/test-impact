@@ -73,6 +73,9 @@ type clone struct {
 	// path it leads to. git ls-tree -r -z lists every file with its mode, and
 	// brokenTree names that listing with its -z.
 	symlinks []string
+	// brokenGrep makes git grep, which finds the Go files of a commit with a
+	// //go:generate line, give no answer.
+	brokenGrep bool
 	// brokenDiff is the range git diff gives no answer to, as diffs names
 	// it.
 	brokenDiff string
@@ -305,6 +308,20 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 			out.WriteString(mode + " blob " + sideCommit + "\t" + file + "\x00")
 		}
 		return []byte(out.String()), nil
+	case strings.HasPrefix(line, "git grep -G -l -z -e ^//go:generate ") && strings.HasSuffix(line, " -- *.go"):
+		if c.brokenGrep {
+			return nil, refused
+		}
+		var out strings.Builder
+		for _, file := range splitZero([]byte(c.tree(args[6], nil))) {
+			if strings.HasSuffix(file, ".go") && generates([]byte(c.blobs[args[6]+":"+file])) {
+				out.WriteString(args[6] + ":" + file + "\x00")
+			}
+		}
+		if out.Len() == 0 {
+			return nil, fail.Wrap(nothingFound{}, codeGit, line)
+		}
+		return []byte(out.String()), nil
 	case line == "git ls-files -z":
 		return []byte(c.tracked), nil
 	case strings.HasPrefix(line, "git log --first-parent "):
@@ -370,6 +387,12 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 	c.t.Errorf("the command started %q, which the test does not answer", line)
 	return nil, refused
 }
+
+// nothingFound is how git grep ends where no line matches.
+type nothingFound struct{}
+
+func (nothingFound) Error() string { return "exit status 1" }
+func (nothingFound) ExitCode() int { return 1 }
 
 // tree is what git ls-tree -r answers for a commit: its files, or those under
 // a directory alone where dirs names one ("proto/").
