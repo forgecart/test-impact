@@ -95,9 +95,9 @@ type testRefs struct {
 	decls []testDecl
 	// byName are the declarations by each of their names.
 	byName map[string][]int
-	// own holds true for each type, "<pkg>.<name>", that the test files
+	// types holds true for each type, "<pkg>.<name>", that the test files
 	// define and no other code can have defined (ownTypes).
-	own map[string]bool
+	types map[string]bool
 	// why says why the package's test files cannot be judged; "" when they
 	// can.
 	why string
@@ -129,14 +129,14 @@ func (s *selection) testRefsOf(dir string) *testRefs {
 // readTestRefs reads the declarations of a package's test files, and the
 // package's other Go files for a //go:linkname directive or cgo.
 func readTestRefs(tests, others map[string][]byte) *testRefs {
-	refs := &testRefs{byName: map[string][]int{}}
+	refs := &testRefs{byName: map[string][]int{}, types: map[string]bool{}}
 	for _, name := range sortedFiles(others) {
 		if why := linkedAside(name, others[name]); why != "" {
 			refs.why = why
 			return refs
 		}
 	}
-	refs.own = ownTypes(tests, others)
+	refs.types = ownTypes(tests, others)
 	for _, name := range sortedFiles(tests) {
 		src := tests[name]
 		if src == nil {
@@ -152,8 +152,12 @@ func readTestRefs(tests, others map[string][]byte) *testRefs {
 			refs.why = why
 			return refs
 		}
+		read := len(refs.decls)
 		for _, decl := range file.Decls {
-			refs.add(name, file.Name.Name, decl)
+			refs.add(name, decl)
+		}
+		for at := range refs.decls[read:] {
+			refs.decls[read+at].pkg = file.Name.Name
 		}
 	}
 	for at, d := range refs.decls {
@@ -193,12 +197,12 @@ func ownTypes(tests, others map[string][]byte) map[string]bool {
 }
 
 // uses reports whether code that holds the name reaches the declaration by
-// it: a method of a type the test files alone define (own) by the type's
+// it: a method of a type the test files alone define (types) by the type's
 // name, and any other declaration, a method whose type is not known to be
 // theirs among them, by each of its names.
 func (r *testRefs) uses(name string, d testDecl) bool {
 	receiver, _, method := strings.Cut(d.key, ".")
-	return !method || name == receiver || !r.own[d.pkg+"."+receiver]
+	return !method || name == receiver || !r.types[d.pkg+"."+receiver]
 }
 
 // linkedAside says why a Go file holds what a reading by name cannot
@@ -233,12 +237,11 @@ func linkedAsideIn(name string, file *ast.File) string {
 	return ""
 }
 
-// add reads one top-level declaration of a test file, whose package clause
-// names pkg.
-func (r *testRefs) add(file, pkg string, decl ast.Decl) {
+// add reads one top-level declaration of a test file.
+func (r *testRefs) add(file string, decl ast.Decl) {
 	switch d := decl.(type) {
 	case *ast.FuncDecl:
-		item := testDecl{key: funcName(d), file: file, pkg: pkg, refs: map[string]bool{}}
+		item := testDecl{key: funcName(d), file: file, refs: map[string]bool{}}
 		item.names = []string{d.Name.Name}
 		if d.Recv != nil && len(d.Recv.List) > 0 {
 			item.names = append(item.names, typeName(d.Recv.List[0].Type))
@@ -257,7 +260,7 @@ func (r *testRefs) add(file, pkg string, decl ast.Decl) {
 		for _, spec := range d.Specs {
 			switch s := spec.(type) {
 			case *ast.TypeSpec:
-				item := testDecl{key: s.Name.Name, file: file, pkg: pkg, names: []string{s.Name.Name}, refs: map[string]bool{}}
+				item := testDecl{key: s.Name.Name, file: file, names: []string{s.Name.Name}, refs: map[string]bool{}}
 				if s.TypeParams != nil {
 					namesIn(s.TypeParams, item.refs)
 				}
@@ -283,7 +286,7 @@ func (r *testRefs) add(file, pkg string, decl ast.Decl) {
 				for _, name := range s.Names {
 					// A blank variable is named by no code; one whose
 					// initialiser runs code still runs it at start.
-					item := testDecl{key: name.Name, file: file, pkg: pkg, names: []string{name.Name}, refs: names, start: start}
+					item := testDecl{key: name.Name, file: file, names: []string{name.Name}, refs: names, start: start}
 					if name.Name == "_" {
 						if !start {
 							continue
@@ -666,13 +669,13 @@ func (r *testRefs) reach(changed []changedDecl) testReach {
 }
 
 // lent says which method that reaches a changed declaration belongs to a
-// type the test files do not define alone (own), "" for none. What it hands
+// type the test files do not define alone (types), "" for none. What it hands
 // out, the package's other code may hand on to a test that names nothing of
 // it.
 func (r *testRefs) lent(reach testReach) string {
 	for at, d := range r.decls {
 		receiver, _, method := strings.Cut(d.key, ".")
-		if _, ok := reach.next[at]; ok && method && !r.own[d.pkg+"."+receiver] {
+		if _, ok := reach.next[at]; ok && method && !r.types[d.pkg+"."+receiver] {
 			return d.key + lentMethod(receiver) + ", and " + r.way(reach, at) + " of the changed file"
 		}
 	}
@@ -800,7 +803,7 @@ func judgeTestFile(refs *testRefs, file string, old, updated []byte, files map[s
 	// package's own code may call it through an interface.
 	pkg, oldTypes := declaredTypes(old)
 	for _, d := range changed {
-		if d.method && !refs.own[pkg+"."+d.receiver] && !oldTypes[d.receiver] {
+		if d.method && !refs.types[pkg+"."+d.receiver] && !oldTypes[d.receiver] {
 			return fileReach{}, d.key + lentMethod(d.receiver)
 		}
 	}
