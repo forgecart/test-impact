@@ -94,6 +94,12 @@ type embedSource struct {
 	// package's Go files that are no test files, a variable before it or
 	// not.
 	goPatterns []string
+	// before are the patterns that the changed ones of these files held at
+	// the map's commit, and unread is set where one of them did not parse
+	// there. Both are read for the first changed file that asks (tookBefore),
+	// which sets asked.
+	before        []string
+	asked, unread bool
 	// files are the package's Go files that are no test files, and tests
 	// those that are. Where one of them does not parse, no directive is
 	// known.
@@ -253,24 +259,31 @@ func (s *selection) testEmbedsOf(dir string, c Change) (embeds []*testEmbed, alo
 			embeds = append(embeds, e)
 		}
 	}
-	if len(embeds) == 0 || slices.ContainsFunc(src.goPatterns, takes) {
-		return embeds, false
-	}
-	for _, changed := range s.in.Changes {
-		if path.Dir(changed.Path) != dir || !strings.HasSuffix(changed.Path, ".go") || strings.HasSuffix(changed.Path, "_test.go") || changed.Status == 'A' {
-			continue
-		}
-		f, ok := parseForEmbeds(changed.Path, s.in.Source.Old(changed.Path))
-		if !ok {
-			return embeds, false
-		}
-		for _, d := range embedDirectives(f.file) {
-			if slices.ContainsFunc(d.patterns, takes) {
-				return embeds, false
+	return embeds, len(embeds) > 0 && !slices.ContainsFunc(src.goPatterns, takes) && !s.tookBefore(dir, src, takes)
+}
+
+// tookBefore reports whether a changed Go file of the package in dir, no test
+// file, had a //go:embed directive at the map's commit that takes a file, as
+// takes says of its patterns, or may have had one, for it did not parse there.
+// These files are read once for all changed files and all selections of a plan.
+func (s *selection) tookBefore(dir string, src *embedSource, takes func(pattern string) bool) bool {
+	if !src.asked {
+		src.asked = true
+		for _, c := range s.in.Changes {
+			if path.Dir(c.Path) != dir || !strings.HasSuffix(c.Path, ".go") || strings.HasSuffix(c.Path, "_test.go") || c.Status == 'A' {
+				continue
+			}
+			f, ok := parseForEmbeds(c.Path, s.in.Source.Old(c.Path))
+			if !ok {
+				src.unread = true
+				break
+			}
+			for _, d := range embedDirectives(f.file) {
+				src.before = append(src.before, d.patterns...)
 			}
 		}
 	}
-	return embeds, true
+	return src.unread || slices.ContainsFunc(src.before, takes)
 }
 
 // pickTestEmbedded picks, for a changed file that the directives embeds of

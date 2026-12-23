@@ -564,6 +564,17 @@ func TestAFileATestFileEmbedsReachesTheTestsOfItsPackageAlone(t *testing.T) {
 				t.Errorf("the reasons of TestInternal = %q, want %q", reasons["libs/kit TestInternal"], want)
 			}
 		})
+		t.Run("package "+clause+", a file it embeds changed, and the test file too", func(t *testing.T) {
+			t.Parallel()
+			old := kitTree(kitGo, clause)
+			updated := kitTree(kitGo, clause)
+			updated["libs/kit/golden/a.txt"] = "two\n"
+			updated["libs/kit/sources_test.go"] += "\nvar more int\n"
+			got, _ := selectKit(t, old, updated, testimpact.Change{Path: "libs/kit/golden/a.txt", Status: 'M'}, testimpact.Change{Path: "libs/kit/sources_test.go", Status: 'M'})
+			if !slices.Equal(got, kitTests) {
+				t.Errorf("picked %q, want the tests of libs/kit alone, %q", got, kitTests)
+			}
+		})
 		t.Run("package "+clause+", a test file added", func(t *testing.T) {
 			t.Parallel()
 			old := kitTree(kitGo, clause)
@@ -1157,18 +1168,6 @@ func TestAFileThatAPackageOfBenchmarksEmbedsReachesNoTest(t *testing.T) {
 	}
 }
 
-// readCounter counts how often a selection reads each file of the tree under
-// test.
-type readCounter struct {
-	source
-	reads map[string]int
-}
-
-func (c readCounter) New(file string) []byte {
-	c.reads[file]++
-	return c.source.New(file)
-}
-
 // The test files of a package may hold hundreds of //go:embed directives, and a
 // change may touch hundreds of files that one of them takes. A selection reads
 // each test file once, follows only the directives that take a changed file, and
@@ -1189,10 +1188,10 @@ func TestTheDirectivesOfTestFilesAreFollowedOnceAndOnlyForTheFilesThatChanged(t 
 		}
 		// With its levels named, selectPlan selects once.
 		in.Levels = widestByName
-		counter := readCounter{in.Source.(source), map[string]int{}}
-		in.Source = counter
+		asked := map[string]int{}
+		in.Source = countedSource{source: in.Source.(source), asked: asked}
 		selectSeen(t, in)
-		if n := counter.reads["libs/kit/kit_test.go"]; n != 1 {
+		if n := asked["new libs/kit/kit_test.go"]; n != 1 {
 			t.Errorf("a selection reads the test file %d times, want once", n)
 		}
 		return testing.AllocsPerRun(1, func() { selectSeen(t, in) })
