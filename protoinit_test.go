@@ -33,7 +33,9 @@ import (
 //	e2e/a TestFast   and e2e/b TestQuick are the cheapest of their binaries
 //	e2e/b TestSlow   executed only what every process executes
 //	e2e/c TestApart  executed libs/list/list.go See
-func protoMap() *testimpact.Map {
+//
+// more are functions that e2e/a TestOther executed too.
+func protoMap(more ...string) *testimpact.Map {
 	const gen = "gen/orders/v1"
 	linked := []string{"libs/v", "libs/list", "libs/z", gen, "gen/billing/v1", "gen/mocks"}
 	return testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
@@ -44,7 +46,7 @@ func protoMap() *testimpact.Map {
 		passedTest("e2e/a", "TestBills", 60, []string{"gen/billing/v1/billing.pb.go#Invoice.ProtoReflect"}),
 		passedTest("e2e/a", "TestMocks", 61, []string{"gen/mocks/orders.go#Orders.All"}),
 		passedTest("e2e/a", "TestFast", 5, []string{"libs/z/z.go#Z"}),
-		passedTest("e2e/a", "TestOther", 20, []string{"libs/z/z.go#Z", "gen/queries/orders.sql.go#Queries.GetOrder", "gen/queries/db.go#New"}),
+		passedTest("e2e/a", "TestOther", 20, append([]string{"libs/z/z.go#Z", "gen/queries/orders.sql.go#Queries.GetOrder", "gen/queries/db.go#New"}, more...)),
 		passedTest("e2e/b", "TestQuick", 10, []string{"libs/z/z.go#Z"}),
 		passedTest("e2e/b", "TestSlow", 70, []string{"libs/z/z.go#Z", gen + "/orders.pb.go#init"}),
 		passedTest("e2e/c", "TestApart", 1, []string{"libs/list/list.go#See"}),
@@ -167,9 +169,10 @@ type protoCase struct {
 	more            map[string]string
 	changed, landed map[string]fileEdit
 	levels          testimpact.Levels
-	// opened is what e2e/a TestOther opened when it was recorded, and
-	// embedded what the package libs/z embeds.
-	opened, embedded string
+	// executed is a function e2e/a TestOther executed too, opened what it
+	// opened when it was recorded, and embedded what the package libs/z
+	// embeds.
+	executed, opened, embedded string
 	// unlisted takes away the listing of the tree's files; unsteady is set
 	// where a test executes libs/list/list.go See in one run and not in
 	// another.
@@ -209,8 +212,12 @@ func (c protoCase) plan(t *testing.T) (picked []string, reasons map[string]strin
 		}
 		return changes
 	}
+	recorded := protoMap()
+	if c.executed != "" {
+		recorded = protoMap(c.executed)
+	}
 	in := testimpact.Input{
-		Config: cfg, Map: protoMap(), Levels: c.levels, BuildList: &testimpact.BuildList{},
+		Config: cfg, Map: recorded, Levels: c.levels, BuildList: &testimpact.BuildList{},
 		Tests: map[string][]string{
 			"e2e/a": {"TestReads", "TestLists", "TestNear", "TestUses", "TestBills", "TestMocks", "TestFast", "TestOther"}, "e2e/b": {"TestQuick", "TestSlow"}, "e2e/c": {"TestApart"},
 		},
@@ -576,6 +583,7 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 			list: "package list\n\nimport ordersv1 \"example.com/repo/gen/orders/v1\"\n\nfunc See() { use(ordersv1.File_orders_v1_orders_proto.Messages) }\n",
 			how:  "hands on what lists a descriptor or a type (Messages)",
 		},
+		{name: "it hands on the method of a descriptor it was given", list: "package list\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nfunc See(d protoreflect.ServiceDescriptor) { use(d.Methods) }\n", how: "hands on what lists a descriptor or a type (Methods)"},
 		{name: "it counts the methods of a Go type", list: "package list\n\nimport \"reflect\"\n\nfunc See(x any) int { return reflect.TypeOf(x).NumMethod() }\n", how: "(NumMethod)"},
 		{name: "it asks a server what it serves", list: "package list\n\nfunc See(s server) { s.GetServiceInfo() }\n", how: "(GetServiceInfo)"},
 		{name: "it lists the messages of a file", list: see("d.Messages()"), how: "(Messages)"},
@@ -586,6 +594,14 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{name: "it asks a declaration's place", list: see(service + ".Index()"), how: "(Index)"},
 		{name: "it turns the descriptor into a message", list: "package list\n\nimport \"google.golang.org/protobuf/reflect/protodesc\"\n\nfunc See(d any) { protodesc.ToFileDescriptorProto(d) }\n", how: "hands descriptors to google.golang.org/protobuf/reflect/protodesc"},
 		{name: "it hands it to a library of reflection under another name", list: "package list\n\nimport about \"connectrpc.com/grpcreflect\"\n\nfunc See(d any) { about.NewReflector(d) }\n", how: "hands descriptors to connectrpc.com/grpcreflect"},
+		{name: "it hands a server to another package of that library", list: "package list\n\nimport \"connectrpc.com/vanguard/vanguardgrpc\"\n\nfunc See(s any) { vanguardgrpc.NewTranscoder(s) }\n", how: "hands descriptors to connectrpc.com/vanguard/vanguardgrpc"},
+		{name: "it hands the descriptor to a library that may list it", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\tordersv1 \"example.com/repo/gen/orders/v1\"\n)\n\nfunc See() { docs.Write(nil, ordersv1.File_orders_v1_orders_proto) }\n", how: "hands a descriptor to example.com/other/docs"},
+		{name: "it hands on one it was given, to a library of another version", list: "package list\n\nimport (\n\t\"example.com/other/go-docs/v2\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(d pr.ServiceDescriptor) { docs.Write(d) }\n", how: "hands a descriptor to example.com/other/go-docs/v2"},
+		{name: "it hands on one of some it was given", list: "package list\n\nimport (\n\t\"gopkg.in/docs.v3\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(all ...pr.FileDescriptor) {\n\tfor _, d := range all {\n\t\tdocs.Write(d)\n\t}\n}\n", how: "hands a descriptor to gopkg.in/docs.v3"},
+		{name: "it hands on the one of a message", list: "package list\n\nimport \"example.com/other/docs\"\n\nfunc See(m message) { docs.Write([]any{m.ProtoReflect().Descriptor()}) }\n", how: "hands a descriptor to example.com/other/docs"},
+		{name: "it hands on a list it was given", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(all pr.MethodDescriptors) { docs.Write(all) }\n", how: "hands a descriptor to example.com/other/docs"},
+		{name: "a declaration outside the functions hands on one it keeps", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nvar (\n\tall []pr.FileDescriptor\n\ttext = docs.Text(all)\n)\n\nfunc See() {}\n", how: "hands a descriptor to example.com/other/docs", all: true},
+		{name: "it writes one to a text", list: "package list\n\nimport \"fmt\"\n\nfunc See(m message) string { return fmt.Sprint(m.ProtoReflect().Descriptor()) }\n", how: "hands a descriptor to fmt"},
 		{name: "it has the rpc's path in a text", list: "package list\n\nfunc See() string { return \"/orders.v1.OrderService/Track\" }\n", how: "holds the name Track in a text"},
 		{name: "it has the message's name in a raw text", list: "package list\n\nfunc See() string { return `a TrackRequest` }\n", how: "holds the name TrackRequest in a text"},
 		{name: "it hands the service's name to a library that serves all of it", list: "package list\n\nimport \"connectrpc.com/vanguard\"\n\nfunc See(h any) { vanguard.NewService(\"orders.v1.OrderService\", h) }\n", how: "hands descriptors to connectrpc.com/vanguard"},
@@ -632,9 +648,17 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{name: "it lists what gained nothing", list: see("d.Enums()\n\td.Extensions()")},
 		{name: "it calls functions of the same names with arguments", list: "package list\n\nfunc See(s string) { strings.Index(s, \"a\"); x.Methods(1) }\n"},
 		{name: "it has a word in a text that only holds the name", list: "package list\n\nfunc See() string { return \"Tracks\" }\n"},
+		{name: "it hands a descriptor to the workspace's own code, and its name to a library", list: "package list\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/repo/libs/reflecting\"\n)\n\nfunc See(m message) string {\n\td := m.ProtoReflect().Descriptor()\n\treflecting.Look(d)\n\treturn fmt.Sprint(d.FullName())\n}\n"},
+		{name: "it hands something else to a library", list: "package list\n\nimport \"example.com/other/docs\"\n\nfunc See(m message) { docs.Write(m.ProtoReflect().Descriptor().Name(), m) }\n"},
 		{name: "it has the word go for something else", list: "package list\n\nfunc See() any { return speak(\"go\", \"well\") }\n"},
 		{name: "it makes a descriptor of its own", list: "package list\n\nimport \"google.golang.org/protobuf/reflect/protodesc\"\n\nfunc See(d any) { protodesc.NewFile(d, nil) }\n"},
 		{name: "a message gained a field whose name stands in a sentence", gained: withField, list: "package list\n\nfunc See() string { return \"no gift_note here\" }\n"},
+	}
+	for _, get := range []string{"ByName", "Descriptor", "FindDescriptorByName", "FindFileByPath", "ParentFile"} {
+		cases = append(cases, seeing{name: "it hands on what it got by " + get, list: "package list\n\nimport \"example.com/other/docs-go\"\n\nfunc See(from source, name string) {\n\td, err := from." + get + "(name)\n\tdocs.Write(d, err)\n}\n", how: "hands a descriptor to example.com/other/docs-go"})
+	}
+	for _, library := range []string{"connectrpc.com/connect", "google.golang.org/protobuf/types/dynamicpb", "maps", "slices"} {
+		cases = append(cases, seeing{name: "it hands a descriptor to " + library + ", which lists nothing", list: "package list\n\nimport lib \"" + library + "\"\n\nfunc See(m message) { lib.Do(m.ProtoReflect().Descriptor()) }\n"})
 	}
 	for _, command := range []string{"build", "doc", "fix", "generate", "get", "install", "list", "mod", "run", "test", "tool", "vet", "work"} {
 		cases = append(cases, seeing{name: "it runs go " + command, list: "package list\n\nfunc See() { start(ctx, \"go\", \"" + command + "\", \"./cmd/shop\") }\n", how: "runs the go command, which reads generated code"})
@@ -754,9 +778,11 @@ func TestATestFileThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 	}
 }
 
-// What was generated can be read as files too, beside the code a test links.
-// The record shows a directory a test opened, and the map what a package
-// embeds.
+// What was generated can be read as files too, beside the code a test links:
+// the record shows a directory a test opened, and the map what a package
+// embeds. And of generated code the tree does not hold no text can be asked:
+// only that of the messages and the services of a proto file is answered for
+// by the file.
 func TestATestThatReadsGeneratedFilesKeepsRunning(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -780,6 +806,14 @@ func TestATestThatReadsGeneratedFilesKeepsRunning(t *testing.T) {
 			protoCase: protoCase{embedded: "libs/z/api.json"},
 			want:      []string{"e2e/a TestOther", "e2e/b TestSlow"}, how: "executed the package libs/z, which embeds libs/z/api.json, a file the tree does not hold and that may be generated",
 		},
+		{
+			name:      "it executed code that another generator made from the proto file",
+			protoCase: protoCase{executed: "gen/orders/v1/orders_grpc.pb.go#orderServiceClient.Place"},
+			want:      []string{"e2e/a TestOther"}, how: "executed gen/orders/v1/orders_grpc.pb.go orderServiceClient.Place, generated code the tree does not hold, which may list what a descriptor holds",
+		},
+		{name: "it executed code generated from a proto file that did not change", protoCase: protoCase{executed: "gen/shipping/v1/shipped.pb.go#Shipped.Reset"}},
+		{name: "it executed code generated from a proto file whose name starts as another's", protoCase: protoCase{executed: "gen/orders/v1/orders_late.pb.go#Late.Reset", more: map[string]string{"proto/orders/v1/orders_late.proto": strings.Replace(protoTree()["proto/shipping/v1/shipped.proto"], "Shipped", "Late", 1)}}},
+		{name: "it executed code of a proto file that went before the map's commit", protoCase: protoCase{executed: "gen/old/v1/old.pb.go#Old.Reset"}},
 		{name: "it opened a directory of the tree", protoCase: protoCase{opened: "libs/list/"}},
 		{name: "it opened a directory of fixtures the tree has no more", protoCase: protoCase{opened: "e2e/a/testdata/old/"}},
 		{name: "it executed a package that embeds a file of the tree", protoCase: protoCase{embedded: "libs/z/z.go"}},

@@ -122,7 +122,7 @@ func (a Addition) renames(body []Statement, inOneof bool) string {
 				return had
 			}
 			name = s.Tokens[1]
-		case at > 1 && s.Tokens[0] != "option":
+		case at > 1:
 			name = s.Tokens[at-1]
 		default:
 			continue

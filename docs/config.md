@@ -560,7 +560,7 @@ The lookup then always picks the cheapest test of each binary, and also the test
 - names a message that gained a field, or the client or handler interface of a service that gained an rpc;
 - runs the go command on packages or loads them, or names a generated file or its package in a text;
 
-those that opened a directory the tree does not hold, or executed a package that embeds a file the tree does not hold, which may be generated too;
+those that executed generated code the plan cannot read (another generator's, such as a mock or a `_grpc.pb.go` file), opened a directory the tree does not hold, or executed a package that embeds a file the tree does not hold, which may be generated too;
 and, for a message that gained a field, those that executed code generated from a `.proto` file that imports its file.
 
 Every test whose binary links the package is picked, as for an initialiser that may do anything, in any other case:

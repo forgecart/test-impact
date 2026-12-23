@@ -74,6 +74,9 @@ type protoSources struct {
 	// descriptor's variable, by "<directory of the package> <name>"; ""
 	// where two may.
 	declares map[string]string
+	// names are the names of the proto files, without their directories and
+	// their ending.
+	names map[string]bool
 	// changed are the files that differ from the map's commit, and touched
 	// is one of them that is a Go file, no test file, by its directory.
 	changed map[string]bool
@@ -179,7 +182,7 @@ func (s *selection) protoVar(dir string, old bool, name string, answers *protoAn
 // protoSources reads the proto files code is generated from, once.
 func (s *selection) protoSources() *protoSources {
 	if p := s.protos; !p.read {
-		*p = protoSources{read: true, declares: map[string]string{}, changed: map[string]bool{}, touched: map[string]string{}, tree: map[string]bool{}, sighted: map[string]sighted{}, tested: map[string]tested{}, seen: map[Levels]*protoSeen{}}
+		*p = protoSources{read: true, declares: map[string]string{}, names: map[string]bool{}, changed: map[string]bool{}, touched: map[string]string{}, tree: map[string]bool{}, sighted: map[string]sighted{}, tested: map[string]tested{}, seen: map[Levels]*protoSeen{}}
 		p.problem = s.readProtos(p)
 	}
 	return s.protos
@@ -207,6 +210,7 @@ func (s *selection) readProtos(p *protoSources) (problem string) {
 		if sources[file], ok = protofile.Parse(src); !ok {
 			return file + " cannot be read"
 		}
+		p.names[strings.TrimSuffix(path.Base(file), ".proto")] = true
 		dir, _, ok := goPackage(src, cfg)
 		if !ok {
 			continue
