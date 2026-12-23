@@ -98,8 +98,10 @@ type protoSources struct {
 	sighted   map[string]sighted
 	tested    map[string]tested
 	// seen are the tests that can see what was gained, by the levels they
-	// are asked for at (protoSeers).
-	seen map[Levels]*protoSeen
+	// are asked for at (protoSeers), and apart is what the selections that
+	// find them share (reading.withoutProtos).
+	seen  map[Levels]*protoSeen
+	apart *reading
 }
 
 // gainedProto is a proto file that only gained declarations since the map's

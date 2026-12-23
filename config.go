@@ -681,11 +681,7 @@ func (c *Config) FullRule(file string) (Rule, bool) { return c.fullRuleBut(file,
 // fullRuleBut is FullRule, without the two rules for a module's go.mod and
 // go.sum when butModuleFiles is set, without the rules only the
 // recording runs when fromBase is set (Input.Blocks: the change is judged
-// from its base), and without those marked Once when butOnce is set. A test
-// file the go command builds into its package's test binary
-// (packageTestFile) falls under no rule of the selector's own code
-// (Rule.Selector), and a file a rule's Except names under no rule that
-// names it.
+// from its base), and without those marked Once when butOnce is set.
 func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase, butOnce bool) (Rule, bool) {
 	for _, rule := range c.fullRules() {
 		if butModuleFiles && rule.moduleFile {
@@ -697,14 +693,28 @@ func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase, butOnce bool
 		if butOnce && rule.Once {
 			continue
 		}
-		if rule.Selector && packageTestFile(file) {
-			continue
-		}
-		if matches(rule.Pattern, file) && !rule.excepts(file) {
+		if rule.Takes(file) {
 			return rule, true
 		}
 	}
 	return Rule{}, false
+}
+
+// gateAlone reports whether a rule of every test takes a changed file and
+// each that does is marked GateOnly. The two rules for a module's go.mod and
+// go.sum are left out when butModuleFiles is set.
+func (c *Config) gateAlone(file string, butModuleFiles bool) bool {
+	alone := false
+	for _, rule := range c.fullRules() {
+		if butModuleFiles && rule.moduleFile || !rule.Takes(file) {
+			continue
+		}
+		if !rule.GateOnly {
+			return false
+		}
+		alone = true
+	}
+	return alone
 }
 
 // excepts reports whether a glob of the rule's Except names file, a file
