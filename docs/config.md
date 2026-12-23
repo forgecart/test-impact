@@ -273,6 +273,7 @@ The file is judged like any other, as above, and the plan's notes, which its log
 testimpact: -full-later: .github/workflows/tests.yml changed: a later run of this change runs every test for it before it lands (once), so it is judged as any other file here
 ```
 
+Give the flag to `prune` as well where a matrix is pruned: a job that only such files reach is then left out of it.
 Nothing else changes: every test still runs for a file that a rule without `once` takes too, for `go.work` and for the module's own project file, and a changed `go.mod` of a module of `go.work` is judged by its versions.
 A command line with both `-full-later` and `-proven` is refused, and so is `-full-later false`: write `-full-later=false`.
 A plan without `-base` does not use the flag, and a note says so.

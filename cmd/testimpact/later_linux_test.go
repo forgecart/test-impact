@@ -232,8 +232,9 @@ func TestALaterRunIsForThePlanOfAChange(t *testing.T) {
 
 // -full-later beside -proven is a wrong command line, for each command that
 // takes them, and so is an argument that is no flag: "-full-later false" would
-// set the flag. An empty -proven names no commit, and -full-later=false leaves
-// nothing to a later run.
+// set the flag. An empty -proven names no commit, -full-later=false leaves
+// nothing to a later run, and without the flag no argument is refused that was
+// not before.
 func TestACommandLineThatCannotMeanItsLaterRunIsRefused(t *testing.T) {
 	t.Parallel()
 	h := newProvenHistory(t, nil, step{files: map[string]string{provenWorkflow: "jobs: two\n"}}, step{}, nil)
@@ -266,9 +267,9 @@ func TestACommandLineThatCannotMeanItsLaterRunIsRefused(t *testing.T) {
 				t.Errorf("%s with %q: exit %d and %q, want %d and %q", args[0], wrong.more, code, stderr, entry.ExitUsage, want)
 			}
 		}
-		for _, one := range [][]string{{"-full-later=false"}, {"-full-later", "-proven", ""}} {
-			if code, stderr := ran(one...); code != entry.ExitOK {
-				t.Errorf("%s with %q: exit %d, %s", args[0], one, code, stderr)
+		for _, right := range [][]string{{"-full-later=false"}, {"-full-later", "-proven", ""}, {"false"}} {
+			if code, stderr := ran(right...); code != entry.ExitOK {
+				t.Errorf("%s with %q: exit %d, %s", args[0], right, code, stderr)
 			}
 		}
 	}
