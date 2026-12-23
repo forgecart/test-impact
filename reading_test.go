@@ -49,7 +49,8 @@ func (s countedSource) TestFiles(dir string) []string {
 // readingFixture is a change behind many landings: libs/l0 to libs/l19 landed
 // since the map's commit, each a body and a constant that a package beside it
 // names; the change edits libs/a, whose constant twenty packages name, and
-// libs/b, which a landing changed too.
+// libs/b, which a landing changed too. It also gives a list of nx.json, which
+// runs every test for any other change, one more input.
 func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 	t.Helper()
 	old, base, updated := map[string]string{}, map[string]string{}, map[string]string{}
@@ -79,7 +80,9 @@ func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 	}
 	put("libs/b/b.go", both(1, 1), both(2, 1), both(2, 2))
 	in.Since = append(in.Since, testimpact.Change{Path: "libs/b/b.go", Status: 'M'})
-	in.Changes = []testimpact.Change{{Path: "libs/a/a.go", Status: 'M'}, {Path: "libs/b/b.go", Status: 'M'}}
+	put("nx.json", workspaceText, workspaceText, edit(t, workspaceText, `tools/check.sh"]`, `tools/check.sh", "{workspaceRoot}/libs/u0"]`))
+	in.Config.FullRun = append(in.Config.FullRun, testimpact.Rule{Pattern: "nx.json", Why: "how every task runs"})
+	in.Changes = []testimpact.Change{{Path: "libs/a/a.go", Status: 'M'}, {Path: "libs/b/b.go", Status: 'M'}, {Path: "nx.json", Status: 'M'}}
 	funcs = append(funcs, "libs/a/a.go#A", "libs/b/b.go#First", "libs/b/b.go#Second")
 	recorded := []testimpact.Recorded{passedTest("e2e/a", "TestEvery", 10, funcs)}
 	names := []string{"TestEvery"}
@@ -111,8 +114,8 @@ func TestTheSelectionsAtTheLevelsReadNothingAgain(t *testing.T) {
 	clear(asked)
 	one := testimpact.SelectAfter(testimpact.Plan{}, in)
 	first := maps.Clone(asked)
-	if got := first["new libs/u7/u.go"]; got == 0 {
-		t.Fatal("a selection does not read the users of a changed name")
+	if first["new libs/u7/u.go"] == 0 || first["old nx.json"] == 0 {
+		t.Fatal("a selection does not read the users of a changed name, or what nx.json said")
 	}
 	levels, err := testimpact.ParseLevels("sometimes=function")
 	if err != nil {

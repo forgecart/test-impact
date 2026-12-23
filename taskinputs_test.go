@@ -12,7 +12,6 @@ import (
 	"path"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -61,10 +60,17 @@ const protoText = `{
 }
 `
 
-// taskTree is the workspace's files of the task runner, some with another
-// text: file, text, file, text.
+// taskTree is the workspace: its files of the task runner, some with another
+// text (file, text, file, text), and one for each pattern that a case gives a
+// list of inputs, for the pattern has to take a file.
 func taskTree(with ...string) map[string]string {
 	tree := map[string]string{"nx.json": workspaceText, "proto/project.json": protoText}
+	for _, file := range []string{
+		"buf.yaml", "conf/stock.txt", "conf/stock/eu.txt", "e2e/conf/stock.txt", "go.sum", "go.work", "libs/shop/shop.go", "libs/shop/shop_gen.go",
+		"proto/go.mod", "proto/orders.proto", "proto/stock.txt", "tools/check.sh", "tools/lib.sh", "tools/run.sh",
+	} {
+		tree[file] = "package shop\n"
+	}
 	for i := 0; i+1 < len(with); i += 2 {
 		tree[with[i]] = with[i+1]
 	}
@@ -152,8 +158,8 @@ func TestAnyOtherChangeOfTheWorkspacesFileRunsEveryTest(t *testing.T) {
 		{"files left out by a set", nil, []string{`"inputs": ["checks",`, `"inputs": ["checks", "quiet",`}},
 		{"other files left out", nil, []string{`!{projectRoot}/**/*_gen.go`, `!{projectRoot}/**/*_test.go`}},
 		{"the first pattern beside files left out", nil, []string{`["!{projectRoot}/docs/**/*"]`, `["!{projectRoot}/docs/**/*", "{projectRoot}/**/*.go"]`}},
-		{"the first pattern beside files an object may leave out", []string{`"none": []`, `"none": [{"fileset": "!{projectRoot}/docs/**/*"}]`}, []string{`"none": [`, `"none": ["{projectRoot}/**/*.go", `}},
-		{"the first pattern beside a set an object names", []string{`"none": []`, `"none": [{"input": "quiet"}]`}, []string{`"none": [`, `"none": ["{projectRoot}/**/*.go", `}},
+		{"the first pattern beside files an object leaves out", []string{`"none": []`, `"none": [], "docs": [{"fileset": "!{projectRoot}/docs/**/*"}]`}, []string{`"docs": [`, `"docs": ["{projectRoot}/**/*.go", `}},
+		{"the first pattern beside a set an object names", []string{`"none": []`, `"none": [], "docs": [{"input": "quiet"}]`}, []string{`"docs": [`, `"docs": ["{projectRoot}/**/*.go", `}},
 		{"no files left out any more, and none taken", nil, []string{`["!{projectRoot}/docs/**/*"]`, `[]`}},
 		{"another command", nil, []string{`go version`, `go env`}},
 		{"a command more", nil, []string{`{"env": "GOFLAGS"}`, `{"env": "GOFLAGS"}, {"runtime": "git status"}`}},
@@ -222,16 +228,16 @@ func TestAnyOtherChangeOfTheWorkspacesFileRunsEveryTest(t *testing.T) {
 	}
 }
 
-// checkBeside changes a file of the task runner from its text in taskTree, and
+// checkBeside changes a file of the task runner from its text in tree, and
 // other files beside it. It wants every test for the rule that names the file
 // where its inputs did not only grow, and none for it where they did, and the
 // same of an earlier run of the change (EveryTest).
-func checkBeside(t *testing.T, file, text string, beside map[string]beforeAfter, grew bool) {
+func checkBeside(t *testing.T, tree map[string]string, file, text string, beside map[string]beforeAfter, grew bool) {
 	t.Helper()
 	cfg := exampleConfig(t)
-	edits := map[string]beforeAfter{file: {taskTree()[file], text}}
+	edits := map[string]beforeAfter{file: {tree[file], text}}
 	maps.Copy(edits, beside)
-	changes, src := changedFrom(taskTree(), edits)
+	changes, src := changedFrom(tree, edits)
 	m, tests := oneTestMap()
 	plan := selectPlan(t, testimpact.Input{Config: cfg, Map: m, Tests: tests, Source: src, Changes: changes})
 	rule, _ := cfg.FullRule(file)
@@ -252,7 +258,7 @@ func checkBeside(t *testing.T, file, text string, beside map[string]beforeAfter,
 func TestInputsThatCameWithWhatTheyNameRunEveryTest(t *testing.T) {
 	t.Parallel()
 	const last = `"{workspaceRoot}/tools/check.sh"]`
-	came, changed, went := beforeAfter{"", "a"}, beforeAfter{"a", "b"}, beforeAfter{"a", ""}
+	came, changed, went := beforeAfter{"", "a\n"}, beforeAfter{"a\n", "b\n"}, beforeAfter{"a\n", ""}
 	for _, c := range []struct {
 		name, input, beside string
 		text                beforeAfter
@@ -274,12 +280,13 @@ func TestInputsThatCameWithWhatTheyNameRunEveryTest(t *testing.T) {
 		{"a file of a pattern with other signs", `"{workspaceRoot}/conf/{orders,stock}.txt"`, "conf/stock.txt", came, false},
 		{"a file of another folder than such a pattern", `"{workspaceRoot}/conf/{orders,stock}.txt"`, "tools/stock.txt", came, true},
 		{"a file that a path leads up to", `"{projectRoot}/../conf/stock.txt"`, "conf/stock.txt", came, false},
+		{"a file that a path leads up to from another folder", `"{workspaceRoot}/tools/../conf/stock.txt"`, "conf/stock.txt", came, false},
+		{"a file that a path may lead up to", `"{workspaceRoot}/tools/{..,eu}/conf/stock.txt"`, "conf/stock.txt", came, false},
 		{"a file of a project", `"{projectRoot}/stock.txt"`, "proto/stock.txt", came, false},
 		{"a file of a project that has no file", `"{projectRoot}/stock.txt"`, "apps/shop/stock.txt", came, false},
 		{"a file of a project at the root", `"{projectRoot}/stock.txt"`, "stock.txt", came, false},
 		{"another file of a project", `"{projectRoot}/stock.txt"`, "apps/shop/notes.txt", came, true},
 		{"the file of a project", `"{projectRoot}/project.json"`, "proto/project.json", beforeAfter{protoText, edit(t, protoText, `The contracts.`, `Contracts.`)}, false},
-		{"nx.json", `"{workspaceRoot}/nx.json"`, "conf/stock.txt", came, true},
 		{"the Go version", `{"runtime": "go version"}`, "conf/stock.txt", came, true},
 		{"a variable that a file sets", `{"env": "STOCK"}`, ".env", beforeAfter{"", "STOCK=eu\n"}, false},
 		{"a variable that a file sets otherwise", `{"env": "STOCK"}`, "tools/env.sh", beforeAfter{"export STOCK=eu\n", "export STOCK=us\n"}, false},
@@ -292,46 +299,235 @@ func TestInputsThatCameWithWhatTheyNameRunEveryTest(t *testing.T) {
 			t.Parallel()
 			beside := map[string]beforeAfter{c.beside: c.text}
 			grown := edit(t, workspaceText, last, strings.TrimSuffix(last, `]`)+`, `+c.input+`]`)
-			checkBeside(t, "nx.json", grown, beside, c.grew)
-			checkBeside(t, "nx.json", grown, nil, true)
+			checkBeside(t, taskTree(), "nx.json", grown, beside, c.grew)
+			checkBeside(t, taskTree(), "nx.json", grown, nil, true)
 		})
 	}
 
-	// The lists of a project file are of its own directory.
+	// The lists of a project file are of its own directory, but where it names
+	// another one as the project's.
 	const proto = "proto/project.json"
+	elsewhere := edit(t, protoText, `"name": "proto",`, `"name": "proto", "root": "conf",`)
 	for _, c := range []struct {
-		name, input, beside string
-		grew                bool
+		name, text, input, beside string
+		grew                      bool
 	}{
-		{"a file of the workspace", `"{workspaceRoot}/conf/stock.txt"`, "conf/stock.txt", false},
-		{"a file of the project", `"{projectRoot}/stock.txt"`, "proto/stock.txt", false},
-		{"a file of the project's folder", `"{projectRoot}/"`, "proto/conf/stock.txt", false},
-		{"a file of another project", `"{projectRoot}/stock.txt"`, "apps/shop/stock.txt", true},
-		{"its own file", `"{projectRoot}/project.json"`, "proto/stock.txt", true},
-		{"a variable that nx.json names too", `{"env": "GOFLAGS"}`, "nx.json", true},
+		{"a file of the workspace", protoText, `"{workspaceRoot}/conf/stock.txt"`, "conf/stock.txt", false},
+		{"a file of the project", protoText, `"{projectRoot}/stock.txt"`, "proto/stock.txt", false},
+		{"a file of the project's folder", protoText, `"{projectRoot}/"`, "proto/conf/stock.txt", false},
+		{"a file of another project", protoText, `"{projectRoot}/stock.txt"`, "apps/shop/stock.txt", true},
+		{"a file that a path leads up to", protoText, `"{projectRoot}/../conf/stock.txt"`, "conf/stock.txt", false},
+		{"a file of a project that lies elsewhere", elsewhere, `"{projectRoot}/stock.txt"`, "conf/stock.txt", false},
+		{"another file than one of such a project", elsewhere, `"{projectRoot}/stock.txt"`, "conf/notes.txt", true},
+		{"a variable that nx.json names too", protoText, `{"env": "GOFLAGS"}`, "nx.json", true},
 	} {
 		t.Run(c.name+", of a project", func(t *testing.T) {
 			t.Parallel()
-			text := beforeAfter{"", "a"}
+			text := came
 			if c.beside == "nx.json" {
 				text = beforeAfter{workspaceText, edit(t, workspaceText, `How the tasks`, `Why the tasks`)}
 			}
-			checkBeside(t, proto, edit(t, protoText, `["checks", `, `["checks", `+c.input+`, `), map[string]beforeAfter{c.beside: text}, c.grew)
+			checkBeside(t, taskTree(proto, c.text), proto, edit(t, c.text, `["checks", `, `["checks", `+c.input+`, `), map[string]beforeAfter{c.beside: text}, c.grew)
 		})
 	}
 
 	// What a set takes comes to a list with its name.
-	checkBeside(t, "nx.json", edit(t, workspaceText, `"^code", "versions"]`, `"^code", "versions", "checks"]`), map[string]beforeAfter{"tools/check.sh": changed}, false)
+	checkBeside(t, taskTree(), "nx.json", edit(t, workspaceText, `"^code", "versions"]`, `"^code", "versions", "checks"]`), map[string]beforeAfter{"tools/check.sh": changed}, false)
 	// A pattern with "!" that goes gives a list what it left out.
 	const code = "package shop\n\nconst "
 	for beside, grew := range map[string]bool{"libs/shop/api_gen.go": false, "libs/shop/api.go": true} {
-		checkBeside(t, "nx.json", edit(t, workspaceText, `, "!{projectRoot}/**/*_gen.go"`, ``), map[string]beforeAfter{beside: {code + "a = 1\n", code + "a = 2\n"}}, grew)
+		checkBeside(t, taskTree(), "nx.json", edit(t, workspaceText, `, "!{projectRoot}/**/*_gen.go"`, ``), map[string]beforeAfter{beside: {code + "a = 1\n", code + "a = 2\n"}}, grew)
 	}
 	// So does a set of the project's own that goes over the one of nx.json.
 	own := edit(t, protoText, `"targets"`, `"namedInputs": {"checks": ["versions", "{workspaceRoot}/tools/check.sh", "{projectRoot}/stock.txt"]}, "targets"`)
 	for beside, grew := range map[string]bool{"proto/stock.txt": false, "conf/stock.txt": true} {
-		checkBeside(t, proto, own, map[string]beforeAfter{beside: came}, grew)
+		checkBeside(t, taskTree(), proto, own, map[string]beforeAfter{beside: came}, grew)
 	}
+}
+
+// What a landing since the map's commit set, and the change takes back, stands
+// in neither of the two trees: the text that the change's base has is asked too.
+func TestAVariableThatTheChangeTakesBackRunsEveryTest(t *testing.T) {
+	t.Parallel()
+	const env = "tools/env.sh"
+	was := taskTree(env, "export AREA=eu\n")
+	updated := maps.Clone(was)
+	updated["nx.json"] = edit(t, workspaceText, `{"env": "GOFLAGS"}`, `{"env": "GOFLAGS"}, {"env": "STOCK"}`)
+	for landed, grew := range map[string]bool{"export STOCK=eu\n": false, "export AREA=us\n": true} {
+		base := maps.Clone(was)
+		base[env] = landed
+		m, tests := oneTestMap()
+		plan := selectPlan(t, testimpact.Input{
+			Config: exampleConfig(t), Map: m, Tests: tests, Source: baseSource{source: source{old: was, updated: updated}, base: base},
+			Changes: []testimpact.Change{{Path: "nx.json", Status: 'M'}, {Path: env, Status: 'M'}}, Since: []testimpact.Change{{Path: env, Status: 'M'}},
+		})
+		if every := plan.Mode == testimpact.ModeFull; every == grew {
+			t.Errorf("a landing wrote %q, and the change takes it back: mode %q (%q), want every test: %t", landed, plan.Mode, plan.Full, !grew)
+		}
+	}
+}
+
+// git lists a submodule as one path, of which no tree has a text, and a link as
+// one whose text is the path it leads to. Either may hold a file of a pattern
+// that came, and may set a variable that did.
+func TestAFolderThatGitListsAsOneFileMayHoldWhatCame(t *testing.T) {
+	t.Parallel()
+	const submodule = "\x00"
+	list := func(input string) string {
+		return edit(t, workspaceText, `tools/check.sh"]`, `tools/check.sh", `+input+`]`)
+	}
+	for _, c := range []struct {
+		name, path string
+		text       beforeAfter
+		// holds is set where the path may hold a file stock.txt of a folder conf.
+		holds, sets bool
+	}{
+		{"a submodule that came", "apps/shop/conf", beforeAfter{"", submodule}, true, true},
+		{"a submodule that moved", "apps/shop/conf", beforeAfter{submodule, submodule}, true, true},
+		{"a submodule that went", "apps/shop/conf", beforeAfter{submodule, ""}, true, true},
+		{"a submodule in the place of a file", "apps/shop/conf", beforeAfter{"a\n", submodule}, true, true},
+		{"a file in the place of a submodule", "apps/shop/conf", beforeAfter{submodule, "a\n"}, true, true},
+		{"a submodule that holds the folder", "apps/shop", beforeAfter{submodule, submodule}, true, true},
+		{"a submodule of another folder", "conf/eu", beforeAfter{submodule, submodule}, true, true},
+		{"a link that came", "apps/shop/conf", beforeAfter{"", "../../conf"}, true, true},
+		{"a link that leads elsewhere now", "apps/shop/conf", beforeAfter{"../../conf", "../bill/conf"}, true, true},
+		{"a link in the place of a file", "apps/shop/conf", beforeAfter{"a\n", "../../conf"}, true, true},
+		{"a file", "apps/shop/conf", beforeAfter{"a\n", "b\n"}, false, false},
+		{"a file that came", "apps/shop/conf", beforeAfter{"", "a\n"}, false, false},
+		{"a file that went", "apps/shop/conf", beforeAfter{"a\n", ""}, false, false},
+		{"an empty file", "apps/shop/conf", beforeAfter{"a\n", "\x01"}, false, false},
+	} {
+		tree := taskTree()
+		delete(tree, "e2e/conf/stock.txt")
+		for input, grew := range map[string]bool{`"{projectRoot}/conf/stock.txt"`: !c.holds, `{"env": "STOCK"}`: !c.sets, `"{workspaceRoot}/buf.yaml"`: true} {
+			changes, src := changedFrom(tree, map[string]beforeAfter{"nx.json": {workspaceText, list(input)}, c.path: c.text})
+			for _, at := range []map[string]string{src.old, src.updated} {
+				switch at[c.path] {
+				case submodule:
+					delete(at, c.path)
+				case "\x01":
+					at[c.path] = ""
+				}
+			}
+			if got := testimpact.OnlyGrew(testimpact.Input{Config: exampleConfig(t), Source: src, Changes: changes}, testimpact.Change{Path: "nx.json", Status: 'M'}); got != grew {
+				t.Errorf("%s, and the input %s: only grew = %t, want %t", c.name, input, got, grew)
+			}
+		}
+	}
+}
+
+// A pattern that came to a list has to take a file that git knows: what it
+// names otherwise may lie behind a link, in a submodule or where git ignores it,
+// and may have changed with the change, which names it by another path.
+func TestAPatternThatTakesNoFileOfTheTreeRunsEveryTest(t *testing.T) {
+	t.Parallel()
+	const link, file = "shared/linked", `"{workspaceRoot}/shared/linked`
+	for _, c := range []struct {
+		name, input string
+		// with is the tree's file, and what it holds.
+		with, text string
+		grew       bool
+	}{
+		{"a file", file + `"`, link, "a\n", true},
+		{"an empty file", file + `"`, link, "", true},
+		{"a file that is not there", file + `"`, "shared/notes", "a\n", false},
+		{"a link", file + `"`, link, "../conf", false},
+		{"a file behind a link", file + `/stock.txt"`, link, "../conf", false},
+		{"a pattern of files behind a link", file + `/**/*.txt"`, link, "../conf", false},
+		{"a pattern that takes a file elsewhere too", `"{workspaceRoot}/**/stock.txt"`, link, "../conf", true},
+	} {
+		grown := edit(t, workspaceText, `"none": []`, `"none": [`+c.input+`]`)
+		checkBeside(t, taskTree(c.with, c.text), "nx.json", grown, map[string]beforeAfter{"docs/notes.md": {"a\n", "b\n"}}, c.grew)
+	}
+	// A file of another project is none of this one's.
+	for file, grew := range map[string]bool{"proto/gen.yaml": true, "apps/shop/gen.yaml": false} {
+		checkBeside(t, taskTree(file, "a\n"), "proto/project.json", edit(t, protoText, `["checks", `, `["checks", "{projectRoot}/gen.yaml", `), nil, grew)
+	}
+	// A working tree has what the link leads to in the place of its text.
+	workspace := beforeAfter{workspaceText, edit(t, workspaceText, `"none": []`, `"none": [`+file+`"]`)}
+	changes, src := changedFrom(taskTree(link, "../conf/stock.txt"), map[string]beforeAfter{"nx.json": workspace})
+	src.updated[link] = "a\n"
+	if testimpact.OnlyGrew(testimpact.Input{Config: exampleConfig(t), Source: src, Changes: changes}, changes[0]) {
+		t.Error("a link of which the working tree has another text is taken for a file")
+	}
+	// The same of files that a list left out, and takes now.
+	left := edit(t, workspaceText, `"!{projectRoot}/**/*_gen.go"`, `"!{projectRoot}/vendor/**/*"`)
+	for file, grew := range map[string]bool{"libs/shop/vendor/a.go": true, "libs/shop/a.go": false} {
+		checkBeside(t, taskTree("nx.json", left, file, "package a\n"), "nx.json", edit(t, left, `, "!{projectRoot}/vendor/**/*"`, ``), nil, grew)
+	}
+}
+
+// A generator may write into its code what a file of the task runner says, its
+// comments and its inputs too. Where a target that leaves files (outputs) has
+// the changed file by its own name among its inputs, every test runs.
+func TestATaskFileThatAGeneratorNamesRunsEveryTest(t *testing.T) {
+	t.Parallel()
+	const nx, proto, tools = "nx.json", "proto/project.json", "tools/project.json"
+	// gen is a project file with one target, which has the inputs given and
+	// leaves files.
+	gen := func(inputs string) string {
+		return `{"targets": {"gen": {"inputs": [` + inputs + `], "outputs": ["{projectRoot}/gen"]}}}`
+	}
+	for _, c := range []struct {
+		// name says how the file of the project tools, with the text given,
+		// or an edit of the changed file names the changed file.
+		name, file, text string
+		edits            []string
+		grew             bool
+	}{
+		{"by its path", nx, gen(`"{workspaceRoot}/nx.json"`), nil, false},
+		{"by its path among others", nx, gen(`"checks", "{projectRoot}/**/*", "{workspaceRoot}/nx.json", {"env": "CC"}`), nil, false},
+		{"in any folder", nx, gen(`"{workspaceRoot}/**/nx.json"`), nil, false},
+		{"by a path that leads up", nx, gen(`"{projectRoot}/../nx.json"`), nil, false},
+		{"by some of its keys", nx, gen(`{"json": "{workspaceRoot}/nx.json", "fields": ["namedInputs"]}`), nil, false},
+		{"by a set of its own", nx, `{"namedInputs": {"runner": ["{workspaceRoot}/nx.json"]}, ` + strings.TrimPrefix(gen(`"runner"`), "{"), nil, false},
+		{"by a set of the workspace", nx, gen(`"none"`), []string{`"none": []`, `"none": ["{workspaceRoot}/nx.json"]`}, false},
+		{"by a set of the dependencies", nx, gen(`"^none"`), []string{`"none": []`, `"none": ["{workspaceRoot}/nx.json"]`}, false},
+		{"by a set that it does not take", nx, gen(`"code"`), []string{`"none": []`, `"none": ["{workspaceRoot}/nx.json"]`}, true},
+		{"by a default with outputs", nx, `{}`, []string{`"inputs": ["checks", `, `"inputs": ["{workspaceRoot}/nx.json", "checks", `}, false},
+		{"by a default without outputs", nx, `{}`, []string{`"^code", "versions"]`, `"^code", "versions", "{workspaceRoot}/nx.json"]`}, true},
+		{"by a default, with outputs of its own", nx, `{"targets": {"test": {"outputs": ["{projectRoot}/cover"]}}}`, []string{`"^code", "versions"]`, `"^code", "versions", "{workspaceRoot}/nx.json"]`}, false},
+		{"by the default of an executor without outputs, beside one with them", nx, `{}`, []string{`"test": {`, `"nx:run-commands": {`, `"^code", "versions"]`, `"^code", "versions", "{workspaceRoot}/nx.json"]`}, true},
+		{"by a default that is not its", nx, `{"targets": {"gen": {"outputs": ["{projectRoot}/gen"]}}}`, []string{`"^code", "versions"]`, `"^code", "versions", "{workspaceRoot}/nx.json"]`}, true},
+		{"with the outputs of a default", nx, `{"targets": {"codegen": {"inputs": ["{workspaceRoot}/nx.json"]}}}`, nil, false},
+		{"with the outputs of its executor's default", nx, `{"targets": {"gen": {"executor": "nx:run-commands", "inputs": ["{workspaceRoot}/nx.json"]}}}`, []string{`"codegen": {`, `"nx:run-commands": {`}, false},
+		{"with outputs of another executor's default", nx, `{"targets": {"gen": {"executor": "nx:noop", "inputs": ["{workspaceRoot}/nx.json"]}}}`, []string{`"codegen": {`, `"nx:run-commands": {`}, true},
+		{"by a target without outputs", nx, `{"targets": {"gen": {"inputs": ["{workspaceRoot}/nx.json"]}}}`, nil, true},
+		{"by a target that says it leaves none", nx, `{"targets": {"codegen": {"inputs": ["{workspaceRoot}/nx.json"], "outputs": [ ]}}}`, nil, true},
+		{"beside a target that leaves files", nx, `{"targets": {"test": {"inputs": ["{workspaceRoot}/nx.json"]}, "gen": {"outputs": ["{projectRoot}/gen"]}}}`, nil, true},
+		{"beside such a target whose name holds a colon", nx, `{"targets": {"gen": {"inputs": ["{workspaceRoot}/nx.json"]}, "gen:js": {"outputs": ["{projectRoot}/gen"]}}}`, nil, true},
+		{"as one that it leaves out", nx, gen(`"{workspaceRoot}/*", "!{workspaceRoot}/nx.json"`), nil, true},
+		{"by a pattern of its folder", nx, gen(`"{workspaceRoot}/*"`), nil, true},
+		{"by the path of another", nx, gen(`"{projectRoot}/nx.json"`), nil, true},
+		{"by its path", proto, gen(`"{workspaceRoot}/proto/project.json"`), nil, false},
+		{"with each project's", proto, gen(`"{workspaceRoot}/**/project.json"`), nil, false},
+		{"with those of another folder", proto, gen(`"{workspaceRoot}/apps/*/project.json"`), nil, true},
+		{"by a set of its own, for its own file", proto, `{"namedInputs": {"own": ["{projectRoot}/project.json"]}, ` + strings.TrimPrefix(gen(`"own"`), "{"), nil, true},
+		{"by a set of the dependencies, which it has too", proto, `{"namedInputs": {"own": ["{projectRoot}/project.json"]}, ` + strings.TrimPrefix(gen(`"^own"`), "{"), nil, true},
+		{"by a set that a dependency has of its own", proto, gen(`"^own"`), []string{`"targets"`, `"namedInputs": {"own": ["{projectRoot}/project.json"]}, "targets"`}, false},
+		{"by the path of its own", proto, gen(`"{projectRoot}/project.json"`), nil, true},
+		{"by the path of its own, which it says lies elsewhere", proto, `{"root": "proto", ` + strings.TrimPrefix(gen(`"{projectRoot}/project.json"`), "{"), nil, false},
+		{"with the project's own generator", proto, `{}`, []string{`["checks", `, `["checks", "{projectRoot}/project.json", `}, false},
+		{"with the project's own lint", proto, `{}`, []string{`["quiet", `, `["quiet", "{workspaceRoot}/proto/project.json", `}, true},
+		{"by a list that is not read", proto, gen(`{"input": "none"}`), nil, false},
+	} {
+		t.Run(c.file+" "+c.name, func(t *testing.T) {
+			t.Parallel()
+			tree := taskTree(tools, c.text)
+			tree[c.file] = edit(t, tree[c.file], c.edits...)
+			comment := map[string][]string{nx: {`How the tasks`, `Why the tasks`}, proto: {`The contracts.`, `Contracts.`}}[c.file]
+			checkBeside(t, tree, c.file, edit(t, tree[c.file], comment...), nil, c.grew)
+			// Nor is it asked of a project in test data.
+			tree["tools/testdata/project.json"] = tree[tools]
+			delete(tree, tools)
+			if c.edits == nil {
+				checkBeside(t, tree, c.file, edit(t, tree[c.file], comment...), nil, true)
+			}
+		})
+	}
+	// An input that comes with the change counts as well.
+	checkBeside(t, taskTree(), nx, edit(t, workspaceText, `tools/check.sh"]`, `tools/check.sh", "{workspaceRoot}/nx.json"]`), nil, false)
+	checkBeside(t, taskTree(), proto, edit(t, protoText, `["checks", `, `["checks", "{projectRoot}/project.json", `), nil, false)
 }
 
 // Nx asks the patterns of a list that are under one root as one set of globs.
@@ -343,8 +539,8 @@ func TestInputsThatCameWithWhatTheyNameRunEveryTest(t *testing.T) {
 // list with such a pattern is compared, whether it came, went or stayed.
 //
 // Each row was asked of Nx's own planner (HashPlanInspector), of 24.0.6 and,
-// for the last two, of 22.7.1. Where Nx 24.0.6 then ran the target again, it took
-// its old result for a change of a file that had been left out.
+// for the last three, of 22.7.1. Where Nx 24.0.6 then ran the target again, it
+// took its old result for a change of a file that had been left out.
 func TestAPatternThatDoesOtherwiseThanItsFirstCharacterSaysRunsEveryTest(t *testing.T) {
 	t.Parallel()
 	const quiet = `"quiet": ["!{projectRoot}/docs/**/*"]`
@@ -359,6 +555,7 @@ func TestAPatternThatDoesOtherwiseThanItsFirstCharacterSaysRunsEveryTest(t *test
 		{"a folder left out further in", []string{"{projectRoot}/src/**/*"}, []string{"{projectRoot}/src/**/*", "{projectRoot}/src/!(vendor)/**/*"}},
 		{"a file name left out further in", []string{"{projectRoot}/**/*"}, []string{"{projectRoot}/**/*", "{projectRoot}/**/!(README).md"}},
 		{"names that start so left out", []string{"{projectRoot}/**/*"}, []string{"{projectRoot}/**/*", "{projectRoot}/!(vendor)*/**"}},
+		{"a file left out behind a line end", []string{"{projectRoot}/**/*"}, []string{"{projectRoot}/**/*", `{projectRoot}/a\n/!(b)`}},
 		{"all but one left out", []string{"{projectRoot}/*"}, []string{"{projectRoot}/*", "!{projectRoot}/!(a)"}},
 		{"a folder of the workspace left out", []string{"{workspaceRoot}/**/*"}, []string{"{workspaceRoot}/**/*", "{workspaceRoot}/!(vendor)/**/*"}},
 		{"a file left out behind the root", []string{"{workspaceRoot}/*"}, []string{"{workspaceRoot}/*", "{workspaceRoot}/!a"}},
@@ -368,6 +565,7 @@ func TestAPatternThatDoesOtherwiseThanItsFirstCharacterSaysRunsEveryTest(t *test
 		{"the same of a project at the root", []string{"{projectRoot}/b", "!{projectRoot}/(a|b)/**"}, []string{"{projectRoot}/b"}},
 		{"the same with both roots", []string{"{workspaceRoot}/b", "!{workspaceRoot}/{projectRoot}/(a|b)/**"}, []string{"{workspaceRoot}/b"}},
 		{"the first pattern beside one that is dropped", []string{"{workspaceRoot}/c+/(a|b)"}, []string{"{workspaceRoot}/c+/(a|b)", "{workspaceRoot}/b"}},
+		{"the same with another sign", []string{"{workspaceRoot}/c@/(a|b)"}, []string{"{workspaceRoot}/c@/(a|b)", "{workspaceRoot}/b"}},
 		{"the same with one of a single part", []string{"{workspaceRoot}/(a|b)?"}, []string{"{workspaceRoot}/(a|b)?", "{workspaceRoot}/c"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -378,7 +576,7 @@ func TestAPatternThatDoesOtherwiseThanItsFirstCharacterSaysRunsEveryTest(t *test
 				return edit(t, text, `"none": []`, `"none": ["{workspaceRoot}/go.sum"]`)
 			}
 			for _, both := range [][]string{c.was, c.is} {
-				if strings.ContainsAny(strings.Join(both, ""), "!+?") {
+				if strings.ContainsAny(strings.Join(both, ""), "!+?@") {
 					checkTaskPlan(t, exampleConfig(t), "nx.json", source{old: taskTree("nx.json", list(both...)), updated: taskTree("nx.json", grown(list(both...)))}, false)
 				}
 			}
@@ -462,24 +660,20 @@ var (
 // missed.
 func TestAFileOfAPatternThatCameIsFoundWhereNxTakesIt(t *testing.T) {
 	t.Parallel()
-	cfg := exampleConfig(t)
-	// found reports whether the change of a file of the task runner to text is
-	// one of every test for the file beside it.
-	found := func(file, text, beside string) bool {
-		changes, src := changedFrom(taskTree(), map[string]beforeAfter{file: {taskTree()[file], text}, beside: {"", "a"}})
-		return !testimpact.OnlyGrew(testimpact.Input{Config: cfg, Source: src, Changes: changes}, testimpact.Change{Path: file, Status: 'M'})
-	}
 	for more, patterns := range map[bool]map[string]string{false: takenAlike, true: takenOrMore} {
 		for pattern, taken := range patterns {
-			workspace := edit(t, workspaceText, `"none": []`, `"none": [`+strconv.Quote("{workspaceRoot}/"+pattern)+`]`)
-			project := edit(t, protoText, `["checks", `, `["checks", `+strconv.Quote("{projectRoot}/"+pattern)+`, `)
 			for _, file := range nxFiles {
 				takes := slices.Contains(strings.Fields(taken), file)
-				if finds := found("nx.json", workspace, file); takes && !finds || finds && !takes && !more {
-					t.Errorf("{workspaceRoot}/%s takes %s: %t, and the rule finds it: %t", pattern, file, takes, finds)
-				}
-				if finds := found("proto/project.json", project, "proto/"+file); takes && !finds || finds && !takes && !more {
-					t.Errorf("{projectRoot}/%s of proto takes proto/%s: %t, and the rule finds it: %t", pattern, file, takes, finds)
+				for _, c := range []struct{ input, project, file string }{
+					{"{workspaceRoot}/" + pattern, "nx.json", file},
+					{"{projectRoot}/" + pattern, "nx.json", "proto/" + file},
+					{"{projectRoot}/" + pattern, "proto/project.json", "proto/" + file},
+				} {
+					// A project of nx.json lies in any folder, also in one below.
+					below := c.project == "nx.json" && c.input[1] == 'p'
+					if finds := testimpact.Covers(c.input, c.project, c.file); takes && !finds || finds && !takes && !more && !below {
+						t.Errorf("%s of %s takes %s: %t, and the rule finds it: %t", c.input, c.project, c.file, takes, finds)
+					}
 				}
 			}
 		}
@@ -578,8 +772,11 @@ func TestAWorkspaceWithoutAProjectFileIsReadByItsNxJSON(t *testing.T) {
 		{"the documents of each project, and one of them", edit(t, text, noDocs, ``), readme, false},
 		{"a file fewer", edit(t, text, sum, ``), readme, false},
 	} {
-		tree := map[string]string{"go.work": "go 1.27\n", "package.json": "{}\n", "libs/payments/go.mod": "module example.com/shop/libs/payments\n"}
-		changes, src := changedFrom(tree, map[string]beforeAfter{"nx.json": {text, c.is}, c.beside: {"", "a"}})
+		tree := map[string]string{
+			"go.work": "go 1.27\n", "package.json": "{}\n", "libs/payments/go.mod": "module example.com/shop/libs/payments\n",
+			"tools/go.mod": "module example.com/shop/tools\n", "db/README.md": "The schema.\n",
+		}
+		changes, src := changedFrom(tree, map[string]beforeAfter{"nx.json": {text, c.is}, c.beside: {"", "a\n"}})
 		m, tests := oneTestMap()
 		plan := selectPlan(t, testimpact.Input{Config: exampleConfig(t), Map: m, Tests: tests, Source: src, Changes: changes})
 		if every := plan.Mode == testimpact.ModeFull; every == c.grew {
@@ -627,13 +824,16 @@ func TestAProjectFileUnderFullRunPassesWithInputsThatOnlyGrew(t *testing.T) {
 			checkTaskPlan(t, exampleConfig(t), file, source{old: taskTree(file, projectText), updated: taskTree(file, updated)}, false)
 		})
 	}
-	// What a package.json gives the project is not read. That of another
-	// project says nothing of this one.
-	const lists = `{"nx": {"namedInputs": {"checks": []}}}`
+	// What a package.json gives a project is not read, and it may give the
+	// project of another one a target that has this file among its inputs.
+	const lists = `{"nx": {"targets": {"gen": {"inputs": ["{workspaceRoot}/proto/project.json"]}}}}`
 	more := edit(t, protoText, `["checks", `, `["checks", "versions", `)
-	for at, grew := range map[string]bool{"proto/package.json": false, "libs/orders/package.json": true} {
+	for at, grew := range map[string]bool{"proto/package.json": false, "libs/orders/package.json": false, "libs/orders/testdata/package.json": true} {
 		checkTaskPlan(t, exampleConfig(t), file, source{old: taskTree(at, lists), updated: taskTree(at, lists, file, more)}, grew)
 	}
+	unlisted := unlistedSource{source{old: taskTree(), updated: taskTree(file, more)}}
+	checkTaskPlan(t, exampleConfig(t), file, unlisted, false)
+	checkTaskPlan(t, exampleConfig(t), file, struct{ testimpact.Source }{unlisted.source}, false)
 	// Where a set of its own goes, the workspace's of that name counts again.
 	less := edit(t, protoText, `"targets"`, `"namedInputs": {"checks": ["{workspaceRoot}/tools/check.sh"]}, "targets"`)
 	checkTaskPlan(t, exampleConfig(t), file, source{old: taskTree(file, less), updated: taskTree()}, true)
@@ -655,8 +855,9 @@ func TestAProjectFileUnderFullRunPassesWithInputsThatOnlyGrew(t *testing.T) {
 func TestATaskFileThatCannotBeComparedRunsEveryTest(t *testing.T) {
 	t.Parallel()
 	for _, file := range []string{"nx.json", "proto/project.json"} {
-		without := taskTree()
+		without, nothing := taskTree(), map[string]string{"nx.json": "{}"}
 		delete(without, file)
+		delete(nothing, file)
 		commented := taskTree(file, edit(t, taskTree()[file], `"//": "`, `"//": "Still. `))
 		for _, c := range []struct {
 			name   string
@@ -668,6 +869,7 @@ func TestATaskFileThatCannotBeComparedRunsEveryTest(t *testing.T) {
 			{"came, in a source that holds an older one", 'A', source{old: taskTree(), updated: commented}},
 			{"is not in the older tree", 'M', source{old: without, updated: taskTree()}},
 			{"is not in the tree", 'M', source{old: taskTree(), updated: without}},
+			{"is not in the tree, and said nothing", 'M', source{old: map[string]string{"nx.json": "{}", file: "{}"}, updated: nothing}},
 		} {
 			if plan := projectPlan(t, exampleConfig(t), file, "e2e", c.src, c.status); plan.Mode != testimpact.ModeFull {
 				t.Errorf("%s %s: mode %q, want every test", file, c.name, plan.Mode)
@@ -755,6 +957,7 @@ func TestInputsThatMoveBetweenTheFilesOfOneChange(t *testing.T) {
 	}{
 		{"a file that moves into a set", []string{`tools/check.sh"]`, `tools/check.sh", "{projectRoot}/**/*.proto"]`}, []string{`["checks", "{projectRoot}/**/*.proto"]`, `["checks"]`}, testimpact.ModeEmpty},
 		{"a file that moves out of a set", []string{`"{workspaceRoot}/go.work", "{workspaceRoot}/tools/check.sh"]`, `"{workspaceRoot}/go.work"]`}, []string{`["checks", `, `["checks", "{workspaceRoot}/tools/check.sh", `}, testimpact.ModeFull},
+		{"a set that gains a file, and what it took before in its place", []string{`tools/check.sh"]`, `tools/check.sh", "{workspaceRoot}/tools/lib.sh"]`}, []string{`["checks", `, `["{workspaceRoot}/go.work", "{workspaceRoot}/tools/check.sh", `}, testimpact.ModeEmpty},
 		{"a pattern in the place of files left out", []string{`"none": []`, `"none": ["{projectRoot}/go.mod"]`}, []string{`["quiet", "none"]`, `["none"]`}, testimpact.ModeFull},
 	} {
 		m, tests := oneTestMap()
@@ -1106,10 +1309,12 @@ func TestNoListOfInputsThatPassesTakesLessForNx(t *testing.T) {
 		src := source{old: texts(old), updated: texts(updated)}
 		changes := []testimpact.Change{{Path: file, Status: 'M'}}
 		beside := map[string]string{}
-		for _, came := range []string{"a", "b", "c", "libs/orders/a", "libs/orders/b", "libs/orders/c", "libs/stock/a", "libs/stock/b", "libs/stock/c"} {
+		for _, other := range []string{"a", "b", "c", "libs/orders/a", "libs/orders/b", "libs/orders/c", "libs/stock/a", "libs/stock/b", "libs/stock/c"} {
 			if random.IntN(4) == 0 {
-				beside[came] = []string{"", "", "", "CC=clang"}[random.IntN(4)]
-				changes = append(changes, testimpact.Change{Path: came, Status: 'A'})
+				beside[other] = []string{"", "", "", "CC=clang\n"}[random.IntN(4)]
+				changes = append(changes, testimpact.Change{Path: other, Status: 'A'})
+			} else {
+				src.old[other], src.updated[other] = "a\n", "a\n"
 			}
 		}
 		maps.Copy(src.updated, beside)
@@ -1135,7 +1340,7 @@ func TestNoListOfInputsThatPassesTakesLessForNx(t *testing.T) {
 					}
 					for entry := range takes {
 						_, came := beside[strings.NewReplacer("{projectRoot}", path.Dir(project), "{workspaceRoot}/", "").Replace(entry)]
-						set := strings.HasPrefix(entry, "map[env:") && slices.Contains(slices.Collect(maps.Values(beside)), "CC=clang")
+						set := strings.HasPrefix(entry, "map[env:") && slices.Contains(slices.Collect(maps.Values(beside)), "CC=clang\n")
 						if !took[entry] && (came || set) {
 							t.Fatalf("%s %s of %s takes %s now, which the change touches, and the change of %s passed with %q:\n%v\n%v", kind, name, project, entry, file, beside, old, updated)
 						}

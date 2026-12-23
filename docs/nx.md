@@ -167,7 +167,7 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
   With more inputs Nx takes an older result less often, and a target that runs, runs as before.
   With fewer it may take an old result for code that changed.
   So every list has to hold all that it held: each set of `namedInputs`, and the `inputs` of each target and of each entry of `targetDefaults`.
-  And what came to a list must not have changed with it.
+  And what came to a list must not have changed with it, and has to be there.
   A generator may read a file that no list names yet, as one that reads each file of a folder does.
   A change that adds such a file and names it changes the generated code, and no recording has seen that.
   A list is read as each project has it: a name stands for what its set holds, and a project's own set goes over the one of that name in `nx.json`.
@@ -176,21 +176,28 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
   More is a pattern of files, a variable, `go version` (a file that picks the Go release belongs in `fullRun`), and a pattern with `!` fewer.
   The plan stays `full` for everything else:
   - any other key: an option, `dependsOn`, `outputs`, `cache`, a plugin, or `inputs` where a target had none;
-  - an input that came with what it names: the change also touches a file under a pattern that came or under one with `!` that went, or a file that holds the name of a variable that came and may set it, which a test file does not;
+  - an input that came with what it names: the change also touches a file under a pattern that came or under one with `!` that went, or a file that holds the name of a variable that came, now or before, and may set it, which a test file does not.
+    A pattern with a part `..` may take any file, and in the file of a project that names its `root` a pattern under `{projectRoot}` one of any folder.
+    A submodule or a link that the change touches may hold any file below its path, and set any variable; a file without an end of line is taken for a link;
+  - an input that names no file of the tree: what it names may lie behind a link, in a submodule or where git ignores it, and may have changed under another path.
+    An input of `nx.json` under `{projectRoot}` has to name a file of one project;
+  - a file that a generator has among its inputs by its own name, by a path or by a pattern that ends in it, as `{workspaceRoot}/nx.json` and `{workspaceRoot}/**/project.json` do: it may write what the file says into its code.
+    A generator here is a target with `outputs`, in the project file or in a default that may be its. An empty list of them is none;
   - a set that came, went or has another name, for a plugin may ask for it; but a project's own set that comes over one of `nx.json`, or goes, is held against that one;
   - one more pattern with `!`, and any change of the patterns of a list that has only such ones under a root, for these alone take every other file of it;
   - a list with a pattern that does otherwise than its first character says: a `!` further in, for `{projectRoot}/src/!(vendor)/**/*` leaves `vendor` out for every other pattern too; a `!` before a group at the root, for `!{workspaceRoot}/(a|b)/**/*` takes every other folder; and a part that ends in `?`, `+` or `@`, for Nx before 24 may drop such a pattern;
   - a command other than `go version` that came or went, for any file of the change may decide what it answers, and any other kind of input that did, such as `^name` or `externalDependencies`;
-  - a list that is not read: sets that name each other, an object that names a set or files (`{"input": ...}`, `{"fileset": ...}`), an `nx.json` that `extends` another file, a `package.json` that gives its project sets or targets (`nx`), a file that does not parse;
+  - a list that is not read, in any project: sets that name each other, an object that names a set or files (`{"input": ...}`, `{"fileset": ...}`), an `nx.json` that `extends` another file, a `package.json` that gives its project sets or targets (`nx`), a file that does not parse;
   - what a landing since the map's commit gave a list, and the change takes back.
 
   Such a change picks the tests that opened the file.
   It also picks those that opened another file that changed since the map's commit, at every level of `stale`: that one may lead them to this file now, as the list of projects in `nx.json` does.
   In a module where a test opened the file, those whose code changed since the map's commit are picked too, for nothing recorded what they open now.
   In any other module such a record is trusted, as it is for every other file outside the module.
-  Three things stay unseen:
-  - the lists that a plugin gives a project;
-  - what a generator reads of `nx.json` or of a project file itself: where it leaves something of a comment or of the inputs, the change alters that;
+  Four things stay unseen:
+  - the lists that a plugin gives a project, and its `outputs`;
+  - what a generator reads of `nx.json` or of a project file that it does not have among its inputs by name: where it leaves something of a comment or of the inputs, the change alters that. Nx counts `nx.json` for every task by itself, so no list need name it;
+  - a file behind a link, where the input takes a file elsewhere too: the change names it by the path that the link leads to;
   - what an earlier job left in Nx's cache, where it outlives the job: a generator that lacked an input may have answered with old code, and once it has the input it runs, so what it leaves may differ though nothing else changed.
 - **The project file of a project whose targets every Go test target runs first**, such as a shared code generation project.
   Its targets change generated code that no recording has seen.

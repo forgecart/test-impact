@@ -134,7 +134,7 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | a migration, fixture or roles file, with a test kit | the tests that used an object the file touches, or one that depends on it |
 | an sqlc query file (`generated.sqlc`) | the tests that executed the changed `Queries.<name>` methods |
 | a Go file's comments alone (not a test file) | no test for its code, and no `fullRun` rule takes it; the tests that opened it still run |
-| comments alone, or inputs that only grew, in `nx.json` or a project file (with the `nx` section), where the change touches nothing that the new inputs name | no `fullRun` rule takes it; the tests that opened it still run |
+| comments alone, or inputs that only grew, in `nx.json` or a project file (with the `nx` section), where the new inputs name files that the change does not touch | no `fullRun` rule takes it; the tests that opened it still run |
 | a function a test executes only in some runs | every test that executed its package (level `sometimes`) |
 | a Go file under the paths of state one test process builds and others use (`shared`) | every test that executed the share's entry |
 

@@ -55,6 +55,9 @@ type reading struct {
 	changes  map[changeKey]kept[changeRead]
 	users    map[usersKey]kept[[]fileUses]
 	landings map[string]kept[landingRead]
+	// grew says of each changed file of the task runner that a rule of every
+	// test names whether its inputs only grew (onlyGrew).
+	grew map[string]kept[bool]
 	// since is what the files since the map's commit reach (readSince), nil
 	// until a selection asked.
 	since *sinceRead
@@ -72,6 +75,7 @@ func newReading(in Input) *reading {
 		clauses: map[string]string{}, pure: map[string]pureDecls{}, embedded: map[string]*embedSource{}, testDecls: map[string]*testRefs{},
 		builders: map[string]*builderReach{}, values: map[string]map[string]bool{},
 		changes: map[changeKey]kept[changeRead]{}, users: map[usersKey]kept[[]fileUses]{}, landings: map[string]kept[landingRead]{},
+		grew: map[string]kept[bool]{},
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {

@@ -36,7 +36,7 @@ func TestInputsThatGrewPickTheTestsThatReadThem(t *testing.T) {
 		generator = `{"name": "proto", "targets": {"codegen": {"inputs": ["{workspaceRoot}/go.work"], "outputs": ["{projectRoot}/gen"]}}}
 `
 		// code is a package that tells which inputs of a file of the task
-		// runner, each the last of its line or of its list, are not there.
+		// runner are shell scripts.
 		code = `package NAME
 
 import (
@@ -44,17 +44,12 @@ import (
 	"regexp"
 )
 
-func Missing(file string) (missing []string) {
+func Scripts(file string) []string {
 	text, err := os.ReadFile("../../" + file)
 	if err != nil {
 		return []string{err.Error()}
 	}
-	for _, input := range regexp.MustCompile("{workspaceRoot}/([a-z./]+)\"").FindAllStringSubmatch(string(text), -1) {
-		if _, err := os.Stat("../../" + input[1]); err != nil {
-			missing = append(missing, input[1])
-		}
-	}
-	return missing
+	return regexp.MustCompile("{workspaceRoot}/[a-z./]+[.]sh").FindAllString(string(text), -1)
 }
 `
 		tests = `package NAME
@@ -62,8 +57,8 @@ func Missing(file string) (missing []string) {
 import "testing"
 
 func TestInputs(t *testing.T) {
-	if missing := Missing("FILE"); missing != nil {
-		t.Fatal(missing)
+	if scripts := Scripts("FILE"); scripts != nil {
+		t.Fatal(scripts)
 	}
 }
 
@@ -75,10 +70,10 @@ func TestApart(t *testing.T) {}
 	}
 	files := reachedModule("fullRun:\n  - {path: nx.json, why: how every task runs}\n  - {path: proto/project.json, why: its generator runs first}\nnx: {projectFile: project.json}\n")
 	maps.Copy(files, map[string]string{
-		"nx.json": workspace, "proto/project.json": generator,
+		"nx.json": workspace, "proto/project.json": generator, "tools/gen.sh": "exit 0\n", "tools/run.sh": "exit 0\n",
 		"libs/tasks/tasks.go": of(code, "tasks", ""), "libs/tasks/tasks_test.go": of(tests, "tasks", "nx.json"),
 		"libs/maker/maker.go": of(code, "maker", ""), "libs/maker/maker_test.go": of(tests, "maker", "proto/project.json"),
-		"libs/later/later.go": "package later\n\nfunc Missing(string) []string { return nil }\n", "libs/later/later_test.go": of(tests, "later", "nx.json"),
+		"libs/later/later.go": "package later\n\nfunc Scripts(string) []string { return nil }\n", "libs/later/later_test.go": of(tests, "later", "nx.json"),
 	})
 	more := func(text, before, input string) string {
 		t.Helper()
@@ -93,9 +88,9 @@ func TestApart(t *testing.T) {}
 	recorded := w.record()
 	before := w.results()
 	reads := []string{"libs/maker TestInputs", "libs/tasks TestInputs"}
-	w.holds("inputs that are not there", map[string]string{
-		"nx.json":            more(strings.Replace(workspace, `"checks": ["{workspaceRoot}/go.work"`, `"checks": ["versions"`, 1), last, "libs/gone.go"),
-		"proto/project.json": more(generator, `"{workspaceRoot}/go.work"]`, "buf.yaml"),
+	w.holds("scripts among the inputs", map[string]string{
+		"nx.json":            more(strings.Replace(workspace, `"checks": ["{workspaceRoot}/go.work"`, `"checks": ["versions"`, 1), last, "tools/run.sh"),
+		"proto/project.json": more(generator, `"{workspaceRoot}/go.work"]`, "tools/gen.sh"),
 	}, before, recorded, base, reads, reads)
 	full := func(name, text, recorded, base string) {
 		t.Helper()
@@ -118,74 +113,129 @@ func TestApart(t *testing.T) {}
 	}
 	landed := w.git("rev-parse", "HEAD")
 	for name, recorded := range map[string]string{"the landing's map": next, "the map before it": recorded} {
-		w.holds("an input that is not there, with "+name, map[string]string{"nx.json": more(grown, last, "libs/gone.go")}, before, recorded, landed, reads, reads)
+		w.holds("a script among the inputs, with "+name, map[string]string{"nx.json": more(grown, last, "tools/run.sh")}, before, recorded, landed, reads, reads)
 		full("what the landing gave goes, with "+name, workspace, recorded, landed)
 	}
 }
 
-// A generator reads every file of a folder, and git holds none of the code it
-// leaves. A change that brings a file of the folder and names it among the
-// generator's inputs breaks a test of that code, which no record tells: such a
-// plan is of every test, and so is the answer of an earlier run of the change.
+// A generator reads every file of a folder, also what lies in a submodule there
+// and behind a link, a file that sets a variable, and the inputs that nx.json
+// lists. git holds none of the code it leaves. A change that gives a list of
+// inputs more, and touches what came to it, breaks a test of that code, which no
+// record tells. Such a plan is of every test, however the input names what the
+// change touches.
 func TestAnInputThatCameWithItsFileRunsEveryTest(t *testing.T) {
 	t.Parallel()
 	const (
-		workspace = `{"namedInputs": {"conf": ["{workspaceRoot}/conf/orders.txt"]}}
-`
-		generator = `{"name": "proto", "targets": {"codegen": {"inputs": ["conf"], "outputs": ["{workspaceRoot}/libs/gen"]}}}
-`
-		orders, stock = `"{workspaceRoot}/conf/orders.txt"`, `"{workspaceRoot}/conf/stock.txt"`
+		nx, proto, apart, env, shop = "nx.json", "proto/project.json", "apart/project.json", "tools/env.sh", "libs/shop/shop_test.go"
+
+		// orders and codegen end where a list may go on.
+		orders, codegen, rooted = `"{workspaceRoot}/conf/orders.txt"`, `"inputs": ["conf"`, `"{projectRoot}/orders.txt"`
+
+		outputs   = `], "outputs": ["{workspaceRoot}/libs/gen"]}}}` + "\n"
+		workspace = `{"namedInputs": {"conf": [` + orders + `], "docs": ["{workspaceRoot}/go.work"]}}` + "\n"
+		generator = `{"name": "proto", "targets": {"codegen": {` + codegen + outputs
+		// elsewhere is the file of a project that lies in another folder.
+		elsewhere = `{"name": "apart", "root": "conf", "targets": {"codegen": {"inputs": [` + rooted + outputs
+
+		plain, stock = "# What the generator is run with.\n", "stock\n"
 	)
-	files := reachedModule("fullRun:\n  - {path: nx.json, why: how every task runs}\n  - {path: proto/project.json, why: its generator runs first}\n  - {path: conf/orders.txt, why: the generator reads it}\nnx: {projectFile: project.json}\n")
+	wants := func(code string) string {
+		return "package shop\n\nimport (\n\t\"testing\"\n\n\t\"" + fixturePrefix + "libs/gen\"\n)\n\nfunc TestCode(t *testing.T) {\n\tif got := gen.Code(); got != \"" + code + "\" {\n\t\tt.Fatal(got)\n\t}\n}\n\nfunc TestApart(t *testing.T) {}\n"
+	}
+	files := reachedModule("fullRun:\n  - {path: nx.json, why: how every task runs}\n  - {path: proto/project.json, why: its generator runs first}\n  - {path: apart/project.json, why: its generator runs first}\n  - {path: conf/orders.txt, why: the generator reads it}\nnx: {projectFile: project.json}\n")
 	maps.Copy(files, map[string]string{
-		"nx.json": workspace, "proto/project.json": generator, "conf/orders.txt": "orders\n", ".gitignore": "/libs/gen/\n",
-		"libs/shop/shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"" + fixturePrefix + "libs/gen\"\n)\n\nfunc TestTopics(t *testing.T) {\n\tif got := gen.Topics(); got != \"orders\" {\n\t\tt.Fatal(got)\n\t}\n}\n\nfunc TestApart(t *testing.T) {}\n",
+		nx: workspace, proto: generator, apart: elsewhere, env: plain, shop: wants("orders, for , of 1"),
+		"conf/orders.txt": "orders\n", "shared/README.md": "What conf/linked leads to.\n", ".gitignore": "/libs/gen/\n",
 	})
 	w := newRealWorkspace(t, files)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(file string) string { return filepath.Join(w.root, filepath.FromSlash(file)) }
 	generate := func() {
 		t.Helper()
 		var topics []string
-		inputs, err := filepath.Glob(filepath.Join(w.root, "conf", "*.txt"))
-		if err != nil {
-			t.Fatalf("find what the generator reads: %v", err)
+		for _, folder := range []string{"conf", "conf/*"} {
+			inputs, err := filepath.Glob(at(folder + "/*.txt"))
+			must(err)
+			for _, input := range inputs {
+				topics = append(topics, strings.TrimSuffix(filepath.Base(input), ".txt"))
+			}
 		}
-		for _, input := range inputs {
-			topics = append(topics, strings.TrimSuffix(filepath.Base(input), ".txt"))
+		set, err := os.ReadFile(at(env))
+		must(err)
+		_, area, _ := strings.Cut(string(set), "STOCK=")
+		listed, err := os.ReadFile(at(nx))
+		must(err)
+		code := fmt.Sprintf("%s, for %s, of %d", strings.Join(topics, " "), strings.TrimSpace(area), strings.Count(string(listed), "/conf/"))
+		must(os.MkdirAll(at("libs/gen"), 0o700))
+		must(os.WriteFile(at("libs/gen/gen.go"), fmt.Appendf(nil, "package gen\n\nfunc Code() string { return %q }\n", code), 0o600))
+	}
+	must(os.Symlink("../shared", at("conf/linked")))
+	base := w.commit(nil)
+	generate()
+	recorded := w.record()
+	// more is a file of the task runner with one more input behind another.
+	more := func(text, behind, input string) string {
+		t.Helper()
+		if !strings.Contains(text, behind) {
+			t.Fatalf("the text holds no %q", behind)
 		}
-		gen := filepath.Join(w.root, "libs", "gen")
-		if err := os.MkdirAll(gen, 0o700); err != nil {
-			t.Fatalf("generate the code: %v", err)
+		return strings.Replace(text, behind, behind+", "+input, 1)
+	}
+	for _, c := range []struct {
+		name string
+		// landed is what a landing did since the recording, and submodule a
+		// folder that the change makes one, with a file stock.txt in it.
+		landed, change map[string]string
+		submodule      string
+	}{
+		{"in nx.json", nil, map[string]string{nx: more(workspace, orders, `"{workspaceRoot}/conf/stock.txt"`), "conf/stock.txt": stock}, ""},
+		{"in the generator's file", nil, map[string]string{proto: more(generator, codegen, `"{workspaceRoot}/conf/stock.txt"`), "conf/stock.txt": stock}, ""},
+		{"by a path that leads up from the project", nil, map[string]string{proto: more(generator, codegen, `"{projectRoot}/../conf/stock.txt"`), "conf/stock.txt": stock}, ""},
+		{"by a path that leads up from another folder", nil, map[string]string{nx: more(workspace, orders, `"{workspaceRoot}/tools/../conf/stock.txt"`), "conf/stock.txt": stock}, ""},
+		{"in the folder that the project's file names as its root", nil, map[string]string{apart: more(elsewhere, rooted, `"{projectRoot}/stock.txt"`), "conf/stock.txt": stock}, ""},
+		{"through a link", nil, map[string]string{proto: more(generator, codegen, `"{workspaceRoot}/conf/linked/stock.txt"`), "shared/stock.txt": stock}, ""},
+		{"in a submodule, beside a variable", nil, map[string]string{proto: more(generator, codegen, `"{workspaceRoot}/conf/eu/stock.txt", {"env": "STOCK"}`)}, "conf/eu"},
+		{"by a variable that a landing set and the change takes back", map[string]string{env: "STOCK=eu\n", shop: wants("orders, for eu, of 1")}, map[string]string{proto: more(generator, codegen, `{"env": "STOCK"}`), env: plain}, ""},
+		{"in nx.json, which the generator has among its inputs", map[string]string{proto: more(generator, codegen, `"{workspaceRoot}/nx.json"`)}, map[string]string{nx: more(workspace, orders, orders)}, ""},
+	} {
+		from := base
+		if c.landed != nil {
+			from = w.commit(c.landed)
 		}
-		code := fmt.Sprintf("package gen\n\nfunc Topics() string { return %q }\n", strings.Join(topics, " "))
-		if err := os.WriteFile(filepath.Join(gen, "gen.go"), []byte(code), 0o600); err != nil {
-			t.Fatalf("generate the code: %v", err)
+		if c.submodule != "" {
+			must(os.MkdirAll(at(c.submodule), 0o700))
+			must(os.WriteFile(at(c.submodule+"/stock.txt"), []byte(stock), 0o600))
+			for _, args := range [][]string{{"init", "-q"}, {"add", "stock.txt"}, {"commit", "-q", "-m", "files"}} {
+				w.git(append([]string{"-C", at(c.submodule)}, args...)...)
+			}
+		}
+		w.commit(c.change)
+		generate()
+		if ended := w.results()["libs/shop TestCode"]; ended != "fail" {
+			t.Errorf("an input %s: the test ends with %q, want it to fail", c.name, ended)
+		}
+		if plan := w.plan(recorded, from); plan.Mode != testimpact.ModeFull {
+			t.Errorf("an input %s: the plan is %q and leaves out a test that fails", c.name, plan.Mode)
+		}
+		w.git("reset", "-q", "--hard", base)
+		if c.submodule != "" {
+			must(os.RemoveAll(at(c.submodule)))
 		}
 	}
+	// An input that names a file which the change leaves as it is breaks none.
+	w.commit(map[string]string{nx: more(workspace, `"{workspaceRoot}/go.work"`, `"{workspaceRoot}/libs/go.mod"`)})
 	generate()
-	base := w.git("rev-parse", "HEAD")
-	recorded := w.record()
-	for name, change := range map[string]map[string]string{
-		"in nx.json":              {"nx.json": strings.Replace(workspace, orders, orders+", "+stock, 1)},
-		"in the generator's file": {"proto/project.json": strings.Replace(generator, `"conf"`, `"conf", `+stock, 1)},
-	} {
-		// With its input alone, which is not there yet, nothing changes.
-		w.commit(change)
-		if plan := w.plan(recorded, base); plan.Mode != testimpact.ModeEmpty {
-			t.Errorf("an input %s: the plan is %q (%q), want none", name, plan.Mode, plan.Full)
-		}
-		w.git("reset", "-q", "--hard", base)
-
-		change["conf/stock.txt"] = "stock\n"
-		w.commit(change)
-		generate()
-		if ended := w.results()["libs/shop TestTopics"]; ended != "fail" {
-			t.Errorf("an input that came with its file, %s: the test ends with %q, want it to fail", name, ended)
-		}
-		if plan := w.plan(recorded, base); plan.Mode != testimpact.ModeFull {
-			t.Errorf("an input that came with its file, %s: the plan is %q and leaves out a test that fails", name, plan.Mode)
-		}
-		w.git("reset", "-q", "--hard", base)
-		generate()
+	if ended := w.results()["libs/shop TestCode"]; ended != "pass" {
+		t.Errorf("an input whose file did not change: the test ends with %q, want it to pass", ended)
+	}
+	if plan := w.plan(recorded, base); plan.Mode != testimpact.ModeEmpty {
+		t.Errorf("an input whose file did not change: the plan is %q (%q), want none", plan.Mode, plan.Full)
 	}
 }
 

@@ -155,7 +155,7 @@ func leaves(name string, targets map[string]nxTarget, defaults map[string]nxDefa
 		}
 	}
 	for of, list := range defaults {
-		its := mayName(of, name) || of == own.Executor || own.Executor == "" && strings.Contains(of, ":")
+		its := mayDefault(of, name, own.Executor)
 		for _, target := range list {
 			if its && target.Outputs != nil || target.runsFirst(name) {
 				return true
@@ -174,6 +174,12 @@ func (t nxTarget) runsFirst(name string) bool {
 		text, _ := entry.(string)
 		return mayName(strings.TrimPrefix(text, "^"), name)
 	})
+}
+
+// mayDefault reports whether a default of nx.json, by its key, may be one of
+// the target of a name with an executor, "" where the project's file names none.
+func mayDefault(of, name, executor string) bool {
+	return mayName(of, name) || of == executor || executor == "" && strings.Contains(of, ":")
 }
 
 // mayName reports whether text, an entry of dependsOn or a key of

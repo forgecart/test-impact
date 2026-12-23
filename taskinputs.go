@@ -4,6 +4,7 @@
 package testimpact
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"path"
@@ -47,45 +48,56 @@ func (s *selection) marksAsBefore(file string, same bool) bool {
 // But a target may read a file that no list names yet, as one that reads each
 // file of a folder does. A change that names the file and brings or edits it
 // too changes what the target leaves, and no record shows that either. So
-// nothing that came to a list may be of the rest of the change (touched).
+// nothing that came to a list may be of the rest of the change (touched), or
+// be what git does not name (unseen).
+//
+// And a target may write what the changed file itself says into what it leaves
+// (retold). Any target of the workspace may, so every list has to be read, for
+// the file of one project too.
 func (s *selection) onlyGrew(c Change) bool {
-	if !s.taskFile(c.Path) {
+	lister, ok := s.in.Source.(ListSource)
+	if !ok || !s.taskFile(c.Path) {
 		return false
 	}
-	now := s.in.Source.New
-	projects, packages := []string{c.Path}, []string{path.Join(path.Dir(c.Path), "package.json")}
-	if c.Path == workspaceFile {
-		var files []string
-		lister, ok := s.in.Source.(ListSource)
-		if ok {
-			files, ok = lister.List()
+	files, ok := lister.List()
+	if !ok {
+		return false
+	}
+	now, projects := s.in.Source.New, []string{workspaceFile, c.Path}
+	for _, file := range files {
+		if inTestdata(file) {
+			continue
 		}
-		if !ok {
+		// A package.json may be the project's file too (Nx.ProjectFile).
+		if path.Base(file) == "package.json" && ownLists(now(file)) {
 			return false
 		}
-		for _, file := range files {
-			if file != workspaceFile && s.taskFile(file) {
-				projects = append(projects, file)
-			}
-			// A package.json may be the project's file too (Nx.ProjectFile).
-			if path.Base(file) == "package.json" && !inTestdata(file) {
-				packages = append(packages, file)
-			}
+		if s.in.Config.IsProjectFile(file) {
+			projects = append(projects, file)
 		}
 	}
-	if slices.ContainsFunc(packages, func(file string) bool { return ownLists(now(file)) }) {
-		return false
+	is := map[string]said{}
+	for _, project := range projects {
+		if is[project], ok = readInputs(now, project); !ok {
+			return false
+		}
 	}
-	return s.fromBoth(c, func(before func(file string) []byte) bool {
+	if c.Path != workspaceFile {
+		projects = []string{c.Path}
+	}
+	came := map[arrival]bool{}
+	return !retold(c.Path, is) && s.fromBoth(c, func(before func(file string) []byte) bool {
 		older := func(file string) []byte {
 			if file == c.Path || file == workspaceFile {
 				return before(file)
 			}
 			return now(file)
 		}
-		came := map[arrival]bool{}
-		return !slices.ContainsFunc(projects, func(project string) bool { return !grew(older, now, project, came) }) && !s.touched(c, came, before)
-	})
+		return !slices.ContainsFunc(projects, func(project string) bool {
+			was, ok := readInputs(older, project)
+			return !ok || !was.grew(is[project], project, came)
+		})
+	}) && !s.touched(c, came) && !s.unseen(came, files)
 }
 
 // toldSince picks for a changed file of the task runner that runs no test by
@@ -121,33 +133,42 @@ func ownLists(src []byte) bool {
 // answers, any file of the change may decide.
 var plainInput = regexp.MustCompile(`^(?:"(!?)(\{(?:project|workspace)Root\}/)(.*)"|\{"(?:env":"(\w+)|runtime":"go version)"\})$`)
 
-// grew reports whether nx.json and a project's file say the same in two trees
-// but for lists of inputs that take all they took, and adds what came to one
-// to came. Such a list lost no entry but a pattern that leaves files out,
-// beside one that takes some. It gained patterns that take files, variables
-// and the Go version. An entry of another kind neither came nor went: with the
-// first externalDependencies, say, the packages it names count in the place of
-// every one.
-func grew(older, now func(file string) []byte, project string, came map[arrival]bool) bool {
-	runs, was, ok := readInputs(older, project)
-	same, is, read := readInputs(now, project)
-	if !ok || !read || !maps.Equal(runs, same) {
+// said is what nx.json and a project's file say in one tree (readInputs). Each
+// thing has its place: the file and what fileRuns gives, or "set" and the name of
+// one of namedInputs.
+type said struct {
+	// runs is what they say beside their inputs, and "" for each list of these.
+	runs map[[4]string]string
+	// lists is what each list of inputs takes: a target's, a default's, a set's.
+	lists map[[4]string]map[string]bool
+}
+
+// grew reports whether the files say in a later tree what they said but for
+// lists of inputs that take all they took, and adds what came to one to came.
+// Such a list lost no entry but a pattern that leaves files out, beside one that
+// takes some. It gained patterns that take files, variables and the Go version.
+// An entry of another kind neither came nor went: with the first
+// externalDependencies, say, the packages it names count in the place of every
+// one.
+func (s said) grew(later said, project string, came map[arrival]bool) bool {
+	if !maps.Equal(s.runs, later.runs) {
 		return false
 	}
-	for at, list := range was {
+	root := later.root(project)
+	for at, list := range s.lists {
 		text := "\n" + strings.Join(slices.Collect(maps.Keys(list)), "\n")
 		had := func(start string) bool { return strings.Contains(text, "\n\""+start) }
 		for entry := range list {
-			if is[at][entry] {
+			if later.lists[at][entry] {
 				continue
 			}
 			kind := plainInput.FindStringSubmatch(entry)
 			if kind == nil || kind[1] == "" || !had(kind[2]) {
 				return false
 			}
-			came[arrivalOf(kind, project)] = true
+			came[arrivalOf(kind, root)] = true
 		}
-		for entry := range is[at] {
+		for entry := range later.lists[at] {
 			if list[entry] {
 				continue
 			}
@@ -157,112 +178,242 @@ func grew(older, now func(file string) []byte, project string, came map[arrival]
 			if kind == nil || kind[1] == "!" || !had(kind[2]) && had("!"+kind[2]) {
 				return false
 			}
-			came[arrivalOf(kind, project)] = true
+			came[arrivalOf(kind, root)] = true
 		}
 	}
 	return true
 }
 
-// arrival is what came to a list of inputs: the files of a pattern, given
-// from the workspace's root, or the value of a variable.
-type arrival struct{ pattern, variable string }
+// root returns the folder of the project whose file is given, "**" for any. The
+// key "root" of the file names another one than the file's. The lists of nx.json
+// are of every project, also of one without a file.
+func (s said) root(project string) string {
+	if _, named := s.runs[[4]string{project, "project", "root"}]; named || project == workspaceFile {
+		return "**"
+	}
+	return path.Dir(project)
+}
+
+// arrival is what came to a list of inputs: the files of a pattern under a
+// root, both from the workspace's folder, or the value of a variable.
+type arrival struct{ root, glob, variable string }
 
 // arrivalOf returns what an entry of a list, read as plainInput, is of, in the
-// lists as a project's file has them. Those of nx.json are of every project,
-// also of one without a file: its directory may be any.
-func arrivalOf(kind []string, project string) arrival {
-	root, glob := ".", kind[3]
+// lists of a project in the folder root (said.root); nothing for the Go version.
+func arrivalOf(kind []string, root string) arrival {
+	glob := kind[3]
 	switch {
 	case kind[2] == "":
 		return arrival{variable: kind[4]}
-	case kind[2] == "{projectRoot}/" && project == workspaceFile:
-		root = "**"
-	case kind[2] == "{projectRoot}/":
-		root = path.Dir(project)
+	case strings.Contains(glob, ".."):
+		// A path that leads up may lead anywhere.
+		return arrival{root: "**", glob: "**"}
+	case kind[2] == "{workspaceRoot}/":
+		root = "."
 	}
 	if !strings.ContainsAny(glob, "*?") || strings.HasSuffix(glob, "/") {
 		// The name of a file, or of a directory with all that is in it.
 		glob += "/**"
 	}
-	return arrival{pattern: root + "/" + glob}
+	return arrival{root: root, glob: glob}
+}
+
+// covers reports whether the pattern may take a file, or where that may be a
+// folder one that lies in it (mayTake).
+func (a arrival) covers(file string, folder bool) bool {
+	return a.glob != "" && mayTake(strings.Split(a.root+"/"+a.glob, "/"), strings.Split(file, "/"), folder)
 }
 
 // touched reports whether another file of the change c is of may change what
-// came to a list: it lies under the pattern, or it names the variable and may
-// set it. A test file sets none, for the go command builds it into its own
-// package's test binary alone. Nor does a file of the task runner: what it
-// sets for a target is no input, so it counts by itself.
-func (s *selection) touched(c Change, came map[arrival]bool, before func(file string) []byte) bool {
-	for a := range came {
-		touches := func(file string) bool { return mayTake(strings.Split(a.pattern, "/"), strings.Split(file, "/")) }
-		if a.variable != "" {
-			names := regexp.MustCompile(`\b` + a.variable + `\b`)
-			touches = func(file string) bool {
-				return !packageTestFile(file) && !s.taskFile(file) && (names.Match(before(file)) || names.Match(s.in.Source.New(file)))
+// came to a list: it lies under the pattern, or it names the variable in one of
+// the trees and may set it. A test file sets none, for the go command builds it
+// into its own package's test binary alone. Nor does a file of the task runner:
+// what it sets for a target is no input, so it counts by itself.
+//
+// What git names as one file may be a folder (textsOf). It may hold any file then,
+// and set any variable.
+func (s *selection) touched(c Change, came map[arrival]bool) bool {
+	return len(came) > 0 && slices.ContainsFunc(s.in.Changes, func(other Change) bool {
+		if other.Path == c.Path {
+			return false
+		}
+		texts, folder := s.textsOf(other.Path)
+		// A folder may also have come in the place of a file, or gone for one.
+		folder = folder || other.Status == 'M' && (s.in.Source.Old(other.Path) == nil) != (s.in.Source.New(other.Path) == nil)
+		sets := !packageTestFile(other.Path) && !s.taskFile(other.Path)
+		for a := range came {
+			if a.covers(other.Path, folder) {
+				return true
+			}
+			if a.variable != "" && sets && (folder || slices.ContainsFunc(texts, regexp.MustCompile(`\b`+a.variable+`\b`).Match)) {
+				return true
 			}
 		}
-		if slices.ContainsFunc(s.in.Changes, func(other Change) bool { return other.Path != c.Path && touches(other.Path) }) {
+		return false
+	})
+}
+
+// unseen reports whether a pattern that came to a list takes no file of the
+// tree under test. What it names may lie behind a link then, in a submodule or
+// where git ignores it, and a change of it has another path or none. What came
+// to a list of nx.json came to that of every project, and one of them has to
+// have the file.
+func (s *selection) unseen(came map[arrival]bool, files []string) bool {
+	for a := range came {
+		if inAny := (arrival{root: "**", glob: a.glob}); came[inAny] {
+			a = inAny
+		}
+		if a.glob != "" && !slices.ContainsFunc(files, func(file string) bool {
+			if !a.covers(file, false) {
+				return false
+			}
+			_, folder := s.textsOf(file)
+			return !folder
+		}) {
 			return true
 		}
 	}
 	return false
 }
 
+// textsOf returns what the trees that the source reads hold of a file, and
+// whether git may name a folder by it and none of its files: a submodule, of
+// which no tree has a text, or a link, whose text is the path it leads to,
+// without an end of line.
+func (s *selection) textsOf(file string) (texts [][]byte, folder bool) {
+	reads := []func(file string) []byte{s.in.Source.Old, s.in.Source.New}
+	if base, ok := s.in.Source.(BaseSource); ok {
+		reads = append(reads, base.Base)
+	}
+	for _, read := range reads {
+		if text := read(file); text != nil {
+			texts = append(texts, text)
+			folder = folder || len(text) > 0 && !bytes.Contains(text, []byte("\n"))
+		}
+	}
+	return texts, folder || texts == nil
+}
+
 // mayTake reports whether a pattern of inputs may take a file, both cut at
-// each "/". The runner knows more signs than "*" and "?": from a part that
-// holds another on, the pattern may take any file.
-func mayTake(pattern, file []string) bool {
+// each "/", or where the file may be a folder any that lies in it. The runner
+// knows more signs than "*" and "?": from a part that holds another on, the
+// pattern may take any file.
+func mayTake(pattern, file []string, folder bool) bool {
 	switch {
 	case len(pattern) == 0:
 		return len(file) == 0
 	case pattern[0] == "" || pattern[0] == ".":
-		return mayTake(pattern[1:], file)
-	case pattern[0] == ".." || strings.ContainsAny(pattern[0], `[{(\`):
+		return mayTake(pattern[1:], file, folder)
+	case strings.ContainsAny(pattern[0], `[{(\`):
 		return true
 	case pattern[0] == "**":
-		return mayTake(pattern[1:], file) || len(file) > 0 && mayTake(pattern, file[1:])
+		return mayTake(pattern[1:], file, folder) || len(file) > 0 && mayTake(pattern, file[1:], folder)
 	case len(file) == 0:
-		return false
+		return folder
 	}
 	takes, _ := path.Match(pattern[0], file[0])
-	return takes && mayTake(pattern[1:], file[1:])
+	return takes && mayTake(pattern[1:], file[1:], folder)
 }
 
-// readInputs reads nx.json and a project's file: what they say beside their
-// inputs (fileRuns), the names of the sets among it, and what each list of
-// inputs takes, a target's, a default's or a set's, by where it stands. A set
-// of the project stands over the one of its name in nx.json, in the lists of
-// nx.json too. It returns false for files that cannot be compared.
-func readInputs(read func(file string) []byte, project string) (runs map[[4]string]string, lists map[[4]string]map[string]bool, ok bool) {
-	runs, lists = map[[4]string]string{}, map[[4]string]map[string]bool{}
+// rooted finds each path under a root that an input gives, but for one that it
+// leaves out ("!").
+var rooted = regexp.MustCompile(`"\{(project|workspace)Root\}/([^"]*)"`)
+
+// retold reports whether a target that leaves files (outputs) has a changed
+// file of the task runner by its own name among its inputs, in one folder or in
+// any: a generator may write what the file says into its code, the comments and
+// the inputs too. is holds what each project's file says, and what nx.json does
+// of a project without one. What a target does not say itself it may have from
+// each default that may be its (mayDefault).
+func retold(changed string, is map[string]said) bool {
+	names := func(project string, list map[string]bool) bool {
+		for entry := range list {
+			for _, found := range rooted.FindAllStringSubmatch(entry, -1) {
+				file := path.Join(found[2])
+				if found[1] == "project" {
+					file = path.Join(is[project].root(project), file)
+				}
+				if path.Base(file) == path.Base(changed) && mayTake(strings.Split(file, "/"), strings.Split(changed, "/"), false) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// "^" names a set of the projects that one depends on, as each has it.
+	sets := map[string]bool{}
+	for project, its := range is {
+		for at, list := range its.lists {
+			if at[0] == "set" && names(project, list) {
+				sets[`"^`+at[1]+`"`] = true
+			}
+		}
+	}
+	for project, its := range is {
+		reads := func(at [4]string) bool {
+			for entry := range its.lists[at] {
+				if sets[entry] {
+					return true
+				}
+			}
+			return names(project, its.lists[at])
+		}
+		leaves := func(at [4]string) bool { return its.runs[at] != "[]" }
+		says := func(target, key string, it func(at [4]string) bool) bool {
+			own := [4]string{project, "key", target, key}
+			if _, ok := its.runs[own]; ok {
+				return it(own)
+			}
+			executor := strings.Trim(its.runs[[4]string{project, "key", target, "executor"}], `"`)
+			for at := range its.runs {
+				if at[0] == workspaceFile && at[3] == key && mayDefault(at[2], target, executor) && it(at) {
+					return true
+				}
+			}
+			return false
+		}
+		for at := range its.runs {
+			if at[0] == project && at[1] == "target" && says(at[2], "inputs", reads) && says(at[2], "outputs", leaves) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// readInputs reads nx.json and a project's file. A set of the project stands
+// over the one of its name in nx.json, in the lists of nx.json too. It returns
+// false for files that cannot be compared.
+func readInputs(read func(file string) []byte, project string) (said, bool) {
+	is := said{runs: map[[4]string]string{}, lists: map[[4]string]map[string]bool{}}
 	sets, all := map[string][]any{}, map[[4]string][]any{}
-	for _, file := range slices.Compact([]string{workspaceFile, project}) {
+	for _, file := range []string{workspaceFile, project} {
 		under := "targets"
 		if file == workspaceFile {
 			under = "targetDefaults"
 		}
-		said, ok := fileRuns(read(file), under)
+		runs, ok := fileRuns(read(file), under)
 		if !ok {
-			return nil, nil, false
+			return said{}, false
 		}
-		for at, text := range said {
+		for at, text := range runs {
 			place := [4]string{file, at[0], at[1], at[2]}
 			switch {
 			case at == [3]string{"project", "extends"}:
 				// Another file says what nx.json does not.
-				return nil, nil, false
+				return said{}, false
 			case at == [3]string{"project", "namedInputs"}:
 				if json.Unmarshal([]byte(text), &sets) != nil || sets == nil {
-					return nil, nil, false
+					return said{}, false
 				}
 			case at[2] == "inputs":
 				var list []any
 				if json.Unmarshal([]byte(text), &list) != nil || list == nil {
-					return nil, nil, false
+					return said{}, false
 				}
 				all[place] = list
 			default:
-				runs[place] = text
+				is.runs[place] = text
 			}
 		}
 	}
@@ -270,12 +421,12 @@ func readInputs(read func(file string) []byte, project string) (runs map[[4]stri
 		all[[4]string{"set", name}] = list
 	}
 	for at, list := range all {
-		runs[at], lists[at] = "", map[string]bool{}
-		if !takes(list, sets, lists[at], "...") {
-			return nil, nil, false
+		is.runs[at], is.lists[at] = "", map[string]bool{}
+		if !takes(list, sets, is.lists[at], "...") {
+			return said{}, false
 		}
 	}
-	return runs, lists, true
+	return is, true
 }
 
 // otherwise finds a pattern of files that does not do to its list what its

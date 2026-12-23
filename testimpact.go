@@ -223,7 +223,8 @@
 // package it stands in either, as another file does; one in testdata does.
 // A project file the config lists under fullRun runs every test everywhere,
 // as nx.json there does, but where the change is in comments and in inputs
-// that only grew, and touches nothing that the new ones name (onlyGrew).
+// that only grew, where the new ones name files that the change does not touch
+// and no generator has the file itself among its inputs by name (onlyGrew).
 //
 // For a file that decides merely how the tests run, one green run of every
 // test is enough (Rule.Once): where an earlier commit of the change was tested

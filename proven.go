@@ -83,7 +83,7 @@ func (c *Config) Spared(p *Proven, file string) bool {
 // (Input.Proven): the plan notes a file that no rule takes for either.
 func (s *selection) everyTest(c Change, butModuleFiles bool) (Rule, bool) {
 	rule, ok := s.in.Config.fullRuleBut(c.Path, butModuleFiles, s.in.Blocks, false)
-	if ok && s.marksAsBefore(c.Path, s.onlyGrew(c)) {
+	if ok && s.marksAsBefore(c.Path, keep(s, s.read.grew, c.Path, func() bool { return s.onlyGrew(c) })) {
 		// Nor does one take a file of the task runner whose inputs only grew.
 		return Rule{}, false
 	}
@@ -110,7 +110,7 @@ func (s *selection) everyTest(c Change, butModuleFiles bool) (Rule, bool) {
 // the change, for a file may count for what else changed (onlyGrew); src reads
 // the trees they lie between.
 func (c *Config) EveryTest(changes []Change, src Source) map[string]bool {
-	s := &selection{in: Input{Config: c, Source: src, Changes: changes, Blocks: true}}
+	s := &selection{in: Input{Config: c, Source: src, Changes: changes, Blocks: true}, read: &reading{grew: map[string]kept[bool]{}}}
 	files := map[string]bool{}
 	for _, change := range changes {
 		if _, tool := c.toolOf(change.Path); tool {
