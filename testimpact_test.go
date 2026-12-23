@@ -293,6 +293,10 @@ func TestANewMemberOfATypeThatEmbedsAnotherCounts(t *testing.T) {
 	if !slices.Equal(plain.Names, []string{"Plain"}) || len(plain.Members) != 0 {
 		t.Errorf("a new field of a type that embeds none: %+v, want the type Plain and no member: nothing that was there reads it", plain)
 	}
+	pointer := testimpact.DiffGo([]byte(old), []byte(strings.Replace(old, "\tB\n", "\t*B\n", 1)))
+	if !slices.Equal(pointer.Names, []string{"A"}) || !slices.Equal(pointer.Members, []string{"B"}) {
+		t.Errorf("a type that embeds another's pointer in its place: %+v, want the type A and the member B", pointer)
+	}
 }
 
 func TestANewFileReachesTestsOnlyThroughWhatRunsWhenAProcessStarts(t *testing.T) {

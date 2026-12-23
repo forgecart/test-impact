@@ -486,6 +486,14 @@ type selection struct {
 	declared   map[string]map[string]bool
 	clauses    map[string]string
 	interfaces map[string]map[string]bool
+	// gains says of each exported method a type gained why it is a change of
+	// the type, by "<package> <type>.<method>" (methodGain); standing are
+	// the Go files as they were before the change, read for the first of
+	// them. within holds, while it is not nil, every pick to its tests
+	// (gained).
+	gains    map[string]string
+	standing *standing
+	within   map[int]bool
 	// pure are the constants and the convertible types each package
 	// declares, by the same keys (pureIn).
 	pure map[string]pureDecls
@@ -1227,6 +1235,9 @@ func (s *selection) pick(at int, reason string) bool {
 	if !s.head[s.in.Map.Tests[at].ID()] {
 		return false
 	}
+	if s.within != nil && !s.within[at] {
+		return false
+	}
 	if !s.inDB {
 		s.codeReached[at] = true
 	}
@@ -1301,9 +1312,11 @@ func (s *selection) pickKeyAs(key, reason, spread string) bool {
 		file, _ := splitKey(key)
 		dir := path.Dir(file)
 		spread := func() bool {
-			return s.pickFuncs(s.ix.byDir[dir], func(string) string {
-				return "executed the package " + dir + ", and " + spread
-			})
+			why, any := "executed the package "+dir+", and "+spread, false
+			for _, at := range s.ix.testsOf(dir) {
+				any = s.pick(at, why) || any
+			}
+			return any
 		}
 		if s.narrowed(RuleSometimes, levelFunction) {
 			s.withhold(spread)
@@ -1343,7 +1356,7 @@ func (s *selection) pickPackage(dir, reason string) bool {
 		}
 	}
 	// Tests the map does not hold are picked already (extra).
-	return picked || len(s.in.Tests[dir]) > 0
+	return picked || s.within == nil && len(s.in.Tests[dir]) > 0
 }
 
 // unlisted reports whether a changed file runs every test because no rule
@@ -1835,6 +1848,7 @@ func (s *selection) goFile(c Change) bool {
 			reached = s.pick(at, s.ix.opened(at, dir+"/")+", whose file "+c.Path+" imports "+strings.Join(change.Imports, ", ")+", which it did not") || reached
 		}
 	}
+	reached = s.gained(dir, change.Package, change.Gained, c.Path) || reached
 	if len(change.Names)+len(change.Members) > 0 {
 		reached = s.users(dir, change.Package, change.Names, change.Members, c.Path) || reached
 	}
@@ -1950,6 +1964,10 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 	var next []batch
 	reached := false
 	for _, user := range scope {
+		if s.within != nil && !slices.ContainsFunc(s.ix.linkers[user], func(at int) bool { return s.within[at] }) {
+			// None of the tests the picks are held to runs code of it.
+			continue
+		}
 		names := b.names
 		if !direct[user] {
 			names = nil
@@ -2136,6 +2154,9 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 		importedStructs: func(importPath, name string) bool {
 			inner, ok := cfg.PackageDir(importPath)
 			return ok && s.structIn(inner, old)(name)
+		},
+		gain: func(receiver, method string, pointer bool) string {
+			return s.methodGain(dir, receiver, method, pointer)
 		},
 		interfaces: s.interfacesIn(dir, old),
 		constants: func(name string) bool {
@@ -2396,15 +2417,16 @@ func (s *selection) clauseOf(dir string, old bool) string {
 	return name
 }
 
-// mentions reports whether a file's text holds one of the names at all.
+// mentions reports whether a file's text holds one of the names at all, as
+// a word of its own.
 func mentions(src []byte, names, members map[string]bool) bool {
 	for name := range names {
-		if bytes.Contains(src, []byte(name)) {
+		if holdsWord(src, name) {
 			return true
 		}
 	}
 	for name := range members {
-		if bytes.Contains(src, []byte(name)) {
+		if holdsWord(src, name) {
 			return true
 		}
 	}

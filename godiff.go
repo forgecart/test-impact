@@ -29,6 +29,11 @@ type GoChange struct {
 	Funcs []string
 	// Added are the functions only the new version has.
 	Added []string
+	// Gained are those of Added, each "Type.Method", that are exported
+	// methods of a type which was there and change it for nobody but who may
+	// list its methods (methods.go): neither they nor their types are among
+	// Members and Names for it.
+	Gained []string
 	// NewInit is true when the new version has an init function the old one
 	// had not: every process that links the package runs it.
 	NewInit bool
@@ -41,11 +46,12 @@ type GoChange struct {
 	HasInit bool
 	// Names are the package-level names whose declaration changed or went:
 	// a type whose fields, methods or their order changed or that got a new
-	// method (an unexported method that came, went or changed its signature
-	// only where an interface type of its package may have a method of its
-	// name), a variable whose declaration changed, a constant whose value
-	// changed. A constant of a block is what the block makes it: the
-	// expression it repeats and, where that counts with iota, its place.
+	// method (one of Gained does not count, and an unexported method that
+	// came, went or changed its signature only where an interface type of its
+	// package may have a method of its name), a variable whose declaration
+	// changed, a constant whose value changed. A constant of a block is what
+	// the block makes it: the expression it repeats and, where that counts
+	// with iota, its place.
 	Names []string
 	// Members are the fields of structs and the methods that changed, went
 	// or came: code may read one on a value without naming its type.
@@ -113,9 +119,10 @@ func (c GoChange) Empty() bool {
 type goFile struct {
 	pkg string
 	// funcs are the functions' texts by name; receivers the type of each
-	// method by the function's name.
+	// method by the function's name, and pointers the methods of a pointer.
 	funcs      map[string]string
 	receivers  map[string]string
+	pointers   map[string]bool
 	signatures map[string]string
 	// decls are the texts of the package-level constants, variables and
 	// types by name; vars marks the variables, live those whose
@@ -199,7 +206,7 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 		return tokens.between(fset.Position(node.Pos()).Offset, fset.Position(node.End()).Offset)
 	}
 	out := &goFile{
-		pkg: file.Name.Name, funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{},
+		pkg: file.Name.Name, funcs: map[string]string{}, receivers: map[string]string{}, pointers: map[string]bool{}, signatures: map[string]string{},
 		decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{},
 		impure: map[string]string{}, probe: map[string]bool{}, valued: map[string]bool{}, idents: map[string]bool{}, actsOn: map[string]string{},
 	}
@@ -237,6 +244,7 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 			out.funcs[name] += text(d)
 			if d.Recv != nil && len(d.Recv.List) > 0 {
 				out.receivers[name] = typeName(d.Recv.List[0].Type)
+				_, out.pointers[name] = ast.Unparen(d.Recv.List[0].Type).(*ast.StarExpr)
 				out.signatures[name] = text(d.Type)
 			}
 		case *ast.GenDecl:
@@ -440,6 +448,10 @@ type typeResolver struct {
 	// importedStructs reports whether the workspace package at an import
 	// path declares a name as a struct type.
 	importedStructs func(importPath, name string) bool
+	// gain says why an exported method that a type of the package gained is
+	// a change of the type, "" where it is none; pointer tells a method of
+	// the type's pointer (methodGain).
+	gain func(receiver, method string, pointer bool) string
 	// interfaces reports whether an interface type of the package has a
 	// method of a name (interfaceMethods).
 	interfaces func(name string) bool
@@ -879,7 +891,13 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 			// type is new with it, and nothing that was there names it.
 			_, declared := after.decls[receiver]
 			_, was := before.decls[receiver]
-			if !declared || was {
+			// Nor so an exported one that nothing which was there can ask
+			// for (methods.go).
+			switch {
+			case declared && !was:
+			case newTypes.onlyGained(name, after.pointers[name]):
+				change.Gained = append(change.Gained, name)
+			default:
 				method(receiver, name)
 			}
 		}
@@ -947,6 +965,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 		// The members of a struct or an interface that changed, went or
 		// came: all of them when their order changed.
 		was, is := members(old, name), members(updated, name)
+		wasText, isText := memberTexts(old, name), memberTexts(updated, name)
 		common := func(of, in []string) []string {
 			return slices.DeleteFunc(slices.Clone(of), func(member string) bool { return !slices.Contains(in, member) })
 		}
@@ -957,7 +976,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 		// name may have been, or now be, the embedded one's member.
 		embedding := embeds(old, name) || embeds(updated, name)
 		for _, member := range append(append([]string(nil), was...), is...) {
-			before, after := memberText(old, name, member), memberText(updated, name, member)
+			before, after := wasText[member], isText[member]
 			if reordered || (before != after && (embedding || (before != "" && after != ""))) {
 				fields[member] = true
 			}
@@ -1013,6 +1032,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 	}
 	sort.Strings(change.Funcs)
 	sort.Strings(change.Added)
+	sort.Strings(change.Gained)
 	sort.Strings(change.Names)
 	sort.Strings(change.Members)
 	sort.Strings(change.Imports)
@@ -1265,19 +1285,20 @@ func embeds(src []byte, name string) bool {
 	return found
 }
 
-// memberText returns the tokens of one member of a struct or interface
-// type of a file, empty when the type has none of that name.
-func memberText(src []byte, typ, member string) string {
+// memberTexts returns the tokens of each member of a struct or interface
+// type of a file by the member's name, none when the file has no such type.
+// The file is parsed once for all of them.
+func memberTexts(src []byte, typ string) map[string]string {
 	if src == nil {
-		return ""
+		return nil
 	}
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
 	if err != nil {
-		return ""
+		return nil
 	}
 	tokens := scanTokens(src)
-	found := ""
+	texts := map[string]string{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		spec, ok := n.(*ast.TypeSpec)
 		if !ok || spec.Name.Name != typ {
@@ -1294,19 +1315,19 @@ func memberText(src []byte, typ, member string) string {
 			return false
 		}
 		for _, field := range list.List {
-			named := len(field.Names) == 0 && typeName(field.Type) == member
-			for _, n := range field.Names {
-				named = named || n.Name == member
+			// Its type and its tag: the other names of one line of fields
+			// are not part of it.
+			text := "member " + tokens.between(fset.Position(field.Type.Pos()).Offset, fset.Position(field.End()).Offset)
+			if len(field.Names) == 0 {
+				texts[typeName(field.Type)] = text
 			}
-			if named {
-				// Its type and its tag: the other names of one line of
-				// fields are not part of it.
-				found = "member " + tokens.between(fset.Position(field.Type.Pos()).Offset, fset.Position(field.End()).Offset)
+			for _, n := range field.Names {
+				texts[n.Name] = text
 			}
 		}
 		return false
 	})
-	return found
+	return texts
 }
 
 func sortedSet(values []string) []string {

@@ -136,6 +136,14 @@
 //   - it reads the descriptor of a changed .proto file: its test function,
 //     or a test file of its package outside the test functions, names the
 //     variable the generated code declares for it;
+//   - it executed a function that names a type which gained an exported
+//     method, as after any change of the type, where code that was there may
+//     see the method: an interface type or a lookup by reflection has its
+//     name, the type has the members of another and code selects that name,
+//     or the method may decide whether the type, or a struct that embeds it,
+//     has any at all. Elsewhere such a test runs only where it may list the
+//     methods of a type, or render a template that names this one; and the
+//     cheapest test that compiles the package does (methods.go);
 //   - it executed a package that embeds a changed file or embeds from a
 //     directory above it, or that stands for a changed tool (Tooling). A
 //     changed file that an unexported //go:embed variable takes reaches
@@ -376,6 +384,12 @@ type Map struct {
 	// what the holder builds then reaches the package's tests as before
 	// (held.go).
 	Holders []Holder `json:"holders,omitempty"`
+	// Methods are what the code of the test binaries that is in no tree of
+	// the repository asks of the methods of a type; nil where the recording
+	// could not read it all, and in a map recorded before it was kept: an
+	// exported method that a type gains is then a change of the type, as any
+	// other (methods.go).
+	Methods *Methods `json:"methods,omitempty"`
 }
 
 // CoverVersion is the version of what the recorder records of a test's
@@ -1003,6 +1017,7 @@ func Merge(shards []*Map) (*Map, error) {
 	}
 	m.Catalog = joinCatalogs(catalogs...)
 	m.Catalogs = joinKindCatalogs(kinds)
+	m.Methods = joinMethods(shards)
 	return m, nil
 }
 
@@ -1387,6 +1402,13 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		}
 	}
 	m.Catalogs = joinKindCatalogs(kinds)
+	// So is what the code outside the repository asks of methods: a
+	// recording that recorded nothing read no code, and the map before
+	// says it.
+	m.Methods = fresh.Methods
+	if len(fresh.Packages) == 0 {
+		m.Methods = previous.Methods
+	}
 	return m, nil
 }
 
@@ -1768,6 +1790,9 @@ type index struct {
 	// byFile and byDir are the functions (places in m.Funcs) of each file
 	// and of each package directory.
 	byFile, byDir map[string][]int
+	// executors are the tests that executed a function of each package
+	// directory, each once (testsOf), worked out at the first question.
+	executors map[string][]int
 	// place is each function key's place in m.Funcs.
 	place map[string]int
 	// readers are the tests that opened each file or directory.
@@ -1952,6 +1977,32 @@ func (ix *index) closure(dir string, next func(string) []string) []string {
 func (ix *index) dependents(dir string) []string {
 	all := ix.closure(dir, func(d string) []string { return ix.importers[d] })
 	return slices.DeleteFunc(all, func(d string) bool { return d == dir })
+}
+
+// testsOf returns the tests that executed a function of the package in dir,
+// each once, in the order its functions name them. A reason that is one for
+// the whole package is given to each of them once: by its functions, each
+// test would be asked again for every function of the package it executed,
+// and that again for every function of the package that names a changed one.
+func (ix *index) testsOf(dir string) []int {
+	if tests, ok := ix.executors[dir]; ok {
+		return tests
+	}
+	seen := map[int]bool{}
+	var tests []int
+	for _, f := range ix.byDir[dir] {
+		for _, at := range ix.byFunc[f] {
+			if !seen[at] {
+				seen[at] = true
+				tests = append(tests, at)
+			}
+		}
+	}
+	if ix.executors == nil {
+		ix.executors = map[string][]int{}
+	}
+	ix.executors[dir] = tests
+	return tests
 }
 
 // packageFuncs returns the functions that stand for the package in dir: its

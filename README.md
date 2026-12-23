@@ -114,6 +114,7 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 |---|---|
 | a function's body | the tests that executed the function; with `-base`, where the map holds blocks, only those that executed a block the change touches |
 | a constant, variable, type, field or method | the tests that executed code naming it, followed through declarations that name it in turn |
+| an exported method that a type gains | as any change of the type where code that was there may see it (an interface type or a lookup by reflection has its name, the type has the members of another and code selects that name, or the method may decide whether the type, or a struct that embeds it, has any at all), and where the map, recorded by an older version, does not hold what code outside the repository asks for; else the cheapest test that compiles the package, and those tests that executed code naming the type and may list the methods of a type or render a template that names this one |
 | a package-level initialiser or an `init` function | every test whose binary links the package: it runs at start |
 | an import swapped for another package under the same name, or one that takes the name of a declaration that went | the same as a change to every function and declaration of the file, those that kept their text included |
 | a `//go:` directive or a build constraint, or what it acts on (a `//go:embed` that moved to another variable) | every test whose binary links the package |

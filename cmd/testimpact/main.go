@@ -1508,6 +1508,12 @@ func carry(cfg *testimpact.Config, g *git, root string, before, fresh *testimpac
 		names, changed := now[file]
 		return changed && !names[name]
 	}
+	if len(fresh.Packages) == 0 {
+		// Nothing was recorded, so nobody read the code outside the
+		// repository, generated from sources that the landing may have
+		// changed: Carry takes what the map before says of it.
+		before.Methods = before.MethodsAfter(cfg, changes, src)
+	}
 	if g.failed != nil {
 		return nil, g.failed
 	}
@@ -1875,7 +1881,7 @@ type git struct {
 	ctx      context.Context
 	root     string
 	programs programs
-	// failed is the first time git gave no answer about a file (show).
+	// failed is the first time git gave no answer about a file (show, files).
 	failed error
 }
 
@@ -2007,7 +2013,12 @@ type trees struct {
 	base, head string
 	// changeBase is the change's base (plan -base); empty without one.
 	changeBase string
-	listed     map[string][]string
+	// listed are the files directly in each directory listed so far (files):
+	// of the commit head all of them, once the first is asked for.
+	listed map[string][]string
+	// texts are the files of the commit head read so far: a selection asks
+	// for the files of a package once for every change that may reach it.
+	texts map[string][]byte
 	// every is every file of the tree under test, once listed (List).
 	every []string
 	// cfg says which test files declare tests (Config.Built) and where
@@ -2027,7 +2038,15 @@ func (t *trees) Base(file string) []byte {
 
 func (t *trees) New(file string) []byte {
 	if t.head != "" {
-		return t.git.show(t.head, file)
+		text, read := t.texts[file]
+		if !read {
+			if t.texts == nil {
+				t.texts = map[string][]byte{}
+			}
+			text = t.git.show(t.head, file)
+			t.texts[file] = text
+		}
+		return text
 	}
 	data, err := os.ReadFile(filepath.Join(t.root, filepath.FromSlash(file)))
 	if err != nil {
@@ -2077,27 +2096,33 @@ func (t *trees) FixturesIn(dir string) ([]string, bool) {
 	return files, true
 }
 
-// files lists the files directly in dir of the tree under test.
+// files lists the files directly in dir of the tree under test. A selection
+// may ask for the directory of every package: git, a process of its own each
+// time, is started once for all those of a commit. Where it gives no answer,
+// a directory reads as empty, and failed says so (show).
 func (t *trees) files(dir string) []string {
-	if files, ok := t.listed[dir]; ok {
-		return files
-	}
-	var files []string
-	if t.head != "" {
-		out, err := t.git.output("ls-tree", "--name-only", "-z", t.head, dir+"/")
-		if err == nil {
-			files = splitZero(out)
-		}
-	} else {
-		entries, _ := os.ReadDir(filepath.Join(t.root, filepath.FromSlash(dir)))
-		for _, e := range entries {
-			if !e.IsDir() {
-				files = append(files, dir+"/"+e.Name())
+	if t.listed == nil {
+		t.listed = map[string][]string{}
+		if t.head != "" {
+			every, ok := t.List()
+			if !ok && t.git.failed == nil {
+				t.git.failed = fail.New(codeGit, "list the files of "+t.head)
+			}
+			for _, file := range every {
+				in := path.Dir(file)
+				t.listed[in] = append(t.listed[in], file)
 			}
 		}
 	}
-	if t.listed == nil {
-		t.listed = map[string][]string{}
+	files, listed := t.listed[dir]
+	if listed || t.head != "" {
+		return files
+	}
+	entries, _ := os.ReadDir(filepath.Join(t.root, filepath.FromSlash(dir)))
+	for _, e := range entries {
+		if !e.IsDir() {
+			files = append(files, dir+"/"+e.Name())
+		}
 	}
 	t.listed[dir] = files
 	return files
@@ -2358,6 +2383,8 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 			r.env = append(r.env, kit.DirVar+"="+filepath.Join(scratch, dbDirName))
 		}
 	}
+	// Read before the repository is watched, as what the kit copies is.
+	methods := r.methods(splitZero(tracked))
 	watch, err := newWatcher(abs, splitZero(tracked))
 	if err != nil {
 		return err
@@ -2400,6 +2427,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	_, _ = fmt.Fprintf(r.stdout, "testimpact: %d tests of %s recorded; reading what their code names\n", len(tests)-holders, r.module)
 	m := testimpact.BuildBlocks(strings.TrimSpace(string(commit)), r.module, r.profiles.Known(), tests, packages, r.profiles.Layouts())
 	m.SetLinked(r.linked)
+	m.Methods = methods
 	m.Variant = *variant
 	m.CoverVersion = testimpact.CoverVersion
 	// With the catalog the kit wrote for the first test that held a
@@ -2605,6 +2633,11 @@ type recorder struct {
 	// of its package, and names the name of each package.
 	linked map[string][]string
 	names  map[string]string
+	// sources are the Go files each package is built from, and embedded
+	// those it embeds, by its import path, and knows the packages that may
+	// know a type of the workspace: its own, and those that depend on one.
+	sources, embedded map[string][]string
+	knows             map[string]bool
 	// coverInit says that each test binary is built with the test file
 	// that tells its processes a coverage directory (childcover.go): false
 	// where GOFLAGS holds an -overlay of its own. coverInitDir is where the
@@ -2685,6 +2718,8 @@ type listed struct {
 	ImportPath      string
 	Name            string
 	Dir             string
+	GoFiles         []string
+	CgoFiles        []string
 	Imports         []string
 	TestImports     []string
 	XTestImports    []string
@@ -2711,7 +2746,7 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 		// packages are listed as its binaries are built.
 		list = append(list, "-tags="+strings.Join(r.config.Build.Tags, ","))
 	}
-	list = append(list, "-json=ImportPath,Name,Dir,Imports,TestImports,XTestImports,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,TestGoFiles,XTestGoFiles,EmbedPatterns,TestEmbedPatterns,XTestEmbedPatterns,Deps", "./...")
+	list = append(list, "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,Imports,TestImports,XTestImports,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,TestGoFiles,XTestGoFiles,EmbedPatterns,TestEmbedPatterns,XTestEmbedPatterns,Deps", "./...")
 	out, err := r.programs.output(r.ctx, filepath.Join(r.root, filepath.FromSlash(r.module)), false, "go", list...)
 	if err != nil {
 		return nil, nil, fail.Wrap(err, codeBuild, "go list in "+r.module)
@@ -2736,6 +2771,7 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 			return nil, nil, fail.Wrap(err, codeBuild, "read go list's answer")
 		}
 		dir, ok := dirOf(p.ImportPath)
+		r.addSources(p, ok)
 		if tested, binary := strings.CutSuffix(dir, ".test"); ok && binary {
 			// The test binary's main package: what it links.
 			linked := make([]string, 0, len(p.Deps))
@@ -2791,6 +2827,92 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 		}
 	}
 	return packages, declared, nil
+}
+
+// addSources notes the Go files of a package that go list named and the files
+// it embeds, and whether it may know a type of the workspace. The test files
+// of a package under test are the files of a package of their own there, or
+// of the package as its test builds it. A test binary's main package, which
+// go test writes, is left out.
+func (r *recorder) addSources(p listed, workspace bool) {
+	importPath, _, _ := strings.Cut(p.ImportPath, " [")
+	if strings.HasSuffix(importPath, ".test") {
+		return
+	}
+	if r.sources == nil {
+		r.sources, r.embedded, r.knows = map[string][]string{}, map[string][]string{}, map[string]bool{}
+	}
+	if workspace || slices.ContainsFunc(p.Deps, func(dep string) bool { _, inside := r.config.PackageDir(dep); return inside }) {
+		r.knows[importPath] = true
+	}
+	note := func(of map[string][]string, files []string) {
+		for _, file := range files {
+			if file = filepath.Join(p.Dir, file); !contains(of[importPath], file) {
+				of[importPath] = append(of[importPath], file)
+			}
+		}
+	}
+	note(r.sources, slices.Concat(p.GoFiles, p.CgoFiles))
+	note(r.embedded, p.EmbedFiles)
+}
+
+// methods reads what the code that the test binaries hold beside the files
+// git tracks asks of the methods of a type (testimpact.Methods): the
+// packages outside the workspace, and what a generator wrote in it. It is
+// nil, and the recording says so, where a file cannot be read or go list
+// names none of a package that a binary links.
+func (r *recorder) methods(tracked []string) *testimpact.Methods {
+	held := map[string]bool{}
+	for _, file := range tracked {
+		held[file] = true
+	}
+	var reader testimpact.MethodReader
+	read := func() error {
+		for _, paths := range r.linked {
+			for _, importPath := range paths {
+				if _, workspace := r.config.PackageDir(importPath); !workspace && len(r.sources[importPath]) == 0 {
+					return fail.New(codeRead, "go list names no Go file of "+importPath)
+				}
+			}
+		}
+		for importPath, files := range r.sources {
+			_, workspace := r.config.PackageDir(importPath)
+			// untracked reads those of files that git does not track.
+			untracked := func(files []string) (texts [][]byte, err error) {
+				for _, file := range files {
+					if rel, err := filepath.Rel(r.root, file); err == nil && workspace && held[filepath.ToSlash(rel)] {
+						continue
+					}
+					text, err := os.ReadFile(file)
+					if err != nil {
+						return nil, fail.Wrap(err, codeRead, "read a file of "+importPath)
+					}
+					texts = append(texts, text)
+				}
+				return texts, nil
+			}
+			sources, err := untracked(files)
+			if err != nil {
+				return err
+			}
+			if err := reader.Add(importPath, sources, r.knows[importPath]); err != nil {
+				return err
+			}
+			embedded, err := untracked(r.embedded[importPath])
+			if err != nil {
+				return err
+			}
+			for _, text := range embedded {
+				reader.AddText(string(text))
+			}
+		}
+		return nil
+	}
+	if err := read(); err != nil {
+		_, _ = fmt.Fprintf(r.stdout, "testimpact: the map does not say which methods the code outside the repository asks for (%v): an exported method that a type gains picks the tests of all that names the type\n", err)
+		return nil
+	}
+	return reader.Methods()
 }
 
 func contains(values []string, value string) bool {
