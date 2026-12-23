@@ -74,10 +74,15 @@ type routes struct {
 	// where a declaration may stand in another place of its list.
 	ways  map[string]bool
 	moved bool
-	// types are the names that the Go code generated into dir gives the
-	// messages that changed themselves, and interfaces those of a service that
-	// did. others are the names of what else changed or holds it.
-	types, interfaces, others map[string]bool
+	// types are the names that generated Go code gives the messages that
+	// changed or hold one that did, by the package's directory, interfaces
+	// those of a service that changed, in dir or below it, and enums those of
+	// the enums that did.
+	types             map[string]map[string]bool
+	interfaces, enums map[string]bool
+	// uses are what code of the workspace reads of the generated constants and
+	// variables that may stand for something else now (dataUses).
+	uses []generatedUses
 	// marks are the words of which a file that can meet them holds one, each
 	// with where it counts, and starts how long those are that start with a
 	// letter: most words of a file are none by that. places are the names of
@@ -215,7 +220,9 @@ func (s *selection) protoMeeting(of *protoChange, left map[int]bool) *protoSeen 
 	for _, dir := range slices.Sorted(maps.Keys(binaries)) {
 		o.testsSee(p, dir)
 	}
-	o.users(of.dir, of.pkg, s.valueNames(of), nil, of.file)
+	for _, uses := range p.newcomers.routes.uses {
+		o.users(uses.dir, uses.pkg, uses.names, nil, of.file)
+	}
 	for at := range left {
 		t := s.in.Map.Tests[at]
 		for _, file := range t.Read {
@@ -250,8 +257,8 @@ func (s *selection) meetingSources(of *protoChange) *protoSources {
 		p.changed[c.Path] = true
 	}
 	r := &routes{
-		in: s.in, dir: of.dir, changed: maps.Clone(of.names), takes: map[string]bool{}, returns: map[string]bool{}, types: map[string]bool{}, interfaces: map[string]bool{}, others: map[string]bool{},
-		moved: of.change.Moved, ways: map[string]bool{"Messages": true, "Enums": true, "RangeMessages": true, "RangeEnums": true},
+		in: s.in, dir: of.dir, changed: maps.Clone(of.names), takes: map[string]bool{}, returns: map[string]bool{}, types: map[string]map[string]bool{}, interfaces: map[string]bool{}, enums: map[string]bool{},
+		uses: s.dataUses(of), moved: of.change.Moved, ways: map[string]bool{"Messages": true, "Enums": true, "RangeMessages": true, "RangeEnums": true},
 		visible: map[string]map[string]bool{}, was: p.changed, funcs: map[string]map[string]*routeFunc{}, named: map[string]bool{}, methods: map[string]map[string]bool{},
 	}
 	n := newcomersOf(p.gained, s.in.Config.PackageDir)
@@ -329,43 +336,20 @@ func (r *routes) read(d protofile.Declared, file string, of *protoChange) {
 			r.ways["Parent"] = true
 		}
 		switch {
-		case changed && d.Kind == "message":
-			r.types[goTypeName(d.Path)] = true
-		case changed:
+		case d.Kind == "message" && held[d.Name()]:
+			dir := of.dirs[file]
+			if r.types[dir] == nil {
+				r.types[dir] = map[string]bool{}
+			}
+			r.types[dir][goTypeName(d.Path)] = true
+		case changed && d.Kind == "enum":
+			r.enums[goTypeName(d.Path)] = true
 			// The registry finds a value by its own name.
-			for _, value := range of.change.Gone[d.Name()] {
+			for _, value := range of.change.Members[d.Name()] {
 				r.changed[value] = true
 			}
-			fallthrough
-		case held[d.Name()]:
-			r.others[goTypeName(d.Path)] = true
 		}
 	}
-}
-
-// valueNames are the Go names of the values of the changed enums that went or
-// changed, and of the maps of all their values: code that names one reads it
-// and executes nothing of the enum's.
-func (s *selection) valueNames(of *protoChange) []string {
-	var names []string
-	for _, f := range of.files[of.file] {
-		for _, d := range f.Declared() {
-			if d.Kind != "enum" || !of.change.Changed[d.Name()] {
-				continue
-			}
-			name := goTypeName(d.Path)
-			names = append(names, name+"_name", name+"_value")
-			// A value's name starts with that of the message the enum stands
-			// in, or else with the enum's.
-			if len(d.Path) > 1 {
-				name = goTypeName(d.Path[:len(d.Path)-1])
-			}
-			for _, value := range of.change.Gone[d.Name()] {
-				names = append(names, name+"_"+value)
-			}
-		}
-	}
-	return names
 }
 
 // gatherMarks gathers the words near looks for.
@@ -380,11 +364,11 @@ func (r *routes) gatherMarks(n newcomers) {
 	// A descriptor's variable has a name of any length (namesDescriptor).
 	r.starts['F'] = ^uint32(0)
 	add(markWord, "protoregistry")
-	for _, names := range []map[string]bool{r.changed, r.types, r.interfaces, mapKeys(n.idents)} {
+	for _, names := range []map[string]bool{r.changed, mapKeys(n.idents)} {
 		add(markWord, sortedKeys(names)...)
 	}
 	add(markCalled, "Execute", "ExecuteTemplate", "NewTypes")
-	for _, names := range []map[string]bool{r.ways, n.lists, generatedFiles, descriptorGetters} {
+	for _, names := range append(slices.Collect(maps.Values(r.types)), r.interfaces, r.ways, n.lists, generatedFiles, descriptorGetters) {
 		add(markCalled, sortedKeys(names)...)
 	}
 	// The go command, and the packages that read packages.
@@ -407,7 +391,7 @@ func (r *routes) gatherMarks(n newcomers) {
 func (r *routes) landed(n newcomers) newcomers {
 	more := *r
 	n.routes, n.idents = &more, maps.Clone(n.idents)
-	for _, names := range []map[string]bool{r.types, r.interfaces, r.others} {
+	for _, names := range append(slices.Collect(maps.Values(r.types)), r.interfaces, r.enums) {
 		for name := range names {
 			n.idents[name] = "names " + name + ", which changed or holds what did"
 		}
@@ -424,7 +408,8 @@ func (r *routes) landed(n newcomers) newcomers {
 // near reports whether a text of the package in dir, a file or a declaration,
 // may hold what can meet a change, by its words alone, as newcomers.near does.
 func (r *routes) near(n newcomers, dir string, src []byte) bool {
-	if mentionsAny(src, r.places...) && mentionsAny(src[importsEnd(src):], r.places...) || importsReader(src) {
+	// Code of a generated package names its types bare.
+	if r.types[dir] != nil || mentionsAny(src, r.places...) && mentionsAny(src[importsEnd(src):], r.places...) || importsReader(src) {
 		return true
 	}
 	kept, visible := n.code.kept[dir], r.visibleIn(n.code, dir)
@@ -689,43 +674,59 @@ func (r *routes) flow(decl ast.Decl, imports descriptorImports, names bindings) 
 }
 
 // meets says how a declaration of a file can meet what changed by a route, or
-// by the name of its Go type; "" where it cannot. reflects is set for a file
-// that imports the types of descriptors, and given where what is declared
-// outside the functions may be a value of that type for those that name it.
+// by the name of a Go type; "" where it cannot. reflects is set for a file that
+// imports the types of descriptors, and given where what is declared outside
+// the functions may be a value of that type for those that name it.
 func (r *routes) meets(decl ast.Decl, imports descriptorImports, names bindings, reflects bool) (how string, given bool) {
-	var f *routeFlow
-	ast.Inspect(decl, func(node ast.Node) bool {
-		x, ok := node.(*ast.SelectorExpr)
-		if !ok || how != "" {
-			return how == ""
+	var flow *routeFlow
+	follow := func() *routeFlow {
+		if flow == nil {
+			flow = r.flow(decl, imports, names)
 		}
-		q, ofPackage := names.imported(x.X)
-		named := ofPackage && (r.types[x.Sel.Name] || r.interfaces[x.Sel.Name]) && (imports.packages[q] == r.dir || strings.HasPrefix(imports.packages[q], r.dir+"/"))
-		if ofPackage && x.Sel.Name == "NewTypes" {
-			how = "makes messages of every type it has the descriptor of (NewTypes)"
+		return flow
+	}
+	named := func(dir, name string, at ast.Node) {
+		isType, service := r.types[dir][name], r.interfaces[name] && (dir == r.dir || strings.HasPrefix(dir, r.dir+"/"))
+		if isType || service {
+			_, function := decl.(*ast.FuncDecl)
+			if function || isType && follow().gives(at) {
+				how, given = "names "+name+", generated for what changed or holds it", !function
+			}
+		}
+	}
+	var visit func(ast.Node) bool
+	visit = func(node ast.Node) bool {
+		if how != "" {
 			return false
 		}
-		if !named && (ofPackage || !r.ways[x.Sel.Name]) {
-			return true
+		switch x := node.(type) {
+		case *ast.Ident:
+			// The generated package's own code names its types bare.
+			named(imports.dir, x.Name, x)
+		case *ast.SelectorExpr:
+			q, ofPackage := names.imported(x.X)
+			switch {
+			case ofPackage && x.Sel.Name == "NewTypes":
+				how = "makes messages of every type it has the descriptor of (NewTypes)"
+			case ofPackage:
+				named(imports.packages[q], x.Sel.Name, x)
+			case r.ways[x.Sel.Name]:
+				how = follow().leads(x, reflects)
+			}
+			ast.Inspect(x.X, visit)
+			return false
 		}
-		if f == nil {
-			f = r.flow(decl, imports, names)
-		}
-		switch {
-		case !named:
-			how = f.leads(x, reflects)
-		case f.decl != nil || r.types[x.Sel.Name] && f.gives(x):
-			how, given = "names "+x.Sel.Name+", which is generated for it", f.decl == nil
-		}
-		return how == ""
-	})
+		return true
+	}
+	ast.Inspect(decl, visit)
 	return how, given
 }
 
 // gives reports whether a declaration outside the functions that names a type
 // lets code that names the one hold a value of the other: a variable, a type
 // that is another name for it or a list of it, or a struct type with a field
-// that is one. A pointer to one is set where the type is named again.
+// that is one. A pointer to one is set where the type is named again, but for
+// a struct that embeds it, which has its fields and methods too.
 func (f *routeFlow) gives(x ast.Node) bool {
 	if d := f.in.(*ast.GenDecl); d.Tok != token.TYPE {
 		return d.Tok == token.VAR
@@ -737,6 +738,8 @@ func (f *routeFlow) gives(x ast.Node) bool {
 			return false
 		case *ast.StructType:
 			return value
+		case *ast.Field:
+			value = value || len(at.Names) == 0
 		case *ast.StarExpr, *ast.MapType, *ast.ChanType:
 			value = false
 		case *ast.ArrayType:

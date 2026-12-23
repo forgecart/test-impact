@@ -597,6 +597,9 @@ type selection struct {
 	// stale pass follows the members to the tests whose record is old.
 	gone []goneMembers
 	only map[int]*Pick
+	// compiles are the changed proto files whose code the compiler alone may
+	// refuse (compileProtos).
+	compiles []protoCompile
 }
 
 // goneMembers are the members of types that went from the package pkg in
@@ -900,6 +903,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 		}
 	}
 
+	s.compileProtos()
 	plan.Notes = append(plan.Notes, s.notes...)
 
 	if len(in.Since) > 0 {

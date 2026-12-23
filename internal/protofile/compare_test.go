@@ -38,38 +38,38 @@ func TestWhatDiffersBetweenTwoVersionsIsNamed(t *testing.T) {
 		{"nothing", ordersFile, ""},
 		{"comments and spacing", strings.ReplaceAll(edit("// Orders takes orders.", "/* Orders. */"), "  ", "\t"), ""},
 
-		{"a field that came", edit("reserved 9;", "reserved 9; string note = 4;"), "PlaceRequest"},
-		{"a field's number", edit("string id = 1;", "string id = 2;"), "CancelRequest, gone id"},
-		{"a field's type", edit("string id = 1;", "bytes id = 1;"), "CancelRequest, gone id"},
-		{"a field's name", edit("string id = 1;", "string key = 1;"), "CancelRequest, gone id"},
-		{"a field's presence", edit("string id = 1;", "optional string id = 1;"), "CancelRequest, gone id"},
-		{"a field's option", edit("string id = 1;", "string id = 1 [json_name = \"key\"];"), "CancelRequest, gone id"},
-		{"a field that went", edit("string id = 1;", ""), "CancelRequest, gone id"},
-		{"a field of a oneof", edit("string code = 3;", "bytes code = 3;"), "PlaceRequest, gone price code"},
-		{"a oneof that went", edit("oneof price { money.v1.Money money = 2; string code = 3; }", ""), "PlaceRequest, gone price money code"},
+		{"a field that came", edit("reserved 9;", "reserved 9; string note = 4;"), "PlaceRequest, members note"},
+		{"a field's number", edit("string id = 1;", "string id = 2;"), "CancelRequest, lost, members id"},
+		{"a field's type", edit("string id = 1;", "bytes id = 1;"), "CancelRequest, lost, members id"},
+		{"a field's name", edit("string id = 1;", "string key = 1;"), "CancelRequest, lost, members id key"},
+		{"a field's presence", edit("string id = 1;", "optional string id = 1;"), "CancelRequest, lost, members id"},
+		{"a field's option", edit("string id = 1;", "string id = 1 [json_name = \"key\"];"), "CancelRequest, lost, members id"},
+		{"a field that went", edit("string id = 1;", ""), "CancelRequest, lost, members id"},
+		{"a field of a oneof", edit("string code = 3;", "bytes code = 3;"), "PlaceRequest, lost, members price code"},
+		{"a oneof that went", edit("oneof price { money.v1.Money money = 2; string code = 3; }", ""), "PlaceRequest, lost, members price money code"},
 		{"a reserved number", edit("reserved 9;", "reserved 9, 10;"), "PlaceRequest"},
 		{"an option of a message", edit("reserved 9;", "reserved 9; option deprecated = true;"), "PlaceRequest"},
 		{"two fields that changed places", edit("string sku = 1;\n  bool has_stock = 7;", "bool has_stock = 7;\n  string sku = 1;"), "PlaceRequest"},
 
 		// What stands in a message is a declaration of its own.
-		{"a field of a message within one", edit("message Line { string sku = 1; }", "message Line { string sku = 1; int64 many = 2; }"), "PlaceRequest.Line"},
-		{"a value of an enum within one", edit("WAY_UNSPECIFIED = 0;", "WAY_UNSPECIFIED = 0; WAY_AIR = 1;"), "PlaceRequest.Way"},
+		{"a field of a message within one", edit("message Line { string sku = 1; }", "message Line { string sku = 1; int64 many = 2; }"), "PlaceRequest.Line, members many"},
+		{"a value of an enum within one", edit("WAY_UNSPECIFIED = 0;", "WAY_UNSPECIFIED = 0; WAY_AIR = 1;"), "PlaceRequest.Way, members WAY_AIR"},
 		{"a message that came within one", edit("reserved 9;", "reserved 9; message Part { message Bit {} }"), "PlaceRequest.Part PlaceRequest.Part.Bit, moved"},
-		{"a message that went from one", edit("message Line { string sku = 1; }", ""), "PlaceRequest.Line, moved"},
+		{"a message that went from one", edit("message Line { string sku = 1; }", ""), "PlaceRequest.Line, moved, lost, members sku"},
 
-		{"a value that came", edit("STATUS_OPEN = 1;", "STATUS_OPEN = 1; STATUS_SHUT = 2;"), "Status"},
-		{"a value's number", edit("STATUS_OPEN = 1;", "STATUS_OPEN = 2;"), "Status, gone STATUS_OPEN"},
-		{"a value that went", edit("STATUS_OPEN = 1;", ""), "Status, gone STATUS_OPEN"},
+		{"a value that came", edit("STATUS_OPEN = 1;", "STATUS_OPEN = 1; STATUS_SHUT = 2;"), "Status, members STATUS_SHUT"},
+		{"a value's number", edit("STATUS_OPEN = 1;", "STATUS_OPEN = 2;"), "Status, lost, members STATUS_OPEN"},
+		{"a value that went", edit("STATUS_OPEN = 1;", ""), "Status, lost, members STATUS_OPEN"},
 
-		{"a message and an enum that came", ordersFile + "message Parcel {}\nenum Kind { KIND_UNSPECIFIED = 0; }\n", "Kind Parcel, moved"},
-		{"a message that went", edit(placed, ""), "PlaceResponse, moved"},
-		{"a message's name", edit("message CancelResponse {}", "message CancelAnswer {}"), "CancelAnswer CancelResponse, moved"},
-		{"a message that became an enum", edit("message PlaceResponse {}", "enum PlaceResponse { PLACE_RESPONSE_UNSPECIFIED = 0; }"), "PlaceResponse, moved"},
+		{"a message and an enum that came", ordersFile + "message Parcel {}\nenum Kind { KIND_UNSPECIFIED = 0; }\n", "Kind Parcel, moved, members KIND_UNSPECIFIED"},
+		{"a message that went", edit(placed, ""), "PlaceResponse, moved, lost"},
+		{"a message's name", edit("message CancelResponse {}", "message CancelAnswer {}"), "CancelAnswer CancelResponse, moved, lost"},
+		{"a message that became an enum", edit("message PlaceResponse {}", "enum PlaceResponse { PLACE_RESPONSE_UNSPECIFIED = 0; }"), "PlaceResponse, moved, lost, members PLACE_RESPONSE_UNSPECIFIED"},
 		{"a message that an edition exports", edit("message CancelResponse {}", "export message CancelResponse {}"), "CancelResponse"},
 
-		{"an rpc that came", edit("IDEMPOTENT; }\n", "IDEMPOTENT; }\n  rpc Track(PlaceRequest) returns (PlaceResponse);\n"), "Orders, rpcs Orders.Track"},
-		{"an rpc that went", edit("  rpc Place(PlaceRequest) returns (PlaceResponse);\n", ""), "Orders, rpcs Orders.Place"},
-		{"an rpc's request", edit("rpc Place(PlaceRequest)", "rpc Place(CancelRequest)"), "Orders, rpcs Orders.Place"},
+		{"an rpc that came", edit("IDEMPOTENT; }\n", "IDEMPOTENT; }\n  rpc Track(PlaceRequest) returns (PlaceResponse);\n"), "Orders, lost, rpcs Orders.Track"},
+		{"an rpc that went", edit("  rpc Place(PlaceRequest) returns (PlaceResponse);\n", ""), "Orders, lost, rpcs Orders.Place"},
+		{"an rpc's request", edit("rpc Place(PlaceRequest)", "rpc Place(CancelRequest)"), "Orders, lost, rpcs Orders.Place"},
 		{"an rpc's option", edit("= IDEMPOTENT;", "= NO_SIDE_EFFECTS;"), "Orders, rpcs Orders.Cancel"},
 		{"an option of a service", edit("option deprecated = false;", "option deprecated = true;"), "Orders, rpcs Orders.Cancel Orders.Place"},
 		{"a service that came", ordersFile + "service Refunds { rpc Pay(PlaceRequest) returns (PlaceResponse); }\n", "Refunds, moved, rpcs Refunds.Pay"},
@@ -121,12 +121,15 @@ func told(c protofile.Comparison) string {
 	if c.Moved {
 		text += ", moved"
 	}
+	if c.Lost {
+		text += ", lost"
+	}
 	if len(c.RPCs) > 0 {
 		text += ", rpcs " + sorted(c.RPCs)
 	}
-	for _, at := range slices.Sorted(maps.Keys(c.Gone)) {
-		if len(c.Gone[at]) > 0 {
-			text += ", gone " + strings.Join(c.Gone[at], " ")
+	for _, at := range slices.Sorted(maps.Keys(c.Members)) {
+		if len(c.Members[at]) > 0 {
+			text += ", members " + strings.Join(c.Members[at], " ")
 		}
 	}
 	return text

@@ -4,6 +4,7 @@
 package protofile
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -22,6 +23,10 @@ type Declared struct {
 
 // Name is its path as a proto file writes it, "Outer.Inner".
 func (d Declared) Name() string { return strings.Join(d.Path, ".") }
+
+// Members are the names of a message's fields and oneofs, or of an enum's
+// values.
+func (d Declared) Members() []string { return without(d.Statement.own(), nil) }
 
 // Declared returns what a file declares, each before what stands in it.
 func (f File) Declared() []Declared { return declaredIn(nil, f.Statements) }
@@ -71,13 +76,33 @@ type Comparison struct {
 	// Moved is set where one came or went: the place of another among its
 	// neighbours may be a different one then.
 	Moved bool
-	// Gone are the fields, the oneofs and the values of the old version that
-	// the updated one does not hold as they were, by the message or the enum
-	// they stand in.
-	Gone map[string][]string
+	// Lost is set where code that uses the old version may not compile with
+	// the updated one: something went or is another, or a service has other
+	// rpcs, which whoever serves it has to have too.
+	Lost bool
+	// Members are the fields, the oneofs and the values that one of the
+	// versions does not hold as the other does, by the message or the enum they
+	// stand in.
+	Members map[string][]string
 	// RPCs are the rpcs that came, went or differ, and all those of a service
 	// that differs in a statement of its own, by Declared.Name.
 	RPCs map[string]bool
+}
+
+// NewComparison is one in which nothing differs.
+func NewComparison() Comparison {
+	return Comparison{Changed: map[string]bool{}, Members: map[string][]string{}, RPCs: map[string]bool{}}
+}
+
+// Add notes what differs in another comparison too.
+func (c *Comparison) Add(other Comparison) {
+	c.Whole = cmp.Or(c.Whole, other.Whole)
+	c.Moved, c.Lost = c.Moved || other.Moved, c.Lost || other.Lost
+	maps.Copy(c.Changed, other.Changed)
+	maps.Copy(c.RPCs, other.RPCs)
+	for name, members := range other.Members {
+		c.Members[name] = append(c.Members[name], members...)
+	}
 }
 
 // Same reports whether nothing differs but comments, spacing, and which of a
@@ -93,7 +118,7 @@ func (c Comparison) Same() bool { return c.Whole == "" && len(c.Changed) == 0 }
 // another order, and a group of proto2, which is a field and a message at
 // once.
 func Compare(old, updated File) Comparison {
-	c := Comparison{Changed: map[string]bool{}, Gone: map[string][]string{}, RPCs: map[string]bool{}}
+	c := NewComparison()
 	was, is := settings(old.Statements), settings(updated.Statements)
 	for at := range max(len(was), len(is)) {
 		switch {
@@ -179,6 +204,7 @@ func (c *Comparison) compare(within []string, old, updated []Statement) (ordered
 		s, now := was[at].Statement, is[at].Statement
 		if _, both := is[at]; !both {
 			c.whole(within, s)
+			c.Lost = true
 			continue
 		}
 		if s.equal(now) {
@@ -191,9 +217,11 @@ func (c *Comparison) compare(within []string, old, updated []Statement) (ordered
 			changed = true
 		}
 		if changed {
-			name := strings.Join(path, ".")
+			name, went := strings.Join(path, "."), without(before, after)
 			c.Changed[name] = true
-			c.Gone[name] = gone(before, after)
+			c.Lost = c.Lost || len(went) > 0
+			came := slices.DeleteFunc(without(after, before), func(member string) bool { return slices.Contains(went, member) })
+			c.Members[name] = append(went, came...)
 			if was[at].Kind == "service" {
 				c.rpcs(path, s, now)
 			}
@@ -236,7 +264,7 @@ func (c *Comparison) whole(within []string, s Statement) {
 		if d.Kind == "rpc" {
 			c.RPCs[d.Name()] = true
 		} else {
-			c.Changed[d.Name()] = true
+			c.Changed[d.Name()], c.Members[d.Name()] = true, d.Members()
 		}
 	}
 }
@@ -249,9 +277,13 @@ func (c *Comparison) rpcs(path []string, old, updated Statement) {
 	all := !slices.EqualFunc(other(old), other(updated), Statement.equal)
 	for _, versions := range [][2]Statement{{old, updated}, {updated, old}} {
 		for _, s := range versions[0].Body {
-			if isRPC(s) && (all || !slices.ContainsFunc(versions[1].Body, s.equal)) {
+			if !isRPC(s) {
+				continue
+			}
+			if all || !slices.ContainsFunc(versions[1].Body, s.equal) {
 				c.RPCs[strings.Join(path, ".")+"."+s.Tokens[1]] = true
 			}
+			c.Lost = c.Lost || !slices.ContainsFunc(versions[1].Body, func(o Statement) bool { return slices.Equal(o.Tokens, s.Tokens) })
 		}
 	}
 }
@@ -268,21 +300,21 @@ func declarations(statements []Statement) map[string]Declared {
 	return out
 }
 
-// gone returns the names of the fields, the oneofs, or the values of an old
-// body that the updated one does not hold as they were.
-func gone(old, updated []Statement) []string {
+// without returns the names of the fields, the oneofs and the values among some
+// statements that others do not hold as they are.
+func without(statements, others []Statement) []string {
 	var out []string
-	for _, s := range old {
-		if slices.ContainsFunc(updated, s.equal) {
+	for _, s := range statements {
+		if slices.ContainsFunc(others, s.equal) {
 			continue
 		}
 		if s.Block && len(s.Tokens) == 2 && s.Tokens[0] == "oneof" {
-			at := slices.IndexFunc(updated, func(u Statement) bool { return u.Block && slices.Equal(u.Tokens, s.Tokens) })
+			at := slices.IndexFunc(others, func(o Statement) bool { return o.Block && slices.Equal(o.Tokens, s.Tokens) })
 			var inner []Statement
 			if at >= 0 {
-				inner = updated[at].Body
+				inner = others[at].Body
 			}
-			out = append(append(out, s.Tokens[1]), gone(s.Body, inner)...)
+			out = append(append(out, s.Tokens[1]), without(s.Body, inner)...)
 			continue
 		}
 		if at := slices.Index(s.Tokens, "="); at > 0 && s.Tokens[0] != "option" {

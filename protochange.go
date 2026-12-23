@@ -93,6 +93,11 @@ type protoChange struct {
 	names  map[string]bool
 	files  map[string][]protofile.File
 	held   map[string]map[string]bool
+	// every are the versions of every proto file of the tree, dirs the
+	// directories their Go code goes to, and holds those of what changed or
+	// holds it, each with the name in the package's clause.
+	every       map[string][]protofile.File
+	dirs, holds map[string]string
 	// funcs are the recorded functions generated for them, each with the proto
 	// file it is of.
 	funcs map[int]string
@@ -162,7 +167,11 @@ func (s *selection) protoFile(c Change, plan *Plan) (reached, judged bool) {
 		}
 	}
 	reached = s.pickMeeting(of, every, what) || reached
-	return s.descriptorReaders(of) || reached, judged
+	reached = s.descriptorReaders(of) || reached
+	if len(every) > 0 {
+		s.compiles = append(s.compiles, protoCompile{of, every})
+	}
+	return reached, judged
 }
 
 // protoChange works out what a changed proto file does to the code generated
@@ -176,7 +185,7 @@ func (s *selection) protoChange(file, dir, pkg string) *protoChange {
 	}
 	of := p.changes[key]
 	if of == nil {
-		of = &protoChange{file: file, dir: dir, pkg: pkg, names: map[string]bool{}, files: map[string][]protofile.File{}, funcs: map[int]string{}}
+		of = &protoChange{file: file, dir: dir, pkg: pkg, names: map[string]bool{}, files: map[string][]protofile.File{}, dirs: map[string]string{}, holds: map[string]string{}, funcs: map[int]string{}}
 		of.whole = s.readProtoChange(of)
 		if s.sinceBase && !of.same {
 			of.whole = "a record that holds code of it is older than that code"
@@ -217,23 +226,17 @@ func (s *selection) readProtoChange(of *protoChange) (whole string) {
 		}
 		before = append(before, s.in.Source.(BaseSource).Base(of.file))
 	}
-	of.change = protofile.Comparison{Changed: map[string]bool{}, Gone: map[string][]string{}, RPCs: map[string]bool{}}
+	of.change = protofile.NewComparison()
 	for _, src := range before {
 		was, ok := protofile.Parse(src)
 		if src == nil || !ok {
 			return "a version of it cannot be read"
 		}
 		versions = append(versions, was)
-		change := protofile.Compare(was, is)
-		if change.Whole != "" {
-			return change.Whole
-		}
-		maps.Copy(of.change.Changed, change.Changed)
-		maps.Copy(of.change.RPCs, change.RPCs)
-		of.change.Moved = of.change.Moved || change.Moved
-		for at, names := range change.Gone {
-			of.change.Gone[at] = append(of.change.Gone[at], names...)
-		}
+		of.change.Add(protofile.Compare(was, is))
+	}
+	if of.change.Whole != "" {
+		return of.change.Whole
 	}
 	if of.same = of.change.Same(); of.same || s.sinceBase {
 		return ""
@@ -295,7 +298,8 @@ func (s *selection) readImporters(of *protoChange, is protofile.File, before []p
 			delete(came, name)
 		}
 	}
-	versions := map[string][]protofile.File{}
+	versions := map[string][]protofile.File{of.file: of.files[of.file]}
+	of.every, of.dirs[of.file] = versions, of.dir
 	for _, file := range slices.Sorted(maps.Keys(files)) {
 		if file == of.file || !s.in.Config.ProtoSource(file) {
 			continue
@@ -317,6 +321,9 @@ func (s *selection) readImporters(of *protoChange, is protofile.File, before []p
 		}
 		if updated == nil {
 			continue
+		}
+		if dir, _, ok := goPackage(updated, s.in.Config); ok {
+			of.dirs[file] = dir
 		}
 		for _, name := range versions[file][0].Registers() {
 			if came[name] {
@@ -353,185 +360,36 @@ func (s *selection) generatedFor(of *protoChange, file string) (whole string) {
 	if src == nil {
 		src = s.in.Source.Old(file)
 	}
-	dir, _, ok := goPackage(src, s.in.Config)
-	if !ok {
-		if len(of.held[file]) == 0 {
-			return ""
-		}
+	dir, pkg, ok := goPackage(src, s.in.Config)
+	holds := len(of.held[file]) > 0
+	switch {
+	case !ok && holds:
 		return file + ", which holds what changed, names no go_package of the workspace"
+	case !ok:
+		return ""
+	case holds, file == of.file:
+		of.holds[dir] = pkg
 	}
-	names := s.goNamesOf(of, file)
+	of.dirs[file] = dir
+	names := goNamesOf(of, file)
 	for _, name := range slices.Sorted(maps.Keys(s.ix.byFile)) {
-		if !s.generatedFrom(name, dir, file) {
+		by, ok := s.generatedFrom(name, dir, file)
+		if !ok {
 			continue
 		}
-		if shares := s.in.Config.sharesOf(name); len(shares) > 0 && len(of.held[file]) > 0 {
+		if shares := s.in.Config.sharesOf(name); len(shares) > 0 && holds {
 			return name + ", generated from " + file + ", is part of what one test process builds for the others"
 		}
 		for _, at := range s.ix.byFile[name] {
 			_, fn := splitKey(s.in.Map.Funcs[at])
 			switch {
 			case registration(fn):
-			case names.changed(strings.HasSuffix(name, ".pb.go") && !strings.HasSuffix(name, grpcFile), fn):
+			case names.changed(by, fn):
 				of.funcs[at] = file
 			}
 		}
 	}
 	return ""
-}
-
-// grpcFile is the end of the name of the file that gRPC's own generator
-// writes the services of a proto file to.
-const grpcFile = "_grpc.pb.go"
-
-// registration reports whether a function of a generated file is one that
-// every process runs, as it registers what the file declares. The one that
-// hands out the raw descriptor of the file is none.
-func registration(fn string) bool {
-	return fn == "init" || fn == VarsFunc || strings.HasPrefix(fn, "file_") && !strings.HasSuffix(fn, "_rawDescGZIP")
-}
-
-// generatedFrom reports whether a Go file is named as one that a generator
-// writes for a proto file, whose code goes to dir or below: after the file,
-// and after no other one whose name is longer (orders_v2.pb.go is not of
-// orders.proto where there is an orders_v2.proto).
-func (s *selection) generatedFrom(name, dir, file string) bool {
-	if !strings.HasPrefix(name, dir+"/") {
-		return false
-	}
-	base := path.Base(name)
-	of := strings.TrimSuffix(path.Base(file), ".proto")
-	rest, ok := strings.CutPrefix(base, of)
-	if !ok || rest == "" || rest[0] != '.' && rest[0] != '_' {
-		return false
-	}
-	for at := len(of) + 1; at < len(base); at++ {
-		if (base[at] == '.' || base[at] == '_') && s.protoSources().names[base[:at]] {
-			return false
-		}
-	}
-	return true
-}
-
-// goNames are the names that the declarations of a proto file have in the Go
-// code generated from it.
-type goNames struct {
-	// types are the messages and the enums, by the name of their type, and
-	// rpcs the services, each with the names of its rpcs, in small letters:
-	// the generators write a service's name with a small first letter too.
-	types map[string]goType
-	rpcs  map[string]map[string]bool
-	// services are those that changed.
-	services map[string]bool
-}
-
-// goType is a message, or an enum, and whether it is one of those that changed
-// or that hold one.
-type goType struct{ enum, held bool }
-
-func (s *selection) goNamesOf(of *protoChange, file string) goNames {
-	names := goNames{types: map[string]goType{}, rpcs: map[string]map[string]bool{}, services: map[string]bool{}}
-	for _, f := range of.files[file] {
-		for _, d := range f.Declared() {
-			held := of.held[file][d.Name()]
-			switch d.Kind {
-			case "service":
-				service := strings.ToLower(goTypeName(d.Path))
-				if names.rpcs[service] == nil {
-					names.rpcs[service] = map[string]bool{}
-				}
-				names.services[service] = names.services[service] || file == of.file && of.change.Changed[d.Name()]
-			case "rpc":
-				rpcs := names.rpcs[strings.ToLower(goTypeName(d.Path[:1]))]
-				rpc := strings.ToLower(goTypeName(d.Path[1:]))
-				rpcs[rpc] = rpcs[rpc] || held
-			default:
-				name := goTypeName(d.Path)
-				names.types[name] = goType{enum: d.Kind == "enum", held: names.types[name].held || held}
-			}
-		}
-	}
-	return names
-}
-
-// changed reports whether a function of a generated file is one of what
-// changed, or may be: of a message or an enum that did or that holds one, of an
-// rpc that takes or returns one, or of a service that changed; one that hands
-// out the raw descriptor of the whole file; or one that belongs to nothing the
-// file declares. messages is set for a file of messages and enums.
-func (n goNames) changed(messages bool, fn string) bool {
-	if strings.HasPrefix(fn, "file_") {
-		return true
-	}
-	recv, method, isMethod := strings.Cut(fn, ".")
-	known := false
-	if messages || isMethod {
-		// The type itself, or one made for it: the wrapper of a oneof's field,
-		// a builder, whose names the generator starts with the message's.
-		for name := strings.TrimPrefix(recv, "case_"); name != "" && isMethod; name = beforeUnderscore(name) {
-			t, ok := n.types[name]
-			switch {
-			case ok && name == recv:
-				return t.held || t.enum && method == "EnumDescriptor" || !t.enum && method == "Descriptor"
-			case t.held:
-				return true
-			}
-			known = known || ok
-		}
-		if messages {
-			return !known
-		}
-	}
-	fn = strings.ToLower(fn)
-	for service, rpcs := range n.rpcs {
-		if !strings.Contains(fn, service) {
-			continue
-		}
-		known = true
-		for rpc, held := range rpcs {
-			if held && strings.Contains(strings.Replace(fn, service, "", 1), rpc) {
-				return true
-			}
-		}
-		if n.services[service] {
-			return true
-		}
-	}
-	return !known
-}
-
-// beforeUnderscore is a name up to its last "_"; "" for one that has none.
-func beforeUnderscore(name string) string {
-	return name[:max(strings.LastIndexByte(name, '_'), 0)]
-}
-
-// goTypeName is the name protoc-gen-go gives the type of a message or an enum,
-// by its path: each word starts with a capital, and a "_" stands between the
-// names of messages within one another (protogen's GoCamelCase).
-func goTypeName(at []string) string {
-	name := strings.Join(at, ".")
-	small := func(i int) bool { return i < len(name) && 'a' <= name[i] && name[i] <= 'z' }
-	var out []byte
-	for i := 0; i < len(name); i++ {
-		switch c := name[i]; {
-		case c == '_' && (i == 0 || name[i-1] == '.'):
-			out = append(out, 'X')
-		case (c == '.' || c == '_') && small(i+1):
-		case c == '.':
-			out = append(out, '_')
-		case small(i):
-			out = append(out, c-'a'+'A')
-			for ; small(i + 1); i++ {
-				out = append(out, name[i+1])
-			}
-		default:
-			out = append(out, c)
-			for ; small(i+1) && (c < '0' || c > '9'); i++ {
-				out = append(out, name[i+1])
-			}
-		}
-	}
-	return string(out)
 }
 
 // textReaders picks, for a proto file whose comments alone changed, the tests
@@ -676,4 +534,54 @@ func (s *selection) readDescriptor(of *protoChange, dir string, names map[string
 		}
 	}
 	return readers
+}
+
+// protoCompile is a changed proto file whose generated code has to compile
+// again: every are the recorded functions of it.
+type protoCompile struct {
+	of    *protoChange
+	every []int
+}
+
+// compileProtos picks tests for what only the compiler tells of the changed
+// proto files, once every other rule has picked: any test shows it, so none is
+// added where one runs anyway. Two names of a proto file can be one in Go, and
+// so can one of it and one of the workspace's own code in the package: then no
+// binary that links the generated code is built. And where something went, or
+// is of another type, or a service has other rpcs (protofile.Comparison.Lost),
+// code that uses it may not compile, in whichever package it stands: one test
+// runs of each package of which some executed code generated from the file.
+// A narrower level takes a test that the widest one picks, where it picks any.
+func (s *selection) compileProtos() {
+	for _, c := range s.compiles {
+		shows := map[string][]int{}
+		why := "it is built with the code generated from " + c.of.file + ", which changed, and no other test that is runs"
+		if c.of.change.Lost {
+			why = "its package may use what " + c.of.file + ", which changed, declares no more or in another way, and no other test of it runs"
+			for _, f := range c.every {
+				for _, at := range s.ix.byFunc[f] {
+					shows[s.in.Map.Tests[at].Package] = nil
+				}
+			}
+			for at, t := range s.in.Map.Tests {
+				if _, ok := shows[t.Package]; ok {
+					shows[t.Package] = append(shows[t.Package], at)
+				}
+			}
+		} else {
+			shows[""] = s.ix.linkers[c.of.dir]
+		}
+		for _, name := range slices.Sorted(maps.Keys(shows)) {
+			tests := shows[name]
+			if slices.ContainsFunc(tests, func(at int) bool { return s.picks[at] != nil }) {
+				continue
+			}
+			if widest := slices.DeleteFunc(slices.Clone(tests), func(at int) bool { return !s.codeReached[at] }); len(widest) > 0 {
+				tests = widest
+			}
+			if at := s.cheapest(tests); at >= 0 {
+				s.pick(at, why)
+			}
+		}
+	}
 }

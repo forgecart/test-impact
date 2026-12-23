@@ -476,6 +476,9 @@ func TestCodeOfOtherGeneratorsIsToldByTheNamesInIt(t *testing.T) {
 		{"a stub of an rpc that returns a changed message", response, stubs + "_OrderService_Place_Handler", true},
 		{"a stub of another rpc", response, stubs + "_OrderService_Cancel_Handler", false},
 		{"a gateway's function of the rpc", response, gateway + "request_OrderService_Place_0", true},
+		{"a function for the whole service", response, gateway + "RegisterOrderServiceHandler", true},
+		{"a function for another service", response, gateway + "RegisterReturnServiceHandler", false},
+		{"a stub for the whole service, which holds no message", response, stubs + "RegisterOrderServiceServer", false},
 		{"a file of a longer name", field, deskGen + "/desk_notes.pb.go#Note.GetText", false},
 	} {
 		got, reasons, _ := deskCase{desk: c.desk, more: map[string]string{"proto/desk/v1/desk_notes.proto": "syntax = \"proto3\";\npackage desk.v1;\noption go_package = \"example.com/repo/gen/desk/v1;deskv1\";\nmessage Memo {}\n"}, change: func(in *testimpact.Input) {
@@ -517,6 +520,60 @@ func TestACommentReachesTheTestsThatReadGeneratedCodeAsAText(t *testing.T) {
 		}}.plan(t)
 		if want := map[bool][]string{true: {"TestIdle"}}[c.want]; !slices.Equal(got, want) {
 			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, want, reasons)
+		}
+	}
+}
+
+// Generated code, and code that uses it, may not compile after a change, which
+// every test of a binary shows: one runs where no other does.
+func TestOneTestShowsWhatOnlyTheCompilerTells(t *testing.T) {
+	t.Parallel()
+	const rest, shelf = deskGen + "/desk.pb.go#Rest.ProtoReflect", deskGen + "/desk.pb.go#Shelf.GetName"
+	came := deskEdit("string name = 1;", "string name = 1;\n  string row = 2;")
+	went := deskEdit("  string name = 1;\n", "")
+	speedier := deskEdit("SPEED_UNSPECIFIED = 0;", "SPEED_UNSPECIFIED = 0;\n  SPEED_FAST = 1;")
+	const built, used = "it is built with the code generated from " + deskFile + ", which changed, and no other test that is runs", "its package may use what " + deskFile + ", which changed, declares no more or in another way, and no other test of it runs"
+	for _, c := range []struct {
+		name, desk string
+		sometimes  bool
+		levels     testimpact.Levels
+		want       map[string]string
+	}{
+		{name: "a comment", desk: deskEdit("// Place places one.", "// Place.")},
+		{name: "a value that came, whose code none executed", desk: speedier, want: map[string]string{"TestQuick": built}},
+		{name: "a field that came, whose code one did", desk: came, want: map[string]string{"e2e/b TestShelf": ""}},
+		{name: "a value that is another", desk: deskEdit("SPEED_UNSPECIFIED = 0;", "SPEED_NONE = 0;"), want: map[string]string{"TestQuick": used, "e2e/b TestRest": used, "e2e/c TestRest": used}},
+		{name: "a field that went, whose code one executed", desk: went, want: map[string]string{"TestQuick": used, "e2e/b TestShelf": "", "e2e/c TestRest": used}},
+		{name: "an rpc that came", desk: deskEdit("  // Place places one.\n", "  rpc Track(CancelRequest) returns (CancelResponse);\n"), want: map[string]string{"TestQuick": used, "e2e/b TestRest": used, "e2e/c TestRest": used}},
+		{name: "an rpc's option", desk: deskEdit("option deprecated = true;", "option deprecated = false;"), want: map[string]string{"TestQuick": built}},
+		{name: "a level takes one that the widest picks", desk: went, sometimes: true, levels: testimpact.Levels{Sometimes: "function"}, want: map[string]string{"TestRest": used, "e2e/b TestShelf": "", "e2e/c TestRest": used}},
+	} {
+		got, reasons, _ := deskCase{desk: c.desk, levels: c.levels, change: func(in *testimpact.Input) {
+			packages := in.Map.Packages
+			packages["e2e/b"], packages["e2e/c"], packages["e2e/d"] = packages["e2e/a"], packages["e2e/a"], packages["e2e/a"]
+			in.Tests = map[string][]string{"e2e/a": {"TestQuick", "TestRest"}, "e2e/b": {"TestRest", "TestShelf"}, "e2e/c": {"TestRest"}, "e2e/d": {"TestNone"}}
+			in.Map = testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+				passedTest("e2e/a", "TestQuick", 1, nil), passedTest("e2e/a", "TestRest", 40, []string{rest}),
+				passedTest("e2e/b", "TestRest", 20, []string{rest}), passedTest("e2e/b", "TestShelf", 30, []string{shelf}),
+				passedTest("e2e/c", "TestRest", 10, []string{rest}),
+				passedTest("e2e/d", "TestNone", 5, nil),
+			}, packages)
+			if c.sometimes {
+				in.Map.Sometimes = []int{slices.Index(in.Map.Funcs, shelf)}
+			}
+		}}.plan(t)
+		want := slices.Sorted(maps.Keys(c.want))
+		if slices.Sort(got); !slices.Equal(got, want) {
+			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, want, reasons)
+			continue
+		}
+		for id, why := range c.want {
+			if !strings.HasPrefix(id, "e2e/") {
+				id = "e2e/a " + id
+			}
+			if why != "" && reasons[id] != why {
+				t.Errorf("%s: %s is picked for %q, want %q", c.name, id, reasons[id], why)
+			}
 		}
 	}
 }

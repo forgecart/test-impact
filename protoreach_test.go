@@ -30,7 +30,9 @@ var (
 	// speedier gives an enum a value, and renumbered another number to one.
 	speedier   = deskEdit("SPEED_UNSPECIFIED = 0;", "SPEED_UNSPECIFIED = 0;\n  SPEED_FAST = 1;")
 	renumbered = deskEdit("WAY_SEA = 1;", "WAY_SEA = 2;")
-	// option changes one of an rpc.
+	// card gives a field to a message that others hold, and option changes one
+	// of an rpc.
+	card   = deskEdit("string number = 1;", "string number = 1;\n  string name = 2;")
 	option = deskEdit("option deprecated = true;", "option deprecated = false;")
 )
 
@@ -159,7 +161,7 @@ func TestCodeThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 		{"it asks an rpc for its service", option, seeing("method.Parent().Options()"), "it is led to (Parent)"},
 		{"it lists the rpcs, and a message changed", shelf, seeing("service.Methods().Get(0).Options()"), ""},
 		{"it names the service in a path", option, seeing(`fmt.Sprint("/desk.v1.OrderService/Place")`), "holds the name OrderService in a text"},
-		{"it names the interface of the service", option, seeing("var client deskv1connect.OrderServiceClient; fmt.Sprint(client)"), "names OrderServiceClient, which is generated for it"},
+		{"it names the interface of the service", option, seeing("var client deskv1connect.OrderServiceClient; fmt.Sprint(client)"), "names OrderServiceClient, generated for what changed or holds it"},
 
 		// Code that is no part of the workspace.
 		{"it serves the descriptors", shelf, seeing("grpcreflect.NewStaticReflector(string(name))"), "hands descriptors to connectrpc.com/grpcreflect"},
@@ -182,12 +184,26 @@ func TestCodeThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 		// Its names.
 		{"it holds the message's name in a sentence", shelf, seeing(`fmt.Sprint("a Shelf of books")`), ""},
 		{"it holds its full name in one", shelf, seeing(`fmt.Sprint("no desk.v1.Shelf here")`), "holds the name Shelf in a text"},
-		{"it names the message's type", shelf, seeing("fmt.Sprint(deskv1.Shelf{})"), "names Shelf, which is generated for it"},
+		{"it names the message's type", shelf, seeing("fmt.Sprint(deskv1.Shelf{})"), "names Shelf, generated for what changed or holds it"},
 		{"it names another's", shelf, seeing("fmt.Sprint(deskv1.Card{})"), ""},
+		{"it names the type of one that holds it", card, seeing("fmt.Sprint(deskv1.PlaceRequest{})"), "names PlaceRequest, generated for what changed or holds it"},
+		{"it names one of another file that holds it", card, strings.Replace(seeing("fmt.Sprint(docs.Invoice{})"), "example.com/other/docs", "example.com/repo/gen/billing/v1", 1), ""},
+		{"it does so by the name of its import", card, strings.Replace(seeing("fmt.Sprint(docs.Invoice{})"), `"example.com/other/docs"`, `docs "example.com/repo/gen/billing/v1"`, 1), "names Invoice, generated for what changed or holds it"},
 		{"it names the type of an enum that got a value", speedier, seeing("fmt.Sprint(deskv1.Speed(0))"), ""},
 		{"it names a value that stays", speedier, seeing("fmt.Sprint(deskv1.Speed_SPEED_UNSPECIFIED)"), ""},
-		{"it reads the names of the values", speedier, seeing("fmt.Sprint(deskv1.Speed_name)"), "which uses Speed_name, Speed_value, changed in " + deskFile},
-		{"it names a value that has another number", renumbered, seeing("fmt.Sprint(deskv1.Way_WAY_SEA)"), "which uses Way_WAY_SEA, Way_name, Way_value, changed in " + deskFile},
+		{"it reads the names of the values", speedier, seeing("fmt.Sprint(deskv1.Speed_name)"), "which uses Speed_name, changed in " + deskFile},
+		{"it names a value that has another number", renumbered, seeing("fmt.Sprint(deskv1.Way_WAY_SEA)"), "which uses Way_WAY_SEA, changed in " + deskFile},
+		{"it does so by another name of the import", renumbered, strings.ReplaceAll(seeing("fmt.Sprint(deskv1.Way_WAY_SEA)"), "deskv1", "pb"), "which uses Way_WAY_SEA, changed in " + deskFile},
+		{"it does so by an import of all names", renumbered, strings.Replace(seeing("fmt.Sprint(Way_WAY_SEA)"), "deskv1 ", ". ", 1), "Way_WAY_SEA, changed in " + deskFile},
+		{"it reads the default of a field", shelf, seeing("fmt.Sprint(deskv1.Default_Shelf_Name)"), "which uses Default_Shelf_Name, changed in " + deskFile},
+		{"it reads that of a field of another", shelf, seeing("fmt.Sprint(deskv1.Default_Card_Number)"), ""},
+		{"it reads the number of a field", shelf, seeing("fmt.Sprint(deskv1.Shelf_Name_case)"), "which uses Shelf_Name_case, changed in " + deskFile},
+		{"it reads that of a field of one that holds what changed", card, seeing("fmt.Sprint(deskv1.Order_Voucher_case)"), "which uses Order_Voucher_case, changed in " + deskFile},
+		{"it reads that of another's", shelf, seeing("fmt.Sprint(deskv1.Order_Voucher_case, deskv1.Order_Paid_not_set_case)"), ""},
+		{"it reads what another generator wrote beside the messages", shelf, seeing("fmt.Sprint(deskv1.ShelfRules)"), "which uses ShelfRules, changed in " + deskFile},
+		{"it reads what another wrote beside the services", shelf, seeing("fmt.Sprint(deskv1connect.Policies)"), "which uses Policies, changed in " + deskFile},
+		{"it reads the names of a service and of its rpcs", option, seeing("fmt.Sprint(deskv1connect.OrderServiceName, deskv1connect.OrderServicePlaceProcedure)"), ""},
+		{"it serves a service that did not change", shelf, seeing("deskv1connect.RegisterOrderServiceHandler(to, nil)"), ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -225,6 +241,7 @@ func TestADeclarationThatCanMeetWhatChangedReachesTheTestsThatNameIt(t *testing.
 		{"a variable", "var first = &deskv1.Shelf{}", "_ = first.Name", []string{"TestSees"}},
 		{"nobody names it", "type Rack = deskv1.Shelf", "_ = 1", nil},
 		{"a struct with a pointer to one", "type rack struct{ of *deskv1.Shelf }", "var r rack; _ = r.of", nil},
+		{"a struct that has its fields and methods", "type rack struct{ *deskv1.Shelf }", "var r rack; _ = r.Label", []string{"TestSees"}},
 		{"an interface and a function's type that take one", "type racks interface{ Put(deskv1.Shelf) }\n\ntype put func(deskv1.Shelf)", "var r racks; var p put; _, _ = r, p", nil},
 		{"a type of a message that did not change", "type Rack = deskv1.Card", "_ = Rack{}", nil},
 		{"a variable that is never named", "var _ = deskv1.Shelf{}", "_ = 1", nil},
@@ -238,6 +255,31 @@ func TestADeclarationThatCanMeetWhatChangedReachesTheTestsThatNameIt(t *testing.
 		got = slices.DeleteFunc(got, func(name string) bool { return name != "TestIdle" && name != "TestSees" })
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, c.want, reasons)
+		}
+	}
+}
+
+// Code that stands in the package of the generated code names what is
+// generated there without the package's name.
+func TestCodeInTheGeneratedPackageCanMeetWhatChanged(t *testing.T) {
+	t.Parallel()
+	const beside = deskGen + "/more.go"
+	for _, c := range []struct{ name, desk, code, see, idle, sees string }{
+		{name: "it names the type", desk: shelf, code: "func More() any { return Shelf{} }", idle: "names Shelf, generated for what changed or holds it"},
+		{name: "it names another's", desk: shelf, code: "func More() any { return Card{} }"},
+		{name: "it names a value", desk: renumbered, code: "func More() any { return Way_WAY_SEA }", idle: "which uses Way_WAY_SEA, changed in " + deskFile},
+		{name: "it names one that stays", desk: renumbered, code: "func More() any { return Way_WAY_UNSPECIFIED }"},
+		{name: "another package names what it declares", desk: shelf, code: "const Rules = 1\n\nfunc More() {}", see: "fmt.Sprint(deskv1.Rules)"},
+	} {
+		_, reasons, _ := deskCase{desk: c.desk, more: map[string]string{beside: "package deskv1\n\n" + c.code + "\n", seeFile: seeing(c.see)}, change: func(in *testimpact.Input) {
+			at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestIdle" })
+			in.Map.Funcs = append(in.Map.Funcs, beside+"#More")
+			in.Map.Tests[at].Executed = append(in.Map.Tests[at].Executed, len(in.Map.Funcs)-1)
+		}}.plan(t)
+		for name, want := range map[string]string{"TestIdle": c.idle, "TestSees": c.sees} {
+			if reason := reasons["e2e/a "+name]; (reason != "") != (want != "") || !strings.Contains(reason, want) {
+				t.Errorf("%s: %s is picked for %q, want %q", c.name, name, reason, want)
+			}
 		}
 	}
 }
@@ -327,7 +369,6 @@ func TestCodeThatLandedAndCanMeetWhatChangedKeepsEveryTest(t *testing.T) {
 	}
 	// What holds the changed message is asked for as well: here an order holds
 	// a card.
-	card := deskEdit("string number = 1;", "string number = 1;\n  string name = 2;")
 	got, reasons, _ := deskCase{desk: card, landed: map[string]fileEdit{seeFile: {"package see\n\nfunc See() {}\n", seeing("fmt.Sprint(deskv1.Order{})")}}}.plan(t)
 	if !slices.Contains(got, "TestIdle") || !strings.Contains(reasons["e2e/a TestIdle"], "names Order, which changed or holds what did") {
 		t.Errorf("a landing that names what holds the changed message: picked %q (reasons %q)", got, reasons)
