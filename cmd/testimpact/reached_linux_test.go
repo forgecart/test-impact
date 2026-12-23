@@ -187,7 +187,8 @@ func (w *realWorkspace) land(change map[string]string, recorded string) (next st
 }
 
 // results runs every test of the module as go test does and returns how
-// each ended, "pass" or "fail", by "<package> <test>".
+// each ended, "pass" or "fail", by "<package> <test>". What a test runs below
+// it, as a fuzz target its corpus files, is that test's.
 func (w *realWorkspace) results() map[string]string {
 	w.t.Helper()
 	// go test fails where a test does; what it says of each is read.
@@ -200,7 +201,7 @@ func (w *realWorkspace) results() map[string]string {
 		} else if err != nil {
 			w.t.Fatalf("read what go test says: %v\n%s", err, out)
 		}
-		if event.Test != "" && (event.Action == "pass" || event.Action == "fail") {
+		if event.Test != "" && !strings.Contains(event.Test, "/") && (event.Action == "pass" || event.Action == "fail") {
 			ended[strings.TrimPrefix(event.Package, fixturePrefix)+" "+event.Test] = event.Action
 		}
 	}
@@ -667,4 +668,183 @@ func TestATestThatAnotherStartsPicksItToo(t *testing.T) {
 	w.holds("a test that a helper compares the running test's name with", map[string]string{
 		"libs/compared/at_test.go": strings.Replace(files["libs/compared/at_test.go"], "if patience(t) != 2 {", "if patience(t) != wanted() {", 1) + "\nfunc wanted() int { return 3 }\n",
 	}, before, recorded, base, []string{"libs/compared TestSlow"}, []string{"libs/compared TestSlow"})
+}
+
+// A file that only test files embed, and every way in which a test comes to
+// what the variable holds: by its name, through a helper, a variable that
+// holds it, a method of a type of the test files, or an exported helper that
+// the external test package names, with a dot import too; as the test binary
+// starts, through an interface that the package's own code calls, from a Go
+// file that only builds with the tests and names the variable or what reads
+// it, and in a child process that another test starts, by itself or by a
+// function of the package. A package may embed its own sources, and one that
+// lost what its pattern takes builds no test at all, whether a test reads it
+// or none does. Where the package's own code embeds the file too, a test may
+// read the variable of the test file and run none of that code.
+func TestAFileATestFileEmbedsPicksTheTestsItBreaks(t *testing.T) {
+	t.Parallel()
+	const lib = fixturePrefix + "libs/"
+	// source is a test file of the package clause given, with its imports.
+	source := func(clause, body string, paths ...string) string {
+		text := "package " + clause + "\n\nimport (\n"
+		for _, path := range append(paths, `"testing"`) {
+			text += "\t" + path + "\n"
+		}
+		return text + ")\n" + body
+	}
+	const embed, golden = `_ "embed"`, "\n//go:embed golden.txt\nvar golden string\n"
+	// wants is a test that wants what the file held when it was recorded.
+	wants := func(test, got string) string {
+		return "\nfunc " + test + "(t *testing.T) {\n\tif got := " + got + "; got != \"one\\n\" {\n\t\tt.Fatal(got)\n\t}\n}\n"
+	}
+	const apart = "\nfunc TestApart(t *testing.T) {}\n"
+	// helper is a test that reads the file in a child process alone.
+	const helper = "\nfunc TestHelper(t *testing.T) {\n\tif os.Getenv(\"CHILD\") != \"\" && golden != \"one\\n\" {\n\t\tt.Fatal(golden)\n\t}\n}\n"
+	files := reachedModule("")
+	for _, name := range []string{"kit", "till", "shown", "plain", "lent", "child", "again", "both"} {
+		files["libs/"+name+"/golden.txt"] = "one\n"
+	}
+	maps.Copy(files, map[string]string{
+		"libs/kit/kit.go": "package kit\n\ntype note struct{ golden string }\n\nfunc (n note) String() string { return n.golden }\n",
+		"libs/kit/kit_test.go": source("kit", golden+"\nvar copied = golden\n\ntype suite struct{}\n\nfunc (suite) text() string { return golden }\n\nfunc read() string { return golden }\n"+
+			wants("TestDirect", "golden")+wants("TestHelped", "read()")+wants("TestCopied", "copied")+wants("TestSuite", "new(suite).text()")+apart, embed),
+		"libs/kit/export_test.go": "package kit\n\nfunc Golden() string { return read() }\n",
+		"libs/kit/dot_test.go":    source("kit_test", wants("TestDot", "Golden()"), `. "`+lib+`kit"`),
+		"libs/kit/out_test.go":    source("kit_test", wants("TestOut", "kit.Golden()")+"\nfunc TestNone(t *testing.T) {}\n", `"`+lib+`kit"`),
+
+		"libs/till/till.go":      "package till\n",
+		"libs/till/till_test.go": source("till", golden+"\nvar size int\n\nfunc TestMain(m *testing.M) {\n\tsize = len(golden)\n\tm.Run()\n}\n\nfunc TestSize(t *testing.T) {\n\tif size != 4 {\n\t\tt.Fatal(size)\n\t}\n}\n"+apart+"\nfunc TestText(t *testing.T) { _ = golden }\n", embed),
+
+		"libs/shown/shown.go":      "package shown\n\nimport \"fmt\"\n\ntype Label struct{}\n\nfunc Print() string { return fmt.Sprint(Label{}) }\n",
+		"libs/shown/label_test.go": source("shown", golden+"\nfunc (Label) String() string { return golden }\n"+wants("TestPrint", "Print()")+apart+"\nfunc TestText(t *testing.T) { _ = golden }\n", embed),
+
+		"libs/plain/plain.go":      "package plain\n\nfunc Text() string { return golden }\n",
+		"libs/plain/plain_test.go": source("plain", golden+wants("TestPlain", "Text()")+apart+"\nfunc TestText(t *testing.T) { _ = golden }\n", embed),
+
+		"libs/lent/lent.go": "package lent\n\nimport \"fmt\"\n\nfunc Read() string { return read() }\n\nfunc Print() string { return fmt.Sprint(note{}) }\n\nfunc Held() string { return held[0] }\n\n" +
+			"func Key() (last string) {\n\tfor last = range map[string]bool{golden: true} {\n\t}\n\treturn last\n}\n",
+		"libs/lent/lent_test.go": source("lent", golden+"\nfunc read() string { return golden }\n\ntype note struct{}\n\nfunc (note) String() string { return golden }\n\nvar held = []string{golden}\n"+
+			wants("TestRead", "Read()")+wants("TestPrint", "Print()")+wants("TestHeld", "Held()")+wants("TestKey", "Key()")+apart+"\nfunc TestText(t *testing.T) { _ = golden }\n", embed),
+
+		"libs/child/child.go": "package child\n",
+		"libs/child/child_test.go": source("child", golden+helper+`
+func TestParent(t *testing.T) {
+	c := exec.Command(os.Args[0], "-test.run=^TestHelper$")
+	c.Env = append(os.Environ(), "CHILD=1")
+	if err := c.Run(); err != nil {
+		t.Fatal(err)
+	}
+}
+`+apart, embed, `"os"`, `"os/exec"`),
+
+		"libs/again/again.go":      "package again\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n)\n\n// Again runs the tests that match in a child process.\nfunc Again(match string) error {\n\tc := exec.Command(os.Args[0], \"-test.run=\"+match)\n\tc.Env = append(os.Environ(), \"CHILD=1\")\n\treturn c.Run()\n}\n",
+		"libs/again/again_test.go": source("again", golden+helper+"\nfunc TestParent(t *testing.T) {\n\tif err := Again(\"Helper$\"); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n"+apart, embed, `"os"`),
+
+		"libs/both/both.go":      "package both\n\nimport _ \"embed\"\n\n//go:embed golden.txt\nvar text string\n\nfunc Text() string { return text }\n",
+		"libs/both/both_test.go": source("both", golden+wants("TestCode", "Text()")+wants("TestOwn", "golden")+apart, embed),
+
+		"libs/own/own.go":      "package own\n\nfunc One() int { return 1 }\n",
+		"libs/own/own_test.go": source("own", "\n//go:embed *.go\nvar sources embed.FS\n\nfunc TestNoPanic(t *testing.T) {\n\tfiles, _ := sources.ReadDir(\".\")\n\tfor _, file := range files {\n\t\tif body, _ := sources.ReadFile(file.Name()); strings.Contains(string(body), \"pan\"+\"ic(\") {\n\t\t\tt.Error(file.Name())\n\t\t}\n\t}\n}\n"+apart, `"embed"`, `"strings"`),
+
+		"libs/gone/data/only.txt": "one\n",
+		"libs/gone/gone.go":       "package gone\n",
+		"libs/gone/gone_test.go":  source("gone", "\n//go:embed data\nvar data embed.FS\n\nfunc TestData(t *testing.T) { _ = data }\n"+apart, `"embed"`),
+
+		"libs/pace/data/only.txt": "one\n",
+		"libs/pace/pace.go":       "package pace\n",
+		"libs/pace/pace_test.go":  source("pace", "\n//go:embed data\nvar data embed.FS\n\nfunc BenchmarkData(b *testing.B) { _ = data }\n"+apart, `"embed"`),
+	})
+	w := newRealWorkspace(t, files)
+	base := w.git("rev-parse", "HEAD")
+	recorded := w.record()
+	before := w.results()
+	// of names tests of the package libs/<name>.
+	of := func(name string, tests ...string) []string {
+		for at, test := range tests {
+			tests[at] = "libs/" + name + " " + test
+		}
+		return tests
+	}
+	all := func(tests ...[]string) []string { return slices.Sorted(slices.Values(slices.Concat(tests...))) }
+	readers := of("kit", "TestCopied", "TestDirect", "TestDot", "TestHelped", "TestOut", "TestSuite")
+	changed := map[string]string{"libs/own/own.go": "package own\n\nfunc One() int { return 1 }\n\nfunc Two() int { panic(2) }\n"}
+	for file := range files {
+		if strings.HasSuffix(file, "/golden.txt") {
+			changed[file] = "two!!\n"
+		}
+	}
+	w.holds("the files changed, and a package's own source", changed, before, recorded, base,
+		all(readers, of("till", "TestSize"), of("shown", "TestPrint"), of("plain", "TestPlain"), of("lent", "TestHeld", "TestKey", "TestPrint", "TestRead"), of("child", "TestParent"), of("again", "TestParent"),
+			of("both", "TestCode", "TestOwn"), of("own", "TestNoPanic")),
+		all(readers, of("till", "TestApart", "TestSize", "TestText"), of("shown", "TestApart", "TestPrint", "TestText"), of("plain", "TestApart", "TestPlain", "TestText"),
+			of("lent", "TestApart", "TestHeld", "TestKey", "TestPrint", "TestRead", "TestText"), of("child", "TestApart", "TestHelper", "TestParent"), of("again", "TestApart", "TestHelper", "TestParent"),
+			of("both", "TestCode", "TestOwn"), of("own", "TestNoPanic")))
+	// Of libs/gone and libs/pace, which do not build now, go test names no test.
+	w.holds("a package's own source came, and the only files of two patterns went", map[string]string{
+		"libs/own/two.go": "package own\n\nfunc Two() int { panic(2) }\n", "libs/gone/data/only.txt": "", "libs/pace/data/only.txt": "",
+	}, before, recorded, base, of("own", "TestNoPanic"), all(of("own", "TestNoPanic"), of("gone", "TestData"), of("pace", "TestApart")))
+}
+
+// A recording sees which files a test opens, but not that it looks for one that is
+// not there. Here such a file comes: the first corpus file of a fuzz target, a text
+// file that a test can do without, and a Go file in testdata. A test file of each
+// package embeds the package's testdata, which one other test reads. The next map
+// knows who opened the file. No map knows what a test opens since a landing after
+// it changed the test: here a file that came with the landing and goes again, and
+// one that was there before and changes.
+func TestAFilePicksTheTestsWhoseRecordCannotSayThatTheyOpenIt(t *testing.T) {
+	t.Parallel()
+	// source is a test file that embeds the package's testdata, with a test that
+	// reads the variable, and the code given.
+	source := func(name, code string, paths ...string) string {
+		text := "package " + name + "\n\nimport (\n"
+		for _, path := range append(paths, "embed", "testing") {
+			text += "\t\"" + path + "\"\n"
+		}
+		return text + ")\n\n//go:embed testdata\nvar data embed.FS\n\nfunc TestData(t *testing.T) { _ = data }\n" + code
+	}
+	// asks is a test that fails where the error of reading the file, and its text,
+	// are as said, and one that does nothing.
+	asks := func(file, are string) string {
+		return "\nfunc TestMore(t *testing.T) {\n\tif body, err := os.ReadFile(\"testdata/" + file + "\"); err " + are + " {\n\t\tt.Fatal(string(body), err)\n\t}\n}\n\nfunc TestApart(t *testing.T) {}\n"
+	}
+	corpus := func(text string) map[string]string {
+		return map[string]string{"libs/parse/testdata/fuzz/FuzzParse/first": "go test fuzz v1\nstring(\"" + text + "\")\n"}
+	}
+	files := reachedModule("")
+	maps.Copy(files, map[string]string{
+		"libs/parse/parse.go":      "package parse\n",
+		"libs/parse/parse_test.go": source("parse", "\nfunc FuzzParse(f *testing.F) {\n\tf.Fuzz(func(t *testing.T, text string) {\n\t\tif text == \"two\" {\n\t\t\tt.Fatal(text)\n\t\t}\n\t})\n}\n"),
+		"libs/text/text.go":        "package text\n",
+		"libs/text/text_test.go":   source("text", asks("more.txt", "== nil"), "os"),
+		"libs/code/code.go":        "package code\n",
+		"libs/code/code_test.go":   source("code", asks("more.go", "== nil"), "os"),
+	})
+	for _, name := range []string{"parse", "text", "code"} {
+		files["libs/"+name+"/testdata/kept.txt"] = "one\n"
+	}
+	w := newRealWorkspace(t, files)
+	base := w.git("rev-parse", "HEAD")
+	recorded := w.record()
+	came := corpus("two")
+	maps.Copy(came, map[string]string{"libs/text/testdata/more.txt": "two\n", "libs/code/testdata/more.go": "package more\n"})
+	w.holds("the files came", came, w.results(), recorded, base,
+		[]string{"libs/code TestMore", "libs/parse FuzzParse", "libs/text TestMore"},
+		[]string{"libs/code TestApart", "libs/code TestData", "libs/code TestMore", "libs/parse FuzzParse", "libs/parse TestData", "libs/text TestApart", "libs/text TestData", "libs/text TestMore"})
+
+	// Of libs/parse the plan picks both tests in any case, one for the file it
+	// opened: a recording credits an open to each test that ran beside it.
+	next, _ := w.land(corpus("one"), recorded)
+	w.holds("a file changed that came with the landing before", corpus("two"), w.results(), next, w.git("rev-parse", "HEAD"),
+		[]string{"libs/parse FuzzParse"}, []string{"libs/parse FuzzParse", "libs/parse TestData"})
+
+	w.git("reset", "-q", "--hard", base)
+	landed := w.commit(map[string]string{
+		"libs/text/testdata/more.txt": "one\n",
+		"libs/text/text_test.go":      source("text", asks("more.txt", "!= nil"), "os"),
+		"libs/code/code_test.go":      source("code", asks("kept.txt", "== nil && string(body) == \"two\\n\""), "os"),
+	})
+	w.holds("files that tests open only since a landing", map[string]string{"libs/text/testdata/more.txt": "", "libs/code/testdata/kept.txt": "two\n"}, w.results(), recorded, landed,
+		[]string{"libs/code TestMore", "libs/text TestMore"},
+		[]string{"libs/code TestData", "libs/code TestMore", "libs/text TestData", "libs/text TestMore"})
 }

@@ -548,6 +548,9 @@ type selection struct {
 	// embedded is what the source of each package says of its //go:embed
 	// variables, read when a file it embeds first changes (embedreaders.go).
 	embedded map[string]*embedSource
+	// testData is the first changed data file that a test file embeds, by the
+	// package: such a file reaches the tests with an older record too (stale).
+	testData map[string]string
 	// testDecls is what the test files of each package directory declare
 	// and name, read when a test file of it first changes outside its test
 	// functions (testrefs.go).
@@ -966,7 +969,8 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // of the change says what no record can answer: a migration, a fixture or
 // the roles (dbKind), which reach a test by what its record says it used of
 // its database (but at the level stale=came), a project file of the module
-// whose targets run as before (sameRuns), which reaches a test by what its
+// whose targets run as before (sameRuns), or a data file that a test file of the
+// test's package embeds (pickTestEmbedded), which reach a test by what its
 // record says it opened, or a file in or under a package that came after
 // the map's commit, which no record knows: one the
 // map does not know and of which the repository held no Go file but test
@@ -1109,6 +1113,20 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 			}
 			relay(func(at int) bool { return left[at] })
 		}
+	}
+	// A data file that a test file embeds reaches the tests of the package that
+	// name the variable (pickTestEmbedded), and those that opened it, and an older
+	// record does not say what its test opens now. At stale=came too: where names
+	// do not tell who reads the variable, every test of the package runs. One file
+	// stands for all of the package.
+	for _, dir := range slices.Sorted(maps.Keys(s.testData)) {
+		of := func(at int) bool { return s.in.Map.Tests[at].Package == dir }
+		for _, at := range stale {
+			if of(at) {
+				pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+s.testData[dir]+", which reaches a test by what its record says it opened")
+			}
+		}
+		relay(of)
 	}
 	// Which code can have held a value of a type that went, and calls
 	// another type's method now, a record says that is no older than that

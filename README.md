@@ -80,7 +80,7 @@ The widest level is the rule as it always was.
 | rule | ladder, widest first | what the narrower level does |
 |---|---|---|
 | `sometimes` | `package` → `function` | a function a test executes only in some runs picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came` → `came` | a record older than the code it runs (landings came after the map's commit) is picked again only for a file in a package that came after the map's commit, or a key of a keyed file that code newer than the map names, not for a migration, fixture or roles file, nor for every key that came or went |
+| `stale` | `db+came` → `came` | a record older than the code it runs (landings came after the map's commit) is picked again only for a file in a package that came after the map's commit, a data file that a test file of its package embeds, or a key of a keyed file that code newer than the map names, not for a migration, fixture or roles file, nor for every key that came or went |
 | `registration` | `readers+probe` → `readers` | an `init` function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker` → `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive` → `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |
@@ -127,7 +127,7 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | an import that a test file gained or lost | no more than the code that uses it does, where what it links anew into the test binary runs nothing at start (no `init` function, no initialiser that is not pure or that calls a function of the workspace), what it named is still linked, and no package starts in another order; and the cheapest test of the package, where a variable of its test files may fail at start by what an import brought (`var third = sizes.All[2]`); else every test of the package |
 | a file a test opened at run time | the tests that opened it (where tests were recorded side by side, every test running then is counted, see [Limitations](#limitations)); a file outside the planned module needs `otherFiles: reached` or a `quiet` entry, else every test runs |
 | a file added to or removed from a directory a test listed | the tests that listed the nearest such directory |
-| a file a `//go:embed` pattern takes | the tests that executed the embedding package, or only those that executed a reader of an unexported variable; for JSON the config lists as keyed, those whose code names a key that came, went or changed its value |
+| a file a `//go:embed` pattern takes | the tests that executed the embedding package, or only those that executed a reader of an unexported variable; for the variable of a test file, the tests of its package that name it, directly or through other declarations of the test files, or every test of that package where this cannot be told or the file is new; for JSON the config lists as keyed, those whose code names a key that came, went or changed its value |
 | a `.proto` file code is generated from | the tests that executed its generated code, or whose test files name its descriptor; under `testdata` it is a fixture, judged by the tests that opened it |
 | `go.mod` or `go.sum` | the tests whose binary links a module whose version moved |
 | a package's first import of another package | where no package starts in another order for it: no more than the code that uses it does, if what it links anew does nothing at start, and the cheapest test of each binary that links the package, if all that does is a call such as `regexp.MustCompile` of a constant, or if a variable of the importing package, or of one that imports that, may fail at start by what it brought (`var third = sizes.All[2]`); else every test whose binary links the package; and the tests that opened the package's directory, as one does that asks `go list` what the package imports |
@@ -141,7 +141,7 @@ Three cases are about the map rather than the change:
 
 - A test the map does not hold, new or never recorded, always runs.
 - A recording may carry from the map before every test it does not pick (`plan` without `-base`, `merge -previous -plan`). Its plan also picks the tests whose record would no longer say all they run at start: every test whose binary runs a pure initialiser that calls a function of the workspace, or an `init` function that registers into a listed registry, where one is new or changed. And it picks the cheapest test where a binary links a package for the first time and nothing else is recorded: what the binaries link is read with a recording.
-- Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, or a package that came after the map's commit, or a key of a keyed file that such a package, or a function a landing added, names, or, for the tests that read the file, any key that came or went (level `stale`); the backstop names what such a record misses.
+- Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, a data file that a test file of their package embeds, or a package that came after the map's commit, or a key of a keyed file that such a package, or a function a landing added, names, or, for the tests that read the file, any key that came or went (level `stale`); the backstop names what such a record misses.
 
 ## Install
 
@@ -377,6 +377,7 @@ Notes:
 - A child process of the test's own binary that ends before the test does is recorded with the test.
   Functions that other programs execute, or a child process killed or still running when the test ends, are not recorded; the files they open are.
 - A test is judged by what it did when recorded: a path it takes only in some runs counts once a recording has seen it.
+- A file that a test file embeds picks the tests of the package that name its variable. A test that comes to it in a way no name shows, such as a child process of the test binary started without `-test.run`, is missed ([the ways](docs/config.md#embedded-files)).
 - A change of comments and blank lines alone picks no test for the code it moves: one that asserts a line number of that code (`runtime.Caller`, a stack trace, the `file:line` of a log) is missed.
 - A test that lists what a `.proto` file declares, such as every call of a service, is picked for a new declaration where a lookup in the file's descriptor comes or changes with it ([which tests, and which not](docs/config.md#generated)).
   Without one, only the tests that executed the generated code, or whose test files name the descriptor, are.
