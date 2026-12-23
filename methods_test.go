@@ -403,10 +403,10 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 			m.Tests[slices.IndexFunc(m.Tests, func(t testimpact.Test) bool { return t.Name == "TestUse" })].Lost = []string{"libs/w"}
 		}, want: compiled},
 		{name: "one that only the holder of its package executed does", both: list("func Never(v any) int { return reflect.TypeOf(v).NumMethod() }"), with: func(m *testimpact.Map) {
-			m.Holders = []testimpact.Holder{{Version: testimpact.HolderVersion, Package: "libs/w"}, {Version: testimpact.HolderVersion, Package: "libs/u", Executed: []int{slices.Index(m.Funcs, "libs/u/list.go#Never")}}}
+			m.Holders = []testimpact.Holder{{Version: testimpact.HolderVersion, Package: "libs/h"}, {Version: testimpact.HolderVersion, Package: "libs/u", Executed: []int{slices.Index(m.Funcs, "libs/u/list.go#Never")}}}
 		}, want: seen},
 		{name: "one does, and the holder of its package executed one that went", both: list("func Never(v any) int { return reflect.TypeOf(v).NumMethod() }"), with: func(m *testimpact.Map) {
-			m.Holders = []testimpact.Holder{{Version: testimpact.HolderVersion, Package: "libs/w", Lost: []string{"libs/w"}}, {Version: testimpact.HolderVersion, Package: "libs/u", Lost: []string{"libs/u"}}}
+			m.Holders = []testimpact.Holder{{Version: testimpact.HolderVersion, Package: "libs/h", Lost: []string{"libs/h"}}, {Version: testimpact.HolderVersion, Package: "libs/u", Lost: []string{"libs/u"}}}
 		}, want: seen},
 		{name: "one that no test executed does", both: list("func Never(v any) int { return reflect.TypeOf(v).NumMethod() }"), want: compiled},
 		{name: "one that a landing brought does", landed: list("func Fresh(v any) int { return reflect.TypeOf(v).NumMethod() }"), want: seen},
