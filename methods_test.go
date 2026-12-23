@@ -396,6 +396,18 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "one that a test executes only in some runs does", both: list("func Count(v any) int { return reflect.TypeOf(v).NumMethod() }"), with: func(m *testimpact.Map) {
 			m.Sometimes = []int{slices.Index(m.Funcs, "libs/u/list.go#Count")}
 		}, want: seen},
+		{name: "one does that another test was seen to execute, and the test one of its package that went", both: list("func Count(v any) int { return reflect.TypeOf(v).NumMethod() }"), with: func(m *testimpact.Map) {
+			m.Tests[slices.IndexFunc(m.Tests, func(t testimpact.Test) bool { return t.Name == "TestUse" })].Lost = []string{"libs/u"}
+		}, want: seen},
+		{name: "one does, and the test executed one of another package that went", both: list("func Count(v any) int { return reflect.TypeOf(v).NumMethod() }"), with: func(m *testimpact.Map) {
+			m.Tests[slices.IndexFunc(m.Tests, func(t testimpact.Test) bool { return t.Name == "TestUse" })].Lost = []string{"libs/w"}
+		}, want: compiled},
+		{name: "one that only the holder of its package executed does", both: list("func Never(v any) int { return reflect.TypeOf(v).NumMethod() }"), with: func(m *testimpact.Map) {
+			m.Holders = []testimpact.Holder{{Version: testimpact.HolderVersion, Package: "libs/w"}, {Version: testimpact.HolderVersion, Package: "libs/u", Executed: []int{slices.Index(m.Funcs, "libs/u/list.go#Never")}}}
+		}, want: seen},
+		{name: "one does, and the holder of its package executed one that went", both: list("func Never(v any) int { return reflect.TypeOf(v).NumMethod() }"), with: func(m *testimpact.Map) {
+			m.Holders = []testimpact.Holder{{Version: testimpact.HolderVersion, Package: "libs/w", Lost: []string{"libs/w"}}, {Version: testimpact.HolderVersion, Package: "libs/u", Lost: []string{"libs/u"}}}
+		}, want: seen},
 		{name: "one that no test executed does", both: list("func Never(v any) int { return reflect.TypeOf(v).NumMethod() }"), want: compiled},
 		{name: "one that a landing brought does", landed: list("func Fresh(v any) int { return reflect.TypeOf(v).NumMethod() }"), want: seen},
 		{name: "one of a package that a landing linked does", both: map[string]string{"libs/x/x.go": "package x\n\nimport \"reflect\"\n\nfunc List(v any) int { return reflect.TypeOf(v).NumMethod() }\n"},

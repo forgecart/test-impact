@@ -1300,10 +1300,10 @@ func (s *selection) linking(dir string) []int {
 // without naming one (readMethodAsks).
 var listingNames = []string{"NumMethod", "Method", "Methods", "MethodByName", "StructOf"}
 
-// listers returns the tests that may list the methods of a type, by code of
-// the workspace that they executed, that runs when their binary starts or
-// that lies in their package's test files, or by a package outside it that
-// their binary links.
+// listers returns the tests that may list the methods of a type: by code of
+// the workspace that they, or the holder of their package, executed or may
+// have, that runs when their binary starts or that lies in their package's
+// test files; or by a package outside it that their binary links.
 func (s *selection) listers() map[int]bool {
 	tests := map[int]bool{}
 	add := func(more []int) {
@@ -1340,6 +1340,15 @@ func (s *selection) listers() map[int]bool {
 		for _, l := range asks.listers {
 			at, recorded := s.ix.place[FuncKey(f.path, l.fn)]
 			own, isTest := s.place[f.dir+" "+l.fn]
+			// It may be what a test executes of the package under another name
+			// now (Test.Lost); and what it found in the process that holds the
+			// fixture of a package may lie in that (Holder).
+			add(s.ix.lost[f.dir])
+			for _, h := range s.in.Map.Holders {
+				if recorded && slices.Contains(h.Executed, at) || slices.Contains(h.Lost, f.dir) {
+					add(s.testsIn(h.Package))
+				}
+			}
 			switch {
 			case test && isTest:
 				tests[own] = true
