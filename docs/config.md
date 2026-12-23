@@ -20,6 +20,7 @@ Each of them checks every section. Of the [`trust`](#trust) section, only `plan`
 
 The file is always read from the file system, never from git.
 With `-head <commit>`, `plan` still uses the config in the working tree.
+The one other config `plan` and `prune` read, from git, is that of the commit [`-proven`](#once-one-green-run-is-enough) names, for what that commit ran.
 The command prints nothing about which file it read.
 
 A change to the config itself runs every test:
@@ -139,6 +140,7 @@ A list of paths whose change runs every test of the planned module.
 | `selector` | boolean | `false` | |
 | `recordingOnly` | boolean | `false` | |
 | `except` | list of globs | `[]` | see below |
+| `once` | boolean | `false` | `true` beside `recordingOnly`, or on `go.work` or `go.work.sum` |
 
 Default: `[]`.
 
@@ -169,6 +171,8 @@ The first rule that matches gives the reason.
   Each entry is a glob of Go's `path.Match` (`*`, `?`, `[a-z]`): one without a `/` matches a file's name in any directory under the rule's, one with a `/` matches the file's path under the rule's directory (`testdata/*.json`).
   Refused: `except` on a rule whose `path` is not a directory (`<dir>/`); an empty entry; one that starts or ends with `/`, holds a backslash, `**` or a `..` element, or is not a clean path; one that is no glob (`[doc.go`).
   Leave out only files that decide nothing beyond what the map follows: a file the command that runs the tests reads as text still decides how the tests run.
+- `once: true` is for a path that decides merely how the tests run, such as the gate's workflow or script.
+  One green run of every test with the file's content is then enough: see [below](#once-one-green-run-is-enough).
 
 No `fullRun` rule takes a changed Go file of a package (no test file, and none under `testdata` or named, or in a directory named, with a leading `.` or `_`) whose change is in its comments and spacing alone: the go command builds the same code from both versions.
 Such a file is judged like any other file: it picks the tests that opened it, and the tests of the packages that embed it.
@@ -188,12 +192,69 @@ fullRun:
   - path: tools/gate/
     why: "it decides which tests the gate runs and how"
     except: [doc.go, "*_test.go", "testdata/*.json"]
+  - path: .github/workflows/tests.yml
+    why: "it decides how CI runs the tests"
+    once: true
   - path: .github/workflows/record-maps.yml
     why: "it decides how the maps are recorded"
     recordingOnly: true
 quiet:
   - .github/workflows/record-maps.yml
 ```
+
+#### `once`: one green run is enough
+
+A pull request that changes the gate's workflow runs every test for it on each of its runs, and once more in the merge queue, with the same workflow each time.
+`-proven <commit>`, a flag of `plan` and of `prune`, names an earlier head of the same change that was tested in full and was green.
+A rule marked `once` then says nothing of a changed file when all of this holds:
+
+- the file is in that commit as it is in the tree under test, with the same content and mode, or is in neither;
+- the commit's own change touched it: the file differs between the commit and its merge base with `-trunk` (by default `-base`);
+- the commit's own config ran every test for it, by a rule marked `once` or not. A rule that landed since does not count.
+
+Every test has then passed with the file as it is now, and the file is judged like any other: it picks the tests that opened it, and a Go file the tests that executed what changed.
+`otherFiles: full` does not take it.
+The plan's notes, which its log prints, name each such file and the commit.
+
+The rest of the plan stays.
+Every test still runs for another file of a rule, and for a file that a rule without `once` takes too.
+Which rules are marked, the config of the tree under test says.
+Of the built-in rules, only that of the config's own file is marked `once`. To run every test for each of its changes, list `.testimpact.yaml` without `once`.
+A changed `go.mod` or `go.sum` of a module of `go.work` is judged by its versions all the same.
+For `prune`, such a file keeps no job, unless `nx.jobInputs` lists it.
+
+**Which files to mark.** Those that decide merely how the tests run: the gate's workflow, its script, the version of the selector.
+Do not mark what goes into the code or the data under test: a code generator, the version of a library or of a test server, a script that fills a database.
+What such a file does depends on the code it meets.
+
+**What you give up.** Code that landed between the green run and the tree under test has not run under the changed file, except for the tests the plan picks.
+A workflow that gives the tests less memory, say, may be green with the code of its day and give too little for a test that landed since.
+The recording of every test after the landing shows that (`backstop`); the gate does not.
+
+**Which commit to name.** testimpact takes your word that the commit was green: that the gate ran all that its plans asked for, in every module, and that all of it passed.
+Those plans may have rested on an earlier commit of the change themselves.
+In a merge group, name the pull request's head once the gate's check of it has passed (the job needs `checks: read` and `pull-requests: read`):
+
+```sh
+# gh-readonly-queue/<trunk>/pr-<number>-<sha>
+pr="$(sed -E 's|.*/pr-([0-9]+)-.*|\1|' <<<"$GITHUB_REF_NAME")"
+proven="$(gh pr view "$pr" --json headRefOid --jq .headRefOid)"
+passed="$(gh api "repos/$GITHUB_REPOSITORY/commits/$proven/check-runs?check_name=gate" \
+  --jq '.check_runs | length > 0 and all(.conclusion == "success")')"
+[ "$passed" = true ] || proven=""
+testimpact plan -module "$MODULE" -map map.json.gz -base "$base" -head HEAD -trunk origin/main \
+  -proven "$proven" -out plan.json
+```
+
+The clone must hold the commit, and the commit of a group that squashes does not descend from it.
+With `fetch-depth: 0` the clone holds the heads of the repository's branches; any other head, such as one of a fork, needs `git fetch origin "$proven"`.
+On a later push to a pull request, name the newest of its earlier heads that passed.
+A commit answers for the files of its own pull request alone.
+In a group of several, judge each pull request from the group's parent commit (`-base` at `merge_group.base_sha`), so that the files of the others are no part of the change.
+
+An empty `-proven` names no commit.
+A commit is not used where the clone does not hold it, where it has no config this version reads or not one merge base with the trunk, and in a plan without `-base` (the plan of a recording).
+The plan is then as without the flag, and a note says why: that is never an error.
 
 ### `tooling`
 
@@ -923,6 +984,7 @@ fullRun:
     why: "it decides how every test is built and run"
   - path: .github/workflows/tests.yml
     why: "it decides how every test runs in CI"
+    once: true
   - path: .github/workflows/record-maps.yml
     why: "it decides how the maps are recorded"
     recordingOnly: true

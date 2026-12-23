@@ -70,14 +70,15 @@ func (r *reach) generatedBy(file string) string {
 }
 
 // jobInput says why file is one every Go job reads (the config's
-// nx.jobInputs, or a rule of every test), or "".
+// nx.jobInputs, or a rule of every test that no earlier run answers for:
+// Config.Spared), or "".
 func (r *reach) jobInput(file string) string {
 	for _, rule := range r.cfg.Nx.JobInputs {
 		if testimpact.Matches(rule.Pattern, file) {
 			return rule.Why
 		}
 	}
-	if rule, ok := r.cfg.FullRule(file); ok {
+	if rule, ok := r.cfg.FullRule(file); ok && !r.cfg.Spared(r.src.proven, file) {
 		return rule.Why
 	}
 	return ""
@@ -341,7 +342,7 @@ func (r *reach) unreached(dir string, strict bool) (packages int, stays string) 
 		if c.Path == dir || strings.HasPrefix(c.Path, dir+"/") {
 			return 0, c.Path + " changed, a file of the module"
 		}
-		if why := r.jobInput(c.Path); why != "" && !isModuleFile(c.Path) {
+		if why := r.jobInput(c.Path); why != "" && (!isModuleFile(c.Path) || r.cfg.Spared(r.src.proven, c.Path)) {
 			return 0, c.Path + " changed: " + why
 		}
 		if why := r.cfg.ProjectOf(c.Path, dir); why != "" {
@@ -365,7 +366,8 @@ func (r *reach) unreached(dir string, strict bool) (packages int, stays string) 
 }
 
 // isModuleFile reports whether file is a go.mod or go.sum: judged by the
-// versions they resolve to, not as a file.
+// versions they resolve to, not as a file, but where an earlier run answers
+// for one, whose versions nobody then compares (buildList).
 func isModuleFile(file string) bool {
 	base := path.Base(file)
 	return base == "go.mod" || base == "go.sum"

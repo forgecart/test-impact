@@ -649,7 +649,7 @@ func BuiltinFullRun() []Rule {
 		{Pattern: "**/go.sum", Why: "a module's requirements decide what every test binary is built from", moduleFile: true},
 		{Pattern: "go.work", Why: "the workspace decides which modules every test binary is built from"},
 		{Pattern: "go.work.sum", Why: "the workspace decides which modules every test binary is built from"},
-		{Pattern: DefaultConfigFile, Why: configWhy},
+		{Pattern: DefaultConfigFile, Why: configWhy, Once: true},
 	}
 }
 
@@ -659,28 +659,32 @@ func BuiltinFullRun() []Rule {
 func (c *Config) fullRules() []Rule {
 	rules := BuiltinFullRun()
 	if c.File != "" && c.File != DefaultConfigFile {
-		rules = append(rules, Rule{Pattern: c.File, Why: configWhy})
+		rules = append(rules, Rule{Pattern: c.File, Why: configWhy, Once: true})
 	}
 	return append(rules, c.FullRun...)
 }
 
 // FullRule returns the rule of every test that file falls under, as the
 // recording after a landing asks.
-func (c *Config) FullRule(file string) (Rule, bool) { return c.fullRuleBut(file, false, false) }
+func (c *Config) FullRule(file string) (Rule, bool) { return c.fullRuleBut(file, false, false, false) }
 
 // fullRuleBut is FullRule, without the two rules for a module's go.mod and
-// go.sum when butModuleFiles is set, and without the rules only the
+// go.sum when butModuleFiles is set, without the rules only the
 // recording runs when fromBase is set (Input.Blocks: the change is judged
-// from its base). A test file the go command builds into its package's
-// test binary (packageTestFile) falls under no rule of the selector's own
-// code (Rule.Selector), and a file a rule's Except names under no rule
-// that names it.
-func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase bool) (Rule, bool) {
+// from its base), and without those marked Once when butOnce is set. A test
+// file the go command builds into its package's test binary
+// (packageTestFile) falls under no rule of the selector's own code
+// (Rule.Selector), and a file a rule's Except names under no rule that
+// names it.
+func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase, butOnce bool) (Rule, bool) {
 	for _, rule := range c.fullRules() {
 		if butModuleFiles && rule.moduleFile {
 			continue
 		}
 		if fromBase && rule.RecordingOnly {
+			continue
+		}
+		if butOnce && rule.Once {
 			continue
 		}
 		if rule.Selector && packageTestFile(file) {

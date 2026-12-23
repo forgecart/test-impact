@@ -57,6 +57,14 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 	for _, use := range work.Use {
 		uses[path.Clean(filepath.ToSlash(use.Path))] = true
 	}
+	// A module the workspace file does not use is built on its own: an earlier
+	// run of every test may answer for all its files decide (-proven).
+	changed = slices.DeleteFunc(changed, func(c testimpact.Change) bool {
+		return !uses[path.Dir(c.Path)] && src.cfg.Spared(src.proven, c.Path)
+	})
+	if len(changed) == 0 {
+		return &testimpact.BuildList{}
+	}
 	for _, c := range changed {
 		if path.Base(c.Path) == "go.mod" && c.Status != 'M' {
 			return problem("a go.mod was added or removed")
