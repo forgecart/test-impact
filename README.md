@@ -120,7 +120,7 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | a test file outside its test functions (a helper, a variable) | the tests that name what changed, directly or through other declarations of the test files; else every test of the package |
 | a file a test opened at run time | the tests that opened it (where tests were recorded side by side, every test running then is counted, see [Limitations](#limitations)); a file outside the planned module needs `otherFiles: reached` or a `quiet` entry, else every test runs |
 | a file added to or removed from a directory a test listed | the tests that listed the nearest such directory |
-| a file a `//go:embed` pattern takes | the tests that executed the embedding package, or only those that executed a reader of an unexported variable; for JSON the config lists as keyed, those whose code names a changed key |
+| a file a `//go:embed` pattern takes | the tests that executed the embedding package, or only those that executed a reader of an unexported variable; for JSON the config lists as keyed, those whose code names a key that came, went or changed its value |
 | a `.proto` file code is generated from | the tests that executed its generated code, or whose test files name its descriptor; under `testdata` it is a fixture, judged by the tests that opened it |
 | `go.mod` or `go.sum` | the tests whose binary links a module whose version moved |
 | a migration, fixture or roles file, with a test kit | the tests that used an object the file touches, or one that depends on it |

@@ -129,16 +129,17 @@ func (s *selection) pickEmbedded(dir string, c Change, wide string) bool {
 		return s.pickFuncs(s.ix.packageFuncs(dir), func(string) string { return wide })
 	}
 	reached := false
-	keyed := s.keyedOf(dir, c)
+	listed := s.keyedOf(dir, c)
 	for _, v := range vars {
-		reads := "which can read " + v.name + " of " + dir + ", whose //go:embed patterns take " + c.Path + ", which changed"
-		if keyed != nil && keyed.problem != "" {
-			reads += " (its keys cannot be followed: " + keyed.problem + ")"
-		}
+		takes := "which can read " + v.name + " of " + dir + ", whose //go:embed patterns take " + c.Path + ", which changed"
 		for _, key := range v.readers {
 			at, ok := s.ix.place[key]
 			if !ok {
 				continue
+			}
+			keyed, reads := listed, takes
+			if why := s.unfollowed(dir, key, keyed); why != "" {
+				keyed, reads = nil, takes+" (its keys cannot be followed: "+why+")"
 			}
 			reached = s.pickReaders(keyed, []int{at}, "executed "+show(key)+", "+reads) || reached
 			if !s.ix.sometimes[at] {
@@ -164,7 +165,7 @@ func (s *selection) pickEmbedded(dir string, c Change, wide string) bool {
 // the reason why; of a keyed file whose keys can be followed (keyedOf),
 // only those its changed keys reach, the reason followed by theirs.
 func (s *selection) pickReaders(keyed *keyReach, funcs []int, why string) bool {
-	if keyed == nil || keyed.problem != "" {
+	if keyed == nil {
 		return s.pickFuncs(funcs, func(string) string { return why })
 	}
 	picked := false

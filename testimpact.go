@@ -132,11 +132,11 @@
 //     initialiser that reads it, reflection, a test file that names it or
 //     embeds the file, a Go file of the package changed since the map's
 //     commit, a map without the package's functions). Of a JSON file the
-//     config lists as keyed (KeyedEmbeds), a changed value reaches only
-//     the readers' tests that may have asked for its key: those of the
-//     embedding package, those that executed a function that names the key
-//     or one that reads every key, and those of a package whose test files
-//     name it (keyed.go);
+//     config lists as keyed (KeyedEmbeds), a key that came, went or
+//     changed its value reaches only the readers' tests that may have
+//     asked for it: those of the embedding package, those that executed a
+//     function that names the key or one that reads every key, and those
+//     of a package whose test files name it (keyed.go);
 //   - it opened a changed file, or the nearest directory above a file that
 //     was added or removed;
 //   - a changed migration or fixture touches what it used of its database

@@ -118,7 +118,7 @@ func (s *selection) testRefsOf(dir string) *testRefs {
 // readTestRefs reads the declarations of a package's test files, and the
 // package's other Go files for a //go:linkname directive or cgo.
 func readTestRefs(tests, others map[string][]byte) *testRefs {
-	refs := &testRefs{byName: map[string][]int{}, types: map[string]bool{}}
+	refs := newTestRefs()
 	for _, name := range sortedFiles(others) {
 		if why := linkedAside(name, others[name]); why != "" {
 			refs.why = why
@@ -144,12 +144,21 @@ func readTestRefs(tests, others map[string][]byte) *testRefs {
 			refs.add(name, decl)
 		}
 	}
-	for at, d := range refs.decls {
+	refs.index()
+	return refs
+}
+
+func newTestRefs() *testRefs {
+	return &testRefs{byName: map[string][]int{}, types: map[string]bool{}}
+}
+
+// index fills in byName, once every declaration is added.
+func (r *testRefs) index() {
+	for at, d := range r.decls {
 		for _, name := range d.names {
-			refs.byName[name] = append(refs.byName[name], at)
+			r.byName[name] = append(r.byName[name], at)
 		}
 	}
-	return refs
 }
 
 // linkedAside says why a Go file holds what a reading by name cannot

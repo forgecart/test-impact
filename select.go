@@ -477,7 +477,8 @@ type selection struct {
 	// and name, read when a test file of it first changes outside its test
 	// functions (testrefs.go).
 	testDecls map[string]*testRefs
-	// keyed is what each changed keyed file reaches (keyedOf).
+	// keyed is what each changed keyed file reaches, by the package that
+	// embeds it and the file (keyedOf).
 	keyed map[string]*keyReach
 	// builders is what the builders of each share reach, by the share's
 	// builders (builderReachOf); values the names each package directory

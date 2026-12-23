@@ -78,9 +78,9 @@ type Config struct {
 	// Registries are the registries whose writers an init function may call
 	// and still be seen by the readers' tests alone.
 	Registries []Registry
-	// KeyedEmbeds are the embedded files whose keys the code names: a
-	// changed value reaches the tests that may have asked for its key
-	// (keyed.go).
+	// KeyedEmbeds are the embedded files whose keys the code names: a key
+	// that came, went or changed its value reaches the tests that may have
+	// asked for it (keyed.go).
 	KeyedEmbeds []KeyedEmbed
 	// OtherFiles says what a changed file outside the planned module that
 	// no rule of the config lists reaches; Quiet are the patterns of files
