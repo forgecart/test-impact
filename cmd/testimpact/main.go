@@ -2201,9 +2201,8 @@ type trees struct {
 	// listed are the files directly in each directory listed so far (files):
 	// of the commit head all of them, once the first is asked for.
 	listed map[string][]string
-	// texts are the Go files of the commit head read so far: a selection asks
-	// for those of a package once for every change that may reach it. Other
-	// files may be large, and each is asked for once or twice.
+	// texts are the files of the commit head read so far: a selection asks
+	// for the files of a package once for every change that may reach it.
 	texts map[string][]byte
 	// every is every file of the tree under test, once listed (List).
 	every []string
@@ -2226,16 +2225,19 @@ func (t *trees) Base(file string) []byte {
 }
 
 func (t *trees) New(file string) []byte {
+	if t.head != "" && !strings.HasSuffix(file, ".go") {
+		// A file that a test opened may be large, and is asked for once or
+		// twice: it is not kept.
+		return t.git.show(t.head, file)
+	}
 	if t.head != "" {
 		text, read := t.texts[file]
 		if !read {
-			text = t.git.show(t.head, file)
-			if strings.HasSuffix(file, ".go") {
-				if t.texts == nil {
-					t.texts = map[string][]byte{}
-				}
-				t.texts[file] = text
+			if t.texts == nil {
+				t.texts = map[string][]byte{}
 			}
+			text = t.git.show(t.head, file)
+			t.texts[file] = text
 		}
 		return text
 	}
