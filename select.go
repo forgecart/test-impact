@@ -1386,7 +1386,10 @@ func (s *selection) change(c Change, plan *Plan) bool {
 // the go command reads the output comment of an example as the test's
 // assertion; and so is a file the go command builds into no package (in
 // testdata, or named, or in a directory named, with a leading "." or
-// "_"), whose use only what reads it as text knows.
+// "_"), whose use only what reads it as text knows. A file a landing changed
+// too has to be only comments apart from the change's base as well: code
+// that the change takes back to the text of the map's commit is code it
+// changed, and a test the landing edited with it may now fail.
 func (s *selection) commentsOnly(c Change) bool {
 	if c.Status != 'M' || !strings.HasSuffix(c.Path, ".go") || strings.HasSuffix(c.Path, "_test.go") {
 		return false
@@ -1396,7 +1399,11 @@ func (s *selection) commentsOnly(c Change) bool {
 			return false
 		}
 	}
-	return CommentsOnly(s.in.Source.Old(c.Path), s.in.Source.New(c.Path))
+	updated := s.in.Source.New(c.Path)
+	if s.twice[c.Path] && !CommentsOnly(s.in.Source.(BaseSource).Base(c.Path), updated) {
+		return false
+	}
+	return CommentsOnly(s.in.Source.Old(c.Path), updated)
 }
 
 // testPackageOf returns the nearest directory at or above dir, inside the
@@ -1595,13 +1602,13 @@ func (s *selection) goChange(c Change, oldTypes, newTypes *typeResolver) GoChang
 // where what the change did to it cannot be told, and the file is judged
 // from the map's commit as a whole: the base does not hold it or holds one
 // that does not parse, or the change from the base counts the file whole
-// (GoChange.File: a //go: directive, or an import that may give a name of
-// it another meaning, whose names are judged by its package both at the
-// map's commit and in the tree under test). The records are of the map's
-// commit, and the change is judged from there, but only in what it
-// touched: a function or a declaration it left as the base has it is the
-// landing's alone (diffGo). That landing's gate judged it, and it marks
-// the records older than their code, as it does in a file only the
+// (GoChange.File: a //go: directive, a build constraint, or an import that
+// may give a name of it another meaning, whose names are judged by its
+// package both at the map's commit and in the tree under test). The records
+// are of the map's commit, and the change is judged from there, but only in
+// what it touched: a function or a declaration it left as the base has it
+// is the landing's alone (diffGo). That landing's gate judged it, and it
+// marks the records older than their code, as it does in a file only the
 // landings touched (stale). The plan notes what the change left so.
 func (s *selection) landedOf(file string) *landing {
 	l, read := s.landings[file]
@@ -1663,7 +1670,7 @@ func (s *selection) goFile(c Change) bool {
 	if change.InitChanged {
 		reached = s.initChange(c, change) || reached
 	}
-	if change.File && change.HasInit && !change.Directives {
+	if change.File && change.HasInit && !change.Directives && !change.Constraints {
 		// An import went or changed, or a new one takes a predeclared name
 		// or is a dot import, in a file with an init function: what the
 		// init function runs may differ, and a record carried after a
@@ -1675,6 +1682,9 @@ func (s *selection) goFile(c Change) bool {
 	}
 	if change.Directives {
 		reached = s.pickStart(dir, "its binary links the package "+dir+", and a //go: directive of "+c.Path+" changed") || reached
+	}
+	if change.Constraints {
+		reached = s.pickStart(dir, "its binary links the package "+dir+", and a build constraint of "+c.Path+", or a comment that names one, changed") || reached
 	}
 	for _, imported := range change.Imports {
 		reached = s.newImport(c.Path, imported) || reached

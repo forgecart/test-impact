@@ -25,14 +25,14 @@
 // those files is compared from M's version, not B's: the map's records are
 // of M. But in a Go file that a landing changed too, between M and B, only
 // what the change touched counts (landedOf): a function or a declaration
-// it left as B has it, an import B holds as written and //go: directives as
-// B has them came with the landing, which its own run judged, and mark the
-// records older than their code, as a file only the landings touched does;
-// one the change touched is compared from M, with what landed in it too.
-// Where that cannot be told (B does not hold the file or holds one that
-// does not parse, the change from B makes a name of the file mean
-// something else, or the Source does not read B: BaseSource), the file is
-// compared from M as a whole. The files
+// it left as B has it, an import B holds as written, and //go: directives
+// and build constraints as B has them came with the landing, which its own
+// run judged, and mark the records older than their code, as a file only
+// the landings touched does; one the change touched is compared from M,
+// with what landed in it too. Where that cannot be told (B does not hold
+// the file or holds one that does not parse, the change from B makes a name
+// of the file mean something else, or the Source does not read B:
+// BaseSource), the file is compared from M as a whole. The files
 // that differ between M and B and that the change does not touch
 // (Input.Since) keep the selection honest about the map's age, and pick
 // nothing by themselves: the tests they reach by the rules below (FullRun,
@@ -76,10 +76,11 @@
 //     file its package's tests;
 //   - its binary links a package whose init functions came, changed or
 //     went in a file, that has a new or changed variable whose initialiser
-//     calls or receives (inert), or a changed //go: directive, or a file
-//     with an init function that lost or swapped an import: each runs when
-//     a process starts, whatever the test executes after. Such an
-//     initialiser that is pure in both versions (pure.go: literals,
+//     calls or receives (inert), or a //go: directive or a build
+//     constraint that changed or acts on something else, or a file with an
+//     init function that lost or swapped an import: each runs, or decides
+//     what runs, when a process starts, whatever the test executes after.
+//     Such an initialiser that is pure in both versions (pure.go: literals,
 //     constants, conversions that cannot fail, composite literals, the
 //     calls of a short list of the standard library with constant
 //     arguments, the names reflect.TypeFor gives a type, and the calls of
@@ -130,7 +131,7 @@
 //     has the rule and every fallback to the whole package: a file added or
 //     removed, an exported or escaping variable, an init function or an
 //     initialiser that reads it, reflection, a test file that names it or
-//     embeds the file, a Go file of the package changed since the map's
+//     embeds the file, code of the package that changed since the map's
 //     commit, a map without the package's functions). Of a JSON file the
 //     config lists as keyed (KeyedEmbeds), a changed value reaches only
 //     the readers' tests that may have asked for its key: those of the
@@ -155,9 +156,9 @@
 //     (testrefs.go has the rule, and every fallback to all of the
 //     package's tests: a file that came or went, TestMain, an init function
 //     or an initialiser that runs at start, an import that enters or leaves
-//     the binary, a directive, a method of a type of the package's own
-//     code, a //go:linkname directive or cgo); or a file under its package
-//     no test opened;
+//     the binary, a directive, a build constraint, a method of a type of
+//     the package's own code, a //go:linkname directive or cgo); or a file
+//     under its package no test opened;
 //   - a changed Go file is part of what one test process builds for the
 //     others (Shared: the database template, the pool, the migrator): it
 //     reaches every test that stands on what was built, whichever test's
