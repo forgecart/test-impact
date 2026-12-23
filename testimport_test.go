@@ -1489,6 +1489,7 @@ func TestATestFilesNewImportIsHeldAgainstTheBinaryOfTheChangesBase(t *testing.T)
 		{"a landing gave it to a package below", acts, files{out: with("package shop_test\n", kit)}, files{"libs/store/store.go": with(shopTree()["libs/store/store.go"], kit)}, more, []string{kit, mp + "e2e/shop_test"}, ""},
 		{"a landing brought another package", quiet, files{out: "package shop_test\n"}, files{out: with("package shop_test\n", mp+"libs/late")}, more, []string{mp + "e2e/shop_test"}, since + mp + "libs/late in " + out},
 		{"a landing brought another package to the file the change edits", quiet, files{more: "package shop\n"}, files{more: with("package shop\n", mp+"libs/late")}, more, nil, since + mp + "libs/late in " + more},
+		{"a landing edited the file that the change edits", acts, files{more: "package shop\n"}, files{more: with("package shop\n", "os")}, more, nil, "libs/kit/kit.go has an init function"},
 		{"a landing changed the versions of modules", quiet, files{"libs/go.mod": "module example.com/repo/libs\n"}, files{"libs/go.mod": "module example.com/repo/libs\n\ngo 1.27\n"}, more, nil, "since a landing after the map's commit changed libs/go.mod"},
 		{"a landing had a file import what the binary links", quiet, nil, files{own: with(shop, "regexp", mp+"libs/store")}, more, nil, ""},
 		{"a landing took an import that the package still waits for", quiet, files{own: with(shop, "os")}, files{own: shop}, more, nil, ""},
@@ -1512,9 +1513,14 @@ func TestATestFilesNewImportIsHeldAgainstTheBinaryOfTheChangesBase(t *testing.T)
 			updated[c.test] = with(text, kit)
 			linked := append(slices.Clone(shopLinked), c.links...)
 			in := shopInput(t, linked, base, updated)
-			in.Since = shopInput(t, linked, old, base).Changes
+			in.Since, in.Source = shopInput(t, linked, old, base).Changes, source{old: old, updated: updated}
+			// A source that does not read the base picks no fewer tests.
+			blind, _, _ := shopPicks(t, in)
 			in.Source = baseSource{source: source{old: old, updated: updated}, base: base}
 			got, reasons, _ := shopPicks(t, in)
+			if len(blind) < len(got) {
+				t.Errorf("without the base: picked %q, want no fewer than %q", blind, got)
+			}
 			if c.why == "" {
 				if len(got) > 0 {
 					t.Errorf("picked %q (%q), want none", got, reasons)
@@ -1633,7 +1639,10 @@ func TestALandedImportOfATestFileMakesRecordsOlderOnlyWhereItRunsAtStart(t *test
 		in := shopInput(t, shopLinked, old, updated)
 		in.Since = in.Changes
 		updated[olderProbe] = "ALTER TABLE team ADD COLUMN note text;\n"
-		in.Changes = []testimpact.Change{{Path: olderProbe, Status: 'A'}}
+		// What the package waited for is asked of the change's base too,
+		// which has the landed import.
+		updated["e2e/shop/more_test.go"] = "package shop\n\nimport _ \"os\"\n"
+		in.Changes = []testimpact.Change{{Path: olderProbe, Status: 'A'}, {Path: "e2e/shop/more_test.go", Status: 'A'}}
 		cfg, err := config.Load(exampleConfigFile)
 		if err != nil {
 			t.Fatalf("read the config %s: %v", exampleConfigFile, err)
