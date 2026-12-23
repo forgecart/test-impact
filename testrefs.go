@@ -38,9 +38,10 @@ import (
 //     an interface or a type that embeds its own, or by reflection, holds a
 //     value of the type, and a value comes from code that names the type,
 //     or a declaration that leads to it. The method's own name may be that
-//     of any other method, or of any function of a package. A method a test
-//     file gives a type of the package's non-test code is named by its own
-//     name too, for a value of that type may come from any code;
+//     of any other method, or of any function of a package. A value of a
+//     type of the package's non-test code may come from any code: where a
+//     method that a test file gives such a type reaches a changed
+//     declaration, every test of the package runs (lent);
 //   - every declaration of a name counts, whichever package of the two
 //     declares it, so an external test package that reads a helper of the
 //     package through export_test.go, or through a dot import, finds it;
@@ -55,11 +56,11 @@ import (
 // that may take a name another went with; a new declaration takes a
 // predeclared name; init or TestMain changed; a changed variable's
 // initialiser calls or receives, which runs as every test's process
-// starts; a method of a type the package's non-test code declares, which
-// that code may call through an interface, changed, or names a changed
-// declaration, directly or through others; what runs as the process starts
-// (TestMain, an init function, an initialiser that calls or receives) names
-// one so; a file of the package has a //go:linkname directive or imports
+// starts; a changed method belongs to a type the package's non-test code
+// declares, which that code may call through an interface; what runs as
+// the process starts (TestMain, an init function, an initialiser that
+// calls or receives) names a changed declaration, directly or through
+// others; a file of the package has a //go:linkname directive or imports
 // "C".
 //
 // A test file that came or went is a change from, or to, a file of its
