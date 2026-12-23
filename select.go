@@ -516,6 +516,18 @@ type selection struct {
 	twice     map[string]bool
 	landings  map[string]*landing
 	sinceBase bool
+	// gone are the members that went with their type (GoChange.Gone), and
+	// only, where it is not nil, the tests that alone may be picked: the
+	// stale pass follows the members to the tests whose record is old.
+	gone []goneMembers
+	only map[int]*Pick
+}
+
+// goneMembers are the members of types that went from the package pkg in
+// dir with a changed file.
+type goneMembers struct {
+	dir, pkg, file string
+	members        []string
 }
 
 // landing is a Go file of the change that a landing changed too, between
@@ -884,7 +896,9 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // package that came after the map's commit, which no record knows: one the
 // map does not know and of which the repository held no Go file but test
 // files at the map's commit (heldGo); a file of the change that picks one
-// is reached. Which records are old is judged at every rule's widest
+// is reached. Where the change took a type away, such a test is also picked
+// for code it executed that names a member of the type (GoChange.Gone).
+// Which records are old is judged at every rule's widest
 // level. For any other file of the change an older record is trusted as it
 // stands: its test runs where the record reaches the file by the rules of a
 // change, as every test does, and that its binary links the file's package
@@ -1042,6 +1056,14 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 			}
 		}
 	}
+	// Which code can have held a value of a type that went, and calls
+	// another type's method now, a record says that is no older than that
+	// code (GoChange.Gone). A test with an old one is reached by the name.
+	s.only = old.picks
+	for _, g := range s.gone {
+		reached[g.file] = s.users(g.dir, g.pkg, nil, g.members, g.file) || reached[g.file]
+	}
+	s.only = nil
 	unreached := plan.Unreached[:0]
 	for _, file := range plan.Unreached {
 		if !reached[file] {
@@ -1135,7 +1157,7 @@ func packageTestFile(file string) bool {
 // pick (withhold) it selects nothing and reports false, and the test still
 // counts as reached by code.
 func (s *selection) pick(at int, reason string) bool {
-	if !s.head[s.in.Map.Tests[at].ID()] {
+	if !s.head[s.in.Map.Tests[at].ID()] || s.only != nil && s.only[at] == nil {
 		return false
 	}
 	if !s.inDB {
@@ -1688,6 +1710,9 @@ func (s *selection) goFile(c Change) bool {
 	}
 	if len(change.Names)+len(change.Members) > 0 {
 		reached = s.users(dir, change.Package, change.Names, change.Members, c.Path) || reached
+	}
+	if len(change.Gone) > 0 {
+		s.gone = append(s.gone, goneMembers{dir: dir, pkg: change.Package, file: c.Path, members: change.Gone})
 	}
 	return reached
 }

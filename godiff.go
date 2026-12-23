@@ -48,10 +48,14 @@ type GoChange struct {
 	// expression it repeats and, where that counts with iota, its place.
 	Names []string
 	// Members are the fields of structs and the methods that changed, went
-	// or came: code may read one on a value without naming its type. Those
-	// of a type that went whole (typeWent) are none: no code that stayed can
-	// hold a value of it.
+	// or came: code may read one on a value without naming its type.
 	Members []string
+	// Gone are those that went with their type (typeWent). Code that stayed
+	// reads none on a value of it: a value comes from code that names the
+	// type, all of that changed when the name went, and a test's record
+	// holds what of it the test executed. Where the record is older than
+	// the code, only their names can tell (selection.stale).
+	Gone []string
 	// Vars are the package-level variables whose declaration changed, went
 	// or came.
 	Vars []string
@@ -716,7 +720,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 	change.InitChanged = before.funcs["init"] != after.funcs["init"] && !landedFunc("init")
 
 	names := map[string]bool{}
-	fields := map[string]bool{}
+	fields, gone := map[string]bool{}, map[string]bool{}
 	// method notes a method that came, went or changed its signature: code
 	// may select it on a value (a member), and it changes what its type can
 	// do, the interfaces it satisfies. An unexported method can be named in
@@ -733,11 +737,11 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 		if after.funcs[name] != body && !landedFunc(name) {
 			change.Funcs = append(change.Funcs, name)
 			if receiver, isMethod := before.receivers[name]; isMethod {
-				// Nothing that stayed can have held a value of a type that
-				// went: a value comes from code that names its type, and all
-				// such code changed when the name went.
 				_, kept := after.funcs[name]
-				if kept && after.signatures[name] != before.signatures[name] || !kept && !newTypes.typeWent(receiver) {
+				switch {
+				case !kept && newTypes.typeWent(receiver):
+					gone[name[strings.LastIndexByte(name, '.')+1:]] = true
+				case !kept || after.signatures[name] != before.signatures[name]:
 					method(receiver, name)
 				}
 			}
@@ -833,14 +837,17 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 		reordered := !slices.Equal(common(was, is), common(is, was))
 		// A member that came or went is one no code that was there and
 		// still is reads on this type: it would not have compiled before,
-		// or would not now. But for a type that embeds another and did not
-		// go itself: there the name may have been, or now be, the embedded
-		// one's member.
-		embedding := (embeds(old, name) || embeds(updated, name)) && !newTypes.typeWent(name)
+		// or would not now. But for a type that embeds another: there the
+		// name may have been, or now be, the embedded one's member.
+		embedding := embeds(old, name) || embeds(updated, name)
+		noted := fields
+		if newTypes.typeWent(name) {
+			noted = gone
+		}
 		for _, member := range append(append([]string(nil), was...), is...) {
 			before, after := memberText(old, name, member), memberText(updated, name, member)
 			if reordered || (before != after && (embedding || (before != "" && after != ""))) {
-				fields[member] = true
+				noted[member] = true
 			}
 		}
 	}
@@ -884,10 +891,14 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 	for name := range fields {
 		change.Members = append(change.Members, name)
 	}
+	for name := range gone {
+		change.Gone = append(change.Gone, name)
+	}
 	sort.Strings(change.Funcs)
 	sort.Strings(change.Added)
 	sort.Strings(change.Names)
 	sort.Strings(change.Members)
+	sort.Strings(change.Gone)
 	sort.Strings(change.Imports)
 	change.Vars = sortedSet(change.Vars)
 	change.Impure = pure.first()

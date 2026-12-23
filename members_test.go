@@ -426,6 +426,71 @@ func TestALandingThatTookAMethodWithItsTypeLeavesTheRecordsOfOtherCode(t *testin
 	}
 }
 
+// A test whose record is older than its code may hold a value of the type by
+// code no record of it shows: a landing had its function call what makes the
+// value, and the change makes another there. Its code is searched by the
+// member's name, and that of no other test.
+func TestAMemberThatWentWithItsTypeIsFollowedWhereTheRecordIsOld(t *testing.T) {
+	t.Parallel()
+	const (
+		empty = "package desk\n\nfunc Read() int { return 0 }\n"
+		look  = "package desk\n\nimport \"example.com/repo/libs/queue\"\n\nfunc Look(q queue.Lister, t struct{ Jobs int }) int { return q.Jobs() + t.Jobs }\n"
+		calls = "package desk\n\nimport \"example.com/repo/libs/queue\"\n\nfunc Read() int { return queue.Make().Jobs() }\n"
+		reads = "package desk\n\nimport \"example.com/repo/libs/queue\"\n\nfunc Read() int { return queue.Make().Jobs }\n"
+	)
+	cases := []struct {
+		name string
+		// read is libs/desk/desk.go after the landing; fast and maker are
+		// libs/queue/fast.go and libs/queue/make.go until the change, after
+		// which fast.go is gone and make.go is remade.
+		read, fast, maker, remade string
+	}{
+		{"a method", calls, fastWith, "package queue\n\nfunc Make() Lister { return Fast{} }\n", "package queue\n\nfunc Make() Lister { return Slow{} }\n"},
+		{
+			"a field of a type that embeds another", reads, "package queue\n\ntype Fast struct {\n\tSlow\n\tJobs int\n}\n",
+			"package queue\n\nfunc Make() Fast { return Fast{Jobs: 1} }\n", "package queue\n\ntype Quick struct{ Jobs int }\n\nfunc Make() Quick { return Quick{Jobs: 2} }\n",
+		},
+	}
+	for _, c := range cases {
+		for landed, want := range map[string][]string{"its function": {"TestDesk"}, "another file": nil} {
+			t.Run(c.name+", after a landing changed "+landed, func(t *testing.T) {
+				t.Parallel()
+				old := memberTree(empty, c.fast, map[string]string{"libs/queue/make.go": c.maker, "libs/desk/look.go": look, "libs/jobs/more.go": "package jobs\n"})
+				base := maps.Clone(old)
+				since := testimpact.Change{Path: "libs/jobs/more.go", Status: 'M'}
+				if len(want) > 0 {
+					since.Path = "libs/desk/desk.go"
+				}
+				base[since.Path] = map[string]string{"libs/desk/desk.go": c.read, "libs/jobs/more.go": "package jobs\n\nconst More = 1\n"}[since.Path]
+				updated := maps.Clone(base)
+				delete(updated, "libs/queue/fast.go")
+				updated["libs/queue/make.go"] = c.remade
+				plan := selectPlan(t, testimpact.Input{
+					Config: fixtureConfig(t),
+					Map: testimpact.Build("c0", "e2e", []string{"libs/queue/make.go#Make"}, []testimpact.Recorded{
+						{Test: testimpact.Test{Package: "e2e/x", Name: "TestDesk", Passed: true}, Funcs: []string{"libs/desk/desk.go#Read"}},
+						{Test: testimpact.Test{Package: "e2e/x", Name: "TestOther", Passed: true}, Funcs: []string{"libs/desk/look.go#Look"}},
+					}, map[string]testimpact.Package{"e2e/x": {Imports: []string{"libs/desk"}}, "libs/desk": {Imports: []string{"libs/queue"}}, "libs/queue": {}, "libs/jobs": {}}),
+					Tests:   map[string][]string{"e2e/x": {"TestDesk", "TestOther"}},
+					Source:  baseSource{source: source{old: old, updated: updated}, base: base},
+					Changes: []testimpact.Change{{Path: "libs/queue/fast.go", Status: 'D'}, {Path: "libs/queue/make.go", Status: 'M'}},
+					Since:   []testimpact.Change{since},
+				})
+				got, reasons := picked(plan)
+				if !slices.Equal(got, want) {
+					t.Errorf("picked %q (%q), want %q", got, reasons, want)
+				}
+				if start := "executed libs/desk/desk.go Read, which uses Jobs"; len(want) > 0 && !strings.HasPrefix(reasons["TestDesk"], start) {
+					t.Errorf("reason %q, want one that starts with %q", reasons["TestDesk"], start)
+				}
+				if left := slices.Contains(plan.Unreached, "libs/queue/fast.go"); left != (len(want) == 0) {
+					t.Errorf("the change reaches no test by %q: want libs/queue/fast.go among them: %v", plan.Unreached, len(want) == 0)
+				}
+			})
+		}
+	}
+}
+
 // A package-level name that went, and that an import of a file now has: a
 // function that did not change names another thing by it, so what executed
 // the function is reached, though the name reads as an import's now.
