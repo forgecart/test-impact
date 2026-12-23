@@ -61,7 +61,8 @@
 // a reason that names it:
 //
 //   - it executed a function the change edits or removes (every function of
-//     a file one of whose imports went or changed). Where the change is
+//     a file one of whose imports went or changed, or took a name of the
+//     package). Where the change is
 //     judged from its base (Input.Blocks) and the map holds the blocks the
 //     test executed of the function (format 3, blocks.go), a change inside
 //     the function's body reaches the test only through a block it
@@ -77,9 +78,11 @@
 //   - its binary links a package whose init functions came, changed or
 //     went in a file, that has a new or changed variable whose initialiser
 //     calls or receives (inert), or a //go: directive or a build
-//     constraint that changed or acts on something else, or a file with an
-//     init function that lost or swapped an import: each runs, or decides
-//     what runs, when a process starts, whatever the test executes after.
+//     constraint that changed or acts on something else, or a file that
+//     lost or swapped an import, or had one take a name of the package, and
+//     has an init function or such a variable, changed or not: each runs, or
+//     decides what runs, when a process starts, whatever the test executes
+//     after.
 //     Such an initialiser that is pure in both versions (pure.go: literals,
 //     constants, conversions that cannot fail, composite literals, the
 //     calls of a short list of the standard library with constant

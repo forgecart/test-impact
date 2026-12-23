@@ -1517,6 +1517,9 @@ func (s *selection) testFileCode(c Change) bool {
 	}
 	if !onlyTests {
 		reached, why := s.testFileDecls(c, dir)
+		if why == "" && s.takesName(c, dir) {
+			why = "an import of it takes a name that the package declared, and what kept its text may read the import now"
+		}
 		if why == "" {
 			return reached
 		}
@@ -1527,6 +1530,17 @@ func (s *selection) testFileCode(c Change) bool {
 		reached = s.pickTest(dir, name, "its test function changed in "+c.Path) || reached
 	}
 	return reached
+}
+
+// takesName reports whether an import that came to a changed test file takes
+// a name that the file held and its package declared at the map's commit
+// (importTakes).
+func (s *selection) takesName(c Change, dir string) bool {
+	was, had := readGo(s.in.Source.Old(c.Path), nil)
+	is, has := readGo(s.in.Source.New(c.Path), nil)
+	return had && has && slices.ContainsFunc(is.imports, func(spec string) bool {
+		return !slices.Contains(was.imports, spec) && importTakes(spec, was, s.resolver(dir, true), s.resolver(dir, false))
+	})
 }
 
 // pickTest selects one test of the tree under test by package and name. A
@@ -1702,14 +1716,19 @@ func (s *selection) goFile(c Change) bool {
 		reached = s.initChange(c, change) || reached
 	}
 	if change.File && change.HasInit && !change.Directives && !change.Constraints {
-		// An import went or changed, or a new one takes a predeclared name
-		// or is a dot import, in a file with an init function: what the
-		// init function runs may differ, and a record carried after a
-		// narrowed landing (registryOnly) need not hold the init function.
+		// An import went or changed, or a new one takes a name of the package
+		// or a predeclared one or is a dot import, in a file with an init
+		// function: what the init function runs may differ, and a record
+		// carried after a narrowed landing (registryOnly) need not hold the
+		// init function.
 		reached = s.pickStart(dir, "its binary links the package "+dir+", whose file "+c.Path+" has an init function and an import that went, changed or takes a predeclared name") || reached
 	}
 	if change.Live {
-		reached = s.pickInitialisers(dir, "its binary links the package "+dir+", and the initialiser of "+strings.Join(change.Vars, ", ")+" in "+c.Path+" changed or is new", change.Impure, change.Probe) || reached
+		how := " changed or is new"
+		if change.File && !change.Directives && !change.Constraints {
+			how = " changed, is new, or stands under an import that did"
+		}
+		reached = s.pickInitialisers(dir, "its binary links the package "+dir+", and the initialiser of "+strings.Join(change.Vars, ", ")+" in "+c.Path+how, change.Impure, change.Probe) || reached
 	}
 	if change.Directives {
 		reached = s.pickStart(dir, "its binary links the package "+dir+", and a //go: directive of "+c.Path+" changed") || reached
@@ -2166,8 +2185,9 @@ func (s *selection) readInterfaces(dir string, old bool, read func(string) []byt
 
 // declaredIn answers whether the package in dir declares a name at package
 // level in one of its files, test files among them, in the map's commit
-// when old is true, else in the tree under test. A file that does not
-// parse may declare any name.
+// when old is true, else in the tree under test. The map's commit has the
+// files too that the tree under test has no more (Changes, Since). A file
+// that does not parse may declare any name.
 func (s *selection) declaredIn(dir string, old bool) func(string) bool {
 	key, read := "new "+dir, s.in.Source.New
 	if old {
@@ -2177,7 +2197,15 @@ func (s *selection) declaredIn(dir string, old bool) func(string) bool {
 		names, ok := s.declared[key]
 		if !ok {
 			names = map[string]bool{}
-			for _, file := range append(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)...) {
+			files := append(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)...)
+			if old {
+				for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
+					if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !slices.Contains(files, c.Path) {
+						files = append(files, c.Path)
+					}
+				}
+			}
+			for _, file := range files {
 				src := read(file)
 				if src == nil {
 					continue
