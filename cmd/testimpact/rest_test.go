@@ -291,6 +291,26 @@ func TestTheCallsOfTheRestRunEachOfItsTestsOnce(t *testing.T) {
 	}
 }
 
+// Packages that name what they run share a call only where the pattern runs
+// no other test of either: a pick of one may have the name of a test due in
+// the other.
+func TestPackagesShareACallOnlyWhereItRunsNoOtherTest(t *testing.T) {
+	t.Parallel()
+	known := map[string][]string{"m/a": {"TestA", "TestB"}, "m/b": {"TestA", "TestB"}, "m/c": {"TestC"}}
+	calls := restCalls([]restPart{{dir: "m/a", due: []string{"TestA", "TestB"}}, {dir: "m/b", due: []string{"TestB"}}, {dir: "m/c", due: []string{"TestC"}}}, func(dir string) []string { return known[dir] })
+	var got []string
+	for _, c := range calls {
+		line := strings.Join(c.run, "|")
+		for _, part := range c.parts {
+			line += " " + part.dir
+		}
+		got = append(got, line)
+	}
+	if want := []string{"TestA|TestB|TestC m/a m/c", "TestB m/b"}; !slices.Equal(got, want) {
+		t.Errorf("the calls are %q, want %q: TestA of m/b is not due", got, want)
+	}
+}
+
 // Linux takes no argument of 128 KiB. A package whose picks do not fit into
 // one -skip pattern names what it runs, in as many calls as that takes.
 func TestThePatternOfACallFitsIntoAnArgument(t *testing.T) {
@@ -387,6 +407,12 @@ func TestATestEndsAsGoTestSaysOrAsItsPackageEnded(t *testing.T) {
 			name:   "a subtest that failed fails its test, which says so",
 			events: []string{"run A", "run A/x", "fail A/x", "fail A", "fail"},
 			want:   map[string]string{"A": ranFailed},
+		},
+		{
+			name:   "a subtest's end is not its test's",
+			events: []string{"run A", "run A/x", "pass A/x", "fail"},
+			want:   map[string]string{"A": ranFailed},
+			why:    "running when the process of its package ended",
 		},
 		{
 			name:   "a failed build fails each",

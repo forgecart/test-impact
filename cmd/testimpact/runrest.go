@@ -280,7 +280,6 @@ func (r *restRun) play(c restCall) {
 		for _, part := range c.parts {
 			state := said.packages[part.dir]
 			done, open := state.judge(state.withSeen(part.due), gone)
-			named = named || len(open) > 0
 			if (state == nil || state.ended == "") && r.broken == nil {
 				r.broken = errors.New(gone)
 			}
@@ -330,9 +329,8 @@ func (r *restRun) play(c restCall) {
 	// The run was stopped before this call.
 	for _, part := range c.parts {
 		for _, name := range part.due {
-			if id := part.dir + " " + name; r.ended[id].Ended == "" {
-				r.ended[id] = ranTest{ID: id, Ended: ranNone, Why: "the run was stopped before it ran"}
-			}
+			id := part.dir + " " + name
+			r.ended[id] = ranTest{ID: id, Ended: ranNone, Why: "the run was stopped before it ran"}
 		}
 	}
 }

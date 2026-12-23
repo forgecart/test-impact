@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -550,6 +551,13 @@ func TestALostShardOfTheRecordingLeavesTheRunIncomplete(t *testing.T) {
 	if m, done, _, err := r.merge(append(slices.Clone(all[:2]), ran...)...); err != nil || !slices.Equal(done.Rest.Lost, []string{"e2e/a TestNew"}) || m.RanCommit != firstCommit {
 		t.Errorf("a new test whose shard's map may be the lost one: %v, lost %q; want TestNew", err, done.Rest.Lost)
 	}
+	// A map of a variant's pass is there beside the two: it stands for no
+	// shard of the plain pass.
+	inVariant := testimpact.Build(secondCommit, "e2e", nil, nil, nil)
+	inVariant.CoverVersion, inVariant.Variant = testimpact.CoverVersion, "proxy"
+	if _, done, _, err := r.merge(append(append(slices.Clone(all[:2]), r.writeMap("variant", inVariant)), ran...)...); err != nil || !slices.Equal(done.Rest.Lost, []string{"e2e/a TestNew"}) {
+		t.Errorf("the same beside a map of a variant's pass: %v, lost %q; want TestNew", err, done.Rest.Lost)
+	}
 }
 
 // A recording of every test under plan -rest has no rest, and says that
@@ -608,6 +616,7 @@ func TestThePassesOfThePlainRunsAreJoined(t *testing.T) {
 	for _, c := range []struct {
 		name              string
 		plain, inVariant  ranTest
+		noPlain           bool
 		noVariant         bool
 		ran, red, skipped bool
 		why               string
@@ -622,11 +631,15 @@ func TestThePassesOfThePlainRunsAreJoined(t *testing.T) {
 		{name: "the variant's run was stopped", plain: end(ranPassed, ""), inVariant: end(ranNone, "the run was stopped before it ran"), why: "in the pass of the variant pgbouncer: the run was stopped before it ran"},
 		{name: "the plain run was stopped", plain: end(ranNone, "the run was stopped before it ran"), inVariant: end(ranPassed, ""), why: "the run was stopped before it ran"},
 		{name: "the variant's job died", plain: end(ranPassed, ""), noVariant: true, ran: true, why: "the pass"},
+		{name: "the plain job died", noPlain: true, inVariant: end(ranPassed, ""), why: "no result of shard 1 of 2 is there: its job died, never started or did not run testimpact run -rest"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRestRun(t, withVariant)
-			files := append(slices.Clone(r.shards), r.results("0/2", ""), r.results("1/2", "", c.plain))
+			files := append(slices.Clone(r.shards), r.results("0/2", ""))
+			if !c.noPlain {
+				files = append(files, r.results("1/2", "", c.plain))
+			}
 			if !c.noVariant {
 				files = append(files, r.results("", variant, c.inVariant))
 			}
@@ -690,6 +703,29 @@ func TestALostShardOfAVariantsPassIsNamed(t *testing.T) {
 		}
 		if c.lost != nil && !strings.Contains(printed, "nothing is there of the pass of "+c.lost[0]) {
 			t.Errorf("%s: merge printed\n%s", c.name, printed)
+		}
+	}
+}
+
+// Of two variants the pass of one is there, by its results or by a map alone:
+// it says nothing of the other.
+func TestTheLostPassOfOneOfTwoVariantsIsNamed(t *testing.T) {
+	t.Parallel()
+	before := &testimpact.Map{Variants: []string{"one", "two"}}
+	plain := &testimpact.Map{}
+	for _, c := range []struct {
+		name     string
+		shards   []*testimpact.Map
+		ran      []*ranFile
+		one, two []string
+	}{
+		{"neither", []*testimpact.Map{plain}, []*ranFile{{Shard: "0/1"}}, []string{"one"}, []string{"two"}},
+		{"a map of the first", []*testimpact.Map{plain, {Variant: "one"}}, nil, nil, []string{"two"}},
+		{"results of the first", []*testimpact.Map{plain}, []*ranFile{{Shard: "0/1"}, {Variant: "one", Shard: "0/1"}}, nil, []string{"two"}},
+		{"both", []*testimpact.Map{plain, {Variant: "one"}}, []*ranFile{{Variant: "two"}}, nil, nil},
+	} {
+		if one, two := lostOfPass("one", before, 1, c.shards, c.ran), lostOfPass("two", before, 1, c.shards, c.ran); !slices.Equal(one, c.one) || !slices.Equal(two, c.two) {
+			t.Errorf("%s: lost %q and %q, want %q and %q", c.name, one, two, c.one, c.two)
 		}
 	}
 }
@@ -772,6 +808,27 @@ func TestMergeTellsAMapFromAPlainRunsResult(t *testing.T) {
 	}
 	if _, isRan, _ := readRan([]byte("no file of ours"), "x"); isRan {
 		t.Error("a file that is not zipped is taken for a plain run's result")
+	}
+}
+
+// All that run -rest says of a failure reaches the recorded tests: attribute
+// and backstop run the test again by it, in its pass, beside the same tests,
+// and once for its whole package.
+func TestHowATestFailedPlainlyReachesTheRecordedTests(t *testing.T) {
+	t.Parallel()
+	r := newRestRun(t)
+	const seeded = "e2e/a TestSeeded"
+	_, done, _, err := r.merge(append(slices.Clone(r.shards), r.results("0/2", ""),
+		r.results("1/2", "", ranTest{ID: testG, Ended: ranFailed, Why: "no test was running", Package: true, Skip: []string{"TestF"}}, ranTest{ID: seeded, Ended: ranFailed, Seed: "fixture.go: no row", Run: []string{"TestSeeded"}}))...)
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	want := map[string]plainFailure{
+		testG:  {Why: "no test was running", Package: true, Skip: []string{"TestF"}},
+		seeded: {Seed: "fixture.go: no row", Run: []string{"TestSeeded"}},
+	}
+	if got := done.Rest.Failed; !reflect.DeepEqual(got, want) {
+		t.Errorf("the recorded tests say that they failed as %+v, want %+v", got, want)
 	}
 }
 
