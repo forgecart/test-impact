@@ -166,6 +166,7 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "one of another package does", both: map[string]string{"libs/w/port.go": "package w\n\ntype Halver interface{ Half() int }\n"}, want: users},
 		{name: "one written in a type assertion does", both: uses("func Halve(v any) bool { _, ok := v.(interface{ Half() int }); return ok }"), want: users},
 		{name: "one written in a type switch does", both: uses("func Halve(v any) bool {\n\tswitch v.(type) {\n\tcase interface{ Half() int }:\n\t\treturn true\n\t}\n\treturn false\n}"), want: users},
+		{name: "one does, and its file calls the method", both: uses("type halver interface{ Half() int }\n\nfunc Halve(v any) bool { x, ok := v.(halver); return ok && x.Half() > 0 }"), want: users},
 		{name: "one of a test file does", both: map[string]string{"libs/w/port_test.go": "package w\n\ntype halver interface{ Half() int }\n"}, want: users},
 		{name: "one of another shape does", both: map[string]string{"libs/w/port.go": "package w\n\ntype Halver interface{ Half(by int) (int, error) }\n"}, want: users},
 		{name: "one has a method of a longer name", both: map[string]string{"libs/w/port.go": "package w\n\ntype Halver interface{ HalfLife() int }\n"}, want: compiled},
