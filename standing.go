@@ -19,9 +19,10 @@ import (
 // methods that types gain asks it (methods.go). A generated file written
 // anew gives a type hundreds of them, a landing gives them to hundreds of
 // types, and each asks who of all the workspace writes its name. So nothing
-// here is read twice: the files are read once, and one scan of them finds
-// the writers of every name that the changed files seem to have gained
-// (gains). A name that they do not show is found by a scan of its own.
+// here is read twice: the files are read once, one scan of them finds the
+// writers of every method that the changed files seem to have gained
+// (gains), and one more those of the types. A name that they do not show is
+// found by a scan of its own.
 
 // standing is that code, and what was read from it so far.
 type standing struct {
@@ -259,18 +260,23 @@ func (s *selection) seemGained() []gain {
 	return gains
 }
 
-// writersOf returns the standing files that write a name. With the first
-// that is asked, those of every name that the changed files seem to have
-// gained are found, and of the names by which code lists methods.
+// writersOf returns the standing files that write a name. The first question
+// for a method has the writers of every method found that the changed files
+// seem to have gained, and the first for another name those of the types that
+// gained them and of the names by which code lists methods: where code asks
+// for the methods by their names, no other question comes.
 func (s *selection) writersOf(name string) []writer {
 	st := s.standing()
 	if !st.lookedFor(name) {
 		s.standingFiles()
-		names := append([]string{name}, listingNames...)
+		methods, others := []string{name}, append([]string{name}, listingNames...)
 		for _, g := range st.gains {
-			names = append(names, g.receiver, g.method)
+			methods, others = append(methods, g.method), append(others, g.receiver)
 		}
-		st.look(names)
+		if slices.Contains(methods[1:], name) {
+			others = methods
+		}
+		st.look(others)
 	}
 	return st.writers[name]
 }

@@ -79,8 +79,9 @@ func TestHowAGoFileWritesAName(t *testing.T) {
 }
 
 // One scan of the code that was there finds who writes any of the methods
-// that the changed files, and those of a landing, gave to types: a plan of
-// hundreds of them reads it as often as one of a single method.
+// that the changed files, and those of a landing, gave to types, and one more
+// who writes the types: a plan of hundreds of them reads it as often as one
+// of a single method.
 func TestOneScanLooksForEveryMethodThatCame(t *testing.T) {
 	t.Parallel()
 	m, tests, old := gainFixture()
@@ -93,10 +94,14 @@ func TestOneScanLooksForEveryMethodThatCame(t *testing.T) {
 		Source:  baseSource{source: source{old: old, updated: updated}, base: base},
 		Since:   []testimpact.Change{{Path: "libs/w/land.go", Status: 'A'}},
 		Changes: []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}, {Path: "libs/h/notes.txt", Status: 'A'}},
-	}, "Asked")
-	want := []string{"Asked", "Half", "Handler", "Land", "Landed", "Method", "MethodByName", "Methods", "NumMethod", "StructOf", "Whole"}
-	if !slices.Equal(got, want) {
-		t.Errorf("one scan looks for %q, want %q", got, want)
+	}, "Whole", "Half", "MethodByName", "Handler", "Methods", "Other")
+	want := [][]string{
+		{"Half", "Landed", "Whole"}, nil,
+		{"Handler", "Land", "Method", "MethodByName", "Methods", "NumMethod", "StructOf"}, nil, nil,
+		{"Other"},
+	}
+	if !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("the scans look for %q, want %q", got, want)
 	}
 }
 

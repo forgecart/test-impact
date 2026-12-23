@@ -706,9 +706,6 @@ func (s *selection) readGain(dir, receiver, method string, pointer bool) string 
 		return why
 	}
 	const asks = " asks for a method of that name, by an interface type or by reflection"
-	if file := s.lookedUp()[method]; file != "" {
-		return file + asks
-	}
 	selects := false
 	for _, w := range s.writersOf(method) {
 		selects = selects || w.how&asMember != 0
@@ -722,6 +719,9 @@ func (s *selection) readGain(dir, receiver, method string, pointer bool) string 
 		if read.names[method] {
 			return w.path + asks
 		}
+	}
+	if file := s.lookedUp()[method]; file != "" {
+		return file + asks
 	}
 	g := s.gainerOf(dir, receiver)
 	if g.why != "" {

@@ -121,11 +121,21 @@ func WritersOf(src []byte, names ...string) map[string][]string {
 	return out
 }
 
-// LookedForAtOnce returns the names whose writers a plan looks for in its
-// first scan of the code that was there, when it asks who writes one of
-// them.
-func LookedForAtOnce(in Input, name string) []string {
+// LookedForAtOnce returns the names whose writers a plan looks for in one
+// scan of the code that was there, when it asks who writes one of them; and
+// so for each further name that it asks for after the first.
+func LookedForAtOnce(in Input, names ...string) (scans [][]string) {
 	s := &selection{in: in}
-	s.writersOf(name)
-	return slices.Sorted(maps.Keys(s.stood.writers))
+	before := map[string]bool{}
+	for _, name := range names {
+		s.writersOf(name)
+		var looked []string
+		for _, name := range slices.Sorted(maps.Keys(s.stood.writers)) {
+			if !before[name] {
+				before[name], looked = true, append(looked, name)
+			}
+		}
+		scans = append(scans, looked)
+	}
+	return scans
 }
