@@ -910,10 +910,11 @@ func TestATestFileThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 	every := []string{"e2e/a TestLists", "e2e/a TestNear", "e2e/a TestOther", "e2e/a TestReads"}
 	cases := []struct {
 		name string
-		// more is another Go file of the package.
-		test, more string
-		want       []string
-		how        string
+		// more is another Go file of the package, ext one of its external
+		// test package.
+		test, more, ext string
+		want            []string
+		how             string
 	}{
 		{name: "the test lists", test: file("", "d.Methods()"), want: own, how: "TestOther of e2e/a/a_test.go lists what a descriptor or a type holds (Methods)"},
 		{
@@ -938,6 +939,11 @@ func TestATestFileThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{
 			name: "the method that lists is one of a type of the package's other code",
 			test: file("func (r rig) Match() int { return r.d.Methods().Len() }\n\n", ""), more: "package a\n\ntype rig struct{ d service }\n",
+			want: every, how: "rig.Match is a method of a type of its other code",
+		},
+		{
+			name: "the method that lists is one of a generated type, whose name the external test package gives one too",
+			test: file("func (r rig) Match() int { return r.d.Methods().Len() }\n\n", ""), ext: "package a_test\n\ntype rig struct{}\n",
 			want: every, how: "rig.Match is a method of a type of its other code",
 		},
 		{
@@ -966,6 +972,9 @@ func TestATestFileThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 			change := protoCase{more: map[string]string{"e2e/a/a_test.go": c.test}, changed: map[string]fileEdit{vFile: {lookups(""), newLookup}, ordersFile: {ordersProto, withRPC}}}
 			if c.more != "" {
 				change.more["e2e/a/more.go"] = c.more
+			}
+			if c.ext != "" {
+				change.more["e2e/a/ext_test.go"] = c.ext
 			}
 			got, reasons, _ := change.plan(t)
 			want := slices.Sorted(slices.Values(append([]string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}, c.want...)))

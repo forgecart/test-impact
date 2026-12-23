@@ -98,11 +98,9 @@ type testRefs struct {
 	decls []testDecl
 	// byName are the declarations by each of their names.
 	byName map[string][]int
-	// types are the names the test files declare as types; own holds true
-	// for each type, "<pkg>.<name>", that they define and no other code can
-	// have defined (ownTypes).
-	types map[string]bool
-	own   map[string]bool
+	// own holds true for each type, "<pkg>.<name>", that the test files
+	// define and no other code can have defined (ownTypes).
+	own map[string]bool
 	// why says why the package's test files cannot be judged; "" when they
 	// can.
 	why string
@@ -170,7 +168,7 @@ func readTestRefs(tests, others map[string][]byte) *testRefs {
 }
 
 func newTestRefs() *testRefs {
-	return &testRefs{byName: map[string][]int{}, types: map[string]bool{}}
+	return &testRefs{byName: map[string][]int{}}
 }
 
 // index fills in byName, once every declaration is added.
@@ -274,7 +272,6 @@ func (r *testRefs) add(file string, decl ast.Decl) {
 		for _, spec := range d.Specs {
 			switch s := spec.(type) {
 			case *ast.TypeSpec:
-				r.types[s.Name.Name] = true
 				item := testDecl{key: s.Name.Name, file: file, names: []string{s.Name.Name}, refs: map[string]bool{}}
 				if s.TypeParams != nil {
 					namesIn(s.TypeParams, item.refs)
