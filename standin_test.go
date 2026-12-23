@@ -736,6 +736,8 @@ func TestTheStandInIsTheCheapestTestNoOtherRulePicks(t *testing.T) {
 func TestAMigrationSinceTheMapIsAnsweredByAStandInToo(t *testing.T) {
 	t.Parallel()
 	const since, migration = "db/migrations/team/2.sql", "db/migrations/team/3.sql"
+	embedded := maps.Clone(standInFixtures)
+	embedded["e2e/db/rows_test.go"] = "package db\n\nimport _ \"embed\"\n\n//go:embed rows.txt\nvar rows string\n\nfunc TestNoDatabase(t *testing.T) { _ = rows }\n"
 	runStandInCases(t, []standInCase{
 		{
 			name:  "every test seeds by the rows",
@@ -822,6 +824,20 @@ func TestAMigrationSinceTheMapIsAnsweredByAStandInToo(t *testing.T) {
 				"TestReadsFixtures", "TestReadsMigrations", "TestRoles", "TestSequence", "TestSetup", "TestSetupToo", "TestTasks", "TestUnsure", "TestView", "TestWalker",
 			},
 			noNote: "since the map's commit",
+		},
+		{
+			// The older records of the package whose test file embeds the file
+			// alone come into the plan, and with them the tests of that package
+			// that the stale pass's stand-in answered for.
+			name:     "a landing since the map and a data file that a test file of a package embeds",
+			since:    map[string][2]string{since: {"", renameHolds}},
+			fixtures: embedded,
+			edit: func(m *testimpact.Map, tests map[string][]string) {
+				seedingTests(m, tests)
+				m.Packages["e2e/db"] = testimpact.Package{Patterns: []string{"rows.txt"}}
+			},
+			edits: map[string][2]string{"e2e/db/rows.txt": {"one\n", "two\n"}},
+			want:  with(migrationAlways, "TestHolds", "TestAudit", "TestNoDatabase"),
 		},
 		{
 			// No rule brings the stale pass's picks into the plan: the
