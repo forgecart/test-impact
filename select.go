@@ -2339,18 +2339,25 @@ func (s *selection) readInterfaces(dir string, old bool, read func(string) []byt
 // changed since the map's commit, no test file, defined it there, and no
 // file of the tree under test, test files among them, declares its name. A
 // type that moved to another file of the package did not go, and none did
-// from a package that does not read whole (readInterfaces).
+// from a package that does not read whole (readInterfaces). Nor did a name
+// that such a file, one of another build, had as an alias: the type it stood
+// for may stay.
 func (s *selection) wentFrom(dir string) func(string) bool {
 	return func(name string) bool {
 		if s.interfacesIn(dir, false)("") || s.declaredIn(dir, false)(name) {
 			return false
 		}
+		went := false
 		for _, c := range append(slices.Clone(s.in.Changes), s.in.Since...) {
-			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !strings.HasSuffix(c.Path, "_test.go") && declaredTypes(s.in.Source.Old(c.Path))[name] {
-				return true
+			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !strings.HasSuffix(c.Path, "_test.go") {
+				defined, declared := declaredTypes(s.in.Source.Old(c.Path))[name]
+				if declared && !defined {
+					return false
+				}
+				went = went || defined
 			}
 		}
-		return false
+		return went
 	}
 }
 

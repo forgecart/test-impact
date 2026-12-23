@@ -525,6 +525,11 @@ type Cost struct {
 	// beside it.
 	Alone  bool `json:"alone,omitempty"`
 	Failed bool `json:"failed,omitempty"`
+	// Blank is set for a test whose record names no function it executed:
+	// nothing in it shows that the test's process left a coverage profile,
+	// which the first test of a binary is chosen for (cmd/testimpact,
+	// pool.first).
+	Blank bool `json:"blank,omitempty"`
 }
 
 // Wall is what the test took of its recording's time, in milliseconds: its
@@ -550,6 +555,7 @@ func (m *Map) Costs(tests map[string][]string) map[string]Cost {
 		costs[t.ID()] = Cost{
 			Millis: t.Millis, PeakKiB: t.PeakKiB, CPUMillis: t.CPUMillis, Share: t.Share,
 			Reads: max(len(t.Read)-len(t.ReadBeside), 0), Alone: t.Alone, Failed: !t.Passed || t.ReadsLost,
+			Blank: len(t.Executed) == 0,
 		}
 	}
 	return costs
