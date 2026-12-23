@@ -116,12 +116,16 @@ func (r *Row) Gone() {}
 			want{Imports: []string{"example.com/driver"}},
 		},
 		{
+			// Every variable of the file is made anew as a process starts, of
+			// what the names of its text stand for now.
 			"a new import under a predeclared name", strings.Replace(old, `import "fmt"`, "import (\n\t\"fmt\"\n\tstring \"os\"\n)", 1),
-			want{Imports: []string{"os"}, File: true, Funcs: all, Names: names},
+			want{Imports: []string{"os"}, File: true, Funcs: all, Names: names, Vars: []string{"made", "table"}, Live: true, LiveStrict: true, Impure: "the initialiser of made is not pure: it calls fmt.Sprint, which is not known to act on its arguments alone"},
 		},
 		{
+			// made is fmt.Sprint(1) in both versions, and another package's
+			// Sprint makes it now.
 			"an import path swapped under the same name", strings.Replace(old, `import "fmt"`, `import fmt "example.com/fmt"`, 1),
-			want{Imports: []string{"example.com/fmt"}, File: true, Funcs: all, Names: names},
+			want{Imports: []string{"example.com/fmt"}, File: true, Funcs: all, Names: names, Vars: []string{"made", "table"}, Live: true, LiveStrict: true, Impure: "the initialiser of made is not pure: it calls fmt.Sprint, which is not known to act on its arguments alone"},
 		},
 		{
 			"a build constraint", "//go:build linux\n\n" + old,
@@ -191,6 +195,29 @@ func Keep() int { return Code }
 		{
 			"an import path swapped under the same name", base, strings.Replace(base, "\t\"errors\"\n", "\terrors \"example.com/errors\"\n", 1),
 			want{File: true, Funcs: all, Names: names, Imports: []string{"example.com/errors"}},
+		},
+		{
+			"an import path swapped under the name an initialiser calls",
+			base + "\nvar errGone = errors.New(\"gone\")\n",
+			strings.Replace(base, "\t\"errors\"\n", "\terrors \"example.com/errors\"\n", 1) + "\nvar errGone = errors.New(\"gone\")\n",
+			want{
+				File: true, Funcs: all, Names: []string{"Code", "errGone"}, Imports: []string{"example.com/errors"}, Vars: []string{"errGone"}, Live: true, LiveStrict: true,
+				Impure: "the initialiser of errGone is not pure: it calls errors.New, which is not known to act on its arguments alone",
+			},
+		},
+		{
+			// Go lets no file import a package under a name the package
+			// declares: the variable limits went, and Fits reads the import.
+			"an import that takes the name of a variable that went, beside another that came",
+			base + "\nvar limits = struct{ Max int }{4}\n\nfunc Fits(n int) bool { return n <= limits.Max }\n",
+			strings.Replace(base, "import (\n", "import (\n\t\"example.com/limits\"\n\t\"os\"\n", 1) + "\nfunc Fits(n int) bool { return n <= limits.Max }\n",
+			want{File: true, Funcs: []string{"Fits", "Keep", "Open"}, Names: []string{"Code", "limits"}, Imports: []string{"example.com/limits", "os"}, Vars: []string{"limits"}},
+		},
+		{
+			"an import that takes the name of a parameter of a function that changed",
+			base + "\nfunc Fits(n int, limits struct{ Max int }) bool { return n <= limits.Max }\n",
+			strings.Replace(base, "import (\n", "import (\n\t\"example.com/limits\"\n", 1) + "\nfunc Fits(n int) bool { return n <= limits.Max }\n",
+			want{Funcs: []string{"Fits"}, Imports: []string{"example.com/limits"}},
 		},
 		{
 			"aliases swapped between two paths",

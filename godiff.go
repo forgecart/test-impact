@@ -51,7 +51,8 @@ type GoChange struct {
 	// or came: code may read one on a value without naming its type.
 	Members []string
 	// Vars are the package-level variables whose declaration changed, went
-	// or came.
+	// or came, and every one of the file where an import gave a name of it
+	// another meaning (File): what kept its text may make another value then.
 	Vars []string
 	// Live is true when one of Vars has, in either version, an initialiser
 	// that calls or receives (inert): it runs in every process that links
@@ -86,9 +87,9 @@ type GoChange struct {
 	// it does not use, and a use of a package the file does not import: an
 	// import that went took its uses along, and one that came brings only
 	// new ones, all in functions and declarations that changed themselves.
-	// So an import that came changes no function that was there, unless it
-	// takes a predeclared name or is a dot import; and one that went none,
-	// unless importRebinds says it does.
+	// So an import that came changes no function that was there, unless
+	// importTakes says it does; and one that went none, unless importRebinds
+	// says so.
 	File bool
 	// Directives is true when a //go: directive changed or acts on
 	// something else (sameDirectives): the file may have joined or left the
@@ -129,6 +130,8 @@ type goFile struct {
 	strict map[string]bool
 	impure map[string]string
 	probe  map[string]bool
+	// valued marks the variables with a value where they are declared.
+	valued map[string]bool
 	proto  []string
 	// imports are the import specs, "name path"; directives the //go:
 	// comment lines, and actsOn those that act on what they stand before,
@@ -160,6 +163,20 @@ func blankKey(n int) string { return "_#" + strconv.Itoa(n) }
 // a blank variable, constant or type.
 func blank(key string) bool { return key == "_" || strings.HasPrefix(key, "_#") }
 
+// gives reports whether the file declares with a value a variable that
+// GoChange.Vars gives by name (varName).
+func (f *goFile) gives(name string) bool {
+	if name != "_" {
+		return f.valued[name]
+	}
+	for key, valued := range f.valued {
+		if valued && blank(key) {
+			return true
+		}
+	}
+	return false
+}
+
 // varName is a variable's name as GoChange.Vars gives it.
 func varName(key string) string {
 	if blank(key) {
@@ -184,7 +201,7 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 	out := &goFile{
 		pkg: file.Name.Name, funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{},
 		decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{},
-		impure: map[string]string{}, probe: map[string]bool{}, idents: map[string]bool{}, actsOn: map[string]string{},
+		impure: map[string]string{}, probe: map[string]bool{}, valued: map[string]bool{}, idents: map[string]bool{}, actsOn: map[string]string{},
 	}
 	out.readDirectives(src, file, tokens)
 	out.constraints, out.refused = oldConstraints(src, file)
@@ -340,6 +357,7 @@ func readGenDecl(out *goFile, d *ast.GenDecl, text func(ast.Node) string, scope 
 					}
 					out.decls[key] = body
 					out.vars[key] = true
+					out.valued[key] = len(s.Values) > 0
 					out.live[key] = !inert(s, scope.conversions)
 					out.strict[key] = !inertStrict(s, scope)
 					if out.live[key] {
@@ -439,6 +457,9 @@ type typeResolver struct {
 	// package whose files do not parse (pureNames).
 	funcs         func(name string) (pureFunc, bool)
 	importedFuncs func(importPath, name string) (pureFunc, bool)
+	// carries is set for the tree under test of a plan that carries tests
+	// (Input.Carries): no call of such a function is pure (workspaceCall).
+	carries bool
 	// vars and importedVars return a variable so, of a package's name
 	// that only one of its files declares, as a variable (pureVar).
 	vars         func(name string) (pureVar, bool)
@@ -781,7 +802,7 @@ func DiffGo(old, updated []byte) GoChange {
 // they are. One the change touched is compared from the map's commit, as
 // any is: what a landing did to it too counts with the change's own.
 func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile) GoChange {
-	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}, impure: map[string]string{}, probe: map[string]bool{}}
+	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}, impure: map[string]string{}, probe: map[string]bool{}, valued: map[string]bool{}}
 	before, after := empty, empty
 	if old != nil {
 		file, ok := readGo(old, oldTypes)
@@ -876,37 +897,42 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 			landedPath[spec[strings.IndexByte(spec, ' ')+1:]] = true
 		}
 	}
+	// renamed is set when an import that came or went gave a name of the file
+	// another meaning.
+	renamed := false
 	for _, spec := range after.imports {
-		local, importPath, _ := strings.Cut(spec, " ")
+		_, importPath, _ := strings.Cut(spec, " ")
 		if !had[importPath] && !landedPath[importPath] {
 			change.Imports = append(change.Imports, strings.Trim(importPath, `"`))
 		}
 		if slices.Contains(before.imports, spec) || old == nil || landedImport(spec) {
 			continue
 		}
-		// An import that came: no function that was there names it, unless
-		// it takes the name of something predeclared or of everything.
-		if local == "" {
-			local = path.Base(strings.Trim(importPath, `"`))
-		}
-		if local == "." || types.Universe.Lookup(local) != nil {
-			change.File = true
-		}
+		renamed = renamed || importTakes(spec, before, oldTypes, newTypes)
 	}
 	for _, spec := range before.imports {
 		// An import that went, or is written otherwise: with a base, one
 		// the base still holds (a landing took the others away).
-		if updated != nil && !slices.Contains(after.imports, spec) && (base == nil || landedImport(spec)) && importRebinds(spec, after, oldTypes, newTypes) {
-			change.File = true
+		if updated != nil && !slices.Contains(after.imports, spec) && (base == nil || landedImport(spec)) {
+			renamed = renamed || importRebinds(spec, after, oldTypes, newTypes)
 		}
 	}
 	if old != nil && updated != nil {
 		change.Directives = !sameDirectives(before, after) && (base == nil || !sameDirectives(base, after))
 		change.Constraints = !sameConstraints(before, after) && (base == nil || !sameConstraints(base, after))
-		change.File = change.File || change.Directives || change.Constraints
 	}
+	change.File = renamed || change.Directives || change.Constraints
 
 	pure := pureJudge{change: &change}
+	// variable notes one that Vars lists, by what each version of the file
+	// makes its value of as a process starts; a version may lack it.
+	variable := func(name string) {
+		change.Vars = append(change.Vars, varName(name))
+		change.Live = change.Live || before.live[name] || after.live[name]
+		change.LiveStrict = change.LiveStrict || before.strict[name] || after.strict[name]
+		pure.judge(name, "the initialiser", after)
+		pure.judge(name, "the old initialiser", before)
+	}
 	for name, body := range before.decls {
 		now, kept := after.decls[name]
 		if (kept && now == body) || landedDecl(name) {
@@ -916,11 +942,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 			names[name] = true
 		}
 		if before.vars[name] || after.vars[name] {
-			change.Vars = append(change.Vars, varName(name))
-			change.Live = change.Live || before.live[name] || after.live[name]
-			change.LiveStrict = change.LiveStrict || before.strict[name] || after.strict[name]
-			pure.judge(name, "the initialiser", after)
-			pure.judge(name, "the old initialiser", before)
+			variable(name)
 		}
 		// The members of a struct or an interface that changed, went or
 		// came: all of them when their order changed.
@@ -952,10 +974,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 			names[name] = true
 		}
 		if after.vars[name] {
-			change.Vars = append(change.Vars, varName(name))
-			change.Live = change.Live || after.live[name]
-			change.LiveStrict = change.LiveStrict || after.strict[name]
-			pure.judge(name, "the initialiser", after)
+			variable(name)
 		}
 	}
 	if change.File {
@@ -972,6 +991,17 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 		for name := range before.funcs {
 			if !slices.Contains(change.Funcs, name) {
 				change.Funcs = append(change.Funcs, name)
+			}
+		}
+	}
+	if renamed {
+		// A variable that kept its text is made anew as a process starts, of
+		// what the file's names stand for now. What it was made of before
+		// counts as it does for one whose text changed: a test may have seen
+		// what that did.
+		for name := range after.vars {
+			if same(before.decls, after.decls, name) {
+				variable(name)
 			}
 		}
 	}
@@ -1082,6 +1112,35 @@ func importRebinds(spec string, after *goFile, oldTypes, newTypes *typeResolver)
 			bound = true
 		}
 		if !bound && after.idents[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// importTakes reports whether an import of the new version of a file, "name
+// path", that the old version does not have as written changes what code of
+// the old version means that kept its text. Go lets no file import a package
+// under a name that the package of the file declares, and a name an import
+// had is importRebinds' question. What is left is an import that takes the
+// name of something predeclared or, with a dot, of anything; and one that
+// takes a name the old version of the file holds and its package declared
+// then, in this file or another: a declaration that went or was renamed.
+// Code that read a field of the variable limits, or called a method of it,
+// reads the package limits now, and says the same.
+func importTakes(spec string, before *goFile, oldTypes, newTypes *typeResolver) bool {
+	local, quoted, _ := strings.Cut(spec, " ")
+	importPath := strings.Trim(quoted, `"`)
+	named := local
+	if named == "" {
+		named = path.Base(importPath)
+	}
+	if named == "." || types.Universe.Lookup(named) != nil {
+		return true
+	}
+	for _, name := range importNames(local, importPath, newTypes) {
+		_, declared := before.decls[name]
+		if before.idents[name] && (declared || oldTypes != nil && oldTypes.declares(name)) {
 			return true
 		}
 	}
