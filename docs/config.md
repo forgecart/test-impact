@@ -228,7 +228,7 @@ For `prune`, such a file keeps no job, unless `nx.jobInputs` lists it.
 Do not mark what goes into the code or the data under test: a code generator, the version of a library or of a test server, a script that fills a database.
 What such a file does depends on the code it meets.
 
-**What you give up.** Code that landed between the green run and the tree under test has not run under the changed file, except for the tests the plan picks.
+**What you give up.** What landed between the green run and the tree under test, code or another file that decides how the tests run, has not run with the changed file, except for the tests the plan picks.
 A workflow that gives the tests less memory, say, may be green with the code of its day and give too little for a test that landed since.
 Such a failure shows later: in a run that picks the test, or in the recording of every test after the landing (`backstop`) where that uses the file too.
 
