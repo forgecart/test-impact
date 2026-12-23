@@ -182,7 +182,7 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
   - an input that names no file of the tree: what it names may lie behind a link, in a submodule or where git ignores it, and may have changed under another path.
     An input of `nx.json` under `{projectRoot}` has to name a file of one project;
   - a file that a generator has among its inputs by its own name, by a path or by a pattern that ends in it, as `{workspaceRoot}/nx.json` and `{workspaceRoot}/**/project.json` do: it may write what the file says into its code.
-    A generator here is a target with `outputs`, in the project file or in a default that may be its. An empty list of them is none;
+    A generator here is a target of any project with `outputs`, in the project file or in a default that may be its. An empty list of them is none;
   - a set that came, went or has another name, for a plugin may ask for it; but a project's own set that comes over one of `nx.json`, or goes, is held against that one;
   - one more pattern with `!`, and any change of the patterns of a list that has only such ones under a root, for these alone take every other file of it;
   - a list with a pattern that does otherwise than its first character says: a `!` further in, for `{projectRoot}/src/!(vendor)/**/*` leaves `vendor` out for every other pattern too; a `!` before a group at the root, for `!{workspaceRoot}/(a|b)/**/*` takes every other folder; and a part that ends in `?`, `+` or `@`, for Nx before 24 may drop such a pattern;
@@ -196,8 +196,8 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
   In any other module such a record is trusted, as it is for every other file outside the module.
   Four things stay unseen:
   - the lists that a plugin gives a project, and its `outputs`;
-  - what a generator reads of `nx.json` or of a project file that it does not have among its inputs by name: where it leaves something of a comment or of the inputs, the change alters that. Nx counts `nx.json` for every task by itself, so no list need name it;
-  - a file behind a link, where the input takes a file elsewhere too: the change names it by the path that the link leads to;
+  - what a generator reads of `nx.json` or of a project file, where its target has no `outputs` or does not have the file among its inputs by name: where it leaves something of a comment or of the inputs, the change alters that. Nx counts `nx.json` for every task by itself, so no list need name it;
+  - a file behind a link, or one that git ignores, where the input takes a file elsewhere too: the change names the one by the path that the link leads to, and the other not at all;
   - what an earlier job left in Nx's cache, where it outlives the job: a generator that lacked an input may have answered with old code, and once it has the input it runs, so what it leaves may differ though nothing else changed.
 - **The project file of a project whose targets every Go test target runs first**, such as a shared code generation project.
   Its targets change generated code that no recording has seen.

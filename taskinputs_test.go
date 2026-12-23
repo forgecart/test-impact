@@ -350,19 +350,20 @@ func TestInputsThatCameWithWhatTheyNameRunEveryTest(t *testing.T) {
 func TestAVariableThatTheChangeTakesBackRunsEveryTest(t *testing.T) {
 	t.Parallel()
 	const env = "tools/env.sh"
-	was := taskTree(env, "export AREA=eu\n")
-	updated := maps.Clone(was)
-	updated["nx.json"] = edit(t, workspaceText, `{"env": "GOFLAGS"}`, `{"env": "GOFLAGS"}, {"env": "STOCK"}`)
+	before := map[string]map[string]string{"changed": taskTree(env, "export AREA=eu\n"), "brought": taskTree()}
 	for landed, grew := range map[string]bool{"export STOCK=eu\n": false, "export AREA=us\n": true} {
-		base := maps.Clone(was)
-		base[env] = landed
-		m, tests := oneTestMap()
-		plan := selectPlan(t, testimpact.Input{
-			Config: exampleConfig(t), Map: m, Tests: tests, Source: baseSource{source: source{old: was, updated: updated}, base: base},
-			Changes: []testimpact.Change{{Path: "nx.json", Status: 'M'}, {Path: env, Status: 'M'}}, Since: []testimpact.Change{{Path: env, Status: 'M'}},
-		})
-		if every := plan.Mode == testimpact.ModeFull; every == grew {
-			t.Errorf("a landing wrote %q, and the change takes it back: mode %q (%q), want every test: %t", landed, plan.Mode, plan.Full, !grew)
+		for how, was := range before {
+			base, updated := maps.Clone(was), maps.Clone(was)
+			base[env] = landed
+			updated["nx.json"] = edit(t, workspaceText, `{"env": "GOFLAGS"}`, `{"env": "GOFLAGS"}, {"env": "STOCK"}`)
+			m, tests := oneTestMap()
+			plan := selectPlan(t, testimpact.Input{
+				Config: exampleConfig(t), Map: m, Tests: tests, Source: baseSource{source: source{old: was, updated: updated}, base: base},
+				Changes: []testimpact.Change{{Path: "nx.json", Status: 'M'}, {Path: env, Status: 'M'}}, Since: []testimpact.Change{{Path: env, Status: 'M'}},
+			})
+			if every := plan.Mode == testimpact.ModeFull; every == grew {
+				t.Errorf("a landing %s the file with %q, and the change takes it back: mode %q (%q), want every test: %t", how, landed, plan.Mode, plan.Full, !grew)
+			}
 		}
 	}
 }
@@ -485,9 +486,11 @@ func TestATaskFileThatAGeneratorNamesRunsEveryTest(t *testing.T) {
 		{"by a set of the dependencies", nx, gen(`"^none"`), []string{`"none": []`, `"none": ["{workspaceRoot}/nx.json"]`}, false},
 		{"by a set that it does not take", nx, gen(`"code"`), []string{`"none": []`, `"none": ["{workspaceRoot}/nx.json"]`}, true},
 		{"by a default with outputs", nx, `{}`, []string{`"inputs": ["checks", `, `"inputs": ["{workspaceRoot}/nx.json", "checks", `}, false},
+		{"by no input of a default with outputs", nx, `{"targets": {"codegen": {}}}`, nil, true},
 		{"by a default without outputs", nx, `{}`, []string{`"^code", "versions"]`, `"^code", "versions", "{workspaceRoot}/nx.json"]`}, true},
 		{"by a default, with outputs of its own", nx, `{"targets": {"test": {"outputs": ["{projectRoot}/cover"]}}}`, []string{`"^code", "versions"]`, `"^code", "versions", "{workspaceRoot}/nx.json"]`}, false},
 		{"by the default of an executor without outputs, beside one with them", nx, `{}`, []string{`"test": {`, `"nx:run-commands": {`, `"^code", "versions"]`, `"^code", "versions", "{workspaceRoot}/nx.json"]`}, true},
+		{"by the default of an executor that leaves none, beside one with outputs, in a project without a target", nx, `{"name": "tools"}`, []string{`"test": {`, `"nx:noop": {"outputs": [], `, `"codegen": {`, `"nx:run-commands": {`, `"^code", "versions"]`, `"^code", "versions", "{workspaceRoot}/nx.json"]`}, true},
 		{"by a default that is not its", nx, `{"targets": {"gen": {"outputs": ["{projectRoot}/gen"]}}}`, []string{`"^code", "versions"]`, `"^code", "versions", "{workspaceRoot}/nx.json"]`}, true},
 		{"with the outputs of a default", nx, `{"targets": {"codegen": {"inputs": ["{workspaceRoot}/nx.json"]}}}`, nil, false},
 		{"with the outputs of its executor's default", nx, `{"targets": {"gen": {"executor": "nx:run-commands", "inputs": ["{workspaceRoot}/nx.json"]}}}`, []string{`"codegen": {`, `"nx:run-commands": {`}, false},
@@ -504,7 +507,8 @@ func TestATaskFileThatAGeneratorNamesRunsEveryTest(t *testing.T) {
 		{"with those of another folder", proto, gen(`"{workspaceRoot}/apps/*/project.json"`), nil, true},
 		{"by a set of its own, for its own file", proto, `{"namedInputs": {"own": ["{projectRoot}/project.json"]}, ` + strings.TrimPrefix(gen(`"own"`), "{"), nil, true},
 		{"by a set of the dependencies, which it has too", proto, `{"namedInputs": {"own": ["{projectRoot}/project.json"]}, ` + strings.TrimPrefix(gen(`"^own"`), "{"), nil, true},
-		{"by a set that a dependency has of its own", proto, gen(`"^own"`), []string{`"targets"`, `"namedInputs": {"own": ["{projectRoot}/project.json"]}, "targets"`}, false},
+		{"by a set that a dependency alone has", proto, gen(`"^own"`), []string{`"targets"`, `"namedInputs": {"own": ["{projectRoot}/project.json"]}, "targets"`}, false},
+		{"by a set that a dependency has over that of the workspace", proto, gen(`"^none"`), []string{`"targets"`, `"namedInputs": {"none": ["{projectRoot}/project.json"]}, "targets"`}, false},
 		{"by the path of its own", proto, gen(`"{projectRoot}/project.json"`), nil, true},
 		{"by the path of its own, which it says lies elsewhere", proto, `{"root": "proto", ` + strings.TrimPrefix(gen(`"{projectRoot}/project.json"`), "{"), nil, false},
 		{"with the project's own generator", proto, `{}`, []string{`["checks", `, `["checks", "{projectRoot}/project.json", `}, false},
@@ -525,6 +529,10 @@ func TestATaskFileThatAGeneratorNamesRunsEveryTest(t *testing.T) {
 			}
 		})
 	}
+	// So does a default that no project file has a target for: a project may be
+	// without a file.
+	byDefault := edit(t, workspaceText, `"inputs": ["checks", `, `"inputs": ["{workspaceRoot}/proto/project.json", "checks", `)
+	checkBeside(t, taskTree(nx, byDefault), proto, edit(t, protoText, `The contracts.`, `Contracts.`), nil, false)
 	// An input that comes with the change counts as well.
 	checkBeside(t, taskTree(), nx, edit(t, workspaceText, `tools/check.sh"]`, `tools/check.sh", "{workspaceRoot}/nx.json"]`), nil, false)
 	checkBeside(t, taskTree(), proto, edit(t, protoText, `["checks", `, `["checks", "{projectRoot}/project.json", `), nil, false)
@@ -977,6 +985,13 @@ func TestInputsThatMoveBetweenTheFilesOfOneChange(t *testing.T) {
 	if plan := selectPlan(t, testimpact.Input{Config: exampleConfig(t), Map: m, Tests: tests, Source: src, Changes: changes}); plan.Mode != testimpact.ModeEmpty {
 		t.Errorf("a list of a project file that no rule names takes less: mode %q (%q), want %q", plan.Mode, plan.Full, testimpact.ModeEmpty)
 	}
+	// Where a set of nx.json makes the list of another project take less, the rule
+	// of nx.json says so, and that of a project file beside it does not.
+	text := edit(t, protoText, `"quiet", `, ``)
+	tree := taskTree(project, text, orders, `{"targets": {"lint": {"inputs": ["quiet", "none"]}}}`)
+	first := map[string]beforeAfter{"nx.json": {workspaceText, edit(t, workspaceText, `"none": []`, `"none": ["{projectRoot}/go.mod"]`)}}
+	checkBeside(t, tree, project, edit(t, text, `The contracts.`, `Contracts.`), first, true)
+	checkBeside(t, tree, "nx.json", first["nx.json"].is, nil, false)
 }
 
 // A file of the task runner that runs no test by itself reaches the tests

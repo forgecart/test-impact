@@ -123,7 +123,7 @@ func ownLists(src []byte) bool {
 	var file struct {
 		Nx struct{ NamedInputs, Targets any }
 	}
-	return src != nil && json.Unmarshal(src, &file) != nil || file.Nx.NamedInputs != nil || file.Nx.Targets != nil
+	return json.Unmarshal(src, &file) != nil || file.Nx.NamedInputs != nil || file.Nx.Targets != nil
 }
 
 // plainInput is the text of an entry of which it is known what it does to its
@@ -221,7 +221,7 @@ func arrivalOf(kind []string, root string) arrival {
 // covers reports whether the pattern may take a file, or where that may be a
 // folder one that lies in it (mayTake).
 func (a arrival) covers(file string, folder bool) bool {
-	return a.glob != "" && mayTake(strings.Split(a.root+"/"+a.glob, "/"), strings.Split(file, "/"), folder)
+	return mayTake(strings.Split(a.root+"/"+a.glob, "/"), strings.Split(file, "/"), folder)
 }
 
 // touched reports whether another file of the change c is of may change what
@@ -257,13 +257,13 @@ func (s *selection) touched(c Change, came map[arrival]bool) bool {
 // tree under test. What it names may lie behind a link then, in a submodule or
 // where git ignores it, and a change of it has another path or none. What came
 // to a list of nx.json came to that of every project, and one of them has to
-// have the file.
+// have the file: such a pattern is asked under any folder alone.
 func (s *selection) unseen(came map[arrival]bool, files []string) bool {
 	for a := range came {
-		if inAny := (arrival{root: "**", glob: a.glob}); came[inAny] {
-			a = inAny
+		if a.glob == "" || a.root != "**" && came[arrival{root: "**", glob: a.glob}] {
+			continue
 		}
-		if a.glob != "" && !slices.ContainsFunc(files, func(file string) bool {
+		if !slices.ContainsFunc(files, func(file string) bool {
 			if !a.covers(file, false) {
 				return false
 			}
@@ -340,19 +340,18 @@ func retold(changed string, is map[string]said) bool {
 		}
 		return false
 	}
-	// "^" names a set of the projects that one depends on, as each has it.
-	sets := map[string]bool{}
+	// named are the lists, a set's among them, that name the file in a project.
+	named := map[[4]string]bool{}
 	for project, its := range is {
 		for at, list := range its.lists {
-			if at[0] == "set" && names(project, list) {
-				sets[`"^`+at[1]+`"`] = true
-			}
+			named[at] = named[at] || names(project, list)
 		}
 	}
 	for project, its := range is {
 		reads := func(at [4]string) bool {
 			for entry := range its.lists[at] {
-				if sets[entry] {
+				// "^" names a set of the projects that this one depends on.
+				if named[[4]string{"set", strings.Trim(entry, `"^`)}] {
 					return true
 				}
 			}
