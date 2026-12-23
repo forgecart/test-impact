@@ -468,14 +468,15 @@ type selection struct {
 	// pure are the constants and the convertible types each package
 	// declares, by the same keys (pureIn).
 	pure map[string]pureDecls
-	// start is what the startup rules read of the trees (startup.go), and
-	// protos what the proto files code is generated from say (protoinit.go),
-	// both shared with the selection of stale.
-	start  *startState
-	protos *protoSources
-	// answeredFor reports a Go file a proto file answers for, which users
-	// passes by; nil where none does (protoSeers).
+	// protos is what the proto files code is generated from say
+	// (protoinit.go), shared with the selection of stale. answeredFor reports
+	// a Go file one of them answers for, which users passes by; nil where
+	// none does (protoSeers).
+	protos      *protoSources
 	answeredFor func(file string) bool
+	// start is what the startup rules read of the trees (startup.go),
+	// shared with the selection of stale.
+	start *startState
 	// inDB is set while the rules of a migration or fixture pick
 	// (dbChange); codeReached are the tests any other rule picked, which
 	// no stand-in for Seed may be (resolveSeeds).

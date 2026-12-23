@@ -115,15 +115,15 @@ type goFile struct {
 	// initialiser calls or receives (inert), strict those whose initialiser
 	// may run code or fail (inertStrict). impure says, of a live one, why
 	// its initialiser is not pure, "" when it is, probe marks a pure one
-	// that may still fail (pureInit), and proto one that a proto file
-	// showed to be pure (protoVar).
+	// that may still fail (pureInit), and proto lists those that a proto
+	// file showed to be pure (protoVar).
 	decls  map[string]string
 	vars   map[string]bool
 	live   map[string]bool
 	strict map[string]bool
 	impure map[string]string
 	probe  map[string]bool
-	proto  map[string]bool
+	proto  []string
 	// imports are the import specs, "name path"; directives the //go:
 	// comment lines.
 	imports    []string
@@ -171,7 +171,7 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 	out := &goFile{
 		pkg: file.Name.Name, funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{},
 		decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{},
-		impure: map[string]string{}, probe: map[string]bool{}, proto: map[string]bool{}, idents: map[string]bool{},
+		impure: map[string]string{}, probe: map[string]bool{}, idents: map[string]bool{},
 	}
 	for _, group := range file.Comments {
 		for _, comment := range group.List {
@@ -245,7 +245,9 @@ func readGenDecl(out *goFile, d *ast.GenDecl, text func(ast.Node) string, scope 
 					if out.live[key] {
 						answered := scope.types.answered()
 						out.impure[key], out.probe[key] = pureInit(s, scope)
-						out.proto[key] = scope.types.answered() > answered
+						if scope.types.answered() > answered {
+							out.proto = append(out.proto, key)
+						}
 					}
 				}
 				continue
@@ -679,7 +681,7 @@ func DiffGo(old, updated []byte) GoChange {
 // touched is compared from the map's commit, as any is: what a landing did
 // to it too counts with the change's own.
 func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile) GoChange {
-	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}, impure: map[string]string{}, probe: map[string]bool{}, proto: map[string]bool{}}
+	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}, impure: map[string]string{}, probe: map[string]bool{}}
 	before, after := empty, empty
 	if old != nil {
 		file, ok := readGo(old, oldTypes)
@@ -1049,7 +1051,7 @@ func (p *pureJudge) judge(key, version string, file *goFile) {
 		return
 	}
 	p.change.Probe = p.change.Probe || file.probe[key]
-	p.change.FromProto = p.change.FromProto || file.proto[key]
+	p.change.FromProto = p.change.FromProto || slices.Contains(file.proto, key)
 }
 
 // first returns, of the variables in name order, why the first one's
