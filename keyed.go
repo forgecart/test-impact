@@ -473,8 +473,8 @@ func (s *selection) since(file string) bool {
 // know that such a file imports, directly or through others, however long
 // they stood. They are read once, for the first keyed file of the change.
 func (s *selection) landed(came map[string]bool) []string {
-	if s.landedIn != nil {
-		return s.landedIn
+	if s.read.landedIn != nil {
+		return s.read.landedIn
 	}
 	packages := maps.Clone(came)
 	var files []string
@@ -496,8 +496,8 @@ func (s *selection) landed(came map[string]bool) []string {
 			}
 		}
 	}
-	s.landedIn = append([]string{}, sortedKeys(packages)...)
-	return s.landedIn
+	s.read.landedIn = append([]string{}, sortedKeys(packages)...)
+	return s.read.landedIn
 }
 
 // names words, for a reason, that code names a key, and in which tree.
