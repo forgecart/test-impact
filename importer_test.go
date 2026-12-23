@@ -459,6 +459,7 @@ func TestAFirstTimeImportRunsOneTestWhereAPackageAboveTheImporterMayFailAtStart(
 		{name: "an index by a constant that names it", old: map[string]string{"libs/w/w.go": "package w\n\nimport \"example.com/repo/libs/i\"\n\nconst Place = i.Place\n", "libs/v/v.go": above2}, fails: "third in libs/v/v.go"},
 		{name: "an index by a constant of its own that names it", old: map[string]string{"libs/w/w.go": strings.NewReplacer("i.Place", "place", "var all", "const place = i.Place\n\nvar all").Replace(above)}, fails: "third in libs/w/w.go"},
 		{name: "an importer with a program beside it", old: map[string]string{"libs/w/w.go": above, "libs/i/gen.go": "//go:build ignore\n\npackage main\n\nfunc main() {}\n"}, fails: "third in libs/w/w.go"},
+		{name: "a package of another name than its directory, with a program beside it", old: map[string]string{"libs/w/gen.go": "//go:build ignore\n\npackage main\n\nfunc main() {}\n", "libs/w/w.go": strings.NewReplacer("package w", "package wide", "i.Place", "place", "var all", "const place = i.Place\n\nvar all").Replace(above)}, fails: "third in libs/w/w.go"},
 		{name: "a package that imports it now", old: map[string]string{"libs/v/v.go": "package v\n"}, updated: map[string]string{"libs/v/v.go": strings.Replace(above, "package w", "package v", 1)}, fails: "third in libs/v/v.go"},
 		{name: "an index that names nothing that changed", old: map[string]string{"libs/w/w.go": strings.ReplaceAll(above, "i.Place", "i.First"), "libs/i/b.go": "package i\n\nconst First = 0\n"}},
 	}

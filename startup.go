@@ -370,8 +370,8 @@ func (s *selection) failsBy(dir string) map[string]string {
 				// is a program that no build takes.
 				pkg := cmp.Or(s.clauseOf(from, false), path.Base(from))
 				if user == from {
-					if read, ok := readGo(src, nil); ok {
-						pkg = read.pkg
+					if file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.PackageClauseOnly); err == nil {
+						pkg = file.Name.Name
 					}
 				}
 				uses, _ := FindUses(src, importPath, pkg, user == from, names[from], nil)
