@@ -114,6 +114,11 @@
 //     //go: directive other than an embed pattern or that is linked and is
 //     not Go (edgeRule); every such binary where the map does not list
 //     what it links;
+//   - it is the cheapest test of a binary that an import of the change
+//     links a package into anew, and no other rule picks any test: what
+//     the binaries link is read with a recording, and a landing that
+//     records no test would leave the next map with the old list (relink,
+//     startup.go);
 //   - it executed generated code whose source changed: the query of a
 //     changed .sql file, the code of a changed .proto file (one under
 //     testdata, or outside Generated.Proto.Root where the config names

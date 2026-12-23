@@ -97,11 +97,11 @@ func shopInput(t *testing.T, linked []string, old, updated map[string]string) te
 	return in
 }
 
-// shopPicks plans in and returns the tests of e2e/shop it picks, with the
-// first reason of each, and the plan.
+// shopPicks plans in, beside a new test (besideNew), and returns the tests of
+// e2e/shop it picks, with the first reason of each, and the plan.
 func shopPicks(t *testing.T, in testimpact.Input) ([]string, map[string]string, testimpact.Plan) {
 	t.Helper()
-	plan := selectPlan(t, in)
+	plan := besideNew(t, in)
 	if plan.Mode == testimpact.ModeFull {
 		t.Fatalf("the plan runs every test: %q", plan.Full)
 	}
@@ -198,7 +198,7 @@ func TestATestFilesNewImportThatRunsNothingAtStartReachesTheTestsThatNameItAlone
 			var want []string
 			if c.anew != "" {
 				want = []string{"e2e/shop/shop_test.go imports " + kit + ", which no file of its package did: what that links anew (" + c.anew + ") only makes values when the test binary starts " +
-					"(no init function, no initialiser that is not pure, no link directive, no cgo, no file but Go), and no package starts in another order: no test of e2e/shop is picked for it"}
+					"(no init function, no initialiser that is not pure or calls a function of the workspace, no link directive, no cgo, no file but Go), and no package starts in another order: no test of e2e/shop is picked for it"}
 			}
 			if notes := importNotes(plan); !slices.Equal(notes, want) {
 				t.Errorf("notes = %q, want %q", notes, want)
@@ -330,6 +330,19 @@ func TestATestFilesNewImportThatMayActAtStartReachesThePackage(t *testing.T) {
 			},
 			"", "the initialiser of _ in libs/money/m.go is not pure: it calls store.Register, which is not known to act on its arguments alone",
 		},
+		{
+			"an initialiser that calls a function of the package, pure as it is",
+			kitOnly("package kit\n\nvar K = made()\n\nfunc made() int { return 1 }\n"),
+			"", "the initialiser of K in libs/kit/kit.go is not pure: it calls made, which is not known to act on its arguments alone",
+		},
+		{
+			"an initialiser that calls a function of another package of the workspace, pure as it is",
+			map[string]string{
+				"libs/kit/kit.go": "package kit\n\nimport \"example.com/repo/libs/money\"\n\nvar K = money.Cents()\n",
+				"libs/money/m.go": "package money\n\nfunc Cents() int { return 1 }\n",
+			},
+			"", "the initialiser of K in libs/kit/kit.go is not pure: it calls money.Cents, which is not known to act on its arguments alone",
+		},
 		{"a package outside the workspace", nil, gaining(t, shopTest, `_ "example.org/driver"`), "example.org/driver is no package of the workspace, and the binary does not link it yet"},
 		{"a package of the standard library that the binary does not link", nil, gaining(t, shopTest, `_ "html"`), "html is no package of the workspace, and the binary does not link it yet"},
 		{
@@ -362,6 +375,62 @@ func TestATestFilesNewImportThatMayActAtStartReachesThePackage(t *testing.T) {
 				t.Errorf("the reason of TestOne = %q, want it to end with %q", reasons["TestOne"], want)
 			}
 		})
+	}
+}
+
+// What the test binaries link is read with a recording: a landing that
+// records no test carries the lists of the map before, by which a binary
+// does not link what this import brings, and a later change of that would
+// not reach its tests. So where nothing else runs, one test does.
+func TestAPlanOfNoTestRunsOneWhereABinaryLinksAPackageAnew(t *testing.T) {
+	t.Parallel()
+	const reason = " for the first time, and no other test runs: the next map learns what the test binaries link only from a recording, so one test runs"
+	shop := func(updated map[string]string, links ...string) testimpact.Input {
+		tree := shopTree()
+		maps.Copy(tree, updated)
+		return shopInput(t, append(slices.Clone(shopLinked), links...), shopTree(), tree)
+	}
+	own, changes := firstImport(map[string]string{"libs/f/f.go": "package f\n"}, mp+"libs/f")
+	blank := gaining(t, shopTest, `_ "`+kit+`"`)
+	const plain = "package kit\n\nconst K = 1\n"
+	cases := []struct {
+		name string
+		in   testimpact.Input
+		want string
+		why  string
+	}{
+		{"an import of a test file", shop(map[string]string{"e2e/shop/shop_test.go": blank, "libs/kit/kit.go": plain}), "e2e/shop TestFour", "e2e/shop/shop_test.go imports " + kit + reason},
+		{
+			"an import of the package's own file",
+			// Of the recorded tests the tree has the map's first alone.
+			testimpact.Input{Config: fixtureConfig(t), Map: startupMap(startupLinked), Tests: map[string][]string{"e2e/a": {"TestA"}}, Source: own, Changes: changes},
+			"e2e/a TestA", "libs/i/a.go imports " + mp + "libs/f" + reason,
+		},
+		{"an import that a test names", shop(map[string]string{"e2e/shop/shop_test.go": usingKit(t), "libs/kit/kit.go": plain}), "e2e/shop TestFive", "its test function changed in"},
+		{"an import of a package the binary links already", shop(map[string]string{"e2e/shop/shop_test.go": gaining(t, shopTest, `_ "`+mp+`libs/store"`)}), "", ""},
+	}
+	for _, c := range cases {
+		plan := selectPlan(t, c.in)
+		var got []string
+		for _, pick := range plan.Picks {
+			got = append(got, pick.Package+" "+pick.Name)
+		}
+		if strings.Join(got, ", ") != c.want {
+			t.Errorf("%s: picked %q, want %q", c.name, got, c.want)
+		} else if len(got) > 0 && !strings.Contains(plan.Picks[0].Reason, c.why) {
+			t.Errorf("%s: %s runs because %q, want a reason that holds %q", c.name, c.want, plan.Picks[0].Reason, c.why)
+		}
+	}
+}
+
+// An import of the package's own file is held to more: an initialiser that
+// may fail reaches every test whose binary links the package, pure as it is.
+func TestAPureInitialiserIsNoReasonForTheImportOfATestFileAlone(t *testing.T) {
+	t.Parallel()
+	src, changes := firstImport(map[string]string{"libs/f/f.go": "package f\n\nimport \"regexp\"\n\nvar shape = regexp.MustCompile(\"^a$\")\n"}, mp+"libs/f")
+	got, plan := startupPicks(t, fixtureConfig(t), src, append(slices.Clone(startupLinked), "regexp"), changes)
+	if why := ": the initialiser of shape in libs/f/f.go can run code or fail at start"; !slices.Equal(got, every) || !strings.HasSuffix(plan.Picks[0].Reason, why) {
+		t.Errorf("picked %q (%q), want %q for a reason that ends with %q", got, reasonsOf(plan), every, why)
 	}
 }
 

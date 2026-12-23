@@ -482,6 +482,10 @@ type selection struct {
 	// hold code of a landing that names a key of one (landed).
 	keyed    map[string]*keyReach
 	landedIn []string
+	// relinked are the tests, by their places, whose binary an import of the
+	// change links a package into anew without picking them, each with the
+	// import (linksAnew).
+	relinked map[int]string
 	// builders is what the builders of each share reach, by the share's
 	// builders (builderReachOf); values the names each package directory
 	// names as values (valuesIn), nil for one whose file does not parse.
@@ -834,6 +838,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 	// later file or the stale pass picks is no stand-in.
 	s.resolveSeeds(func(at int) bool { return s.codeReached[at] || s.staleReached[at] }, &plan)
 	s.seedAnswers(&plan)
+	s.relink()
 
 	full := len(plan.Full) > 0
 	for at, p := range s.picks {

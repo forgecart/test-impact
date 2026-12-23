@@ -36,13 +36,17 @@ import (
 //
 // A test file's first import of a package (testImport) is linked anew into
 // one binary, its own package's. There a closure of any number of packages
-// is judged, a pure initialiser (pure.go) is no reason, and the order is
-// kept where no package that was there can start between the test file's
-// package and the last of the new ones (testOrder). A package that the
-// binary links already runs nothing more, but the test file's package now
-// starts after it: the order is kept where it did before (testWaits). So it
-// is for an import that went, of a package that stays in the binary, where
-// the test file's package still waits for it (testLeft).
+// is judged, a pure initialiser (pure.go) that calls no function of the
+// workspace is no reason, and the order is kept where no package that was
+// there can start between the test file's package and the last of the new
+// ones (testOrder). A package that the binary links already runs nothing
+// more, but the test file's package now starts after it: the order is kept
+// where it did before (testWaits). So it is for an import that went, of a
+// package that stays in the binary, where the test file's package still
+// waits for it (testLeft).
+//
+// Where an import links a package anew and picks no test, and no other rule
+// does, one test runs for the next map's sake (relink).
 //
 // An init function that only registers into a listed registry
 // (Registries, registryOnly) is seen only by the tests that executed the
@@ -107,7 +111,11 @@ type startFacts struct {
 	// cannot be told; "" when it does nothing.
 	why string
 	// acts is why, but that an initialiser is a reason only where it is
-	// not pure (pure.go); fails is set when a pure one may still fail.
+	// not pure (pure.go) or calls a function of the workspace: every test
+	// of the binary then executes that function as it starts, and the
+	// records of those not picked, which the next map carries, would not
+	// say so. A later change that has it act would not reach them. fails is
+	// set when an initialiser that is no such reason may still fail.
 	acts  string
 	fails bool
 }
@@ -201,6 +209,7 @@ func (s *selection) newImport(file, imported string) bool {
 			continue
 		}
 		quiet[binary], keeper = true, j
+		s.linksAnew(at, file, imported)
 	}
 	if len(quiet) > 0 {
 		order := "(" + imported + " starts before " + keeper + " in the linker's order, " + dir + " waits for " + keeper + ", and " + keeper + " waits for every import of " + imported + ")"
@@ -210,6 +219,29 @@ func (s *selection) newImport(file, imported string) bool {
 		s.notes = append(s.notes, file+" imports "+imported+" for the first time: what that links anew does nothing when a process starts (no init function, no initialiser that can run code or fail, no link directive, no cgo, no file but Go), and no package starts in another order "+order+": no test is picked for it in "+strconv.Itoa(len(quiet))+" of the "+strconv.Itoa(len(binaries))+" binaries that link "+dir)
 	}
 	return picked
+}
+
+// linksAnew notes that an import of a file links a package anew into the
+// binary of the test at place at, for which it does not pick it (relink).
+func (s *selection) linksAnew(at int, file, imported string) {
+	if s.relinked == nil {
+		s.relinked = map[int]string{}
+	}
+	s.relinked[at] = cmp.Or(s.relinked[at], file+" imports "+imported)
+}
+
+// relink picks a test for what linksAnew noted where no rule picks any. What
+// the test binaries link is read with a recording, of however few tests: a
+// landing that records none carries what the map before says of them (Carry).
+// By that, a binary that links a package anew does not link it, and a later
+// change of the package would not reach its tests.
+func (s *selection) relink() {
+	if len(s.picks)+len(s.extra) > 0 {
+		return
+	}
+	if at := s.cheapest(slices.Sorted(maps.Keys(s.relinked))); at >= 0 {
+		s.pick(at, s.relinked[at]+" for the first time, and no other test runs: the next map learns what the test binaries link only from a recording, so one test runs")
+	}
 }
 
 // firstLink judges what a first-time import of the workspace package in
@@ -715,6 +747,9 @@ func (s *selection) startWork(dir string, files []string, parsed map[string]*ast
 		}
 	}
 	known := s.resolver(dir, false)
+	// A pure initialiser may call a function of the workspace (pureFunc), but
+	// not here (startFacts.acts); why asks of no function.
+	known.funcs, known.importedFuncs = nil, nil
 	for _, file := range files {
 		tree, ok := parsed[file]
 		if !ok {
@@ -732,8 +767,8 @@ func (s *selection) startWork(dir string, files []string, parsed map[string]*ast
 // fileStartWork says what one file of a package does when a process
 // starts: an init function, cgo, a link directive, or an initialiser that
 // can run code or fail; "" for nothing. acts is the same, but that an
-// initialiser counts only where it is not pure, and fails is set when a
-// pure one may still fail.
+// initialiser counts only where it is not pure by what known says, and
+// fails is set when a pure one may still fail.
 func fileStartWork(file string, parsed *ast.File, known *typeResolver) (why, acts string, fails bool) {
 	for _, decl := range parsed.Decls {
 		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "init" {

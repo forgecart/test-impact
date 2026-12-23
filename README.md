@@ -118,7 +118,7 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | a pure initialiser, such as a `regexp.MustCompile` of a constant or a lookup of a service or method by its constant name in a generated protobuf descriptor | the tests that read its variable, and the cheapest test of each binary that links the package, where the call may still panic |
 | a test function | that test |
 | a test file outside its test functions (a helper, a variable) | the tests that name what changed, directly or through other declarations of the test files; else every test of the package |
-| an import that a test file gained or lost | no more than the code that uses it does, where what it links anew into the test binary runs nothing at start (no `init` function, no initialiser that is not pure), what it named is still linked, and no package starts in another order; else every test of the package |
+| an import that a test file gained or lost | no more than the code that uses it does, where what it links anew into the test binary runs nothing at start (no `init` function, no initialiser that is not pure or that calls a function of the workspace), what it named is still linked, and no package starts in another order; else every test of the package |
 | a file a test opened at run time | the tests that opened it (where tests were recorded side by side, every test running then is counted, see [Limitations](#limitations)); a file outside the planned module needs `otherFiles: reached` or a `quiet` entry, else every test runs |
 | a file added to or removed from a directory a test listed | the tests that listed the nearest such directory |
 | a file a `//go:embed` pattern takes | the tests that executed the embedding package, or only those that executed a reader of an unexported variable; for JSON the config lists as keyed, those whose code names a key that came, went or changed its value |
@@ -130,10 +130,11 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | a function a test executes only in some runs | every test that executed its package (level `sometimes`) |
 | a Go file under the paths of state one test process builds and others use (`shared`) | every test that executed the share's entry |
 
-Two cases are about the map rather than the change:
+Three cases are about the map rather than the change:
 
 - A test the map does not hold, new or never recorded, always runs.
 - Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, or a package that came after the map's commit, or a key of a keyed file that such a package, or a function a landing added, names (level `stale`); the backstop names what such a record misses.
+- What the test binaries link is read with a recording. Where an import brings a package into a test binary for the first time and no rule picks any test, the cheapest test of such a binary runs all the same: a landing that records no test would leave the next map with the old list.
 
 ## Install
 

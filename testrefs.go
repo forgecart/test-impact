@@ -775,18 +775,19 @@ func (s *selection) testFileDecls(c Change, dir string) (reached bool, why strin
 // of it may still fail when the test binary starts, in every test alike.
 func (s *selection) quietTestImport(dir, file, importPath string, anew closureJudgement) bool {
 	imports := file + " imports " + importPath + ", which no file of its package did"
-	note := imports + ": what that links anew (" + strings.Join(anew.members, ", ") + ") only makes values when the test binary starts (no init function, no initialiser that is not pure, no link directive, no cgo, no file but Go), and no package starts in another order: "
+	note := imports + ": what that links anew (" + strings.Join(anew.members, ", ") + ") only makes values when the test binary starts (no init function, no initialiser that is not pure or calls a function of the workspace, no link directive, no cgo, no file but Go), and no package starts in another order: "
+	var tests []int
+	for at, t := range s.in.Map.Tests {
+		if t.Package == dir {
+			tests = append(tests, at)
+			s.linksAnew(at, file, importPath)
+		}
+	}
 	if !slices.ContainsFunc(anew.members, func(member string) bool { return s.startFacts(member).fails }) {
 		s.notes = append(s.notes, note+"no test of "+dir+" is picked for it")
 		return false
 	}
 	s.notes = append(s.notes, note+"the cheapest test of "+dir+" is picked for it, for an initialiser may still fail")
-	var tests []int
-	for at, t := range s.in.Map.Tests {
-		if t.Package == dir {
-			tests = append(tests, at)
-		}
-	}
 	at := s.cheapest(tests)
 	return at >= 0 && s.pick(at, "the test file "+imports+", and a pure initialiser of what that links anew may fail when the test binary starts, in every test of it alike: the cheapest test of its binary")
 }
