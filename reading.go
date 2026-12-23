@@ -106,7 +106,7 @@ func (r *reading) selection(in Input) *selection {
 		dbs: r.dbs, bodies: r.bodies, structs: r.structs, declared: r.declared, clauses: r.clauses, interfaces: r.interfaces, pure: r.pure,
 		embedded: r.embedded, testDecls: r.testDecls, builders: r.builders, values: r.values,
 		picks: map[int]*Pick{}, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{},
-		codeReached: map[int]bool{}, dropped: map[int]bool{}, landings: map[string]*landing{},
+		codeReached: map[int]bool{}, dropped: map[int]bool{}, landings: map[string]*landing{}, testData: map[string]string{},
 	}
 }
 
