@@ -40,7 +40,9 @@
 // than the code they now run, and such a test is picked for that only
 // where a file of the change says what no record can answer: a migration,
 // a fixture or the roles, which reach a test by what its record says it
-// used of its database, or a file in or under a package that came between
+// used of its database, a project file of the module whose targets run as
+// before (SameRuns), which reaches one by what its record says it opened,
+// or a file in or under a package that came between
 // M and B, which the map does not know and of which M holds no Go file but
 // test files (a file of the change in such a package is reached through
 // them). That the map does not know a package is not enough: it knows the

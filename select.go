@@ -883,8 +883,10 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // change's base. Such a test is picked for that only where a file
 // of the change says what no record can answer: a migration, a fixture or
 // the roles (dbKind), which reach a test by what its record says it used of
-// its database (but at the level stale=came), or a file in or under a
-// package that came after the map's commit, which no record knows: one the
+// its database (but at the level stale=came), a project file of the module
+// whose targets run as before (sameRuns), which reaches a test by what its
+// record says it opened, or a file in or under a package that came after
+// the map's commit, which no record knows: one the
 // map does not know and of which the repository held no Go file but test
 // files at the map's commit (heldGo); a file of the change that picks one
 // is reached. Which records are old is judged at every rule's widest
@@ -1018,13 +1020,24 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 			// lies in no package that came after the map's commit.
 			continue
 		}
-		if s.in.Config.dbKind(c.Path) != "" {
+		said := ""
+		switch {
+		case s.in.Config.dbKind(c.Path) != "":
 			// A migration or a fixture reaches a test by what its record
 			// says it used of its database (dbuse.go), and lies in no
 			// package: an older record says nothing of what the test uses
 			// now.
+			said = "used of its database"
+		case s.in.Config.ProjectOf(c.Path, s.in.Map.Module) != "" && s.sameRuns(c):
+			// A project file of the module that runs no test by itself, for
+			// its targets run as before, reaches the tests that opened it,
+			// and an older record does not say what the test opens now. At
+			// stale=came too: any other change of the file runs every test.
+			said = "opened"
+		}
+		if said != "" {
 			for _, at := range stale {
-				reached[c.Path] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+c.Path+", which reaches a test by what its record says it used of its database") || reached[c.Path]
+				reached[c.Path] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+c.Path+", which reaches a test by what its record says it "+said) || reached[c.Path]
 			}
 			relay(func(int) bool { return true })
 			continue

@@ -4,6 +4,7 @@
 package testimpact_test
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -69,7 +70,7 @@ func TestAProjectFileThatChangedItsInputsSaysTheSameOfItsRuns(t *testing.T) {
 			if updated == projectText {
 				t.Fatal("the case changes nothing")
 			}
-			if !testimpact.SameRuns([]byte(projectText), []byte(updated)) || !testimpact.SameRuns([]byte(updated), []byte(projectText)) {
+			if !testimpact.SameRuns([]byte(projectText), []byte(updated), nil) || !testimpact.SameRuns([]byte(updated), []byte(projectText), nil) {
 				t.Error("the change counts, want it to leave how the targets run as it was")
 			}
 		})
@@ -87,9 +88,77 @@ func TestProjectFilesWithoutTargetsAreComparedToo(t *testing.T) {
 		`{"name": "orders", "implicitDependencies": []}`:                                                           false,
 		`{"name": "orders", "implicitDependencies": ["rules"], "targets": {"test": {"inputs": ["source"]}}}`:       false,
 	} {
-		if got := testimpact.SameRuns([]byte(file), []byte(updated)); got != want {
+		if got := testimpact.SameRuns([]byte(file), []byte(updated), nil); got != want {
 			t.Errorf("%s: %v, want %v", updated, got, want)
 		}
+	}
+}
+
+// A target may leave files though its own keys name no outputs: a default of
+// nx.json names them, or a plugin of the task runner gives them, and then
+// another target runs it first. Its inputs count.
+func TestTheInputsOfATargetThatMayLeaveFilesCount(t *testing.T) {
+	t.Parallel()
+	const byExecutor = `{"targetDefaults": {"nx:run-commands": {"outputs": ["{projectRoot}/gen"]}}}`
+	for _, c := range []struct {
+		name string
+		// gen are the keys of the target whose inputs change, test those of
+		// another, and nx is nx.json, "" for none.
+		gen, test, nx string
+		// same is true where the inputs do not count.
+		same bool
+	}{
+		{"no nx.json", ``, ``, ``, true},
+		{"an nx.json without defaults", ``, ``, `{"namedInputs": {"default": ["{projectRoot}/**/*"]}}`, true},
+		{"a default without outputs", ``, ``, `{"targetDefaults": {"gen": {"cache": true, "inputs": ["default"]}, "test": {"dependsOn": ["^build"]}}}`, true},
+		{"outputs of its name's default", ``, ``, `{"targetDefaults": {"gen": {"outputs": ["{projectRoot}/gen"]}}}`, false},
+		{"outputs of another name's default", ``, ``, `{"targetDefaults": {"regen": {"outputs": ["{projectRoot}/gen"]}}}`, true},
+		{"outputs of its executor's default", `"executor": "nx:run-commands"`, ``, byExecutor, false},
+		{"outputs of another executor's default", `"executor": "nx:run-script"`, ``, byExecutor, true},
+		{"outputs of a default for an executor, and it names none", ``, ``, byExecutor, false},
+		{"outputs of a pattern's default", ``, ``, `{"targetDefaults": {"g*": {"outputs": ["{projectRoot}/gen"]}}}`, false},
+		{"outputs of a default for some projects", ``, ``, `{"targetDefaults": {"gen": [{"cache": true}, {"projects": ["orders"], "outputs": ["{projectRoot}/gen"]}]}}`, false},
+		{"a target that runs it first", ``, `"dependsOn": ["lint", "gen"]`, ``, false},
+		{"a target that runs it first in the projects it depends on", ``, `"dependsOn": ["^gen"]`, ``, false},
+		{"a target that runs a project's first", ``, `"dependsOn": ["orders:gen"]`, ``, false},
+		{"a target that runs it first, written as an object", ``, `"dependsOn": [{"target": "gen", "projects": ["orders"]}]`, ``, false},
+		{"a target that runs first what a pattern names", ``, `"dependsOn": ["g*"]`, ``, false},
+		{"a target that runs first what cannot be read", ``, `"dependsOn": [["lint"]]`, ``, false},
+		{"a target that runs others first", ``, `"dependsOn": ["lint", "^regen", "gen:lint", {"target": "lint", "projects": ["gen"]}]`, ``, true},
+		{"a default that runs it first", ``, ``, `{"targetDefaults": {"test": {"dependsOn": ["gen"]}}}`, false},
+		{"a default for some projects that runs it first", ``, ``, `{"targetDefaults": {"test": [{"dependsOn": ["lint"]}, {"projects": ["orders"], "dependsOn": ["gen"]}]}}`, false},
+		{"a dependsOn that is no list", ``, `"dependsOn": "lint"`, ``, false},
+		{"an nx.json that does not parse", ``, ``, `{"targetDefaults": {}`, false},
+		{"defaults that are no object", ``, ``, `{"targetDefaults": ["gen"]}`, false},
+		{"a default that is no object", ``, ``, `{"targetDefaults": {"lint": "gen"}}`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			file := func(inputs string) []byte {
+				gen := `"inputs": [` + inputs + `]`
+				if c.gen != "" {
+					gen += ", " + c.gen
+				}
+				return []byte(`{"name": "orders", "targets": {"gen": {` + gen + `}, "test": {` + c.test + `}}}`)
+			}
+			var nx []byte
+			if c.nx != "" {
+				nx = []byte(c.nx)
+			}
+			if got := testimpact.SameRuns(file(`"default"`), file(`"default", "schema"`), nx); got != c.same {
+				t.Errorf("the inputs left out: %v, want %v", got, c.same)
+			}
+			if !c.same {
+				return
+			}
+			// What may leave files counts however little of it is there.
+			for _, more := range []string{`"outputs": []`, `"outputs": null`} {
+				c.gen = more
+				if testimpact.SameRuns(file(`"default"`), file(`"default", "schema"`), nx) {
+					t.Errorf("with %s the inputs are left out", more)
+				}
+			}
+		})
 	}
 }
 
@@ -151,7 +220,7 @@ func TestAProjectFileThatMayChangeARunSaysAnotherThing(t *testing.T) {
 	for name, updated := range projectChanges(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if testimpact.SameRuns([]byte(projectText), []byte(updated)) || testimpact.SameRuns([]byte(updated), []byte(projectText)) {
+			if testimpact.SameRuns([]byte(projectText), []byte(updated), nil) || testimpact.SameRuns([]byte(updated), []byte(projectText), nil) {
 				t.Error("the change does not count, want it to")
 			}
 		})
@@ -160,11 +229,11 @@ func TestAProjectFileThatMayChangeARunSaysAnotherThing(t *testing.T) {
 		"no file": "", "a file that does not parse": "{", "a file that is no object": "1", "a file with more behind it": "{}}",
 		"targets that are no object": `{"targets": []}`, "a target that is no object": `{"targets": {"test": 1}}`,
 	} {
-		if testimpact.SameRuns([]byte(src), []byte(src)) {
+		if testimpact.SameRuns([]byte(src), []byte(src), nil) {
 			t.Errorf("%s on both sides: the two cannot be compared, and are the same", name)
 		}
 	}
-	if testimpact.SameRuns(nil, []byte(projectText)) || testimpact.SameRuns([]byte(projectText), nil) || testimpact.SameRuns(nil, nil) {
+	if testimpact.SameRuns(nil, []byte(projectText), nil) || testimpact.SameRuns([]byte(projectText), nil, nil) || testimpact.SameRuns(nil, nil, nil) {
 		t.Error("a file that is not there says the same as one that is")
 	}
 }
@@ -235,17 +304,22 @@ func TestAProjectFileThatMayChangeARunRunsEveryTest(t *testing.T) {
 	if plan := projectPlan(t, exampleConfig(t), file, "e2e", both, 'A'); plan.Mode != testimpact.ModeFull {
 		t.Errorf("a file that came, in a source that holds an older one: mode %q, want every test", plan.Mode)
 	}
-	const listed = "db/project.json"
 	newInput := edit(t, projectText, `"{workspaceRoot}/schemas/a.json"`, `"{workspaceRoot}/schemas/b.json"`)
+	leaves := source{old: map[string]string{file: projectText}, updated: map[string]string{file: newInput, "nx.json": `{"targetDefaults": {"test": {"outputs": ["{projectRoot}/gen"]}}}`}}
+	if plan := projectPlan(t, exampleConfig(t), file, "e2e", leaves, 'M'); plan.Mode != testimpact.ModeFull {
+		t.Errorf("an input of a target that leaves files by nx.json: mode %q, want every test", plan.Mode)
+	}
+	const listed = "db/project.json"
 	plan := projectPlan(t, exampleConfig(t), listed, "e2e", source{old: map[string]string{listed: projectText}, updated: map[string]string{listed: newInput}}, 'M')
 	if plan.Mode != testimpact.ModeFull {
 		t.Errorf("a project file under fullRun: mode %q, want every test", plan.Mode)
 	}
 }
 
-// Where a landing changed the file too, the change is what it did from its
-// base on.
-func TestAProjectFileALandingChangedTooIsComparedFromTheBase(t *testing.T) {
+// Where a landing changed the file too, the change is judged from its base
+// and from the map's commit: neither the change nor the landing may have
+// touched how the targets run.
+func TestAProjectFileALandingChangedTooIsComparedWithBoth(t *testing.T) {
 	t.Parallel()
 	const file = "e2e/project.json"
 	newInput := func(text string) string {
@@ -261,7 +335,9 @@ func TestAProjectFileALandingChangedTooIsComparedFromTheBase(t *testing.T) {
 		src  testimpact.Source
 		want string
 	}{
-		{"an option landed, and the change adds an input", trees(projectText, newOption, newInput(newOption)), testimpact.ModePicked},
+		{"an input landed, and the change adds a comment", trees(projectText, newInput(projectText), edit(t, newInput(projectText), `"lint": {}`, `"lint": {"//": "None yet."}`)), testimpact.ModePicked},
+		{"an input landed, and the change takes it back", trees(projectText, newInput(projectText), projectText), testimpact.ModePicked},
+		{"an option landed, and the change adds an input", trees(projectText, newOption, newInput(newOption)), testimpact.ModeFull},
 		{"an option landed, and the change takes it back", trees(projectText, newOption, projectText), testimpact.ModeFull},
 		{"an option landed, and the change takes it back with a new input", trees(projectText, newOption, newInput(projectText)), testimpact.ModeFull},
 		{"an input landed, and the change has an option", trees(projectText, newInput(projectText), newInput(newOption)), testimpact.ModeFull},
@@ -280,5 +356,55 @@ func TestAProjectFileALandingChangedTooIsComparedFromTheBase(t *testing.T) {
 	other := testimpact.Change{Path: "libs/host/gate/decider.go", Status: 'M'}
 	if plan := projectPlan(t, exampleConfig(t), file, "e2e", trees(projectText, projectText, newInput(projectText)).source, 'M', other); plan.Mode != testimpact.ModePicked {
 		t.Errorf("another file landed, in a source without the base: mode %q (%q), want %q", plan.Mode, plan.Full, testimpact.ModePicked)
+	}
+}
+
+// A record older than the code it runs does not say what its test opens
+// now: the test runs for a project file of the module whose targets run as
+// before, at every level. For another project's file, which runs no test by
+// itself however it changed, its record is trusted as for any file.
+func TestAProjectFileRunsTheTestsWhoseRecordIsOld(t *testing.T) {
+	t.Parallel()
+	newInput := edit(t, projectText, `"{workspaceRoot}/schemas/a.json"`, `"{workspaceRoot}/schemas/b.json"`)
+	came := testimpact.Levels{Stale: "came"}
+	for _, c := range []struct {
+		file   string
+		levels testimpact.Levels
+		want   bool
+	}{
+		{"e2e/project.json", testimpact.Levels{}, true},
+		{"e2e/host/project.json", testimpact.Levels{}, true},
+		{"project.json", testimpact.Levels{}, true},
+		{"libs/p/project.json", testimpact.Levels{}, false},
+		{"e2e/project.json", came, true},
+		{"libs/p/project.json", came, false},
+	} {
+		t.Run(c.file+" "+c.levels.String(), func(t *testing.T) {
+			t.Parallel()
+			in := staleFixture(t, nil, nil)
+			trees := in.Source.(source)
+			trees.old[c.file], trees.updated[c.file] = projectText, newInput
+			in.Changes, in.Levels = []testimpact.Change{{Path: c.file, Status: 'M'}}, c.levels
+			plan := selectPlan(t, in)
+			want := map[string][]string{}
+			var unreached []string
+			if c.want {
+				reason := "its record is older than the code it runs (executed libs/p/p.go F, which changed, since the map's commit), and the change touches " + c.file + ", which reaches a test by what its record says it opened"
+				want["e2e/a TestOld"], want["e2e/a TestStale"] = []string{reason}, []string{reason}
+			} else {
+				unreached = []string{c.file}
+			}
+			if got := reasonsByTest(plan); plan.Mode == testimpact.ModeFull || !reflect.DeepEqual(got, want) {
+				t.Errorf("mode %q (%q), picked %q, want %q", plan.Mode, plan.Full, got, want)
+			}
+			if !slices.Equal(plan.Unreached, unreached) {
+				t.Errorf("unreached %q, want %q", plan.Unreached, unreached)
+			}
+			// One that may change a run gives no test a reason of its own.
+			trees.updated[c.file] = edit(t, projectText, `"-short"`, `"-v"`)
+			if plan := selectPlan(t, in); len(plan.Picks) != 0 || plan.Instead != nil && len(plan.Instead.Picks) != 0 {
+				t.Errorf("an option changed: picked %+v, and %+v beside %q, want none", plan.Picks, plan.Instead, plan.Full)
+			}
+		})
 	}
 }

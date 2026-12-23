@@ -345,7 +345,7 @@ func (r *reach) unreached(dir string, strict bool) (packages int, stays string) 
 		if why := r.jobInput(c.Path); why != "" && !isModuleFile(c.Path) {
 			return 0, c.Path + " changed: " + why
 		}
-		if why := r.cfg.ProjectOf(c.Path, dir); why != "" && !testimpact.SameRuns(r.src.Old(c.Path), r.src.New(c.Path)) {
+		if why := r.cfg.ProjectOf(c.Path, dir); why != "" && !testimpact.SameRuns(r.src.Old(c.Path), r.src.New(c.Path), r.src.New("nx.json")) {
 			return 0, c.Path + " changed: " + why
 		}
 		if gen := r.generatedBy(c.Path); gen != "" && built[gen] {

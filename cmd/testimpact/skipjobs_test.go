@@ -116,6 +116,15 @@ func TestPruneLeavesOutAModulesJobOnlyWhenTheChangeReachesNoneOfItsCode(t *testi
 			[]string{leftA, leftP},
 		},
 		{
+			"the inputs of a target that leaves files by nx.json", "M\x00libs/project.json\x00", &empty,
+			func(c *clone) {
+				c.blobs[firstCommit+":libs/project.json"] = `{"targets": {"test": {"inputs": ["goModule"]}}}`
+				c.blobs[secondCommit+":libs/project.json"] = `{"targets": {"test": {"inputs": ["goModule", "goWorkspace"]}}}`
+				c.blobs[secondCommit+":nx.json"] = `{"targetDefaults": {"test": {"outputs": ["{projectRoot}/gen"]}}}`
+			},
+			[]string{leftP},
+		},
+		{
 			"an option of a target of a directory the module lies under", "M\x00libs/project.json\x00", &empty,
 			func(c *clone) {
 				c.blobs[firstCommit+":libs/project.json"] = `{"targets": {"test": {"inputs": ["goModule"], "options": {"race": true}}}}`
