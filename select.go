@@ -85,6 +85,13 @@ type Rule struct {
 	// from its base, the gate's question, such a file reaches the tests
 	// that opened it, as any file does.
 	RecordingOnly bool
+	// GateOnly marks a path that only the gate runs and reads, such as its
+	// workflow: how a test is recorded does not depend on it. Where every
+	// test runs beside the recording (Input.RunsRest), such a file asks for
+	// no new record, and reaches the tests that opened it, as any file does.
+	// In every other plan the rule counts, for a plan of a recording may be
+	// the gate's too.
+	GateOnly bool
 	// Except are globs of path.Match for the files of a rule of a
 	// directory that it leaves out, such as a doc.go that holds only the
 	// package's comment: such a file is judged as any file is, by the map,
@@ -100,6 +107,14 @@ type Rule struct {
 	// moduleFile marks the built-in rules of a module's go.mod and go.sum,
 	// which Input.BuildList answers for where it is worked out.
 	moduleFile bool
+}
+
+// Takes reports whether a changed file falls under the rule. A test file the
+// go command builds into its package's test binary (packageTestFile) falls
+// under no rule of the selector's own code (Selector), and a file that Except
+// names under no rule that names it.
+func (r Rule) Takes(file string) bool {
+	return (!r.Selector || !packageTestFile(file)) && matches(r.Pattern, file) && !r.excepts(file)
 }
 
 // Tool is a file outside the Go code that stands behind a package: its
@@ -384,6 +399,11 @@ type Input struct {
 	// the failures of such a recording are held against (Plan.Instead) is
 	// what the gate's rules pick.
 	Carries bool
+	// RunsRest is set for the plan of a run after a merge that runs every
+	// test: those it picks are recorded, and the others run plainly beside
+	// them (testimpact plan -rest). A rule of every test then asks for a
+	// recording of every test, and one marked GateOnly asks for none.
+	RunsRest bool
 	// Levels narrows the rules that have levels (levels.go): the zero
 	// value is every rule at its widest, the selection as it always was. A
 	// reason that only a narrower level gives ends with
@@ -794,6 +814,10 @@ func selectReached(in Input) (Plan, map[string]bool) {
 		}
 		plan.Millis += t.Millis
 		switch {
+		case t.Plain && t.Skipped:
+			s.pick(at, "it skipped itself when it last ran, after its recording: what it executes now is not known")
+		case t.Plain && !t.Passed:
+			s.pick(at, "it failed when it last ran, after its recording")
 		case t.Skipped:
 			s.pick(at, "it skipped itself when it was recorded, so what it executes is not known")
 		case !t.Passed:
@@ -1411,7 +1435,8 @@ func (s *selection) unlisted(file string) bool {
 	if anyMatches(cfg.Quiet, file) || cfg.queryFile(file) || cfg.ProtoSource(file) || cfg.IsProjectFile(file) {
 		return false
 	}
-	if cfg.Spared(s.in.Proven, file) {
+	if cfg.Spared(s.in.Proven, file) || cfg.gateAlone(file, true) {
+		// A rule of every test lists it, and everyTest left it out.
 		return false
 	}
 	if _, ok := cfg.sqlcConfig(file); ok || s.sqlcListed(file) {

@@ -639,3 +639,23 @@ func TestATestRecordedBesideOthersWeighsItsShare(t *testing.T) {
 		t.Errorf("the weights = %v (timed %v), want %v", weights, timed, want)
 	}
 }
+
+// DealBeside counts what the shards hold already: a package that fits into
+// the part of a shard that is left to it goes there whole, and to the shard
+// that holds least.
+func TestDealBesideCountsWhatTheShardsHold(t *testing.T) {
+	t.Parallel()
+	tests := map[string][]string{"m/a": {"TestOne", "TestTwo"}}
+	weights := map[string]int64{"m/a TestOne": 50, "m/a TestTwo": 50}
+	got := testimpact.DealBeside(tests, weights, []int64{60, 50})
+	if len(got) != 2 || len(got[0]) != 0 || len(got[1]) != 1 || !got[1][0].Holds("TestOne") || !got[1][0].Holds("TestTwo") {
+		t.Errorf("beside 60 and 50 the package of 100 is dealt %+v, want it whole to the second shard", got)
+	}
+	// Alone it is more than half of what there is, and is cut.
+	if got := testimpact.DealBeside(tests, weights, []int64{0, 0}); len(got[0]) != 1 || len(got[1]) != 1 {
+		t.Errorf("with nothing beside it the package is dealt %+v, want a part to each shard", got)
+	}
+	if got := testimpact.DealBeside(tests, weights, nil); got != nil {
+		t.Errorf("over no shard: %+v, want nothing", got)
+	}
+}
