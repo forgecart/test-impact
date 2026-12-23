@@ -9,10 +9,11 @@ package main
 // request runs of its head branch, and its merge-queue runs. A run whose
 // verdict (verdict.go) holds the pull request's own red in the module
 // widens the level by trust.pr.onRed; a run that ended in success brings it
-// back by trust.pr.onGreen; nothing else moves it, and it is never narrower
-// than the shared level (testimpact.Trust.ReplayOwn). plan -own then judges
-// the change at the wider of the two, rule by rule. No run of another pull
-// request is read, and nothing here moves the shared level.
+// back by trust.pr.onGreen, unless its verdict leaves a picked test
+// unjudged; nothing else moves it, and it is never narrower than the shared
+// level (testimpact.Trust.ReplayOwn). plan -own then judges the change at
+// the wider of the two, rule by rule. No run of another pull request is
+// read, and nothing here moves the shared level.
 //
 // Each attempt of a run is read on its own: the selection artifact of a
 // job is named <github.selectionArtifact><job>-<attempt>, so an earlier
@@ -81,6 +82,7 @@ type ownEvent struct {
 	Module string `json:"module"`
 	// Class is what the attempt was to the own level: own (its red,
 	// trust.pr.onRed), green (trust.pr.onGreen), or one that moves nothing:
+	// unjudged (a failed test without an answer, which may be its red),
 	// flake, inherited, nontest, unpicked (only tests the plan did not pick
 	// failed as the pull request's own), cancelled, or none (no plan of
 	// the module, no verdict, or a verdict of no failure).
@@ -430,8 +432,10 @@ func (r *gateReader) ownEvents(number int, headRef, trunk, module string, counts
 // ownOutcome classes one attempt of a run for the module into e, and
 // returns what it does to the own level. An own red counts whatever the
 // run ended as, a cancelled run's among them: it was found before. Green
-// is a success that planned the module, whatever flakes its verdict holds.
-// It returns why where the attempt's conclusion cannot be read.
+// is a success that planned the module, whatever flakes its verdict holds,
+// but not with a picked test that is not judged: that one may be the pull
+// request's own red. It returns why where the attempt's conclusion cannot
+// be read.
 func (r *gateReader) ownOutcome(run prRun, attempt int, planned bool, verdicts []verdictFile, counts []string, e *ownEvent) (testimpact.OwnOutcome, string) {
 	if !planned {
 		e.Class, e.Why = classNone, "no job of it kept a plan of the module"
@@ -441,12 +445,14 @@ func (r *gateReader) ownOutcome(run prRun, attempt int, planned bool, verdicts [
 	for _, v := range verdicts {
 		tests = append(tests, v.Tests...)
 	}
+	unjudged := false
 	if slices.Contains(counts, testimpact.CountTest) {
 		var red []string
 		for _, t := range tests {
 			if t.Class == classOwn && t.Picked {
 				red = append(red, t.ID)
 			}
+			unjudged = unjudged || t.Class == classUnjudged && t.Picked
 		}
 		if len(red) > 0 {
 			e.Class, e.Why = classOwn, fmt.Sprintf("its verdict holds %d failed tests of the pull request's own that the plan picked (%s); it ended as %s", len(red), red[0], orUnfinished(run.Conclusion))
@@ -469,7 +475,7 @@ func (r *gateReader) ownOutcome(run prRun, attempt int, planned bool, verdicts [
 		conclusion = ended.Conclusion
 	}
 	switch {
-	case conclusion == "success":
+	case conclusion == "success" && !unjudged:
 		e.Class, e.Why = classGreen, "it ended in success and planned the module"
 		return testimpact.OwnGreen, ""
 	case conclusion == "cancelled":
@@ -486,14 +492,14 @@ func (r *gateReader) ownOutcome(run prRun, attempt int, planned bool, verdicts [
 			classes[class]++
 		}
 		e.Class = classNone
-		for _, class := range []string{classUnpicked, classInherited, classFlake, classNontest} {
+		for _, class := range []string{classUnjudged, classUnpicked, classInherited, classFlake, classNontest} {
 			if classes[class] > 0 {
 				e.Class = class
 				break
 			}
 		}
-		e.Why = fmt.Sprintf("its verdict holds no failed test of the pull request's own that the plan picked (%d unpicked, %d inherited, %d flake, %d nontest); it ended as %s",
-			classes[classUnpicked], classes[classInherited], classes[classFlake], classes[classNontest], orUnfinished(conclusion))
+		e.Why = fmt.Sprintf("its verdict holds no failed test of the pull request's own that the plan picked (%d unpicked, %d inherited, %d flake, %d nontest%s); it ended as %s",
+			classes[classUnpicked], classes[classInherited], classes[classFlake], classes[classNontest], unjudgedCount(classes[classUnjudged]), orUnfinished(conclusion))
 	}
 	return testimpact.OwnNothing, ""
 }
