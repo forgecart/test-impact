@@ -643,7 +643,8 @@ func (t Trust) Floor(rule RuleID) string {
 }
 
 // BuiltinFullRun are the rules every config has, before its own: a
-// module's files, the workspace's, and the config's own file.
+// module's files, the workspace's, and the config's own file. None is marked
+// Once; fullRules marks that of the config's file where the config says so.
 func BuiltinFullRun() []Rule {
 	return []Rule{
 		{Pattern: "**/go.mod", Why: "a module's requirements decide what every test binary is built from", moduleFile: true},
@@ -656,32 +657,44 @@ func BuiltinFullRun() []Rule {
 
 // fullRules are the rules of every test in the order they are read: the
 // built-in ones, the config's file where it lies under the root elsewhere
-// than DefaultConfigFile, then the config's own.
+// than DefaultConfigFile, then the config's own. The built-in rule of the
+// config's file is marked Once where a rule of the config so marked lists that
+// very path. A directory or a name that covers it does not mark it: the config
+// decides which tests a change picks at all.
 func (c *Config) fullRules() []Rule {
 	rules := BuiltinFullRun()
 	if c.File != "" && c.File != DefaultConfigFile {
 		rules = append(rules, Rule{Pattern: c.File, Why: configWhy})
+	}
+	if c.File != "" && slices.ContainsFunc(c.FullRun, func(r Rule) bool { return r.Once && r.Pattern == c.File }) {
+		for i := range rules {
+			rules[i].Once = rules[i].Pattern == c.File
+		}
 	}
 	return append(rules, c.FullRun...)
 }
 
 // FullRule returns the rule of every test that file falls under, as the
 // recording after a landing asks.
-func (c *Config) FullRule(file string) (Rule, bool) { return c.fullRuleBut(file, false, false) }
+func (c *Config) FullRule(file string) (Rule, bool) { return c.fullRuleBut(file, false, false, false) }
 
 // fullRuleBut is FullRule, without the two rules for a module's go.mod and
-// go.sum when butModuleFiles is set, and without the rules only the
+// go.sum when butModuleFiles is set, without the rules only the
 // recording runs when fromBase is set (Input.Blocks: the change is judged
-// from its base). A test file the go command builds into its package's
-// test binary (packageTestFile) falls under no rule of the selector's own
-// code (Rule.Selector), and a file a rule's Except names under no rule
-// that names it.
-func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase bool) (Rule, bool) {
+// from its base), and without those marked Once when butOnce is set. A test
+// file the go command builds into its package's test binary
+// (packageTestFile) falls under no rule of the selector's own code
+// (Rule.Selector), and a file a rule's Except names under no rule that
+// names it.
+func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase, butOnce bool) (Rule, bool) {
 	for _, rule := range c.fullRules() {
 		if butModuleFiles && rule.moduleFile {
 			continue
 		}
 		if fromBase && rule.RecordingOnly {
+			continue
+		}
+		if butOnce && rule.Once {
 			continue
 		}
 		if rule.Selector && packageTestFile(file) {

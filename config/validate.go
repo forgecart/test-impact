@@ -112,6 +112,18 @@ func (v *validator) excepts(key string, r fullRunKeys) []string {
 	return texts(r.Except)
 }
 
+// once checks the once of a fullRun rule: it is refused where it could never
+// spare a run.
+func (v *validator) once(key string, r fullRunKeys) bool {
+	switch {
+	case r.Once && r.RecordingOnly:
+		v.refuse(key+".once", "is true beside recordingOnly: only the plan of a recording reads such a rule, and a recording rests on no earlier run")
+	case r.Once && (r.Path == "go.work" || r.Path == "go.work.sum"):
+		v.refuse(key+".once", "is true on %s, for which a built-in rule runs every test each time: the file decides what the tests are built from", string(r.Path))
+	}
+	return r.Once
+}
+
 // patterns checks a list of patterns.
 func (v *validator) patterns(key string, list []text, kind patternKind) []string {
 	for i, p := range list {
@@ -272,7 +284,7 @@ func (v *validator) config(f *fileKeys) testimpact.Config {
 		key := fmt.Sprintf("fullRun[%d]", i)
 		cfg.FullRun = append(cfg.FullRun, testimpact.Rule{
 			Pattern: v.pattern(key+".path", r.Path, anyPattern), Why: v.why(key+".why", r.Why),
-			Selector: r.Selector, RecordingOnly: r.RecordingOnly, Except: v.excepts(key, r),
+			Selector: r.Selector, RecordingOnly: r.RecordingOnly, Except: v.excepts(key, r), Once: v.once(key, r),
 		})
 	}
 	for i, t := range f.Tooling {
