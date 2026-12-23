@@ -165,7 +165,7 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
 - **The project file of a project whose targets every Go test target runs first**, such as a shared code generation project.
   Its targets change generated code that no recording has seen.
   List that file in `fullRun` as well.
-- **`go.work` and `go.work.sum`** always run every test, and so does `.testimpact.yaml` itself.
+- **`go.work` and `go.work.sum`** always run every test, and so does `.testimpact.yaml` itself, unless it marks itself [`once`](config.md#once-one-green-run-is-enough).
   A changed `go.mod` or `go.sum` is judged by the module versions it resolves to.
   When those cannot be worked out, every test runs.
 - **Any other file outside the module** that no rule lists is decided by `otherFiles`.
