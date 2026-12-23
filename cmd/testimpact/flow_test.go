@@ -942,24 +942,25 @@ func TestPlanForARecordingSaysWhenEveryTestIsDueAndInHowManyShards(t *testing.T)
 
 	outputs := filepath.Join(t.TempDir(), "outputs")
 	p, _ := r.plan("-module", "e2e", "-map", fresh, "-full-after", "168h", "-shards", "12", "-shards-out", outputs)
-	// TestF took 400 s when recorded: two shards of 300 s.
-	if p.Mode != testimpact.ModePicked || !slices.Equal(p.Shards, []int{0, 1}) {
-		t.Errorf("a map with a full recording of an hour ago: plan = %s, shards %v, want picked in shards [0 1]", p.Mode, p.Shards)
+	// TestF took 400 s when recorded, more than the 300 s of a shard, but it
+	// is one test, and no shard is made for no test.
+	if p.Mode != testimpact.ModePicked || !slices.Equal(p.Shards, []int{0}) {
+		t.Errorf("a map with a full recording of an hour ago: plan = %s, shards %v, want picked in shard [0]", p.Mode, p.Shards)
 	}
-	if data, err := os.ReadFile(outputs); err != nil || string(data) != "shards=[0,1]\ncount=2\n" {
+	if data, err := os.ReadFile(outputs); err != nil || string(data) != "shards=[0]\ncount=1\n" {
 		t.Errorf("the job's outputs = %q, %v", data, err)
 	}
 	p, _ = r.plan("-module", "e2e", "-map", r.writeMap("old", &old), "-full-after", "168h", "-shards", "12")
 	if p.Instead == nil || p.Instead.Since != firstCommit || p.Instead.Mode != testimpact.ModePicked || !slices.Equal(p.Instead.Picks, []string{"e2e/a TestF"}) {
 		t.Errorf("a full recording of eight days ago: the plan it takes the place of is %+v, want TestF picked", p.Instead)
 	}
-	if p.Mode != testimpact.ModeFull || len(p.Picks) != 0 || len(p.Shards) != 3 || !strings.Contains(strings.Join(p.Full, " "), "more than 168h") {
-		// The two tests took 900 s when recorded: three shards of 300 s.
-		t.Errorf("a full recording of eight days ago: plan = %s %q, %d shards, want every test in 3", p.Mode, p.Full, len(p.Shards))
+	if p.Mode != testimpact.ModeFull || len(p.Picks) != 0 || len(p.Shards) != 2 || !strings.Contains(strings.Join(p.Full, " "), "more than 168h") {
+		// Two tests, of 900 s together when recorded: a shard for each.
+		t.Errorf("a full recording of eight days ago: plan = %s %q, %d shards, want every test in 2", p.Mode, p.Full, len(p.Shards))
 	}
 	p, _ = r.plan("-module", "e2e", "-map", r.writeMap("undated", &undated), "-full-after", "168h", "-shards", "12")
-	if p.Mode != testimpact.ModeFull || len(p.Shards) != 3 {
-		t.Errorf("a map that does not say when every test was recorded: plan = %s in %d shards, want every test in 3", p.Mode, len(p.Shards))
+	if p.Mode != testimpact.ModeFull || len(p.Shards) != 2 {
+		t.Errorf("a map that does not say when every test was recorded: plan = %s in %d shards, want every test in 2", p.Mode, len(p.Shards))
 	}
 	// The gate does not ask: an old full recording is no reason to run all.
 	p, _ = r.plan("-module", "e2e", "-map", r.writeMap("old", &old))
