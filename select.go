@@ -94,8 +94,8 @@ type Rule struct {
 	Except []string
 	// Once marks a path that decides merely how the tests run: one green
 	// run of every test with its content is enough. The rule says nothing of
-	// a file that such a run of an earlier commit of the change answers for
-	// (Input.Proven).
+	// a file that such a run answers for, an earlier commit's or one to come
+	// before the change lands (Input.Proven).
 	Once bool
 	// moduleFile marks the built-in rules of a module's go.mod and go.sum,
 	// which Input.BuildList answers for where it is worked out.
@@ -243,8 +243,8 @@ type Plan struct {
 	// tests that executed it the change reaches (blocks.go), and for a Go
 	// file a landing changed too before the change's base, what of it
 	// landed there and is no part of the change (landedOf). And, for a file
-	// an earlier run of every test answers for, that it does, or why the
-	// commit of that run was not used (Proven.Notes).
+	// another run of the change answers for, that it does, or why that run
+	// is not used (Proven.Notes).
 	Notes []string `json:"notes,omitempty"`
 	// Changed is the number of changed files.
 	Changed int `json:"changed"`
@@ -391,8 +391,8 @@ type Input struct {
 	// Seed's stand-in is chosen, and the records old are judged, as at the
 	// widest levels (withhold); stale=came may still leave them out.
 	Levels Levels
-	// Proven is an earlier commit of the change that was tested in full, and
-	// the files its run answers for; nil for none. A recording has none.
+	// Proven is another run of the change, an earlier commit's or one to
+	// come, and the files it answers for; nil for none. A recording has none.
 	Proven *Proven
 	// read is what an earlier selection of the same input but for its Levels
 	// read (Plan.read); nil where there is none.
@@ -1382,7 +1382,7 @@ func (s *selection) pickPackage(dir, reason string) bool {
 // (sqlcListed), no proto file code is generated from (ProtoSource), no
 // project file, no file of the database in a map that holds a catalog to
 // judge it by, no file a package embeds, and none that a rule marked Once
-// lists and an earlier run of every test answers for (Config.Spared).
+// lists and another run of the change answers for (Config.Spared).
 // The callers read the tools and the rules of every test before. A script
 // a test opens may still decide how every test runs, so a reader does not
 // answer for it.
@@ -2622,7 +2622,7 @@ func (p Plan) Print(w io.Writer) {
 		}
 		for _, note := range p.Notes {
 			// The others say how picks came to be, and there are none.
-			if strings.HasPrefix(note, provenNote) {
+			if ofAnotherRun(note) {
 				line("testimpact: %s", note)
 			}
 		}
