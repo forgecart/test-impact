@@ -299,6 +299,19 @@ func TestANewMemberOfATypeThatEmbedsAnotherCounts(t *testing.T) {
 	}
 }
 
+// A field may have the name of the type of another one, and neither stands for
+// the other.
+func TestAFieldThatHasTheNameOfAnothersTypeCounts(t *testing.T) {
+	t.Parallel()
+	const old = "package p\n\ntype A struct {\n\tB int\n\tc B\n}\n"
+	if got := testimpact.DiffGo([]byte(old), []byte(strings.Replace(old, "B int", "B int64", 1))); !slices.Equal(got.Members, []string{"B"}) {
+		t.Errorf("DiffGo = %+v, want the member B: its type changed", got)
+	}
+	if got := testimpact.DiffGo([]byte(old), []byte(strings.Replace(old, "c B", "c *B", 1))); !slices.Equal(got.Members, []string{"c"}) {
+		t.Errorf("DiffGo = %+v, want the member c alone", got)
+	}
+}
+
 func TestANewFileReachesTestsOnlyThroughWhatRunsWhenAProcessStarts(t *testing.T) {
 	t.Parallel()
 	plain := testimpact.DiffGo(nil, []byte("package p\n\nfunc Added() {}\n"))
