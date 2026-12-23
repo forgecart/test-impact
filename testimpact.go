@@ -71,7 +71,8 @@
 //     executed; where the blocks cannot say (touched), the function does;
 //   - it executed a function that names a declaration the change edits or
 //     removes: a constant, a variable, a type (its fields, their order, its
-//     methods, a method it gains), a field or a method by its name alone in
+//     methods; an exported method that it gains has a rule of its own,
+//     below), a field or a method by its name alone in
 //     any package that can be handed a value of the type (a selector on an
 //     import reads neither, and one that went with its type is looked for
 //     only where the test's record is older than its code). A constant, a
@@ -143,9 +144,11 @@
 //     see the method: an interface type or a lookup by reflection has its
 //     name, the type has the members of another and code selects that name,
 //     or the method may decide whether the type, or a struct that embeds it,
-//     has any at all. Elsewhere such a test runs only where it may list the
-//     methods of a type, or render a template that names this one; and the
-//     cheapest test that compiles the package does (methods.go);
+//     has any at all; and where what the code outside the repository and
+//     generated code ask for is not known. Elsewhere such a test runs only
+//     where it may list the methods of a type, or render a template that
+//     names this one; and the cheapest test that compiles the package does
+//     (methods.go, which says what the rule does not see);
 //   - it executed a package that embeds a changed file or embeds from a
 //     directory above it, or that stands for a changed tool (Tooling). A
 //     changed file that an unexported //go:embed variable takes reaches
@@ -1423,7 +1426,7 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	// says it.
 	m.Methods = fresh.Methods
 	if len(fresh.Packages) == 0 {
-		m.Methods = previous.Methods
+		m.Methods = previous.asked()
 	}
 	return m, nil
 }

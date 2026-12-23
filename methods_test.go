@@ -41,7 +41,7 @@ func gainFixture() (*testimpact.Map, map[string][]string, map[string]string) {
 		"libs/u": {at + "libs/h", at + "libs/u", "errors", "net/rpc", "reflect", "testing", "text/template"},
 		"libs/w": {at + "libs/w", "testing"},
 	})
-	m.Methods = &testimpact.Methods{Names: []string{"Render_All", "String"}}
+	m.Methods = &testimpact.Methods{Version: testimpact.MethodsVersion, Names: []string{"Render_All", "String"}}
 	tests := map[string][]string{"libs/h": {"TestIdle", "TestNew", "TestServe"}, "libs/u": {"TestNone", "TestUse"}, "libs/w": {"TestAlone"}}
 	tree := map[string]string{
 		"libs/h/h.go": "package h\n\ntype Handler struct{ n int }\n\nfunc NewHandler() *Handler { return &Handler{} }\n\n" +
@@ -116,6 +116,21 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 	generatedFrom := func(from string) func(*testimpact.Config) {
 		return func(cfg *testimpact.Config) { cfg.Generated.From = []string{from} }
 	}
+	// kept is a module outside the workspace that lies in the repository, in
+	// third_party/dep, or in vendor, and links has the binary of libs/u link
+	// a package of it.
+	kept := map[string]string{"third_party/dep/go.mod": "module example.org/dep // kept here\n", "libs/go.mod": "module example.com/repo/libs\n"}
+	links := func(importPath string) func(*testimpact.Map) {
+		return func(m *testimpact.Map) {
+			const at = testimpact.FixturePrefix
+			m.SetLinked(map[string][]string{"libs/h": {at + "libs/h"}, "libs/u": {at + "libs/h", at + "libs/u", importPath}, "libs/w": {at + "libs/w"}})
+		}
+	}
+	const asking = "package dep\n\ntype halver interface{ Half() int }\n"
+	full := func(cfg *testimpact.Config) {
+		cfg.OtherFiles = testimpact.OtherFilesFull
+		cfg.Quiet, cfg.Tooling = []string{"docs/"}, []testimpact.Tool{{Path: "tools/db.txt", Package: "libs/w"}}
+	}
 	const proto = "syntax = \"proto3\";\npackage x.v1;\noption go_package = \"example.com/repo/gen/x/v1;xv1\";\n"
 	cases := []struct {
 		name string
@@ -126,9 +141,13 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		both, old, landed, changed map[string]string
 		// method is what the change adds to libs/h/h.go: half where empty.
 		method string
-		// with makes the map the case's own, and config the config.
+		// with makes the map the case's own, and config the config. moved are
+		// the modules whose version the change moves, and proven another run
+		// of the change.
 		with   func(*testimpact.Map)
 		config func(*testimpact.Config)
+		moved  []testimpact.Moved
+		proven *testimpact.Proven
 		want   []string
 	}{
 		{name: "no code asks for it", want: compiled},
@@ -161,12 +180,39 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 
 		// What the map cannot say.
 		{name: "the map does not say what the code outside asks for", with: func(m *testimpact.Map) { m.Methods = nil }, want: users},
+		{name: "an older reader said it", with: func(m *testimpact.Map) { m.Methods.Version-- }, want: users},
+		{name: "a newer reader said it", with: func(m *testimpact.Map) { m.Methods.Version++ }, want: users},
 		{name: "a landing brought the interface", landed: map[string]string{"libs/w/port.go": "package w\n\ntype Halver interface{ Half() int }\n"}, want: users},
 		{name: "a landing brought it to a file that the change takes it from", old: map[string]string{"libs/w/port.go": "package w\n"},
 			landed:  map[string]string{"libs/w/port.go": "package w\n\ntype Halver interface{ Half() int }\n"},
 			changed: map[string]string{"libs/w/port.go": "package w\n\ntype Halver interface{ Whole() int }\n"}, want: users},
 		{name: "a landing changed a module's versions", landed: map[string]string{"libs/go.mod": "module example.com/repo/libs\n"}, want: users},
+		{name: "the change moves one that no binary links, which may be a generator's", changed: map[string]string{"libs/go.mod": "module example.com/repo/libs\n"}, moved: []testimpact.Moved{{Path: "example.org/gen", From: "v1.0.0", To: "v1.1.0"}}, want: users},
+		{name: "the change edits a file of every test that another run answers for", config: func(cfg *testimpact.Config) {
+			cfg.FullRun = append(cfg.FullRun, testimpact.Rule{Pattern: "tools/flags.txt", Why: "how the tests are built", Once: true})
+		}, changed: map[string]string{"tools/flags.txt": "-v\n"}, proven: &testimpact.Proven{Later: true}, want: users},
+		{name: "a landing changed a file that no rule lists", config: full, landed: map[string]string{"tools/gen.txt": "v2\n"}, want: users},
+		{name: "a landing changed a quiet file, and one behind a package", config: full, landed: map[string]string{"docs/notes.md": "Half\n", "tools/db.txt": "v2\n"}, want: compiled},
+		{name: "a landing changed a file that a config which reaches such files does not list", landed: map[string]string{"tools/gen.txt": "v2\n"}, want: compiled},
+		{name: "a landing changed a command that generates code", old: map[string]string{"libs/w/gen.go": "package w\n\n//go:generate mockgen -out x.go\n"}, landed: map[string]string{"libs/w/gen.go": "package w\n\n//go:generate mockgen -out x.go -all\n"}, want: users},
+		{name: "the change adds one", changed: map[string]string{"libs/w/gen.go": "package w\n\n//go:generate mockgen -out x.go\n"}, want: users},
+		{name: "the change moves one, and edits the line below", old: map[string]string{"libs/w/gen.go": "package w\n\n//go:generate mockgen -out x.go\n\nvar one = 1\n"}, changed: map[string]string{"libs/w/gen.go": "package w\n\nvar one = 2\n\n//go:generate mockgen -out x.go"}, want: compiled},
+		{name: "the change adds one to a file that is no Go file", changed: map[string]string{"docs/gen.md": "//go:generate mockgen\n"}, want: compiled},
+
+		// Code outside the workspace that the repository keeps.
+		{name: "the change edits a package that the repository keeps", both: kept, with: links("example.org/dep"), changed: map[string]string{"third_party/dep/dep.go": asking}, want: users},
+		{name: "a landing did", both: kept, with: links("example.org/dep"), landed: map[string]string{"third_party/dep/dep.go": asking}, want: users},
+		{name: "the change edits a file below one, which it may embed", both: kept, with: links("example.org/dep"), changed: map[string]string{"third_party/dep/pages/page.tmpl": "{{.Half}}"}, want: users},
+		{name: "the change edits a package of it that lies deeper", both: kept, with: links("example.org/dep/sub"), changed: map[string]string{"third_party/dep/sub/dep.go": asking}, want: users},
+		{name: "the change edits a vendored package", both: kept, with: links("example.org/dep"), changed: map[string]string{"libs/vendor/example.org/dep/dep.go": asking}, want: users},
+		{name: "the change edits one that a test binary links by a path of the workspace", both: map[string]string{"third_party/dep/go.mod": "module example.com/repo/dep\n"}, with: links("example.com/repo/dep"), changed: map[string]string{"third_party/dep/dep.go": asking}, want: users},
+		{name: "the change edits a package of it that no binary links", both: kept, with: links("example.org/dep/sub"), changed: map[string]string{"third_party/dep/dep.go": asking}, want: compiled},
+		{name: "the change edits a vendored package that no binary links", both: kept, with: links("example.org/dep"), changed: map[string]string{"libs/vendor/example.org/other/dep.go": asking}, want: compiled},
+		{name: "the change edits a test file of one", both: kept, with: links("example.org/dep"), changed: map[string]string{"third_party/dep/dep_test.go": asking}, want: compiled},
+		{name: "the change adds a file to a package of the workspace, and a document", both: kept, with: links("example.org/dep"), changed: map[string]string{"libs/w/more.go": "package w\n", "libs/docs/notes.md": "Half\n"}, want: compiled},
+		{name: "the change adds a file below one, which its tests may read", both: kept, with: links("example.org/dep"), changed: map[string]string{"libs/w/testdata/page.tmpl": "{{.Half}}"}, want: []string{"libs/h TestIdle", "libs/w TestAlone"}},
 		{name: "a landing took the interface away", old: map[string]string{"libs/w/port.go": "package w\n\ntype Halver interface{ Half() int }\n"}, landed: map[string]string{"libs/w/port.go": "package w\n"}, want: compiled},
+		{name: "a landing took the file of the interface away, which a generator may write now", old: map[string]string{"libs/w/port.go": "package w\n\ntype Halver interface{ Half() int }\n"}, landed: map[string]string{"libs/w/port.go": ""}, want: users},
 		{name: "a landing took a file away", old: map[string]string{"libs/w/port.go": "package w\n"}, landed: map[string]string{"libs/w/port.go": ""}, want: compiled},
 		{name: "a landing imports a package outside that no binary links", landed: map[string]string{"libs/w/more.go": "package w\n\nimport _ \"example.org/new\"\n"}, want: users},
 		{name: "a landing imports a package outside that a binary links", landed: map[string]string{"libs/w/more.go": "package w\n\nimport _ \"errors\"\n"}, want: compiled},
@@ -178,7 +224,9 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 			landed: map[string]string{"libs/w/more.go": "package w\n\nimport _ \"example.com/repo/libs/x\"\n"}, want: compiled},
 		{name: "a landing links generated code, which no tree holds", landed: map[string]string{"libs/w/more.go": "package w\n\nimport _ \"example.com/repo/libs/gen\"\n"}, want: users},
 		{name: "a landing's file does not parse", landed: map[string]string{"libs/w/more.go": "package w\n\nimport (\n"}, want: users},
-		{name: "a file that names it does not parse", both: map[string]string{"libs/w/more.go": "package w\n\nfunc Half(\n"}, want: users},
+		{name: "a file that names the type does not parse", both: uses("func Broken(x *h.Handler {"), want: users},
+		{name: "a file that may ask for it does not parse", both: map[string]string{"libs/w/more.go": "package w\n\ntype Halver interface {\n\tHalf(\n"}, want: users},
+		{name: "a file that names it otherwise does not parse", both: map[string]string{"libs/w/more.go": "package w\n\nfunc Half(\n"}, want: compiled},
 		{name: "a file that does not name it does not parse", both: map[string]string{"libs/w/more.go": "package w\n\nfunc PreHalf(HalfLife\n"}, want: compiled},
 		{name: "a landing changed a source of generated code that names it", old: map[string]string{"proto/x.proto": proto}, landed: map[string]string{"proto/x.proto": proto + "service X { rpc half(A) returns (B); }\n"}, want: users},
 		{name: "a landing changed one that does not", old: map[string]string{"proto/x.proto": proto}, landed: map[string]string{"proto/x.proto": proto + "service X { rpc Whole(A) returns (B); }\n"}, want: compiled},
@@ -191,12 +239,31 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "the change edits a source that names it already", old: map[string]string{"proto/x.proto": proto + "// Half.\n"}, changed: map[string]string{"proto/x.proto": proto + "// Half.\nmessage A {}\n"}, want: compiled},
 		{name: "the change puts it in place of another there", old: map[string]string{"proto/x.proto": proto + "service X { rpc Whole(A) returns (B); }\n"}, changed: map[string]string{"proto/x.proto": proto + "service X { rpc Half(A) returns (B); }\n"}, want: users},
 
+		{name: "the change renames an rpc whose name another service keeps", old: map[string]string{"proto/x.proto": proto + "service X { rpc Whole(A) returns (B); }\nservice Y { rpc Whole(A) returns (B); }\n"},
+			changed: map[string]string{"proto/x.proto": proto + "service X { rpc Half(A) returns (B); }\nservice Y { rpc Whole(A) returns (B); }\n"}, want: users},
+		{name: "the change moves an rpc to a new service, line for line", old: map[string]string{"proto/x.proto": proto + "service X {\nrpc One(A) returns (B);\nrpc Whole(A) returns (B);\n}\n"},
+			changed: map[string]string{"proto/x.proto": proto + "service X {\nrpc One(A) returns (B);\nrpc Half(A) returns (B);\n}\nservice Y {\nrpc Whole(A) returns (B);\n}\n"}, want: users},
+		{name: "the change adds its name beside an import, a message and a comment", old: map[string]string{"proto/x.proto": proto + "message A {}\nservice X { rpc Whole(A) returns (B); }\n"},
+			changed: map[string]string{"proto/x.proto": proto + "import \"proto/y.proto\";\n// A is one.\nmessage A { string a = 1; }\nmessage B {}\nservice X { rpc Half(A) returns (B); rpc Whole(A) returns (B); }\n"}, want: compiled},
+		{name: "the change adds its name to a source that does not parse", old: map[string]string{"proto/x.proto": proto + "service X {\n"}, changed: map[string]string{"proto/x.proto": proto + "service X { rpc Half(A) returns (B);\n"}, want: users},
+		{name: "the change mends one that did not parse, and adds its name", old: map[string]string{"proto/x.proto": proto + "service X {\n"}, changed: map[string]string{"proto/x.proto": proto + "service X { rpc Half(A) returns (B); }\n"}, want: users},
+		{name: "a landing brought one that does not parse, and the change adds its name to another", landed: map[string]string{"proto/x.proto": proto + "service X {\n"},
+			changed: map[string]string{"db/x.sql": "-- name: Half :one\nSELECT 1;\n"}, want: compiled},
+		{name: "the change adds a query of its name, one more, a comment and a line before them", old: map[string]string{"db/x.sql": "-- name: Whole :one\nSELECT 1;\n"},
+			changed: map[string]string{"db/x.sql": "SET search_path TO a;\n-- Half is another.\n-- name: Half :one\nSELECT 2;\n\n-- name: Whole :one\n\t-- It is one.\nSELECT 1;\n\n-- name: Third :one\nSELECT 3;\n"}, want: compiled},
+		{name: "the change renames a query whose name another part keeps", old: map[string]string{"db/x.sql": "-- name: Whole :one\nSELECT 1;\n\n-- name: Other :one\nSELECT 2 AS Whole;\n"},
+			changed: map[string]string{"db/x.sql": "-- name: Half :one\nSELECT 1;\n\n-- name: Other :one\nSELECT 2 AS Whole;\n"}, want: users},
+		{name: "the change takes a query's text for the one it adds", old: map[string]string{"db/x.sql": "-- name: Whole :one\nSELECT 1;\n"},
+			changed: map[string]string{"db/x.sql": "-- name: Whole :one\n-- name: Half :one\nSELECT 1;\n"}, want: users},
+		{name: "the change takes a source away, and adds its name to another", old: map[string]string{"proto/x.proto": proto + "service X { rpc Whole(A) returns (B); }\n"},
+			changed: map[string]string{"proto/x.proto": "", "db/x.sql": "-- name: Half :one\nSELECT 1;\n"}, want: users},
 		{name: "the change takes a name from one source and adds its name to another", old: map[string]string{"proto/x.proto": proto + "service X { rpc Whole(A) returns (B); }\n", "proto/y.proto": proto},
 			changed: map[string]string{"proto/x.proto": proto, "proto/y.proto": proto + "service Y { rpc Half(A) returns (B); }\n"}, want: users},
 		{name: "the change takes a name from a source, and no source has its name", old: map[string]string{"proto/x.proto": proto + "service X { rpc Whole(A) returns (B); }\n"}, changed: map[string]string{"proto/x.proto": proto}, want: compiled},
 
 		// A name that code selects, which may be another's member now.
 		{name: "a type that embeds it has the name from another", both: uses(both + "func HalfOf(b Both) int { return b.Half() }"), want: users},
+		{name: "a type embeds it after another that has the name", both: uses(other + "type Both struct {\n\tother\n\t*h.Handler\n}\n\nfunc HalfOf(b Both) int { return b.Half() }"), want: users},
 		{name: "one does by a local type", both: uses(other + "func HalfOf() int {\n\ttype Both struct {\n\t\th.Handler\n\t\tother\n\t}\n\treturn Both{}.Half()\n}"), want: users},
 		{name: "one does by an alias", both: uses(other + "type Named = h.Handler\n\ntype Both struct {\n\tNamed\n\tother\n}\n\nfunc HalfOf(b Both) int { return b.Half() }"), want: users},
 		{name: "one does through an import of another name", both: map[string]string{"libs/u/more.go": "package u\n\nimport web \"example.com/repo/libs/h\"\n\n" + strings.ReplaceAll(both, "h.Handler", "web.Handler") + "func HalfOf(b Both) int { return b.Half() }\n"}, want: users},
@@ -206,6 +273,7 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "a type embeds it, and nothing selects the name", both: uses(alone), want: compiled},
 		{name: "a type of its package has the name of one that it embeds from another", both: beside(uses(other+"func HalfOf(o other) int { return o.Half() }"), map[string]string{"libs/h/more.go": "package h\n\nimport \"example.org/web\"\n\ntype wrapped struct{ web.Handler }\n"}), want: compiled},
 		{name: "a type embeds it alone, and something selects the name on another", both: uses(alone + other + "func HalfOf(o other) int { return o.Half() }"), want: compiled},
+		{name: "a file has a method of no receiver, which no compiler takes", both: uses("func () Stop(x *h.Handler) {}"), want: compiled},
 		{name: "something selects the name, and nothing embeds the type", both: uses(other + "func HalfOf(o other) int { return o.Half() }"), want: compiled},
 		{name: "an alias of its pointer, which no type can embed", both: uses(other + "type Named = *h.Handler\n\nfunc HalfOf(o other) int { return o.Half() }"), want: compiled},
 		{name: "a type embeds another of its name", both: map[string]string{
@@ -216,13 +284,18 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 			"libs/w/h.go":    "package w\n\ntype Handler struct{}\n",
 			"libs/u/more.go": "package u\n\nimport (\n\t\"example.com/repo/libs/h\"\n\t\"example.com/repo/libs/w\"\n)\n\nvar one h.Handler\n\n" + strings.ReplaceAll(both, "h.Handler", "w.Handler") + "func HalfOf(b Both) int { return b.Half() }\n",
 		}, want: users},
+		{name: "a type embeds another of its name, which its own package declares", both: uses("var one h.Handler\n\ntype Handler struct{}\n\n" + strings.ReplaceAll(both, "h.Handler", "Handler") + "func HalfOf(b Both) int { return b.Half() }"), want: compiled},
+		{name: "a type embeds two others in a file that names it", both: uses("var one h.Handler\n\ntype more struct{}\n\n" + other + "type Both struct {\n\tmore\n\tother\n}\n\nfunc HalfOf(b Both) int { return b.Half() }"), want: compiled},
 		{name: "generated code embeds it", both: uses(other + "func HalfOf(o other) int { return o.Half() }"), with: shares("Handler"), want: users},
 		{name: "generated code embeds it, and nothing selects the name", with: shares("Handler"), want: users},
+		{name: "generated code gives it a method of the name", with: func(m *testimpact.Map) { m.Methods.Declares = []string{"Handler.Half", "Handler.Whole"} }, want: users},
+		{name: "generated code gives it a method of another name, and another type one of the name", with: func(m *testimpact.Map) { m.Methods.Declares = []string{"Handler.Whole", "Port.Half"} }, want: compiled},
 		{name: "generated code embeds another", both: uses(other + "func HalfOf(o other) int { return o.Half() }"), with: shares("Port"), want: compiled},
 		{name: "the type has the name from one it embeds", both: beside(handler("type inner struct{}\n\nfunc (inner) Half() int { return 1 }\n\ntype Handler struct{ inner; n int }", ofValue), uses("func HalfOf(x *h.Handler) int { return x.Half() }")), want: users},
 		{name: "the type has it so, and only a file before its own selects the name", both: beside(handler("type inner struct{}\n\nfunc (inner) Half() int { return 1 }\n\ntype Handler struct{ inner; n int }", ofValue), map[string]string{"libs/h/a.go": "package h\n\nfunc HalfOf(x *Handler) int { return x.Half() }\n"}), want: users},
 		{name: "the type has it so in a file of another build, before its own", both: beside(handler("type Handler struct{ n int }", ofValue), beside(map[string]string{"libs/h/a.go": "//go:build ignore\n\npackage h\n\ntype inner struct{}\n\nfunc (inner) Half() int { return 1 }\n\ntype Handler struct{ inner; n int }\n"}, uses("func HalfOf(x *h.Handler) int { return x.Half() }"))), want: users},
 		{name: "the type embeds another, and nothing selects the name", both: handler("type inner struct{}\n\ntype Handler struct{ inner; n int }", ofValue), want: compiled},
+		{name: "the type embeds another, and a function has the name, called where a line starts", both: beside(handler("type inner struct{}\n\ntype Handler struct{ inner; n int }", ofValue), uses("func Half() {}\n\nfunc Call() {\n\tHalf()\n}")), want: compiled},
 		{name: "the type has a field of the name", both: beside(handler("type Handler struct{ Half, n int }", ofValue), uses("func HalfOf(x *h.Handler) int { return x.Half }")), want: users},
 		{name: "the type is defined by another", both: beside(handler("type inner struct{ n int }\n\ntype Handler inner", ofValue), uses(other+"func HalfOf(o other) int { return o.Half() }")), want: users},
 		{name: "the type is defined by a type of the package that takes a predeclared name", both: beside(handler("type string struct{ n int }\n\ntype Handler string", ofValue), uses(other+"func HalfOf(o other) int { return o.Half() }")), want: users},
@@ -230,13 +303,21 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "the type is defined by another, and nothing selects the name", both: handler("type inner struct{ n int }\n\ntype Handler inner", ofValue), want: compiled},
 		{name: "the type is a predeclared one", both: beside(handler("type Handler int", serve), uses(other+"func HalfOf(o other) int { return o.Half() }")), want: compiled},
 		{name: "the type is a map", both: beside(handler("type Handler map[string]int", serve), uses(other+"func HalfOf(o other) int { return o.Half() }")), want: compiled},
-		{name: "the type is declared as an alias", both: beside(handler("type inner struct{ n int }\n\ntype Handler = inner", ofValue), uses(other+"func HalfOf(o other) int { return o.Half() }")), want: users},
+		{name: "the type is declared as an alias", both: handler("type inner struct{ n int }\n\ntype Handler = inner", ofValue), want: users},
 
 		// What the type had before.
 		{name: "a test file of the package declares it already", both: map[string]string{"libs/h/export_test.go": "package h\n\n" + half}, want: every},
 		{name: "the type had no exported method", both: handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"), want: users},
 		{name: "it had one in a test file alone", both: beside(handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"), map[string]string{"libs/h/export_test.go": "package h\n\nfunc (x *Handler) Serve() int { return x.serve() }\n"}), want: every},
 		{name: "it had one in a file that the build leaves out", both: beside(handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"), map[string]string{"libs/h/more.go": "//go:build ignore\n\npackage h\n\nfunc (x *Handler) Serve() int { return x.serve() }\n"}), want: users},
+		{name: "it had one in a file that only a build without cgo holds", both: beside(handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"), map[string]string{"libs/h/more.go": "//go:build !cgo\n\npackage h\n\nfunc (x *Handler) Serve() int { return x.serve() }\n"}), want: users},
+		{name: "it had one in a file that only a build with cgo holds", config: func(cfg *testimpact.Config) { cfg.Build.Cgo = true }, both: beside(handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"), map[string]string{"libs/h/more.go": "//go:build cgo\n\npackage h\n\nfunc (x *Handler) Serve() int { return x.serve() }\n"}), want: users},
+		{name: "it had one in a file that a build with a flag of go test leaves out", both: beside(handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"), map[string]string{"libs/h/more.go": "//go:build !race\n\npackage h\n\nfunc (x *Handler) Serve() int { return x.serve() }\n"}), want: users},
+		{name: "it had one in a file that a variant's build leaves out", config: func(cfg *testimpact.Config) {
+			cfg.Variants = []testimpact.Variant{{Name: "slim", Tags: []string{"slim"}}}
+		}, both: beside(handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"), map[string]string{"libs/h/more.go": "//go:build !slim\n\npackage h\n\nfunc (x *Handler) Serve() int { return x.serve() }\n"}), want: users},
+		{name: "it had one in a file that every build holds", both: beside(handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"), map[string]string{"libs/h/more.go": "//go:build !slim\n\npackage h\n\nfunc (x *Handler) Serve() int { return x.serve() }\n"}), want: compiled},
+		{name: "it had one in a file of the build's tags", config: func(cfg *testimpact.Config) { cfg.Build.Tags = []string{"fancy"} }, both: beside(handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"), map[string]string{"libs/h/more.go": "//go:build fancy\n\npackage h\n\nfunc (x *Handler) Serve() int { return x.serve() }\n"}), want: compiled},
 		{name: "it had one that a landing took away", both: handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"),
 			old: map[string]string{"libs/h/more.go": "package h\n\nfunc (x *Handler) Serve() int { return x.serve() }\n"}, landed: map[string]string{"libs/h/more.go": ""}, want: users},
 		{name: "a landing brought it one", both: handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"),
@@ -244,6 +325,7 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "a value of the type had none", method: "func (x Handler) Half() int { return x.n / 2 }\n", want: users},
 		{name: "a value of the type had none, and a file of another build gives its pointer the method", method: "func (x Handler) Half() int { return x.n / 2 }\n",
 			changed: map[string]string{"libs/h/more.go": "//go:build ignore\n\npackage h\n\nfunc (x *Handler) Half() int { return 0 }\n"}, want: every},
+		{name: "a value of the type had none, and a pointer in parentheses one", both: handler("type Handler struct{ n int }", "func (x (*Handler)) Serve() int { return x.n }"), method: "func (x Handler) Half() int { return x.n / 2 }\n", want: users},
 		{name: "a value of the type had one", both: handler("type Handler struct{ n int }", "func (x Handler) Serve() int { return x.n }"), method: "func (x Handler) Half() int { return x.n / 2 }\n", want: compiled},
 		{name: "it has an unexported one beside", both: map[string]string{"libs/h/more.go": "package h\n\nfunc (x *Handler) stop() {}\n"}, want: compiled},
 		{name: "another type of its package has one, and it has none", both: beside(handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"), map[string]string{"libs/h/more.go": "package h\n\ntype Port int\n\nfunc (Port) Serve() {}\n"}), want: users},
@@ -259,12 +341,16 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "a value of the type may have had the name alone, which the pointer's hides", both: handler("type inner struct{}\n\ntype Handler struct{ inner; n int }", serve), want: users},
 		{name: "a struct embeds the type beside another", both: uses(both), want: users},
 		{name: "a struct type in place embeds it alone, and a file that names neither does not parse", both: beside(uses("var one struct{ *h.Handler }"), map[string]string{"libs/w/more.go": "package w\n\nfunc Pre(\n"}), want: compiled},
+		{name: "a struct embeds the type alone, and so does a struct type in place", both: uses(alone + "var one struct{ *h.Handler }"), want: compiled},
 		{name: "one embeds it beside another", both: uses(other + "var one struct {\n\th.Handler\n\tother\n}"), want: users},
 		{name: "a struct embeds it and has a field of the name of its only method", both: uses("type Alone struct {\n\t*h.Handler\n\tServe int\n}"), want: users},
 		{name: "one of two does, the first", both: uses("type Hiding struct {\n\t*h.Handler\n\tServe int\n}\n\n" + alone), want: users},
 		{name: "one of two does, the second", both: uses(alone + "type Hiding struct {\n\t*h.Handler\n\tServe int\n}"), want: users},
 		{name: "one has a method of that name", both: beside(uses(alone), map[string]string{"libs/u/serve.go": "package u\n\nfunc (a *Alone) Serve() int { return 1 }\n"}), want: users},
-		{name: "a type of its name in another package has", both: beside(uses(alone), map[string]string{"libs/w/more.go": "package w\n\ntype Alone int\n\nfunc (a *Alone) Serve() int { return 1 }\n"}), want: compiled},
+		{name: "one has a method of that name in a test file", both: beside(uses(alone), map[string]string{"libs/u/serve_test.go": "package u\n\nfunc (a *Alone) Serve() int { return 1 }\n"}), want: []string{"libs/h TestNew", "libs/h TestServe", "libs/u TestNone", "libs/u TestUse"}},
+		{name: "one has a method of that name in generated code", both: uses(alone), with: func(m *testimpact.Map) { m.Methods.Declares = []string{"Alone.Serve"} }, want: users},
+		{name: "one has another method in generated code, and another type one of that name", both: uses(alone), with: func(m *testimpact.Map) { m.Methods.Declares = []string{"Alone.Stop", "Other.Serve"} }, want: compiled},
+		{name: "a type of its name in another package has", both: beside(uses(alone), map[string]string{"libs/w/more.go": "package w\n\nimport _ \"example.com/repo/libs/u\"\n\ntype Alone int\n\nfunc (a *Alone) Serve() int { return 1 }\n"}), want: compiled},
 		{name: "one has a method of the name of one of two", both: beside(handler("type Handler struct{ n int }\n\nfunc (x *Handler) Stop() {}", serve), uses(alone+"func (a *Alone) Serve() int { return 1 }")), want: compiled},
 		{name: "the only method has the type's name, which the embedded field takes", both: beside(handler("type Handler struct{ n int }", "func (x *Handler) Handler() int { return 0 }"), uses(alone)), want: users},
 		{name: "another struct embeds the one that embeds it", both: uses(alone + "type More struct{ Alone }"), want: users},
@@ -273,7 +359,9 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "a type is defined by the one that embeds it", both: uses(alone + "type More Alone"), want: users},
 		{name: "a type is defined by the type itself, whose methods it does not have", both: uses("type More h.Handler"), want: compiled},
 		{name: "generated code embeds the one that embeds it", both: uses(alone), with: shares("Alone"), want: users},
-		{name: "a file that names the one that embeds it does not parse", both: beside(uses(alone), map[string]string{"libs/w/more.go": "package w\n\nfunc Alone(\n"}), want: users},
+		{name: "a file that may name the one that embeds it does not parse", both: beside(uses(alone), map[string]string{"libs/u/broken.go": "package u\n\nfunc Alone(\n"}), want: users},
+		{name: "a file of another package that writes its name does not parse", both: beside(uses(alone), map[string]string{"libs/w/more.go": "package w\n\nfunc Alone(\n"}), want: compiled},
+		{name: "a file whose imports do not parse writes it", both: beside(uses(alone), map[string]string{"libs/w/more.go": "package w\n\nimport u \"libs/u\n\nvar a u.Alone\n"}), want: users},
 		{name: "a package gives the type its name again", both: map[string]string{"libs/w/h.go": "package w\n\nimport \"example.com/repo/libs/h\"\n\ntype Handler = h.Handler\n"}, want: compiled},
 		{name: "a struct embeds the type by its other name", both: uses(other + "type Named = h.Handler\n\ntype Both struct {\n\t*Named\n\tother\n}"), want: users},
 
@@ -288,9 +376,19 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "one hands the lookup on", both: list("func List(v any) func(string) reflect.Value { return reflect.ValueOf(v).MethodByName }"), want: seen},
 		{name: "one asks a descriptor for its methods", both: list("func List(d Descriptor) any { return reflect.ValueOf(d.Methods().Get(0)) }"), want: compiled},
 		{name: "one takes the second in a file without reflect", both: map[string]string{"libs/u/list.go": "package u\n\nfunc List(v any) string { return typeOf(v).Method(1).Name }\n"}, want: seen},
-		{name: "a file without reflect asks for methods", both: map[string]string{"libs/u/list.go": "package u\n\nfunc List(d Descriptor) { println(d.Methods()) }\n"}, want: compiled},
+		{name: "one takes one whose place has a name", both: list("const last = 3\n\nfunc List(v any) string { return reflect.TypeOf(v).Method(last).Name }"), want: seen},
+		{name: "one loops over them by their number, having asked whether there is any", both: list("func List(v any) {\n\tt := reflect.TypeOf(v)\n\tfor i := 0; i < t.NumMethod(); i++ {\n\t\tprintln(t.Method(i).Name)\n\t}\n\tif t.NumMethod() == 0 {\n\t\tprintln(route.Method(\"GET\"), route.Methods(\"GET\"))\n\t}\n}"), want: seen},
+		{name: "one takes a type that embeds others from reflect by a dot import", both: map[string]string{"libs/u/list.go": "package u\n\nimport . \"reflect\"\n\nfunc List(f []StructField) Type { return StructOf(f) }\n"}, want: seen},
+		{name: "one ranges over them in a file without reflect", both: map[string]string{"libs/u/list.go": "package u\n\nfunc List(v any) {\n\tfor range typeOf(v).Methods() {\n\t\tprintln()\n\t}\n}\n"}, want: seen},
+		{name: "one keeps them in a variable first", both: list("func List(v any) {\n\tall := reflect.TypeOf(v).Methods()\n\tfor m := range all {\n\t\tprintln(m.Name)\n\t}\n}"), want: seen},
+		{name: "one keeps them in a variable of another file", both: list("func List(v any) { all = reflect.TypeOf(v).Methods() }"), want: seen},
+		{name: "one keeps them in a field", both: list("func List(v any, to *struct{ all any }) { to.all = reflect.TypeOf(v).Methods() }"), want: seen},
+		{name: "one keeps a descriptor's in a variable", both: list("func List(d Descriptor) {\n\tall := d.Methods()\n\tfor i := range all.Len() {\n\t\tprintln(all.Get(i))\n\t}\n}"), want: compiled},
+		{name: "one does both, by variables of one name", both: list("func List(v any, d Descriptor) {\n\tif all := d.Methods(); all.Len() == 0 {\n\t\treturn\n\t}\n\tall := reflect.TypeOf(v).Methods()\n\tfor m := range all {\n\t\tprintln(m.Name)\n\t}\n}"), want: seen},
+		{name: "a file without reflect asks for methods", both: map[string]string{"libs/u/list.go": "package u\n\nfunc List(d Descriptor) { println(d.Methods()) }\n"}, want: seen},
 		{name: "a route takes methods", both: list("func List(r Route) any { return reflect.TypeOf(r.Methods(\"GET\")) }"), want: compiled},
 		{name: "a request has a method", both: list("func List(r Request) any { return reflect.TypeOf(r.Method(\"GET\")) }"), want: compiled},
+		{name: "one is asked for its method, and one for that of two", both: list("func List(r Request, m Mock) any { return reflect.TypeOf(r.Method() == m.Method(1, 2)) }"), want: compiled},
 		{name: "a function that only a test that names nothing of the type executed lists them", both: list("func Count(v any) int { return reflect.TypeOf(v).NumMethod() }"), want: compiled},
 		{name: "one that a test executes only in some runs does", both: list("func Count(v any) int { return reflect.TypeOf(v).NumMethod() }"), with: func(m *testimpact.Map) {
 			m.Sometimes = []int{slices.Index(m.Funcs, "libs/u/list.go#Count")}
@@ -309,6 +407,7 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "a test that uses the type does", both: map[string]string{"libs/u/list_test.go": "package u\n\nimport \"reflect\"\n\nfunc TestUse(t *testing.T) { Use(); println(reflect.TypeOf(1).NumMethod()) }\n", "libs/u/u_test.go": "package u\n\nfunc TestNone(t *testing.T) { None() }\n"}, want: seen},
 		{name: "a test that does not does", both: map[string]string{"libs/u/list_test.go": "package u\n\nimport \"reflect\"\n\nfunc TestNone(t *testing.T) { println(reflect.TypeOf(1).NumMethod()) }\n", "libs/u/u_test.go": "package u\n\nfunc TestUse(t *testing.T) { Use() }\n"}, want: compiled},
 		{name: "a helper of the tests does", both: map[string]string{"libs/u/list_test.go": "package u\n\nimport \"reflect\"\n\nfunc count(v any) int { return reflect.TypeOf(v).NumMethod() }\n"}, want: seen},
+		{name: "one of the tests of a package that others link does", both: map[string]string{"libs/h/list_test.go": "package h\n\nimport \"reflect\"\n\nfunc count(v any) int { return reflect.TypeOf(v).NumMethod() }\n"}, want: []string{"libs/h TestIdle", "libs/h TestNew", "libs/h TestServe"}},
 		{name: "a package outside that a binary links does", with: func(m *testimpact.Map) { m.Methods.Listers = []string{"net/rpc"} }, want: seen},
 		{name: "one that no binary links does", with: func(m *testimpact.Map) { m.Methods.Listers = []string{"example.org/lister"} }, want: compiled},
 		{name: "the map does not say what a binary links", with: func(m *testimpact.Map) { delete(m.Linked, "libs/u") }, want: seen},
@@ -331,6 +430,10 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 			m.Packages["libs/u"] = testimpact.Package{Imports: []string{"libs/h"}, Embeds: []string{"libs/u/page.tmpl"}}
 		}, want: seen},
 		{name: "a file that a test opened names it", both: map[string]string{"libs/u/testdata/page.tmpl": "{{.Half}}"}, with: reads("TestUse", "libs/u/testdata/page.tmpl"), want: seen},
+		{name: "a file that one test opened names it, and more that another did", both: map[string]string{"libs/u/testdata/page.tmpl": "{{.Half}}", "libs/u/testdata/a.tmpl": "{{.Half}}", "libs/u/testdata/b.tmpl": "{{.Half}}", "libs/u/testdata/c.tmpl": "{{.Half}}"}, with: func(m *testimpact.Map) {
+			reads("TestUse", "libs/u/testdata/page.tmpl")(m)
+			m.Tests[slices.IndexFunc(m.Tests, func(t testimpact.Test) bool { return t.Name == "TestNone" })].Read = []string{"libs/u/testdata/a.tmpl", "libs/u/testdata/b.tmpl", "libs/u/testdata/c.tmpl"}
+		}, want: seen},
 		{name: "a file that a test of no template opened names it", both: map[string]string{"libs/h/testdata/page.tmpl": "{{.Half}}"}, with: reads("TestNew", "libs/h/testdata/page.tmpl"), want: compiled},
 		{name: "a directory that a test listed", both: map[string]string{"libs/u/testdata/": "page.Half"}, with: reads("TestUse", "libs/u/testdata/"), want: compiled},
 		{name: "a Go file that a test opened selects it", both: uses(other + "func HalfOf(o other) int { return o.Half() }"), with: reads("TestUse", "libs/u/more.go"), want: compiled},
@@ -377,9 +480,13 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 			}
 			updated["libs/h/h.go"] += "\n" + method
 			changes = append(changes, testimpact.Change{Path: "libs/h/h.go", Status: 'M'})
-			plan := selectPlan(t, testimpact.Input{Config: cfg, Map: m, Tests: tests,
+			in := testimpact.Input{Config: cfg, Map: m, Tests: tests, Proven: c.proven,
 				Source: baseSource{source: source{old: old, updated: updated}, base: base}, Since: since, Changes: changes,
-			})
+			}
+			if c.moved != nil {
+				in.BuildList = &testimpact.BuildList{Moved: c.moved}
+			}
+			plan := selectPlan(t, in)
 			got := slices.Sorted(maps.Keys(pickedIDs(plan)))
 			if plan.Mode == testimpact.ModeFull {
 				got = []string{"every test"}
@@ -405,18 +512,28 @@ func beside(files, more map[string]string) map[string]string {
 func TestAPackageThatGainsAMethodIsCompiledByOneTest(t *testing.T) {
 	t.Parallel()
 	linking := []string{"libs/u TestNone"}
+	const (
+		// A test of the package, one behind a tag that the build does not set,
+		// and a test file without a test.
+		tested = "package h\n\nimport \"testing\"\n\nfunc TestIdle(t *testing.T) { Idle() }\n"
+		tagged = "//go:build slow\n\n" + tested
+		helped = "package h\n\nfunc help() {}\n"
+	)
 	for _, c := range []struct {
 		name, module string
-		// recorded says that the map holds tests of the package, and tested
-		// that it has test files.
-		recorded, tested bool
-		want             []string
+		// recorded says that the map holds tests of the package, and file is
+		// its test file.
+		recorded bool
+		file     string
+		want     []string
 	}{
-		{"a package without tests, in its module", "libs", false, false, linking},
-		{"a package whose tests the map does not hold, in its module", "libs", false, true, linking},
-		{"a package whose tests the change takes away", "libs", true, false, linking},
-		{"a package without tests, in another module", "e2e", false, false, linking},
-		{"a package with tests, in another module", "e2e", false, true, nil},
+		{"a package without tests, in its module", "libs", false, "", linking},
+		{"a package whose tests the map does not hold, in its module", "libs", false, tested, linking},
+		{"a package whose tests the change takes away", "libs", true, "", linking},
+		{"a package without tests, in another module", "e2e", false, "", linking},
+		{"a package with tests, in another module", "e2e", false, tested, nil},
+		{"a package with a test file that holds no test, in another module", "e2e", false, helped, linking},
+		{"a package whose tests no build of the gate holds, in another module", "e2e", false, tagged, linking},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -428,8 +545,8 @@ func TestAPackageThatGainsAMethodIsCompiledByOneTest(t *testing.T) {
 			}
 			delete(tests, "libs/h")
 			// What a test file asks for no binary of this module holds.
-			tree["libs/h/port_test.go"] = "package h\n\ntype halver interface{ Half() int }\n"
-			if !c.tested {
+			tree["libs/h/port_test.go"], tree["libs/h/h_test.go"] = "package h\n\ntype halver interface{ Half() int }\n", c.file
+			if c.file == "" {
 				delete(tree, "libs/h/h_test.go")
 				delete(tree, "libs/h/port_test.go")
 			}
@@ -470,6 +587,24 @@ func TestWhatWasThereBeforeAMethodCame(t *testing.T) {
 			Since:  []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}, {Path: "libs/x/x.go", Status: 'A'}}, Changes: []testimpact.Change{{Path: "libs/x/x.go", Status: 'A'}},
 		})
 		if want := []string{"libs/h TestIdle"}; !slices.Equal(got, want) {
+			t.Errorf("picked %q, want %q", got, want)
+		}
+	})
+	t.Run("a landing gave the type the method, and took away the file that asked for it", func(t *testing.T) {
+		t.Parallel()
+		m, tests, old := gainFixture()
+		old["libs/w/port.go"] = "package w\n\ntype Halver interface{ Half() int }\n"
+		base := maps.Clone(old)
+		base["libs/h/h.go"] += half
+		base["libs/x/x.go"] = "package x\n\nfunc X() {}\n"
+		delete(base, "libs/w/port.go")
+		updated := maps.Clone(base)
+		updated["libs/x/x.go"] = "package x\n\nfunc X() { println() }\n"
+		got := pick(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests,
+			Source: baseSource{source: source{old: old, updated: updated}, base: base},
+			Since:  []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}, {Path: "libs/w/port.go", Status: 'D'}, {Path: "libs/x/x.go", Status: 'A'}}, Changes: []testimpact.Change{{Path: "libs/x/x.go", Status: 'A'}},
+		})
+		if want := []string{"libs/h TestNew", "libs/h TestServe", "libs/u TestUse"}; !slices.Equal(got, want) {
 			t.Errorf("picked %q, want %q", got, want)
 		}
 	})
@@ -551,6 +686,8 @@ func TestThePlanSaysWhatAGainedMethodIs(t *testing.T) {
 			}, want: []string{"libs/h/h.go adds the method Handler.Half: " + none}},
 		{name: "a change of the type", port: halver, want: []string{"the type Handler of libs/h gained the method Half, which is a change of the type: libs/w/port.go asks for a method of that name, by an interface type or by reflection"}},
 		{name: "the code that was there cannot be told", landed: "package w\n\nimport (\n", want: []string{"the type Handler of libs/h gained the method Half, which is a change of the type: libs/w/port.go does not parse"}},
+		{name: "a landing had more code generated", landed: "package w\n\n//go:generate mockgen\n", want: []string{"the type Handler of libs/h gained the method Half, which is a change of the type: libs/w/port.go changed since the map's commit: it holds another command that generates code"}},
+		{name: "the change has", method: "\n//go:generate mockgen\n\nfunc (x *Handler) Half() int { return x.n / 2 }\n", want: []string{"the type Handler of libs/h gained the method Half, which is a change of the type: libs/h/h.go changed: it holds another command that generates code"}},
 		{name: "the map does not say what the code outside asks for", with: func(m *testimpact.Map) { m.Methods = nil }},
 		{name: "a package that no binary links", port: halver, at: "tools/x/h.go"},
 	} {
@@ -649,10 +786,10 @@ func TestMethodsAreReadFromTheCodeOutside(t *testing.T) {
 		knows = "package x\n\ntype T struct {\n\t*h.Handler\n\tPort\n\tBox[int]\n\th.Kind[int]\n\t*h.Pair[int, string]\n\tn Named\n}\n\ntype Again = (h.Other)\n\ntype Pointer = *h.Kept\n\ntype Table = map[string]int\n\ntype Own h.Defined\n\nfunc F(t T) { t.Render(); t.hidden() }\n"
 	)
 	cases := []struct {
-		name, path string
-		files      []string
-		knows      bool
-		want       testimpact.Methods
+		name, path      string
+		files, embedded []string
+		knows           bool
+		want            testimpact.Methods
 	}{
 		{name: "interface types, of a declaration and in place", path: "example.org/x",
 			files: []string{"package x\n\ntype T interface {\n\tinner\n\tB()\n}\n\ntype inner interface{ A(); hidden() }\n", "package x\n\nfunc F(v any) { _, _ = v.(interface{ C() }) }\n"},
@@ -660,7 +797,11 @@ func TestMethodsAreReadFromTheCodeOutside(t *testing.T) {
 		{name: "a lookup by a literal", path: "example.org/x", files: []string{"package x\n\nfunc F(v V) { v.MethodByName(\"Data\") }\n"}, want: testimpact.Methods{Names: []string{"Data"}}},
 		{name: "the text of a template", path: "example.org/x", files: []string{"package x\n\nconst page = `Dear {{.Title}} {{$x.Body.Text | printf \"%q\"}} {{.note}}`\n"}, want: testimpact.Methods{Names: []string{"Body", "Text", "Title"}}},
 		{name: "a message", path: "example.org/x", files: []string{"package x\n\nconst said = \"x.Open: x.Close was called\"\n"}},
+		{name: "a template with signs of its own", path: "example.org/x", files: []string{"package x\n\nvar t = template.New(\"\").Delims(\"<<\", \">>\")\n", "package x\n\nconst page = \"<<.Title>>\"\n"}, embedded: []string{"<<.Body>> <<.note>>"}, want: testimpact.Methods{Names: []string{"Body", "Title"}}},
+		{name: "a file it embeds that is no template", path: "example.org/x", embedded: []string{"See x.Open."}},
 		{name: "a package that lists methods", path: "example.org/x", files: []string{lists}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
+		{name: "one that ranges over them without the import of reflect", path: "example.org/x", files: []string{"package x\n\nfunc F(v any) {\n\tfor range typeOf(v).Methods() {\n\t}\n}\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
+		{name: "one that reads the types of a source", path: "go/types", files: []string{"package types\n\nfunc F(t *Named) {\n\tfor range t.Methods() {\n\t}\n}\n"}},
 		{name: "reflect", path: "reflect", files: []string{lists}},
 		{name: "what it stands on", path: "internal/reflectlite", files: []string{lists}},
 		{name: "what both stand on", path: "internal/abi", files: []string{lists}},
@@ -669,35 +810,47 @@ func TestMethodsAreReadFromTheCodeOutside(t *testing.T) {
 		{name: "code that knows no type of the repository", path: "example.org/x", files: []string{knows}},
 		{name: "code that may know one", path: "example.org/x", files: []string{knows}, knows: true,
 			want: testimpact.Methods{Names: []string{"Defined", "Handler", "Kept", "Kind", "Other", "Pair", "Render"}, Shares: []string{"Box", "Handler", "Kind", "Other", "Pair", "Port"}}},
+		{name: "code that gives methods to a type of another file", path: "example.org/x", files: []string{"package x\n\nfunc (*Kept) Open() {}\n\nfunc (Own) Close() {}\n\nfunc (Kept) hidden() {}\n", "package x\n\ntype Own struct{}\n\nfunc (*Kept) Shut() {}\n"}, knows: true, want: testimpact.Methods{Declares: []string{"Kept.Open", "Kept.Shut"}}},
+		{name: "code that does and knows no type of the repository", path: "example.org/x", files: []string{"package x\n\nfunc (*Kept) Open() {}\n"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			var files [][]byte
+			var files, embedded [][]byte
 			for _, src := range c.files {
 				files = append(files, []byte(src))
 			}
+			for _, text := range c.embedded {
+				embedded = append(embedded, []byte(text))
+			}
 			var r testimpact.MethodReader
-			if err := r.Add(c.path, files, c.knows); err != nil {
+			if err := r.Add(c.path, files, embedded, c.knows); err != nil {
 				t.Fatalf("read %s: %v", c.path, err)
 			}
-			if got := r.Methods(); !slices.Equal(got.Names, c.want.Names) || !slices.Equal(got.Listers, c.want.Listers) || !slices.Equal(got.Shares, c.want.Shares) {
+			c.want.Version = testimpact.MethodsVersion
+			if got := r.Methods(); !sameMethods(got, &c.want) {
 				t.Errorf("read %+v, want %+v", *got, c.want)
 			}
 		})
 	}
 	var r testimpact.MethodReader
-	if r.AddText("{{.Page}}"); !slices.Equal(r.Methods().Names, []string{"Page"}) {
-		t.Errorf("a text that is read first names %q, want Page", r.Methods().Names)
+	if err := r.Add("example.org/x", nil, [][]byte{[]byte("{{.Page}}")}, false); err != nil || !slices.Equal(r.Methods().Names, []string{"Page"}) {
+		t.Errorf("a package that only embeds a text names %q (%v), want Page", r.Methods().Names, err)
 	}
-	if err := r.Add("example.org/x", [][]byte{[]byte("package x\n\nfunc (\n")}, false); err == nil || !strings.Contains(err.Error(), "example.org/x") {
+	if err := r.Add("example.org/x", [][]byte{[]byte("package x\n\nfunc (\n")}, nil, false); err == nil || !strings.Contains(err.Error(), "example.org/x") {
 		t.Errorf("a file that does not parse: %v, want an error that names its package", err)
 	}
 }
 
+// sameMethods reports whether two maps say the same of the code outside.
+func sameMethods(a, b *testimpact.Methods) bool {
+	return a.Version == b.Version && slices.Equal(a.Names, b.Names) && slices.Equal(a.Listers, b.Listers) && slices.Equal(a.Shares, b.Shares) && slices.Equal(a.Declares, b.Declares)
+}
+
 // The map of a recording holds what the code outside asks for in every
-// shard, and nothing where a shard could not read it. The map of a landing
-// holds the recording's; where nothing was recorded, that of the map before.
+// shard, and nothing where a shard could not read it, or was read by another
+// version of the reader. The map of a landing holds the recording's; where
+// nothing was recorded, that of the map before.
 func TestMergeAndCarryKeepWhatTheCodeOutsideAsksFor(t *testing.T) {
 	t.Parallel()
 	packages := map[string]testimpact.Package{"libs/h": {}}
@@ -706,17 +859,21 @@ func TestMergeAndCarryKeepWhatTheCodeOutsideAsksFor(t *testing.T) {
 		m.Methods = methods
 		return m
 	}
-	a := &testimpact.Methods{Names: []string{"A", "C"}, Listers: []string{"net/rpc"}, Shares: []string{"Handler"}}
-	b := &testimpact.Methods{Names: []string{"B", "C"}, Listers: []string{"example.org/x"}, Shares: []string{"Port"}}
+	a := &testimpact.Methods{Version: testimpact.MethodsVersion, Names: []string{"A", "C"}, Listers: []string{"net/rpc"}, Shares: []string{"Handler"}, Declares: []string{"Handler.Open"}}
+	b := &testimpact.Methods{Version: testimpact.MethodsVersion, Names: []string{"B", "C"}, Listers: []string{"example.org/x"}, Shares: []string{"Port"}, Declares: []string{"Port.Open"}}
+	older := &testimpact.Methods{Version: testimpact.MethodsVersion - 1, Names: []string{"A"}}
 	merged, err := testimpact.Merge([]*testimpact.Map{shard(packages, a), shard(packages, b)})
 	if err != nil {
 		t.Fatalf("merge: %v", err)
 	}
-	if got := merged.Methods; got == nil || !slices.Equal(got.Names, []string{"A", "B", "C"}) || !slices.Equal(got.Listers, []string{"example.org/x", "net/rpc"}) || !slices.Equal(got.Shares, []string{"Handler", "Port"}) {
+	both := testimpact.Methods{Version: testimpact.MethodsVersion, Names: []string{"A", "B", "C"}, Listers: []string{"example.org/x", "net/rpc"}, Shares: []string{"Handler", "Port"}, Declares: []string{"Handler.Open", "Port.Open"}}
+	if got := merged.Methods; got == nil || !sameMethods(got, &both) {
 		t.Errorf("two shards make %+v, want what both hold", got)
 	}
-	if merged, err = testimpact.Merge([]*testimpact.Map{shard(packages, a), shard(packages, nil)}); err != nil || merged.Methods != nil {
-		t.Errorf("a shard that could not say makes %+v (%v), want none", merged.Methods, err)
+	for said, methods := range map[string]*testimpact.Methods{"could not say": nil, "an older reader read": older} {
+		if merged, err = testimpact.Merge([]*testimpact.Map{shard(packages, a), shard(packages, methods)}); err != nil || merged.Methods != nil {
+			t.Errorf("a shard that %s makes %+v (%v), want none", said, merged.Methods, err)
+		}
 	}
 	for _, c := range []struct {
 		name            string
@@ -726,6 +883,7 @@ func TestMergeAndCarryKeepWhatTheCodeOutsideAsksFor(t *testing.T) {
 		{"a recording that read it", shard(packages, a), shard(packages, b), b},
 		{"a recording that could not", shard(packages, a), shard(packages, nil), nil},
 		{"a recording of nothing", shard(packages, a), shard(nil, nil), a},
+		{"a recording of nothing, after a map of an older reader", shard(packages, older), shard(nil, nil), nil},
 	} {
 		carried, err := testimpact.Carry(fixtureConfig(t), c.previous, c.fresh, false, nil, func(string) bool { return false }, nil)
 		if err != nil {
@@ -756,18 +914,22 @@ func TestMethodsAfterALandingThatNobodyRecorded(t *testing.T) {
 		{name: "a generator's config", file: "db/sqlc/x.yaml", updated: "version: \"2\""},
 		{name: "a config of sqlc", file: "libs/u/sqlc.yaml", updated: "version: \"2\""},
 		{name: "a generator", file: "tools/protolint/main.go", updated: "package main\n"},
+		{name: "a module's versions, a generator's among them", file: "libs/go.mod", updated: "module example.com/repo/libs\n"},
+		{name: "a command that generates code", file: "libs/u/u.go", old: "package u\n", updated: "package u\n\n//go:generate mockgen\n"},
+		{name: "a package that the repository keeps", file: "vendor/net/rpc/server.go", updated: "package rpc\n"},
 		{name: "a package that imports one the map knows", file: "libs/u/u.go", updated: "package u\n\nimport (\n\t\"C\"\n\t\"errors\"\n\t\"" + at + "libs/h\"\n)\n", want: []string{"Close"}},
 		{name: "a package that imports one of the workspace the map does not know", file: "libs/u/u.go", updated: "package u\n\nimport \"" + at + "libs/x\"\n"},
 		{name: "a package that imports one outside it that no binary links", file: "libs/u/u.go", updated: "package u\n\nimport \"example.org/new\"\n"},
 		{name: "a package the map does not know imports such a one", file: "tools/x/x.go", updated: "package x\n\nimport \"example.org/new\"\n", want: []string{"Close"}},
 		{name: "a file of a known package that is no Go file", file: "libs/u/u.txt", updated: "package u\n\nimport \"example.org/new\"\n", want: []string{"Close"}},
-		{name: "a Go file that went", file: "libs/u/u.go", old: "package u\n", want: []string{"Close"}},
+		{name: "a Go file that went, which a generator may write now", file: "libs/u/u.go", old: "package u\n\ntype T interface{ Half() }\n", want: []string{"Close", "Half", "T", "interface", "package", "type", "u"}},
+		{name: "one of a package the map does not know went", file: "tools/x/x.go", old: "package x\n\ntype T interface{ Half() }\n", want: []string{"Close"}},
 		{name: "a Go file that does not parse", file: "libs/u/u.go", updated: "package u\n\nimport (\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			m, _, _ := gainFixture()
-			m.Methods = &testimpact.Methods{Names: []string{"Close"}, Listers: []string{"net/rpc"}, Shares: []string{"Handler"}}
+			m.Methods = &testimpact.Methods{Version: testimpact.MethodsVersion, Names: []string{"Close"}, Listers: []string{"net/rpc"}, Shares: []string{"Handler"}}
 			cfg := exampleConfig(t)
 			cfg.ModulePrefix = at
 			tree := func(text string) map[string]string {
@@ -786,9 +948,11 @@ func TestMethodsAfterALandingThatNobodyRecorded(t *testing.T) {
 		})
 	}
 	m, _, _ := gainFixture()
-	m.Methods = nil
-	if got := m.MethodsAfter(fixtureConfig(t), nil, source{}); got != nil {
-		t.Errorf("a map that did not know says %+v, want nothing", *got)
+	for _, methods := range []*testimpact.Methods{nil, {Version: testimpact.MethodsVersion - 1}} {
+		m.Methods = methods
+		if got := m.MethodsAfter(fixtureConfig(t), nil, source{}); got != nil {
+			t.Errorf("a map that said %+v says %+v now, want nothing", methods, *got)
+		}
 	}
 }
 

@@ -497,13 +497,13 @@ type selection struct {
 	clauses    map[string]string
 	interfaces map[string]map[string]bool
 	// gains says of each exported method a type gained why it is a change of
-	// the type, by "<package> <type>.<method>" (methodGain); standing are
-	// the Go files as they were before the change, read for the first of
-	// them. within holds, while it is not nil, every pick to its tests
+	// the type, by "<package> <type>.<method>" (methodGain); stood is the
+	// code that was there before the change, read for the first of them
+	// (standing). within holds, while it is not nil, every pick to its tests
 	// (gained).
-	gains    map[string]string
-	standing *standing
-	within   map[int]bool
+	gains  map[string]string
+	stood  *standing
+	within *readerSet
 	// pure are the constants and the convertible types each package
 	// declares, by the same keys (pureIn).
 	pure map[string]pureDecls
@@ -1269,7 +1269,7 @@ func (s *selection) pick(at int, reason string) bool {
 	if !s.head[s.in.Map.Tests[at].ID()] || s.only != nil && s.only[at] == nil {
 		return false
 	}
-	if s.within != nil && !s.within[at] {
+	if s.within != nil && !s.within.tests[at] {
 		return false
 	}
 	if !s.inDB {
@@ -2015,7 +2015,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 	var next []batch
 	reached := false
 	for _, user := range scope {
-		if s.within != nil && !slices.ContainsFunc(s.ix.linkers[user], func(at int) bool { return s.within[at] }) {
+		if s.within != nil && !s.within.links[user] {
 			// None of the tests the picks are held to runs code of it.
 			continue
 		}

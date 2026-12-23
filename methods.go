@@ -16,13 +16,18 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/mod/modfile"
+
+	"github.com/forgecart/test-impact/internal/protofile"
 )
 
 // A type that gains an exported method. No code that was there calls the
 // method, but what a program does can hang on which methods a type has: so a
 // new method was a change of its type, and it picked every test that
 // executed code which names the type, for a type used everywhere nearly all
-// of them. What was there sees the method only in these ways:
+// of them. What was there may see the method in one of these ways, and the
+// rule looks for each:
 //
 //   - by an interface type that has a method of its name: a type assertion,
 //     a type switch, errors.As, or a library that asks a value for a
@@ -51,18 +56,30 @@ import (
 // among them, and the code a generator writes at every build are in no tree
 // the selection reads: the recording reads them, from the files the test
 // binaries are built from, and the map holds what they ask for (Methods).
-// Where the map does not, or where that code may be another now, the method
-// is a change of its type.
+// Where the map does not, or where that code may be another now
+// (askedOutside), the method is a change of its type.
 //
-// An interface, or a lookup, that the change itself brings does not count:
-// the code it lies in, and the code that names it, changed with it, and are
-// followed as every change is.
+// An interface, or a lookup, that the change itself brings to a Go file of
+// the workspace does not count: the function that asks by it, or the
+// interface type that was there and has the name now, changed too, and picks
+// its own tests.
+//
+// What the rule does not see: a template whose text the program puts
+// together, or reads from a database, from another machine or from a file
+// that git does not track; what the code generated from a file that the
+// config does not name as a source (Config.GeneratedFrom) asks for since that
+// file changed; a test that executes since a landing what its record does not
+// hold, as in every rule; and a package that no longer compiles though the
+// type's own does, as one whose tests import the type's package once that
+// imports it (go vet ./... names it).
 
 // Methods is what the code that a module's test binaries hold beside the Go
 // files of the repository asks of the methods of a type: the packages
 // outside the workspace, the standard library's among them, and the files
 // git does not track, which a generator wrote.
 type Methods struct {
+	// Version is that of the reader (MethodsVersion).
+	Version int `json:"version"`
 	// Names are the methods it may ask a value for by name, sorted: those
 	// of its interface types, those it looks up by reflection, and those the
 	// texts of its templates name; and every name that code of it selects
@@ -74,27 +91,62 @@ type Methods struct {
 	// Shares are the names of the types that code of it which may know one
 	// of the repository embeds in a struct or gives another name, sorted.
 	Shares []string `json:"shares,omitempty"`
+	// Declares are the exported methods, each "Type.Method", that code of it
+	// gives a type which it does not declare itself, as generated code gives
+	// one to a type of the repository, sorted.
+	Declares []string `json:"declares,omitempty"`
+}
+
+// MethodsVersion is the version of what a recording reads of that code
+// (MethodReader), which this selector writes and trusts. It goes up when the
+// reader finds what it passed over before: a map that another reader made may
+// lack a name, and says no more than one that holds no Methods.
+const MethodsVersion = 1
+
+// asked returns what the map says that code asks for, nil where it does not
+// say or another version of the reader read it.
+func (m *Map) asked() *Methods {
+	if m.Methods == nil || m.Methods.Version != MethodsVersion {
+		return nil
+	}
+	return m.Methods
 }
 
 // MethodReader reads Methods, package by package.
-type MethodReader struct{ names, listers, shares map[string]bool }
+type MethodReader struct{ names, listers, shares, declares map[string]bool }
 
-// Add reads the Go files of the package at an import path. knows says that
-// they may know a type of the repository: a generator wrote them there, or
-// the package depends on one of the repository's.
-func (r *MethodReader) Add(importPath string, files [][]byte, knows bool) error {
+// Add reads the package at an import path: its Go files, and the files it
+// embeds. knows says that they may know a type of the repository: a
+// generator wrote them there, or the package depends on one of the
+// repository's.
+func (r *MethodReader) Add(importPath string, files, embedded [][]byte, knows bool) error {
 	r.note(&Methods{})
+	var texts []string
+	own, delims := map[string]bool{}, false
+	// gives are the exported methods that the files declare, by the type.
+	gives := map[string][]string{}
 	for _, src := range files {
-		file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+		file, err := parser.ParseFile(token.NewFileSet(), "", src, 0)
 		if err != nil {
 			return fmt.Errorf("a Go file of the package %s does not parse: %w", importPath, err)
 		}
 		asks := readMethodAsks(file)
+		texts, delims = append(texts, asks.texts...), delims || holdsWord(src, "Delims")
 		if knows {
 			maps.Copy(asks.names, asks.selected)
 			for _, by := range asks.sharers {
 				for _, name := range by.types {
 					r.shares[strings.TrimPrefix(name, ".")] = true
+				}
+			}
+			for name := range asks.types {
+				own[name] = true
+			}
+			for receiver, methods := range asks.methods {
+				for name := range methods {
+					if ast.IsExported(name) {
+						gives[receiver] = append(gives[receiver], name)
+					}
 				}
 			}
 		}
@@ -103,55 +155,64 @@ func (r *MethodReader) Add(importPath string, files [][]byte, knows bool) error 
 				r.names[name] = true
 			}
 		}
-		for _, text := range asks.texts {
-			r.AddText(text)
-		}
 		if len(asks.listers) > 0 && !noLister[importPath] {
 			r.listers[importPath] = true
+		}
+	}
+	for _, text := range embedded {
+		texts = append(texts, string(text))
+	}
+	for _, text := range texts {
+		// The messages of a library name thousands of names of its own after
+		// a dot: only a text with a template's action counts, and every text
+		// of a package that may write an action by other signs.
+		if delims || strings.Contains(text, "{{") {
+			wordsAfterDots([]byte(text), func(word []byte) {
+				if name := string(word); ast.IsExported(name) {
+					r.names[name] = true
+				}
+			})
+		}
+	}
+	for receiver, methods := range gives {
+		for _, name := range methods {
+			if !own[receiver] {
+				r.declares[receiver+"."+name] = true
+			}
 		}
 	}
 	return nil
 }
 
-// AddText reads a text that such a package holds or embeds, which may be one
-// of a template. The messages of a library name thousands of names of its own
-// after a dot: only a text with a template's action counts.
-func (r *MethodReader) AddText(text string) {
-	r.note(&Methods{})
-	if strings.Contains(text, "{{") {
-		namesAfterDots(text, r.names)
-	}
-}
-
 // note adds what was read before.
 func (r *MethodReader) note(m *Methods) {
 	if r.names == nil {
-		r.names, r.listers, r.shares = map[string]bool{}, map[string]bool{}, map[string]bool{}
+		r.names, r.listers, r.shares, r.declares = map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	}
-	for _, name := range m.Names {
-		r.names[name] = true
-	}
-	for _, importPath := range m.Listers {
-		r.listers[importPath] = true
-	}
-	for _, name := range m.Shares {
-		r.shares[name] = true
+	for _, list := range []struct {
+		to   map[string]bool
+		from []string
+	}{{r.names, m.Names}, {r.listers, m.Listers}, {r.shares, m.Shares}, {r.declares, m.Declares}} {
+		for _, name := range list.from {
+			list.to[name] = true
+		}
 	}
 }
 
 // Methods returns what was read.
 func (r *MethodReader) Methods() *Methods {
-	return &Methods{Names: slices.Sorted(maps.Keys(r.names)), Listers: slices.Sorted(maps.Keys(r.listers)), Shares: slices.Sorted(maps.Keys(r.shares))}
+	return &Methods{Version: MethodsVersion, Names: sortedKeys(r.names), Listers: sortedKeys(r.listers), Shares: sortedKeys(r.shares), Declares: sortedKeys(r.declares)}
 }
 
 // noLister are the packages that hold what finds a type's methods and list
 // none of a type of the workspace of their own accord: reflect and what it
 // stands on, which do it for the code that calls them, where that code is what
-// is judged; the templates, for the names in their texts; and a printer of
-// protobuf descriptors, whose services have methods too.
+// is judged; the templates, for the names in their texts; a printer of
+// protobuf descriptors, whose services have methods too; and go/types, whose
+// types are those of a source it reads.
 var noLister = map[string]bool{
 	"reflect": true, "internal/reflectlite": true, "internal/abi": true, templatePackage: true,
-	"google.golang.org/protobuf/internal/descfmt": true,
+	"google.golang.org/protobuf/internal/descfmt": true, "go/types": true,
 }
 
 // templatePackage is the package that renders every template of the
@@ -161,33 +222,123 @@ const templatePackage = "text/template"
 // MethodsAfter returns what Methods are at the commit of a landing of which
 // nothing was recorded, so that nobody read the code outside the repository
 // again: those of the map before, with every name in a source of generated
-// code that the landing changed, before and after. They are nil, not known,
-// where it changed what else decides which code is generated, or where a Go
-// file it changed imports a package that the map does not know.
+// code that the landing changed, before and after, and in a Go file of a
+// package the map knows that it took away, which a generator may write from
+// now on. They are nil, not known, where it changed what else decides what
+// that code asks for (unsettles), or where a Go file it changed imports a
+// package that the map does not know.
 func (m *Map) MethodsAfter(cfg *Config, changes []Change, src Source) *Methods {
-	if m.Methods == nil {
+	asked := m.asked()
+	if asked == nil {
 		return nil
 	}
 	var r MethodReader
-	r.note(m.Methods)
+	r.note(asked)
 	for _, c := range changes {
-		switch source, named := cfg.CodeSource(c.Path); {
-		case source && !named:
+		if m.unsettles(cfg, c.Path, src) != "" {
 			return nil
-		case source:
+		}
+		if source, _ := cfg.CodeSource(c.Path); source {
 			maps.Copy(r.names, words(src.Old(c.Path)))
 			maps.Copy(r.names, words(src.New(c.Path)))
 		}
 		if _, linked := m.Packages[path.Dir(c.Path)]; !linked || !strings.HasSuffix(c.Path, ".go") {
 			continue
 		}
-		if updated := src.New(c.Path); updated != nil {
-			if unknown, ok := m.unknownImports(cfg, updated); !ok || len(unknown) > 0 {
-				return nil
-			}
+		updated := src.New(c.Path)
+		if updated == nil {
+			maps.Copy(r.names, words(src.Old(c.Path)))
+			continue
+		}
+		if unknown, ok := m.unknownImports(cfg, updated); !ok || len(unknown) > 0 {
+			return nil
 		}
 	}
 	return r.Methods()
+}
+
+// unsettles says why a change to a file may have the code outside the
+// repository, or the code a generator writes, ask for methods that no name
+// in the file tells; "" where it cannot. The file decides how every test
+// runs (Config.FullRule), as a go.mod does, which holds the versions of the
+// generators too; or what code is generated, without naming what that asks
+// for; or it holds a command that generates code, which it did not before;
+// or it is of a package outside the workspace (keeps).
+func (m *Map) unsettles(cfg *Config, file string, src Source) string {
+	if rule, full := cfg.FullRule(file); full {
+		return rule.Why
+	}
+	if source, named := cfg.CodeSource(file); source && !named {
+		return "it decides what code is generated"
+	}
+	if importPath := m.keeps(cfg, file, src); importPath != "" {
+		return "it is a file of " + importPath + ", a package outside the workspace that the repository keeps"
+	}
+	if !strings.HasSuffix(file, ".go") {
+		return ""
+	}
+	if commands := generates(src.New(file)); len(commands) > 0 {
+		had := generates(src.Old(file))
+		if slices.ContainsFunc(commands, func(command string) bool { return !slices.Contains(had, command) }) {
+			return "it holds another command that generates code"
+		}
+	}
+	return ""
+}
+
+// generates returns the commands by which a Go file has code generated
+// (go generate).
+func generates(src []byte) (commands []string) {
+	if !bytes.Contains(src, []byte("//go:generate")) {
+		return nil
+	}
+	for line := range bytes.Lines(src) {
+		if bytes.HasPrefix(line, []byte("//go:generate")) {
+			commands = append(commands, string(bytes.TrimSpace(line)))
+		}
+	}
+	return commands
+}
+
+// keeps returns the import path of the package outside the workspace that a
+// file lies in, or below, where the repository keeps that code itself and a
+// test binary links it; "" for any other file. It does in a vendor directory,
+// and in the directory of a module by which a go.mod replaces another and
+// which the workspace does not use. Its test files are in no binary of the
+// workspace's.
+func (m *Map) keeps(cfg *Config, file string, src Source) string {
+	dir := path.Dir(file)
+	if _, known := m.Packages[dir]; known || strings.HasSuffix(file, "_test.go") {
+		return ""
+	}
+	for importPath := importPathOf(dir, src); importPath != "."; dir, importPath = path.Dir(dir), path.Dir(importPath) {
+		if _, linked := slices.BinarySearch(m.Paths, importPath); linked {
+			if own, inside := cfg.PackageDir(importPath); inside && own == dir {
+				return ""
+			}
+			return importPath
+		}
+	}
+	return ""
+}
+
+// importPathOf returns the import path by which the go command finds the
+// package in a directory of the tree under test: its path below the nearest
+// vendor directory above it, or below the module of the nearest go.mod; ""
+// where there is neither.
+func importPathOf(dir string, src Source) string {
+	below := ""
+	for ; ; dir, below = path.Dir(dir), path.Join(path.Base(dir), below) {
+		if path.Base(dir) == "vendor" {
+			return below
+		}
+		if module := src.New(path.Join(dir, "go.mod")); module != nil {
+			return path.Join(modfile.ModulePath(module), below)
+		}
+		if dir == "." {
+			return ""
+		}
+	}
 }
 
 // unknownImports returns the packages that a Go file imports and no binary
@@ -204,23 +355,16 @@ func (m *Map) unknownImports(cfg *Config, src []byte) (unknown []string, ok bool
 	return unknown, ok
 }
 
-// asksFor reports whether that code may ask for a method by its name. The
-// name of a method that a generator made of a name in its source may differ
-// from it in the case of its letters and in its underscores. The interface
-// type error, which any code may use, is declared in no file.
-func (m *Methods) asksFor(name string) bool {
-	return name == "Error" || slices.ContainsFunc(m.Names, func(asked string) bool { return folded(asked) == folded(name) })
-}
-
 // joinMethods returns what the code of several recordings of one commit
 // asks for, nil where one of them does not say.
 func joinMethods(shards []*Map) *Methods {
 	var r MethodReader
 	for _, shard := range shards {
-		if shard.Methods == nil {
+		asked := shard.asked()
+		if asked == nil {
 			return nil
 		}
-		r.note(shard.Methods)
+		r.note(asked)
 	}
 	return r.Methods()
 }
@@ -232,8 +376,17 @@ func folded(name string) string { return strings.ToLower(strings.ReplaceAll(name
 // and underscores.
 func words(src []byte) map[string]bool {
 	out := map[string]bool{}
-	for _, word := range bytes.FieldsFunc(src, func(r rune) bool { return !nameRune(r) }) {
-		out[string(word)] = true
+	for len(src) > 0 {
+		end := wordEnd(src)
+		if end == 0 {
+			_, size := utf8.DecodeRune(src)
+			src = src[size:]
+			continue
+		}
+		if !out[string(src[:end])] {
+			out[string(src[:end])] = true
+		}
+		src = src[end:]
 	}
 	return out
 }
@@ -241,33 +394,18 @@ func words(src []byte) map[string]bool {
 // nameRune reports whether a rune can stand in a name.
 func nameRune(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
 
-// holdsWord reports whether a text holds a name, or a dot and a name, as a
-// word of its own.
-func holdsWord(src []byte, word string) bool {
-	first, _ := utf8.DecodeRuneInString(word)
+// holdsWord reports whether a text holds a name as a word of its own.
+func holdsWord(src []byte, name string) bool {
 	for from := 0; ; from++ {
-		at := bytes.Index(src[from:], []byte(word))
+		at := bytes.Index(src[from:], []byte(name))
 		if at < 0 {
 			return false
 		}
 		from += at
 		before, _ := utf8.DecodeLastRune(src[:from])
-		after, _ := utf8.DecodeRune(src[from+len(word):])
-		if !(nameRune(first) && nameRune(before)) && !nameRune(after) {
+		after, _ := utf8.DecodeRune(src[from+len(name):])
+		if !nameRune(before) && !nameRune(after) {
 			return true
-		}
-	}
-}
-
-// namesAfterDots adds to names every exported name that stands right after
-// a dot in a text, as a method's does in the text of a template.
-func namesAfterDots(text string, names map[string]bool) {
-	for _, part := range strings.Split(text, ".")[1:] {
-		if end := strings.IndexFunc(part, func(r rune) bool { return !nameRune(r) }); end >= 0 {
-			part = part[:end]
-		}
-		if ast.IsExported(part) {
-			names[part] = true
 		}
 	}
 }
@@ -291,9 +429,11 @@ type methodAsks struct {
 	// imports are the paths it imports, each with the name it gives it, "."
 	// where one import of it does.
 	imports map[string]string
-	// types are the types it declares, by name; methods those it declares of
-	// each type, by the type's name, and whether each is one of its pointer.
+	// types are the types it declares, by name, and aliases those that are
+	// another name of one; methods those it declares of each type, by the
+	// type's name, and whether each is one of its pointer.
 	types   map[string]ast.Expr
+	aliases map[string]bool
 	methods map[string]map[string]bool
 	// sharers are its types that have the methods of others, and bases the
 	// types that it defines another by, named as those of a sharer are.
@@ -317,32 +457,36 @@ type sharer struct {
 
 // readMethodAsks reads a Go file for what it asks of the methods of a type.
 //
-// What finds methods without naming one is reflect's NumMethod, without which
-// no loop over Method ends, its Methods, its Method at a place written there,
-// its MethodByName with a name made as the program runs, and its StructOf,
-// which takes the methods of the types it embeds. They are found by their
-// names, on a value of whatever type; Methods, by which others list their own
-// things, only in a file that imports reflect, and not where something is
-// selected of what it returns: reflect's returns a function. A NumMethod
-// compared with 0 asks whether a type has a method at all, as code does before
-// it asserts an interface: readGain sees to it that the answer stays.
+// What finds methods without naming one is reflect's NumMethod, its Method at
+// a place, its Methods, its MethodByName with a name made as the program
+// runs, and its StructOf, which takes the methods of the types it embeds.
+// They are found by their names, on a value of whatever type, in a file that
+// may not import reflect at all. A Method of a name in quotes is none of
+// them, nor is a Methods of whose result something is selected, at once or
+// through the variable that holds it: reflect's returns a function, which has
+// no member. A NumMethod compared with 0 asks whether a type has a method at
+// all, as code does before it asserts an interface: readGain sees to it that
+// the answer stays. The file is parsed with its local names resolved.
 func readMethodAsks(file *ast.File) methodAsks {
 	asks := methodAsks{
 		names: map[string]bool{}, selected: map[string]bool{}, imports: map[string]string{},
-		types: map[string]ast.Expr{}, methods: map[string]map[string]bool{},
+		types: map[string]ast.Expr{}, aliases: map[string]bool{}, methods: map[string]map[string]bool{},
 	}
 	for _, spec := range file.Imports {
 		if at, err := strconv.Unquote(spec.Path.Value); err == nil && asks.imports[at] != "." {
 			asks.imports[at] = spec.Name.String()
 		}
 	}
-	_, reflects := asks.imports["reflect"]
 	for _, decl := range file.Decls {
 		asks.declare(decl)
-		lists := false
-		// other are the selectors that the expression around them shows to be
-		// none of reflect's, or to ask nothing of what a new method changes.
-		other := map[*ast.SelectorExpr]bool{}
+		// lists are the places where the declaration may find methods without
+		// naming one, but for those of other: the expression around these
+		// shows them to be none of reflect's, or to ask nothing of what a new
+		// method changes.
+		lists, other := map[ast.Node]bool{}, map[ast.Node]bool{}
+		// held are the variables that hold what a Methods returned, and
+		// members those of which something is selected.
+		held, members := map[*ast.Object]ast.Node{}, map[*ast.Object]bool{}
 		// declared are the struct types that a type declaration names.
 		declared := map[*ast.StructType]string{}
 		ast.Inspect(decl, func(n ast.Node) bool {
@@ -363,21 +507,32 @@ func readMethodAsks(file *ast.File) methodAsks {
 						other[selectorOf(sides[0], "NumMethod")] = true
 					}
 				}
-			case *ast.CallExpr:
-				sel, ok := e.Fun.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				switch sel.Sel.Name {
-				case "MethodByName":
-					if arg := firstLiteral(e.Args, token.STRING); arg != nil {
-						name, _ := strconv.Unquote(arg.Value)
-						asks.names[name], other[sel] = true, true
+			case *ast.AssignStmt:
+				if to, ok := e.Lhs[0].(*ast.Ident); ok && to.Obj != nil {
+					if call := selectorOf(e.Rhs[0], "Methods"); call != nil {
+						held[to.Obj] = call
 					}
-				case "Method":
-					lists = lists || firstLiteral(e.Args, token.INT) != nil
-				case "Methods":
-					lists = lists || reflects && len(e.Args) == 0 && !other[sel]
+				}
+			case *ast.CallExpr:
+				switch fun := e.Fun.(type) {
+				case *ast.Ident:
+					// Of reflect, where the file imports all its names.
+					if fun.Name == "StructOf" {
+						lists[fun] = true
+					}
+				case *ast.SelectorExpr:
+					text := firstText(e.Args)
+					switch fun.Sel.Name {
+					case "MethodByName":
+						if text != nil {
+							name, _ := strconv.Unquote(text.Value)
+							asks.names[name], other[fun] = true, true
+						}
+					case "Method":
+						lists[fun] = len(e.Args) == 1 && text == nil
+					case "Methods":
+						lists[fun] = len(e.Args) == 0
+					}
 				}
 			case *ast.TypeSpec:
 				of := ast.Unparen(e.Type)
@@ -407,19 +562,30 @@ func readMethodAsks(file *ast.File) methodAsks {
 			case *ast.SelectorExpr:
 				asks.selected[e.Sel.Name] = true
 				other[selectorOf(e.X, "Methods")] = true
+				if of, ok := e.X.(*ast.Ident); ok {
+					members[of.Obj] = true
+				}
 				switch e.Sel.Name {
 				case "NumMethod", "MethodByName", "StructOf":
-					lists = lists || !other[e]
+					lists[e] = true
 				}
 			}
 			return true
 		})
-		if lists {
-			name := ""
-			if fn, ok := decl.(*ast.FuncDecl); ok {
-				name = funcName(fn)
+		for variable, call := range held {
+			if members[variable] {
+				other[call] = true
 			}
-			asks.listers = append(asks.listers, name)
+		}
+		for place, may := range lists {
+			if may && !other[place] {
+				name := ""
+				if fn, ok := decl.(*ast.FuncDecl); ok {
+					name = funcName(fn)
+				}
+				asks.listers = append(asks.listers, name)
+				break
+			}
 		}
 	}
 	return asks
@@ -441,6 +607,9 @@ func (a *methodAsks) declare(decl ast.Decl) {
 		for _, spec := range d.Specs {
 			if t, ok := spec.(*ast.TypeSpec); ok {
 				a.types[t.Name.Name] = t.Type
+				if t.Assign.IsValid() {
+					a.aliases[t.Name.Name] = true
+				}
 			}
 		}
 	}
@@ -476,12 +645,12 @@ func selectorOf(e ast.Expr, name string) *ast.SelectorExpr {
 	return nil
 }
 
-// firstLiteral returns the first argument of a call where it is a literal
-// of a kind, else nil.
-func firstLiteral(args []ast.Expr, kind token.Token) *ast.BasicLit {
+// firstText returns the first argument of a call where it is a string
+// literal, else nil.
+func firstText(args []ast.Expr) *ast.BasicLit {
 	if len(args) > 0 {
-		if lit, ok := args[0].(*ast.BasicLit); ok && lit.Kind == kind {
-			return lit
+		if text, ok := args[0].(*ast.BasicLit); ok && text.Kind == token.STRING {
+			return text
 		}
 	}
 	return nil
@@ -508,7 +677,7 @@ func (s *selection) methodGain(dir, receiver, method string, pointer bool) strin
 			s.gains = map[string]string{}
 		}
 		s.gains[key] = why
-		if _, linked := s.in.Map.Packages[dir]; linked && why != "" && s.in.Map.Methods != nil {
+		if _, linked := s.in.Map.Packages[dir]; linked && why != "" && s.in.Map.asked() != nil {
 			s.notes = append(s.notes, "the type "+receiver+" of "+dir+" gained the method "+method+", which is a change of the type: "+why)
 		}
 	}
@@ -522,83 +691,145 @@ func (s *selection) methodGain(dir, receiver, method string, pointer bool) strin
 // type has any exported method gets the answer it got, since the type, and
 // each that embeds it, had one that the new one leaves it.
 func (s *selection) readGain(dir, receiver, method string, pointer bool) string {
-	switch asked := s.in.Map.Methods; {
-	case asked == nil:
-		return "the map does not say which methods the code outside the repository asks for"
-	case asked.asksFor(method):
-		return "code outside the repository may ask for a method of that name"
-	case slices.Contains(asked.Shares, receiver):
+	outside := s.askedOutside()
+	switch {
+	case outside.why != "":
+		return outside.why
+	case outside.names[folded(method)] != "":
+		return outside.names[folded(method)]
+	case outside.shares[receiver]:
 		return "code outside the repository embeds a type of that name or gives it another"
+	case outside.declares[receiver][method]:
+		return "code outside the repository declared a method of that name already"
 	}
-	if why := s.outsideMoved(method); why != "" {
+	if _, why := s.standingFiles(); why != "" {
 		return why
 	}
-	files, why := s.standingFiles()
-	if why != "" {
-		return why
+	const asks = " asks for a method of that name, by an interface type or by reflection"
+	if file := s.lookedUp()[method]; file != "" {
+		return file + asks
 	}
-	declared, plain, selected := false, true, false
-	// had are the exported methods the type had, those of its pointer among
-	// them, and ofValue those a value of the type has.
-	var had, ofValue []string
-	var sharers []sharer
-	for _, f := range files {
-		if !holdsWord(f.src, method) && !holdsWord(f.src, receiver) {
+	selects := false
+	for _, w := range s.writersOf(method) {
+		selects = selects || w.how&asMember != 0
+		if w.how&asHead == 0 {
 			continue
 		}
+		read, ok := w.asks()
+		if !ok {
+			return w.path + " does not parse"
+		}
+		if read.names[method] {
+			return w.path + asks
+		}
+	}
+	g := s.gainerOf(dir, receiver)
+	if g.why != "" {
+		return g.why
+	}
+	if file := g.methods[method]; file != "" {
+		return file + " declared a method of that name already"
+	}
+	plain := !slices.ContainsFunc(g.types, func(of ast.Expr) bool { return !s.plainType(of, dir, method) })
+	// The new method of a pointer hides one that a value of the type had
+	// from a type it embeds, and gives the value none.
+	kept := &g.ofValue
+	if pointer && plain {
+		kept = &g.ofPointer
+	}
+	switch {
+	case !g.declared:
+		return "no Go file that was there and that the package is built from declares the type"
+	case len(kept.names) == 0:
+		return "the type had no exported method that a value of its kind has, and code may ask whether it has one"
+	case selects && !plain:
+		return "the type has members of others, and code that was there selects one of that name"
+	}
+	if !kept.read {
+		kept.read = true
+		for _, by := range g.sharers {
+			if why := s.emptied(by, kept.names); why != "" {
+				kept.why = why + ", and code may ask whether that has a method"
+				break
+			}
+		}
+	}
+	return kept.why
+}
+
+// gainer is a type of a package that gains exported methods, as the standing
+// files that may name it have it.
+type gainer struct {
+	// why says why any method that the type gains is a change of it.
+	why string
+	// methods are those that a file declared of it, with the file.
+	methods map[string]string
+	// types are how files declare it; declared says that one does which every
+	// binary holds that links the package.
+	types    []ast.Expr
+	declared bool
+	// ofValue are the exported methods that such files declare of a value of
+	// it, and ofPointer those and the ones of its pointer.
+	ofValue, ofPointer keptMethods
+	// sharers are the types that embed it, and the others that are aliases.
+	sharers []sharer
+}
+
+// keptMethods are exported methods that a type had and keeps when it gains
+// another; why, once read, says why a type that embeds it may have had none of
+// them or may have none now (emptied).
+type keptMethods struct {
+	names []string
+	read  bool
+	why   string
+}
+
+// gainerOf returns what the standing files say of a type of the package in
+// dir, read at the first question.
+func (s *selection) gainerOf(dir, receiver string) *gainer {
+	st := s.standing()
+	key := dir + " " + receiver
+	if g, read := st.gainers[key]; read {
+		return g
+	}
+	g := &gainer{methods: map[string]string{}}
+	st.gainers[key] = g
+	for _, f := range s.naming(dir, receiver) {
 		asks, ok := f.asks()
 		if !ok {
-			return f.path + " does not parse"
+			g.why = f.path + " does not parse"
+			return g
 		}
-		if asks.names[method] {
-			return f.path + " asks for a method of that name, by an interface type or by reflection"
-		}
-		selected = selected || asks.selected[method]
 		for _, by := range asks.sharers {
 			if s.mayMean(f, by.types, dir, receiver) {
 				by.dir = f.dir
-				sharers = append(sharers, by)
+				g.sharers = append(g.sharers, by)
 			}
 		}
 		if f.dir != dir {
 			continue
 		}
-		for name, ofPointer := range asks.methods[receiver] {
-			if name == method {
-				return f.path + " declared a method of that name already"
-			}
-			if ast.IsExported(name) && s.everywhere(f) {
-				had = append(had, name)
-				if !ofPointer {
-					ofValue = append(ofValue, name)
-				}
-			}
+		if asks.aliases[receiver] {
+			g.why = "it is an alias, and code need not name it to hold a value of the type it stands for"
+			return g
 		}
 		// An external test package, or a program that the build leaves out,
 		// may declare another type of the name.
-		if of, ok := asks.types[receiver]; ok {
-			declared, plain = declared || s.everywhere(f), plain && s.plainType(of, dir, method)
+		everywhere := s.everywhere(f)
+		if of, declares := asks.types[receiver]; declares {
+			g.types, g.declared = append(g.types, of), g.declared || everywhere
+		}
+		for name, ofPointer := range asks.methods[receiver] {
+			g.methods[name] = f.path
+			if ast.IsExported(name) && everywhere {
+				g.ofPointer.names = append(g.ofPointer.names, name)
+				if !ofPointer {
+					g.ofValue.names = append(g.ofValue.names, name)
+				}
+			}
 		}
 	}
-	// The new method of a pointer hides one that a value of the type had
-	// from a type it embeds, and gives the value none.
-	if !pointer || !plain {
-		had = ofValue
-	}
-	switch {
-	case !declared:
-		return "no Go file that was there and that the package is built from declares the type"
-	case len(had) == 0:
-		return "the type had no exported method that a value of its kind has, and code may ask whether it has one"
-	case selected && !plain:
-		return "the type has members of others, and code that was there selects one of that name"
-	}
-	for _, by := range sharers {
-		if why := s.emptied(by, had); why != "" {
-			return why + ", and code may ask whether that has a method"
-		}
-	}
-	return ""
+	return g
 }
 
 // mayMean reports whether one of the types that a file writes so (sharer)
@@ -620,47 +851,89 @@ func (s *selection) emptied(by sharer, had []string) string {
 	if len(by.types) > 1 {
 		return "a struct embeds it beside another type"
 	}
-	hidden := append(slices.Clone(by.fields), strings.TrimPrefix(by.types[0], "."))
-	if by.name != "" {
-		if slices.Contains(s.in.Map.Methods.Shares, by.name) {
-			return "code outside the repository embeds a type of the name " + by.name + ", which embeds it"
-		}
-		files, _ := s.standingFiles()
-		for _, f := range files {
-			if !holdsWord(f.src, by.name) {
-				continue
-			}
-			asks, ok := f.asks()
-			if !ok {
-				return f.path + " does not parse"
-			}
-			if s.mayMean(f, asks.bases, by.dir, by.name) || slices.ContainsFunc(asks.sharers, func(other sharer) bool { return s.mayMean(f, other.types, by.dir, by.name) }) {
-				return f.path + " makes a type of " + by.name + ", which embeds it or is another name of it"
-			}
-			if f.dir == by.dir {
-				hidden = slices.AppendSeq(hidden, maps.Keys(asks.methods[by.name]))
-			}
-		}
+	hidden := map[string]bool{strings.TrimPrefix(by.types[0], "."): true}
+	for _, field := range by.fields {
+		hidden[field] = true
 	}
-	if !slices.ContainsFunc(had, func(name string) bool { return !slices.Contains(hidden, name) }) {
+	if by.name != "" {
+		k := s.kinOf(by.dir, by.name)
+		if k.why != "" {
+			return k.why
+		}
+		maps.Copy(hidden, k.methods)
+	}
+	if !slices.ContainsFunc(had, func(name string) bool { return !hidden[name] }) {
 		return "a struct embeds it and hides every exported method it had"
 	}
 	return ""
+}
+
+// kin is a type that embeds one which gains a method, and no other, or is
+// another name of it: why says that a type is made of it in turn, and methods
+// are those it declares itself.
+type kin struct {
+	why     string
+	methods map[string]bool
+}
+
+// kinOf returns what the standing files and the code outside the repository
+// say of such a type of the package in dir, read at the first question.
+func (s *selection) kinOf(dir, name string) *kin {
+	st := s.standing()
+	key := dir + " " + name
+	if k, read := st.kin[key]; read {
+		return k
+	}
+	k := &kin{methods: map[string]bool{}}
+	st.kin[key] = k
+	outside := s.askedOutside()
+	if outside.shares[name] {
+		k.why = "code outside the repository embeds a type of the name " + name + ", which embeds it"
+		return k
+	}
+	maps.Copy(k.methods, outside.declares[name])
+	if !st.lookedFor(name) {
+		// All that embed one of the types which seem to gain a method are
+		// looked for in one scan.
+		names := []string{name}
+		for _, g := range st.gains {
+			for _, by := range s.gainerOf(g.dir, g.receiver).sharers {
+				names = append(names, by.name)
+			}
+		}
+		st.look(names)
+	}
+	for _, f := range s.naming(dir, name) {
+		asks, ok := f.asks()
+		if !ok {
+			k.why = f.path + " does not parse"
+			return k
+		}
+		if s.mayMean(f, asks.bases, dir, name) || slices.ContainsFunc(asks.sharers, func(other sharer) bool { return s.mayMean(f, other.types, dir, name) }) {
+			k.why = f.path + " makes a type of " + name + ", which embeds it or is another name of it"
+			return k
+		}
+		if f.dir == dir {
+			for method := range asks.methods[name] {
+				k.methods[method] = true
+			}
+		}
+	}
+	return k
 }
 
 // everywhere reports whether every binary that linked the package of a file
 // when the change came held it: one of a test file is in that of its own
 // package alone, and a build constraint may leave a file out of all.
 func (s *selection) everywhere(f *standingFile) bool {
-	return f.known && !strings.HasSuffix(f.path, "_test.go") && s.in.Config.builds(f.path, f.src, s.in.Config.Build.Tags)
+	return f.known && !strings.HasSuffix(f.path, "_test.go") && s.in.Config.everyBuild(f.path, f.src)
 }
 
 // plainType reports whether a type declared so has no field, and can have no
 // method, of a name but those it is declared with: it is a struct that embeds
 // nothing and has no field of that name, or an array, a slice, a map, a
 // channel, a function or a predeclared type, which have none. A type defined
-// by another has the fields of that, and those may have methods; an alias
-// is of another as well.
+// by another has the fields of that, and those may have methods.
 func (s *selection) plainType(of ast.Expr, dir, name string) bool {
 	switch t := ast.Unparen(of).(type) {
 	case *ast.StructType:
@@ -678,56 +951,153 @@ func (s *selection) plainType(of ast.Expr, dir, name string) bool {
 	return false
 }
 
-// outsideMoved says why the code outside the repository, or the code a
-// generator writes, may ask for a method that the map does not name; ""
-// where it cannot. A landing since the map's commit may have changed a file
-// that decides how every test runs (Config.FullRule), a module's versions
-// and the generators among them, or have named the method in the source of
-// generated code. That the change itself names it in such a source counts
-// only where a name went from one: a type that satisfies an interface of the
-// generated code now, and needs the new method for it, satisfied the
-// interface before the method came to both, unless the interface lost
-// another.
-func (s *selection) outsideMoved(method string) string {
-	cfg := s.in.Config
-	landed := map[string]bool{}
-	for _, c := range s.in.Since {
-		landed[c.Path] = true
-		if rule, full := cfg.FullRule(c.Path); full {
-			return c.Path + " changed since the map's commit: " + rule.Why
-		}
-	}
-	const names = ", from which code is generated, names it"
-	in, went := "", false
-	for _, c := range slices.Concat(s.in.Since, s.in.Changes) {
-		switch source, named := cfg.CodeSource(c.Path); {
-		case !source:
-			continue
-		case !named:
-			return c.Path + " changed, which decides what code is generated"
-		}
-		texts, _ := s.found(c.Path)
-		was, is := foldedWords(texts...), foldedWords(s.in.Source.New(c.Path))
-		if landed[c.Path] && was[folded(method)] {
-			return c.Path + names
-		}
-		if is[folded(method)] {
-			in = c.Path
-		}
-		went = went || slices.ContainsFunc(slices.Collect(maps.Keys(was)), func(word string) bool { return !is[word] })
-	}
-	if in != "" && went {
-		return in + names
-	}
-	return ""
+// outsideAsks is what the code outside the repository, and the code a
+// generator writes, may ask of the methods of a type.
+type outsideAsks struct {
+	// why says why it may ask for any; "" where it may not.
+	why string
+	// names say of each method it may ask for by name, folded, why it may.
+	names map[string]string
+	// shares and declares are Methods.Shares and Methods.Declares, the
+	// second by the type.
+	shares   map[string]bool
+	declares map[string]map[string]bool
 }
 
-// foldedWords are the words of texts, folded.
-func foldedWords(texts ...[]byte) map[string]bool {
-	out := map[string]bool{}
-	for _, text := range texts {
+// askedOutside returns what that code may ask for before the change and with
+// it, read at the first question. The map says it of the map's commit. A
+// landing since, or the change, may have changed a file by which it asks for
+// more (Map.unsettles), or one that no rule of the config lists (unlisted);
+// or a landing has named the method in the source of generated code. That
+// the change itself names it in such a source counts only where a name went
+// from one (named): a type that satisfies an interface of the generated code
+// now, and needs the new method for it, satisfied the interface before the
+// method came to both, unless the interface lost another.
+func (s *selection) askedOutside() *outsideAsks {
+	st := s.standing()
+	if st.outside != nil {
+		return st.outside
+	}
+	out := &outsideAsks{
+		// The interface type error, which any code may use, is declared in no
+		// file.
+		names:  map[string]string{folded("Error"): "the interface type error has a method of that name"},
+		shares: map[string]bool{}, declares: map[string]map[string]bool{},
+	}
+	st.outside = out
+	cfg, asked := s.in.Config, s.in.Map.asked()
+	if asked == nil {
+		out.why = "the map does not say which methods the code outside the repository asks for"
+		return out
+	}
+	for _, name := range asked.Names {
+		out.names[folded(name)] = "code outside the repository may ask for a method of that name"
+	}
+	for _, name := range asked.Shares {
+		out.shares[name] = true
+	}
+	for _, method := range asked.Declares {
+		receiver, name, _ := strings.Cut(method, ".")
+		if out.declares[receiver] == nil {
+			out.declares[receiver] = map[string]bool{}
+		}
+		out.declares[receiver][name] = true
+	}
+	note := func(file string, text []byte) {
 		for word := range words(text) {
-			out[folded(word)] = true
+			if word = folded(word); out.names[word] == "" {
+				out.names[word] = file + ", from which code is generated, names it"
+			}
+		}
+	}
+	went := false
+	var sources []string
+	for _, c := range slices.Concat(s.in.Since, s.in.Changes) {
+		why := s.in.Map.unsettles(cfg, c.Path, s.in.Source)
+		if _, tool := cfg.toolOf(c.Path); why == "" && !tool && s.unlisted(c.Path) {
+			why = "no rule of the config says what it reaches"
+		}
+		if why != "" {
+			when := " changed: "
+			if !st.changed[c.Path] {
+				when = " changed since the map's commit: "
+			}
+			out.why = c.Path + when + why
+			return out
+		}
+		if source, _ := cfg.CodeSource(c.Path); !source {
+			continue
+		}
+		sources = append(sources, c.Path)
+		texts, _ := s.found(c.Path)
+		for _, text := range texts {
+			if st.landed[c.Path] {
+				note(c.Path, text)
+			}
+			went = went || !named(c.Path, text, s.in.Source.New(c.Path))
+		}
+	}
+	if went {
+		for _, file := range sources {
+			note(file, s.in.Source.New(file))
+		}
+	}
+	return out
+}
+
+// named reports whether all that a source of generated code named before is
+// named there still, so that no interface type of the generated code lost a
+// method: every statement of a .proto file stands in it, in its order and
+// with its body, or every named query of an .sql file with its text, beside
+// others that came.
+func named(file string, before, after []byte) bool {
+	if bytes.Equal(before, after) {
+		return true
+	}
+	if strings.HasSuffix(file, ".proto") {
+		// Of one that does not parse no statement is known.
+		old, ok := protofile.Parse(before)
+		updated, _ := protofile.Parse(after)
+		return ok && stand(old.Statements, updated.Statements)
+	}
+	now := queries(after)
+	for query := range queries(before) {
+		if !now[query] {
+			return false
+		}
+	}
+	return true
+}
+
+// stand reports whether each of the statements of a .proto file stands among
+// updated ones, in their order and each with its body, which may have more.
+func stand(statements, updated []protofile.Statement) bool {
+	for _, s := range updated {
+		if len(statements) > 0 && slices.Equal(statements[0].Tokens, s.Tokens) && stand(statements[0].Body, s.Body) {
+			statements = statements[1:]
+		}
+	}
+	return len(statements) == 0
+}
+
+// queries returns the parts of an .sql file, each from the comment that names
+// a query (sqlc) to the next, without its other comments and blank lines; the
+// text before the first is one, and so is the whole file where none does.
+func queries(src []byte) map[string]bool {
+	parts := [][]string{nil}
+	for line := range strings.Lines(string(src)) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "-- name:") {
+			parts = append(parts, nil)
+		} else if line == "" || strings.HasPrefix(line, "--") {
+			continue
+		}
+		parts[len(parts)-1] = append(parts[len(parts)-1], line)
+	}
+	out := map[string]bool{}
+	for _, part := range parts {
+		if len(part) > 0 {
+			out[strings.Join(part, "\n")] = true
 		}
 	}
 	return out
@@ -745,142 +1115,13 @@ func (c *Config) CodeSource(file string) (source, named bool) {
 	return fixed || c.sqlcFile(file) || c.GeneratedFrom(file), false
 }
 
-// standingFile is a Go file of the workspace as code that was there before
-// the change has it.
-type standingFile struct {
-	dir, path string
-	src       []byte
-	// known says that the change is known to have found the file so (found).
-	known bool
-	// read is what asks returns, once it has read it; broken says that the
-	// file does not parse.
-	read   *methodAsks
-	broken bool
-}
-
-// asks returns what the file asks of the methods of a type; ok is false
-// where it does not parse. The files that name a type are read once for all
-// the methods that it gains.
-func (f *standingFile) asks() (asks *methodAsks, ok bool) {
-	if f.read == nil {
-		f.read = &methodAsks{}
-		file, err := parser.ParseFile(token.NewFileSet(), "", f.src, parser.SkipObjectResolution)
-		if f.broken = err != nil; !f.broken {
-			*f.read = readMethodAsks(file)
-		}
-	}
-	return f.read, !f.broken
-}
-
-// standingFiles returns the Go files that a test binary of the module may
-// hold, as they were before the change (found): those of the packages the
-// map knows, and of the packages that a file which landed since the map's
-// commit brought to them by an import; test files where the package holds
-// tests of the module. why says why they cannot be told.
-func (s *selection) standingFiles() (files []*standingFile, why string) {
-	if s.standing == nil {
-		files, why = s.readStanding()
-		s.standing = &standing{files: files, why: why}
-	}
-	return s.standing.files, s.standing.why
-}
-
-// standing is what standingFiles returns.
-type standing struct {
-	files []*standingFile
-	why   string
-}
-
-// readStanding is standingFiles, read anew.
-func (s *selection) readStanding() (files []*standingFile, why string) {
-	linked := map[string]bool{}
-	for dir := range s.in.Map.Packages {
-		linked[dir] = true
-	}
-	built := func(file string) bool {
-		return strings.HasSuffix(file, ".go") && linked[path.Dir(file)] && (!strings.HasSuffix(file, "_test.go") || len(s.in.Tests[path.Dir(file)]) > 0)
-	}
-	var queue []string
-	for _, c := range s.in.Since {
-		queue = append(queue, c.Path)
-	}
-	for ; len(queue) > 0; queue = queue[1:] {
-		if !built(queue[0]) {
-			continue
-		}
-		texts, _ := s.found(queue[0])
-		for _, src := range texts {
-			unknown, ok := s.in.Map.unknownImports(s.in.Config, src)
-			if !ok {
-				return nil, queue[0] + " does not parse"
-			}
-			for _, importPath := range unknown {
-				// One of the workspace is read in the tree, unless it holds
-				// no file of it, as of generated code.
-				var brought []string
-				dir, inside := s.in.Config.PackageDir(importPath)
-				if inside {
-					brought = s.in.Source.GoFiles(dir)
-				}
-				if len(brought) == 0 {
-					return nil, "the map does not know the package " + importPath + ", which " + queue[0] + " imports"
-				}
-				if !linked[dir] {
-					linked[dir] = true
-					queue = append(queue, brought...)
-				}
-			}
-		}
-	}
-	paths := map[string]bool{}
-	for dir := range linked {
-		for _, file := range append(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)...) {
-			paths[file] = true
-		}
-	}
-	for _, c := range slices.Concat(s.in.Since, s.in.Changes) {
-		paths[c.Path] = true
-	}
-	for _, file := range slices.Sorted(maps.Keys(paths)) {
-		if !built(file) {
-			continue
-		}
-		texts, known := s.found(file)
-		for _, src := range texts {
-			files = append(files, &standingFile{dir: path.Dir(file), path: file, src: src, known: known})
-		}
-	}
-	return files, ""
-}
-
-// found returns a file as the change found it (before), none where it was
-// not there. Where a landing since the map's commit touched it too and the
-// source does not read the base, the text may be the one under test or the
-// one at the map's commit, and known is false.
-func (s *selection) found(file string) (texts [][]byte, known bool) {
-	touched := func(list []Change) bool {
-		return slices.ContainsFunc(list, func(c Change) bool { return c.Path == file })
-	}
-	changed, landed := touched(s.in.Changes), touched(s.in.Since)
-	known = !changed || !landed || s.twice[file]
-	switch {
-	case !changed && !landed:
-		texts = [][]byte{s.in.Source.New(file)}
-	case known:
-		texts = [][]byte{s.before(file)}
-	default:
-		texts = [][]byte{s.in.Source.New(file), s.in.Source.Old(file)}
-	}
-	return slices.DeleteFunc(texts, func(src []byte) bool { return src == nil }), known
-}
-
 // gained picks the tests that the exported methods, each "Type.Method",
 // which types of the package in dir gained in the file origin and which are
 // no change of the types (methodGain) may reach: those that may see one all
 // the same (methodReaders), as a change of the types reaches them, and one
 // that compiles the package with them. That is the cheapest test of the
 // package; where it has none, the cheapest whose binary links it. A package
-// of another module that has test files is compiled where that one is tested.
+// of another module that has tests is compiled where that one is tested.
 func (s *selection) gained(dir, pkg string, methods []string, origin string) bool {
 	if len(methods) == 0 {
 		return false
@@ -892,20 +1133,29 @@ func (s *selection) gained(dir, pkg string, methods []string, origin string) boo
 		s.notes = append(s.notes, origin+" adds the method "+method+": no code that was there can ask for it by its name, so what names the type is picked for it only where a test may list the type's methods")
 	}
 	reached := false
-	if readers := s.methodReaders(names); len(readers) > 0 {
+	if readers := s.methodReaders(names); len(readers.tests) > 0 {
 		spread, notes := s.spread, s.notes
 		s.spread, s.within = map[string]bool{}, readers
 		reached = s.users(dir, pkg, types, nil, origin+" (a new method, for a test that may list the methods of a type or render a template that names it)")
 		s.spread, s.within, s.notes = spread, nil, notes
 	}
 	at := s.cheapest(s.testsIn(dir))
-	if at < 0 && (strings.HasPrefix(dir+"/", s.in.Map.Module+"/") || len(s.in.Source.TestFiles(dir)) == 0) {
+	if at < 0 && (strings.HasPrefix(dir+"/", s.in.Map.Module+"/") || !s.testedThere(dir)) {
 		at = s.cheapest(s.ix.linkers[dir])
 	}
 	if at < 0 {
 		return reached
 	}
 	return s.pick(at, "the cheapest test that compiles the package "+dir+", to which "+origin+" adds "+strings.Join(methods, ", "))
+}
+
+// testedThere reports whether a test file of the package in dir declares a
+// test of the build whose tests count (Config.Built).
+func (s *selection) testedThere(dir string) bool {
+	return slices.ContainsFunc(s.in.Source.TestFiles(dir), func(file string) bool {
+		src := s.in.Source.New(file)
+		return s.in.Config.Built(file, src) && len(TestsOf(src)) > 0
+	})
 }
 
 // testsIn returns the recorded tests of the package in dir.
@@ -919,55 +1169,93 @@ func (s *selection) testsIn(dir string) []int {
 	return tests
 }
 
+// readerSet is a set of tests to which picks are held (selection.within), and
+// the packages that the binary of one of them links.
+type readerSet struct {
+	tests map[int]bool
+	links map[string]bool
+}
+
+// readerSet returns the tests with the packages that their binaries link.
+func (s *selection) readerSet(tests map[int]bool) *readerSet {
+	r := &readerSet{tests: tests, links: map[string]bool{}}
+	for dir, linkers := range s.ix.linkers {
+		r.links[dir] = slices.ContainsFunc(linkers, func(at int) bool { return tests[at] })
+	}
+	return r
+}
+
 // methodReaders returns the tests that may see a method of one of the given
 // names that a type gains though nothing asks for one of that name: those
-// that may list the methods of a type, by code of the workspace that they
-// executed, that runs when their binary starts or that lies in their
-// package's test files, or by a package outside it that their binary links;
-// and those whose binary links the templates and may hold, or that opened, a
-// text that names it after a dot.
-func (s *selection) methodReaders(methods []string) map[int]bool {
-	readers := map[int]bool{}
-	// names reports whether a text names one of them after a dot.
-	names := func(text []byte) bool {
-		return slices.ContainsFunc(methods, func(method string) bool { return holdsWord(text, "."+method) })
+// that may list the methods of any type (listers), and those that may render
+// a template with a text that names it after a dot (renderers).
+func (s *selection) methodReaders(methods []string) *readerSet {
+	st := s.standing()
+	if st.listers == nil {
+		st.listers = s.readerSet(s.listers())
 	}
-	add := func(tests []int) {
-		for _, at := range tests {
-			readers[at] = true
+	tests := st.listers.tests
+	for _, method := range slices.Compact(slices.Sorted(slices.Values(methods))) {
+		for _, at := range s.renderers(method) {
+			if tests[at] {
+				continue
+			}
+			if len(tests) == len(st.listers.tests) {
+				tests = maps.Clone(tests)
+			}
+			tests[at] = true
 		}
 	}
-	renders := func(tests []int) []int {
-		return slices.DeleteFunc(slices.Clone(tests), func(at int) bool {
-			return !s.ix.linked[s.in.Map.Tests[at].Package][templatePackage]
-		})
+	if len(tests) == len(st.listers.tests) {
+		return st.listers
+	}
+	return s.readerSet(tests)
+}
+
+// linking returns the tests whose binary may link the package in dir: every
+// one for a package the map does not know.
+func (s *selection) linking(dir string) []int {
+	if _, known := s.in.Map.Packages[dir]; known {
+		return s.ix.linkers[dir]
 	}
 	all := make([]int, len(s.in.Map.Tests))
 	for at := range all {
 		all[at] = at
 	}
-	// linking are the tests whose binary may link the package in dir: every
-	// one for a package the map does not know.
-	linking := func(dir string) []int {
-		if _, known := s.in.Map.Packages[dir]; known {
-			return s.ix.linkers[dir]
+	return all
+}
+
+// listingNames are the names by which a file finds the methods of a type
+// without naming one (readMethodAsks).
+var listingNames = []string{"NumMethod", "Method", "Methods", "MethodByName", "StructOf"}
+
+// listers returns the tests that may list the methods of a type, by code of
+// the workspace that they executed, that runs when their binary starts or
+// that lies in their package's test files, or by a package outside it that
+// their binary links.
+func (s *selection) listers() map[int]bool {
+	tests := map[int]bool{}
+	add := func(more []int) {
+		for _, at := range more {
+			tests[at] = true
 		}
-		return all
 	}
 	for at, t := range s.in.Map.Tests {
 		paths, known := s.ix.linked[t.Package]
 		if !known || slices.ContainsFunc(s.in.Map.Methods.Listers, func(importPath string) bool { return paths[importPath] }) {
-			readers[at] = true
+			tests[at] = true
 		}
 	}
-	files, _ := s.standingFiles()
-	for _, f := range files {
-		if !slices.ContainsFunc(listingNames, func(name string) bool { return holdsWord(f.src, name) }) && !names(f.src) {
-			continue
+	files := map[*standingFile]bool{}
+	for _, name := range listingNames {
+		for _, w := range s.writersOf(name) {
+			files[w.standingFile] = true
 		}
+	}
+	for f := range files {
 		asks, ok := f.asks()
 		if !ok {
-			add(linking(f.dir))
+			add(s.linking(f.dir))
 			continue
 		}
 		test := strings.HasSuffix(f.path, "_test.go")
@@ -976,56 +1264,33 @@ func (s *selection) methodReaders(methods []string) map[int]bool {
 			own, isTest := s.place[f.dir+" "+fn]
 			switch {
 			case test && isTest:
-				readers[own] = true
+				tests[own] = true
 			case test:
 				add(s.testsIn(f.dir))
 			case !recorded || fn == "init":
-				add(linking(f.dir))
+				add(s.linking(f.dir))
 			case s.ix.sometimes[at]:
 				add(s.ix.testsOf(f.dir))
 			default:
 				add(s.ix.byFunc[at])
 			}
 		}
-		if slices.ContainsFunc(asks.texts, func(text string) bool { return names([]byte(text)) }) {
-			if test {
-				add(renders(s.testsIn(f.dir)))
-			} else {
-				add(renders(linking(f.dir)))
+	}
+	return tests
+}
+
+// lookedUp returns the methods that a file of the workspace may ask a value
+// for by reflection, each with the file.
+func (s *selection) lookedUp() map[string]string {
+	st := s.standing()
+	if st.lookedUp == nil {
+		st.lookedUp = map[string]string{}
+		for _, w := range s.writersOf("MethodByName") {
+			asks, _ := w.asks()
+			for name := range asks.names {
+				st.lookedUp[name] = w.path
 			}
 		}
 	}
-	// The files a package embeds and those a test opened, each read once.
-	held := map[string]bool{}
-	holds := func(file string) bool {
-		named, read := held[file]
-		if !read {
-			texts, _ := s.found(file)
-			named = !strings.HasSuffix(file, "/") && !strings.HasSuffix(file, ".go") && slices.ContainsFunc(texts, names)
-			held[file] = named
-		}
-		return named
-	}
-	for dir, pkg := range s.in.Map.Packages {
-		if slices.ContainsFunc(pkg.Embeds, holds) {
-			add(renders(linking(dir)))
-		}
-	}
-	for _, at := range renders(all) {
-		if !readers[at] && slices.ContainsFunc(s.in.Map.Tests[at].Read, holds) {
-			readers[at] = true
-		}
-	}
-	for _, c := range s.in.Since {
-		// A file that landed since the map's commit: which test reads it
-		// now no record says.
-		if holds(c.Path) {
-			add(renders(all))
-		}
-	}
-	return readers
+	return st.lookedUp
 }
-
-// listingNames are the names by which a file finds the methods of a type
-// without naming one (readMethodAsks).
-var listingNames = []string{"NumMethod", "Method", "Methods", "MethodByName", "StructOf"}

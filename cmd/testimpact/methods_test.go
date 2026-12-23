@@ -19,8 +19,11 @@ import (
 // repository's own Go files asks of methods: the packages outside the
 // workspace, cgo files and the templates they embed among them, and the files
 // of the workspace that git does not track. The repository's own are left to
-// the plan, which reads them in the tree it judges, and the tests of a
-// package outside are in no binary. What a file selects counts only where it
+// the plan, which reads them in the tree it judges, test files among them, and
+// the tests of a package outside are in no binary. A package that the plan
+// does not find where its path says is read though git tracks it: one outside
+// the workspace that the repository keeps, and one with a path of the
+// workspace in another directory. What a file selects counts only where it
 // may know a type of the repository: a generated one, and one of a package
 // that depends on it.
 func TestRecordReadsWhatTheCodeOutsideAsksOfMethods(t *testing.T) {
@@ -32,7 +35,7 @@ func TestRecordReadsWhatTheCodeOutsideAsksOfMethods(t *testing.T) {
 		want []string
 		says string
 	}{
-		{"every file is read", `"GoFiles": ["dep.go"], "CgoFiles": ["c.go"], "TestGoFiles": ["dep_test.go"], "EmbedFiles": ["page.tmpl", "gen.go"]`, []string{"Cgo", "Close", "Generated", "Paged", "Picked", "Selected", "V"}, ""},
+		{"every file is read", `"GoFiles": ["dep.go"], "CgoFiles": ["c.go"], "TestGoFiles": ["dep_test.go"], "EmbedFiles": ["page.tmpl", "gen.go"]`, []string{"Cgo", "Close", "Generated", "Kept", "KeptPage", "Moved", "NumMethod", "Paged", "Picked", "Selected", "Shown", "V"}, ""},
 		{"go list names no file of a package", `"TestGoFiles": ["dep_test.go"]`, nil, "go list names no Go file of example.org/dep"},
 		{"a file is not there", `"GoFiles": ["gone.go"]`, nil, "read a file of example.org/dep"},
 		{"a file that it embeds is not there", `"GoFiles": ["dep.go"], "EmbedFiles": ["gone.tmpl"]`, nil, "read a file of example.org/dep"},
@@ -40,8 +43,15 @@ func TestRecordReadsWhatTheCodeOutsideAsksOfMethods(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			r := onePackage(t, map[string]testRun{"TestA": {prints: "--- PASS: TestA (0.00s)\nPASS\n"}}, []string{"TestA"}, map[string]string{"e2e/lib/port.go": "package lib\n\ntype T interface{ Tracked() }\n\nfunc F(v V) { v.Written() }\n"})
-			r.write("e2e/lib/lib.gen.go", "package lib\n\ntype G interface{ Generated() }\n\nfunc G(v V) { v.Selected() }\n")
+			r := onePackage(t, map[string]testRun{"TestA": {prints: "--- PASS: TestA (0.00s)\nPASS\n"}}, []string{"TestA"}, map[string]string{
+				"e2e/lib/port.go":        "package lib\n\ntype T interface{ Tracked() }\n\nfunc F(v V) { v.Written() }\n",
+				"e2e/host/in_test.go":    "package host\n\ntype T interface{ Inner() }\n",
+				"e2e/host/out_test.go":   "package host_test\n\ntype T interface{ Outer() }\n",
+				"third_party/k/k.go":     "package k\n\ntype T interface{ Kept() }\n",
+				"third_party/k/k.tmpl":   "{{.KeptPage}}",
+				"third_party/m/moved.go": "package moved\n\ntype T interface{ Moved() }\n",
+			})
+			r.write("e2e/lib/lib.gen.go", "package lib\n\ntype G interface{ Generated() }\n\nconst page = \"{{.Shown}}\"\n\nfunc G(v V) int { return v.Selected().NumMethod() }\n\nfunc (*lib) Given() {}\n")
 			dep := t.TempDir()
 			for file, body := range map[string]string{
 				"dep.go": "package dep\n\ntype Closer interface{ Close() error }\n\nfunc F(v V) { v.Unknowing() }\n", "kit.go": "package kit\n\nfunc F(v lib.V) { v.Picked() }\n", "c.go": "package dep\n\nimport \"C\"\n\ntype C interface{ Cgo() }\n",
@@ -54,12 +64,16 @@ func TestRecordReadsWhatTheCodeOutsideAsksOfMethods(t *testing.T) {
 			}
 			const lib = `"ImportPath": "` + fixturePrefix + `e2e/lib", `
 			r.listed = strings.Replace(r.listed, lib, lib+`"GoFiles": ["lib.go", "port.go", "lib.gen.go"], `, 1)
+			r.listed = strings.Replace(r.listed, `"TestGoFiles": ["host_test.go"]`, `"TestGoFiles": ["host_test.go", "in_test.go"], "XTestGoFiles": ["out_test.go"], "GoFiles": ["host_test.go", "in_test.go"]`, 1)
 			// The test binary: what it links, the package under test among
 			// it, which has test files alone, and its main package, a file
 			// that go test writes and none can read here.
 			r.listed = strings.TrimSuffix(strings.TrimSpace(r.listed), "}") + `, "GoFiles": ["/nowhere/_testmain.go"], "Deps": ["` + fixturePrefix + `e2e/lib", "` + fixturePrefix + `e2e/host", "example.org/dep", "example.org/kit"]}
 {"ImportPath": "example.org/dep", "Dir": "` + dep + `", ` + c.dep + `, "Deps": ["errors"]}
 {"ImportPath": "example.org/kit", "Dir": "` + dep + `", "GoFiles": ["kit.go"], "Deps": ["errors", "` + fixturePrefix + `e2e/lib"]}
+{"ImportPath": "example.org/k", "Dir": "` + filepath.Join(r.root, "third_party", "k") + `", "GoFiles": ["k.go"], "EmbedFiles": ["k.tmpl"]}
+{"ImportPath": "` + fixturePrefix + `moved", "Dir": "` + filepath.Join(r.root, "third_party", "m") + `", "GoFiles": ["moved.go"]}
+{"ImportPath": "` + fixturePrefix + `e2e/host_test [` + fixturePrefix + `e2e/host.test]", "Dir": "` + filepath.Join(r.root, "e2e", "host") + `", "GoFiles": ["out_test.go"]}
 `
 			out := filepath.Join(t.TempDir(), "map.json.gz")
 			var stdout bytes.Buffer
@@ -79,7 +93,38 @@ func TestRecordReadsWhatTheCodeOutsideAsksOfMethods(t *testing.T) {
 			if m.Methods == nil || !slices.Equal(m.Methods.Names, c.want) || strings.Contains(stdout.String(), "asks for") {
 				t.Errorf("the map says %+v, printed %q, want the methods %q", m.Methods, stdout.String(), c.want)
 			}
+			if lists, gives := []string{fixturePrefix + "e2e/lib"}, []string{"lib.Given"}; !slices.Equal(m.Methods.Listers, lists) || !slices.Equal(m.Methods.Declares, gives) {
+				t.Errorf("the map says %+v, want that the generated file of %q lists methods and declares %q", m.Methods, lists, gives)
+			}
+			if m.Methods.Version != testimpact.MethodsVersion {
+				t.Errorf("the map says version %d, want this one's, %d", m.Methods.Version, testimpact.MethodsVersion)
+			}
+			if at := slices.IndexFunc(r.calls, func(call string) bool { return strings.HasPrefix(call, "go list ") }); at < 0 || !strings.Contains(r.calls[at], ",GoFiles,CgoFiles,") {
+				t.Errorf("ran %q, want a go list that is asked for the Go files and the cgo files", r.calls)
+			}
 		})
+	}
+}
+
+// The packages are listed as the test binaries are built, with the config's
+// tags in the plain pass as in a variant's: a dependency's file that only a
+// tag brings may ask for a method, and so may a dependency that it brings.
+func TestTheRecordingListsWhatTheTagsBring(t *testing.T) {
+	t.Parallel()
+	c := variantClone(t, strings.Replace(variantsConfigText, "build: {constraints: gate}", "build: {constraints: gate, tags: [fancy]}", 1))
+	c.env = map[string]string{"EXAMPLE_PROXY_URL": "the-proxy-address"}
+	for variant, tags := range map[string]string{"": " -tags=fancy ", "proxy": " -tags=fancy,viaproxy "} {
+		c.calls = nil
+		pass := plainPass()
+		if variant != "" {
+			pass = proxyPass()
+		}
+		c.recordPass(variant, pass)
+		for _, command := range []string{"go list ", "go test -c "} {
+			if !slices.ContainsFunc(c.calls, func(call string) bool { return strings.HasPrefix(call, command) && strings.Contains(call, tags) }) {
+				t.Errorf("the pass %q ran %q, want %swith%s", variant, c.calls, command, tags)
+			}
+		}
 	}
 }
 
@@ -89,7 +134,7 @@ func TestRecordReadsWhatTheCodeOutsideAsksOfMethods(t *testing.T) {
 func TestMergeOfNoRecordingKeepsWhatAChangedSourceNames(t *testing.T) {
 	t.Parallel()
 	r, before := twoTests(t)
-	before.Methods = &testimpact.Methods{Names: []string{"Close"}}
+	before.Methods = &testimpact.Methods{Version: testimpact.MethodsVersion, Names: []string{"Close"}}
 	previous := r.writeMap("before", before)
 	r.changed = "M\x00proto/x.proto\x00M\x00docs/notes.md\x00"
 	r.commits = append([]string{secondCommit}, r.commits...)
@@ -123,7 +168,7 @@ func TestAPlanOfACommitListsItsFilesOnce(t *testing.T) {
 	t.Parallel()
 	c, m := twoTests(t)
 	m.SetLinked(map[string][]string{"e2e/a": {fixturePrefix + "e2e/a", fixturePrefix + "libs/p"}})
-	m.Methods = &testimpact.Methods{Names: []string{"Close"}}
+	m.Methods = &testimpact.Methods{Version: testimpact.MethodsVersion, Names: []string{"Close"}}
 	file := c.writeMap("e2e.json.gz", m)
 	c.commits, c.history, c.whole = append(c.commits, secondCommit), []string{firstCommit, secondCommit}, true
 	const library = "package p\n\ntype T struct{}\n\nfunc (*T) Serve() {}\n\nfunc F() {}\n\nfunc G() *T { return nil }\n"

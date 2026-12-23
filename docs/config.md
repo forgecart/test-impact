@@ -655,6 +655,11 @@ Generated code and what it is generated from.
   Generated code must be in place before `record`.
 - `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file code is generated from always counts.
   When a module version moves in the same change, such a file makes the plan full: code generated from it may link a module no recording has seen.
+
+  What an exported method that a type gains picks relies on this list too.
+  Which methods generated code asks a value for is read when the tests are recorded, and `plan` takes that as it was unless something that decides it changed since, or changes with the method: a file of this list, a `.proto` or an `.sql` file that names the method, a config of sqlc, a `go.mod`, a path of `fullRun`, a command of `go:generate`, a dependency kept in the repository, or, with `otherFiles: full`, a landed file outside the planned module that no rule lists.
+  So list every file that decides what a generator writes: its config, its templates, its own code where it lies in the repository, the script that starts it.
+  Nothing else speaks for one that lies in the planned module, nor with `otherFiles: reached` for any: a test that meets the new method in the code generated from it is not picked.
 - `proto.root`: the directory of the `.proto` files code is generated from. They import each other by their paths under it.
   `prune` reads their imports, to learn what the generated packages import and which jobs build with the code of a changed one. It needs the key for that: without it, or with `.`, which counts as not set, a changed `.proto` file keeps every job.
   `proto.importsEvery`: generated packages that import every package of proto code, or that hold code made from any `.proto` file.

@@ -5,6 +5,7 @@ package testimpact
 
 import (
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -97,4 +98,34 @@ func ReachOfTestFile(files map[string]string, file, old string) (map[string]stri
 	judged, why := judgeTestFile(readTestRefs(tests, others, map[string][]byte{file: []byte(old)}, nil), change)
 	maps.DeleteFunc(judged.reasons, func(name, _ string) bool { return !isTestName(name) })
 	return judged.reasons, why
+}
+
+// WritersOf is goWords: how a Go file writes each of the names, by the name:
+// "code" somewhere in its code, "head" where an interface type may declare
+// it, "member" after the dot of a selector, "text" after a dot in a string.
+func WritersOf(src []byte, names ...string) map[string][]string {
+	var wanted wantedNames
+	for _, name := range names {
+		wanted.add(name)
+	}
+	how := map[string]manner{}
+	goWords(slices.Clip(src), &wanted, func(name string, in manner) { how[name] |= in })
+	out := map[string][]string{}
+	for name, in := range how {
+		for at, said := range []string{"code", "head", "member", "text"} {
+			if in&(1<<at) != 0 {
+				out[name] = append(out[name], said)
+			}
+		}
+	}
+	return out
+}
+
+// LookedForAtOnce returns the names whose writers a plan looks for in its
+// first scan of the code that was there, when it asks who writes one of
+// them.
+func LookedForAtOnce(in Input, name string) []string {
+	s := &selection{in: in}
+	s.writersOf(name)
+	return slices.Sorted(maps.Keys(s.stood.writers))
 }

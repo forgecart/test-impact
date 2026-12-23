@@ -2806,9 +2806,10 @@ type listed struct {
 // the module's packages declare.
 func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, error) {
 	list := []string{"list", "-e", "-deps", "-test"}
-	if r.config.VariantName() != "" && len(r.config.Build.Tags) > 0 {
-		// A variant's build may hold other files, imports and tests: the
-		// packages are listed as its binaries are built.
+	if len(r.config.Build.Tags) > 0 {
+		// A build with tags, a variant's among them, may hold other files,
+		// imports and tests: the packages are listed as the test binaries are
+		// built.
 		list = append(list, "-tags="+strings.Join(r.config.Build.Tags, ","))
 	}
 	list = append(list, "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,Imports,TestImports,XTestImports,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,TestGoFiles,XTestGoFiles,EmbedPatterns,TestEmbedPatterns,XTestEmbedPatterns,Deps", "./...")
@@ -2922,17 +2923,44 @@ func (r *recorder) addSources(p listed, workspace bool) {
 }
 
 // methods reads what the code that the test binaries hold beside the files
-// git tracks asks of the methods of a type (testimpact.Methods): the
-// packages outside the workspace, and what a generator wrote in it. It is
-// nil, and the recording says so, where a file cannot be read or go list
-// names none of a package that a binary links.
+// that a plan reads in the tree asks of the methods of a type
+// (testimpact.Methods): the packages outside the workspace, wherever their
+// code lies, and what a generator wrote in it. It is nil, and the recording
+// says so, where a file cannot be read or go list names none of a package
+// that a binary links.
 func (r *recorder) methods(tracked []string) *testimpact.Methods {
 	held := map[string]bool{}
 	for _, file := range tracked {
 		held[file] = true
 	}
+	// planned reports whether a plan reads a file of the package at an import
+	// path in the tree: git tracks it, and it lies where the path says. The
+	// path of an external test package ends with _test, and its files lie
+	// beside those it tests.
+	planned := func(importPath, file string) bool {
+		dir, workspace := r.config.PackageDir(importPath)
+		rel, err := filepath.Rel(r.root, file)
+		rel = filepath.ToSlash(rel)
+		return workspace && err == nil && held[rel] && (strings.HasPrefix(rel, dir+"/") || strings.HasPrefix(rel, strings.TrimSuffix(dir, "_test")+"/"))
+	}
 	var reader testimpact.MethodReader
-	read := func() error {
+	add := func(importPath string) error {
+		var texts [2][][]byte
+		for at, files := range [][]string{r.sources[importPath], r.embedded[importPath]} {
+			for _, file := range files {
+				if planned(importPath, file) {
+					continue
+				}
+				text, err := os.ReadFile(file)
+				if err != nil {
+					return fail.Wrap(err, codeRead, "read a file of "+importPath)
+				}
+				texts[at] = append(texts[at], text)
+			}
+		}
+		return reader.Add(importPath, texts[0], texts[1], r.knows[importPath])
+	}
+	err := func() error {
 		for _, paths := range r.linked {
 			for _, importPath := range paths {
 				if _, workspace := r.config.PackageDir(importPath); !workspace && len(r.sources[importPath]) == 0 {
@@ -2940,40 +2968,14 @@ func (r *recorder) methods(tracked []string) *testimpact.Methods {
 				}
 			}
 		}
-		for importPath, files := range r.sources {
-			_, workspace := r.config.PackageDir(importPath)
-			// untracked reads those of files that git does not track.
-			untracked := func(files []string) (texts [][]byte, err error) {
-				for _, file := range files {
-					if rel, err := filepath.Rel(r.root, file); err == nil && workspace && held[filepath.ToSlash(rel)] {
-						continue
-					}
-					text, err := os.ReadFile(file)
-					if err != nil {
-						return nil, fail.Wrap(err, codeRead, "read a file of "+importPath)
-					}
-					texts = append(texts, text)
-				}
-				return texts, nil
-			}
-			sources, err := untracked(files)
-			if err != nil {
+		for importPath := range r.sources {
+			if err := add(importPath); err != nil {
 				return err
-			}
-			if err := reader.Add(importPath, sources, r.knows[importPath]); err != nil {
-				return err
-			}
-			embedded, err := untracked(r.embedded[importPath])
-			if err != nil {
-				return err
-			}
-			for _, text := range embedded {
-				reader.AddText(string(text))
 			}
 		}
 		return nil
-	}
-	if err := read(); err != nil {
+	}()
+	if err != nil {
 		_, _ = fmt.Fprintf(r.stdout, "testimpact: the map does not say which methods the code outside the repository asks for (%v): an exported method that a type gains picks the tests of all that names the type\n", err)
 		return nil
 	}
