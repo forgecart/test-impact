@@ -532,6 +532,7 @@ func (p deafPrograms) blob(ctx context.Context, root, rev, file string) ([]byte,
 func TestACommitThatCannotBeReadIsNotUsed(t *testing.T) {
 	t.Parallel()
 	const gate = "tools/gate/gate.go"
+	absent := strings.Repeat("0", 40)
 	own := map[string]string{provenWorkflow: "jobs: two\n", gate: "package gate\n\nfunc Run() int { return 2 }\n"}
 	with := func(file, text string) step {
 		files := maps.Clone(own)
@@ -612,6 +613,11 @@ func TestACommitThatCannotBeReadIsNotUsed(t *testing.T) {
 			why:  "git gave no answer about the commit: testimpact.git: git diff --name-status --no-renames -z {fork} {head}: testimpact.git: git gave no answer",
 		},
 		{
+			name: "a base the clone does not hold", change: func(*provenHistory) string { return absent + " {head}" },
+			more: func(*provenHistory) []string { return []string{"-base", absent} },
+			why:  "git gave no answer about the commit: testimpact.git: git diff --name-status --no-renames -z " + absent + " {head}: testimpact.git: git gave no answer",
+		},
+		{
 			name: "git gives no answer about a file of the commit", change: func(h *provenHistory) string { return h.earlier + ":" + gate },
 			why: "git gave no answer about the commit: testimpact.git: read tools/gate/gate.go of {earlier}: testimpact.git: git gave no answer",
 		},
@@ -628,7 +634,7 @@ func TestACommitThatCannotBeReadIsNotUsed(t *testing.T) {
 			}
 			h := newProvenHistory(t, c.first, c.own, step{}, c.head)
 			if c.change != nil {
-				if deaf := c.change(h); deaf != "" {
+				if deaf := strings.ReplaceAll(c.change(h), "{head}", h.head); deaf != "" {
 					h.world.programs = deafPrograms{programs: h.world.programs, deaf: deaf}
 				}
 			}

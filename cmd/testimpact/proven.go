@@ -125,11 +125,6 @@ func provenBy(g *git, cfg *testimpact.Config, commit, trunk, base, head string) 
 	if len(forks) != 1 {
 		return unused("the commit has no single merge base with " + trunk + " in this clone, so its own change is not known")
 	}
-	// On an older trunk the tree under test lacks what the commit was tested
-	// with and did not change itself.
-	if !asked.isAncestor(forks[0], base) {
-		return unused("it lies on a later trunk than the change, whose base does not hold its merge base with " + trunk)
-	}
 	own, ownErr := asked.changes(forks[0], commit)
 	if ownErr == nil && len(own) == 0 {
 		return unused("it has no change of its own since its merge base with " + trunk + " (a commit that landed has none)")
@@ -148,6 +143,11 @@ func provenBy(g *git, cfg *testimpact.Config, commit, trunk, base, head string) 
 		if err != nil {
 			return unused("git gave no answer about the commit: " + firstLine(err))
 		}
+	}
+	// On an older trunk the tree under test lacks what the commit was tested
+	// with and did not change itself.
+	if !asked.isAncestor(forks[0], base) {
+		return unused("it lies on a later trunk than the change, whose base does not hold its merge base with " + trunk)
 	}
 	maps.DeleteFunc(files, func(file string, _ bool) bool { return !alone[file] })
 	p := &testimpact.Proven{Commit: commit, Files: files}
