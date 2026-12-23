@@ -501,8 +501,10 @@ func OnLevels(in Input, widest Plan, shared Levels, own *OwnLevels, problem stri
 	plan = widest
 	if widest.Mode != ModeFull {
 		plan = at
-		// What the caller learnt of the map beside the selection is the
-		// widest plan's, and the same for every level.
+		// What the caller set beside the selection is the widest plan's, and
+		// the same for every level: the variant whose pass the plan is for,
+		// and what it learnt of the map.
+		plan.Variant = widest.Variant
 		plan.MapRecordedAt, plan.MapCommitsBehind = widest.MapRecordedAt, widest.MapCommitsBehind
 	}
 	plan.Levels = levels

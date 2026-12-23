@@ -250,6 +250,52 @@ func TestAVariantsPassIsRecordedAndItsCodeReachesItsTests(t *testing.T) {
 	}
 }
 
+// In mode on a variant's plan at a narrower level names its variant, as the
+// one at the widest levels does, and run -variant runs its picks with the
+// variant's tags.
+func TestAVariantsPlanAtANarrowerLevelRunsInItsPass(t *testing.T) {
+	t.Parallel()
+	c, file := sometimesClone(t)
+	m, problem := readMap(file)
+	if m == nil {
+		t.Fatalf("the map: %s", problem)
+	}
+	m.Variants = []string{"proxy"}
+	file = c.writeMap("e2e.json.gz", m)
+	c.config = filepath.Join(t.TempDir(), "variants.testimpact.yaml")
+	if err := os.WriteFile(c.config, []byte(variantsConfigText+"trust: "+onSometimes+"\n"), 0o600); err != nil {
+		t.Fatalf("write the config: %v", err)
+	}
+	c.env = map[string]string{"EXAMPLE_PROXY_URL": "the-proxy-address"}
+	for _, level := range []struct {
+		name  string
+		args  []string
+		picks []string
+		runs  string
+	}{
+		{"widest", nil, []string{"TestF", "TestG"}, "go test -count=1 -tags=viaproxy -run ^(TestF|TestG)$ ./a"},
+		{"function", []string{"-levels", levelFile(t, atFunction)}, []string{"TestF"}, "go test -count=1 -tags=viaproxy -run ^(TestF)$ ./a"},
+	} {
+		p, planFile := c.plan(fromBase(file, append([]string{"-variant", "proxy"}, level.args...)...)...)
+		if !slices.Equal(names(p.Picks), level.picks) {
+			t.Fatalf("at sometimes=%s the plan picks %q, want %q", level.name, names(p.Picks), level.picks)
+		}
+		written, err := os.ReadFile(planFile)
+		if err != nil {
+			t.Fatalf("read the plan: %v", err)
+		}
+		if !bytes.Contains(written, []byte(`"variant": "proxy"`)) {
+			t.Errorf("at sometimes=%s the plan is written of the variant %q, want proxy", level.name, p.Variant)
+		}
+		c.calls = nil
+		if err := c.do(io.Discard, "run", "-root", c.root, "-plan", planFile, "-variant", "proxy"); err != nil {
+			t.Errorf("run -variant proxy of its plan at sometimes=%s: %v", level.name, err)
+		} else if !slices.Contains(c.calls, level.runs) {
+			t.Errorf("run -variant proxy at sometimes=%s started %q, want %q", level.name, c.calls, level.runs)
+		}
+	}
+}
+
 // Without variants in the config, nothing changes: the plan counts the
 // tests of the plain build alone, the recording runs and lists without
 // tags, and -variant is refused.

@@ -426,3 +426,28 @@ func TestAPlanOfEveryTestIsJudgedAtNoLevel(t *testing.T) {
 		t.Errorf("levels %+v after %d selections, want every test picked, none dropped, no next level and the problem", pl, selections)
 	}
 }
+
+// The plan at a narrower level is a selection of its own, and keeps what
+// the caller set on the widest plan beside the selection: the variant whose
+// pass it is for, without which run refuses it, and the map's age.
+func TestThePlanAtANarrowerLevelKeepsWhatTheCallerSetOnTheWidest(t *testing.T) {
+	t.Parallel()
+	in := withTrust(sometimesFixture(t), map[testimpact.RuleID][]string{testimpact.RuleSometimes: {"package", "function"}})
+	levels, err := testimpact.ParseLevels("sometimes=function")
+	if err != nil {
+		t.Fatalf("levels: %v", err)
+	}
+	behind := 3
+	widest := selectPlan(t, in)
+	widest.Variant, widest.MapRecordedAt, widest.MapCommitsBehind = "proxy", "2026-01-02T03:04:05Z", &behind
+	plan, _ := testimpact.OnLevels(in, widest, levels, nil, "", nil)
+	if got := slices.Sorted(maps.Keys(pickedIDs(plan))); !slices.Equal(got, []string{"e2e/a TestF"}) {
+		t.Fatalf("the plan picks %q, want TestF alone: the plan at sometimes=function", got)
+	}
+	if plan.Variant != "proxy" {
+		t.Errorf("the plan is of the variant %q, want the widest plan's proxy", plan.Variant)
+	}
+	if plan.MapRecordedAt != widest.MapRecordedAt || !reflect.DeepEqual(plan.MapCommitsBehind, &behind) {
+		t.Errorf("the plan %+v does not keep the map's age: recorded %s, %d commits behind", plan, widest.MapRecordedAt, behind)
+	}
+}
