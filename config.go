@@ -813,6 +813,8 @@ func (c *Config) IsProjectFile(file string) bool {
 // ProjectOf says why a changed project file runs every test of the module
 // in dir module, or "" when it does not: the file is the project of the
 // module, of a directory the module lies under, or of one under the module.
+// Which file it is decides here; a change that leaves how the targets run
+// as it was runs none of them (SameRuns, which the callers ask).
 // A project's targets decide how its own tests run and no other project's;
 // the projects whose targets every target runs first belong under FullRun.
 // The projects a file names as dependencies decide which jobs the task

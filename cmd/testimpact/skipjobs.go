@@ -40,7 +40,8 @@ import (
 //  3. no file changed that every Go job reads (jobInputs, and the files
 //     that run every test, testimpact.FullRun), no project file of a
 //     directory the module lies under (testimpact.ProjectOf; the module's
-//     own and those inside it are files of the module), and a changed
+//     own and those inside it are files of the module) but in what leaves
+//     how its targets run as it was (testimpact.SameRuns), and a changed
 //     go.mod or go.sum moved no version the workspace is built from;
 //  4. the plan of its tests, made from its map, picks none: a test may
 //     read any file of the repository when it runs, and the map knows.
@@ -803,7 +804,7 @@ func (r *reach) unreached(dir string, strict bool) (packages int, stays string) 
 		if why := r.jobInput(c.Path); why != "" && !isModuleFile(c.Path) {
 			return 0, c.Path + " changed: " + why
 		}
-		if why := r.cfg.ProjectOf(c.Path, dir); why != "" {
+		if why := r.cfg.ProjectOf(c.Path, dir); why != "" && !testimpact.SameRuns(r.src.Old(c.Path), r.src.New(c.Path), r.src.New("nx.json")) {
 			return 0, c.Path + " changed: " + why
 		}
 		if gen := r.generatedBy(c.Path); gen != "" && built[gen] {
