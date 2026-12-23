@@ -674,11 +674,11 @@ func (s *selection) protoSeers() *protoSeen {
 	// A selection of its own, in which no proto file answers for a descriptor:
 	// what it cannot tell reaches every test. The code a build left in the
 	// working tree is asked for nothing, as where there is none.
-	o := &selection{
-		in: s.in, ix: s.ix, head: s.head, picks: map[int]*Pick{}, place: s.place, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{}, start: s.start,
-		codeReached: map[int]bool{}, dropped: map[int]bool{}, twice: s.twice, landings: s.landings, protos: &protoSources{read: true},
-		left: func(file string) bool { return !p.tree[file] },
+	if p.apart == nil {
+		p.apart = s.read.withoutProtos()
 	}
+	o := p.apart.selection(s.in)
+	o.landings, o.left = s.landings, func(file string) bool { return !p.tree[file] }
 	packages := slices.Sorted(maps.Keys(s.in.Map.Packages))
 	held := map[string]bool{}
 	for _, dir := range packages {
