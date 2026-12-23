@@ -226,8 +226,9 @@ That is so where
 
 What the plan says of the other files stays as it is.
 Every test still runs for another file of a rule, and for a file that a rule without `once` takes too.
-A changed `go.mod` or `go.sum` of a module of `go.work` is judged by its versions all the same, and one of a module that such a module, or `go.work`, takes in by a `replace` with its directory runs every test.
-For `prune`, such a file keeps no job, unless `nx.jobInputs` lists it.
+A changed `go.mod` or `go.sum` of a module of `go.work` is judged by its versions all the same.
+One of a module that `go.work`, or a module of it, takes in by a `replace` with its directory runs every test.
+In `prune`, a marked file that the commit answers for keeps no job, unless `nx.jobInputs` lists it.
 
 **Which files to mark.** Those that decide merely how the tests run: the gate's workflow, its script, the version of the selector.
 Do not mark what goes into the code or the data under test: a code generator, the version of a library or of a test server, a script that fills a database.
