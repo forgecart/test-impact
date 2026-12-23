@@ -125,7 +125,8 @@
 //     calls of a pure one, which act on nothing else, and no package moves in
 //     that order, only the cheapest test of each binary, and none where they
 //     cannot fail (besideListed), but for an initialiser of the importing
-//     package that may fail by what the import brought (mayFail);
+//     package, or of one that imports it, that may fail by what the import
+//     brought (mayFail);
 //   - it executed generated code whose source changed: the query of a
 //     changed .sql file, the code of a changed .proto file (one under
 //     testdata, or outside Generated.Proto.Root where the config names
@@ -173,8 +174,10 @@
 //     binary, one that enters it with something to run at start, one that
 //     may change the order the packages start in (testImport, testLeft,
 //     startup.go), a directive, a build constraint, a method of a type of
-//     the package's own code, a //go:linkname directive or cgo); or a file
-//     under its package no test opened;
+//     the package's own code, a //go:linkname directive or cgo); it is the
+//     cheapest of its package, a test file of which gained an import and has
+//     a variable that may fail at start by it; or a file under its package no
+//     test opened;
 //   - a changed Go file is part of what one test process builds for the
 //     others (Shared: the database template, the pool, the migrator): it
 //     reaches every test that stands on what was built, whichever test's

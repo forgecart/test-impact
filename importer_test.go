@@ -437,3 +437,115 @@ func TestAFirstTimeImportThatMayGiveOrTakeTheImportersPlaceInTheOrderPicksEveryL
 		})
 	}
 }
+
+// What the importing package makes of the import may reach an initialiser of a
+// package that imports it in turn, by a declaration that names another. The
+// one test then runs in each binary that links that package.
+func TestAFirstTimeImportRunsOneTestWhereAPackageAboveTheImporterMayFailAtStart(t *testing.T) {
+	t.Parallel()
+	const (
+		place = "package i\n\nconst Place = 1\n"
+		above = "package w\n\nimport \"example.com/repo/libs/i\"\n\nvar all = []string{\"small\", \"large\"}\n\nvar third = all[i.Place]\n\nvar tiny, whole = all[:i.Place], all\n"
+	)
+	above2 := strings.NewReplacer("package w", "package v", "i.Place", "w.Place", "libs/i", "libs/w").Replace(above)
+	cases := []struct {
+		name string
+		old  map[string]string
+		// updated are the files that change with libs/i/a.go.
+		updated map[string]string
+		fails   string
+	}{
+		{name: "an index by a constant of the importer", old: map[string]string{"libs/w/w.go": above}, fails: "third in libs/w/w.go"},
+		{name: "an index by a constant that names it", old: map[string]string{"libs/w/w.go": "package w\n\nimport \"example.com/repo/libs/i\"\n\nconst Place = i.Place\n", "libs/v/v.go": above2}, fails: "third in libs/v/v.go"},
+		{name: "an index by a constant of its own that names it", old: map[string]string{"libs/w/w.go": strings.NewReplacer("i.Place", "place", "var all", "const place = i.Place\n\nvar all").Replace(above)}, fails: "third in libs/w/w.go"},
+		{name: "an importer with a program beside it", old: map[string]string{"libs/w/w.go": above, "libs/i/gen.go": "//go:build ignore\n\npackage main\n\nfunc main() {}\n"}, fails: "third in libs/w/w.go"},
+		{name: "a package that imports it now", old: map[string]string{"libs/v/v.go": "package v\n"}, updated: map[string]string{"libs/v/v.go": strings.Replace(above, "package w", "package v", 1)}, fails: "third in libs/v/v.go"},
+		{name: "an index that names nothing that changed", old: map[string]string{"libs/w/w.go": strings.ReplaceAll(above, "i.Place", "i.First"), "libs/i/b.go": "package i\n\nconst First = 0\n"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			m := startupMap(startupLinked)
+			// TestC's binary links neither package above libs/i.
+			m.SetLinked(map[string][]string{"e2e/a": append(slices.Clone(startupLinked), mp+"libs/w", mp+"libs/v"), "e2e/b": startupLinked})
+			m.Packages = map[string]testimpact.Package{"libs/w": {Imports: []string{"libs/i"}}}
+			if _, ok := c.old["libs/w/w.go"]; ok {
+				m.Packages["libs/v"] = testimpact.Package{Imports: []string{"libs/w"}}
+			}
+			old := treeWith(startupTree(), map[string]string{"libs/i/a.go": place}, c.old)
+			updated := treeWith(old, map[string]string{
+				"libs/f/sizes/sizes.go": "package sizes\n\nconst Last = 2\n",
+				"libs/i/a.go":           "package i\n\nimport \"example.com/repo/libs/f/sizes\"\n\nconst Place = sizes.Last\n",
+			}, c.updated)
+			plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: testsOf(m), Source: source{old: old, updated: updated}, Changes: changesBetween(old, updated)})
+			got := pickedIDs(plan)
+			if c.fails == "" {
+				if len(got) != 0 {
+					t.Errorf("picked %v (%q), want none", got, reasonsOf(plan))
+				}
+				return
+			}
+			want := "its binary links the package libs/i, which imports " + mp + "libs/f/sizes for the first time in libs/i/a.go: what that links anew does nothing at start, but by what it brings the initialiser of " + c.fails + " may fail there, alike in every test of the binary: the cheapest test of its binary"
+			if len(got) != 1 || !slices.Contains(allOf(plan, "e2e/a TestB"), want) {
+				t.Errorf("picked %v (%q), want e2e/a TestB for %q", got, reasonsOf(plan), want)
+			}
+			if rest := "no test is picked for it in 1 of the 2 binaries that link libs/i"; !slices.ContainsFunc(plan.Notes, func(note string) bool { return strings.HasSuffix(note, rest) }) {
+				t.Errorf("notes %q, want one that ends with %q", plan.Notes, rest)
+			}
+		})
+	}
+}
+
+// A test file that gains an import may stand on it as its test binary starts.
+// Where such an initialiser may fail, every test of the package fails alike,
+// and one of them runs: a test the file reaches by name, or the cheapest.
+func TestATestFilesImportRunsOneTestWhereAValueOfItMayFailAtStart(t *testing.T) {
+	t.Parallel()
+	const (
+		list  = "package kit\n\nvar All = []string{\"small\", \"large\"}\n\nconst Last = 2\n"
+		index = "package shop\n\nvar all = []string{\"small\", \"large\"}\n\nvar third = all[place]\n"
+	)
+	cases := []struct {
+		name, imported string
+		// old and updated end the test file that gains the import, beside
+		// is another test file of the package.
+		old, updated, beside string
+		// five is the body of TestFive then.
+		five string
+		want string
+		why  string
+	}{
+		{name: "a variable without a name", updated: "\nvar _ = kit.All[2]\n", want: "TestFour", why: "_ in e2e/shop/shop_test.go"},
+		{name: "a variable that no test names", updated: "\nvar third = kit.All[2]\n\nfunc last() string { return third }\n", want: "TestFour", why: "third in e2e/shop/shop_test.go"},
+		{name: "a variable of another file, by a constant", old: "\nconst place = 1\n", updated: "\nconst place = kit.Last\n", beside: index, want: "TestFour", why: "third in e2e/shop/all_test.go"},
+		{name: "a variable without a name of another file", old: "\nconst place = 1\n", updated: "\nconst place = kit.Last\n", beside: strings.Replace(index, "third", "_", 1), want: "TestFour", why: "_ in e2e/shop/all_test.go"},
+		{name: "a package the binary links already", imported: mp + "libs/store", updated: "\nvar _ = store.All[2]\n", want: "TestFour", why: "_ in e2e/shop/shop_test.go"},
+		{name: "no import that came", imported: "none", updated: "\nvar _ = []string{\"small\"}[1:]\n"},
+		{name: "a variable without a name beside one of another file", updated: "\nvar _ = kit.All\n", beside: strings.Replace(index, "third = all[place]", "_ = all[1]", 1)},
+		{name: "a variable that a test names", updated: "\nvar third = kit.All[2]\n", five: "_ = third", want: "TestFive"},
+		{name: "values that cannot fail", updated: "\nvar (\n\tall  = kit.All\n\tlast = map[string]int{\"large\": kit.Last}\n\t_    = kit.All\n)\n"},
+		{name: "a variable of another file that names nothing that changed", updated: "\nconst other = kit.Last\n", beside: strings.Replace(index, "all[place]", "all[1]", 1)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			imported := c.imported
+			if imported == "" {
+				imported = kit
+			}
+			old := treeWith(shopTree(), map[string]string{"e2e/shop/shop_test.go": shopTest + c.old, "libs/store/store.go": "package store\n\nconst Name = \"store\"\n\nvar All = []string{\"small\", \"large\"}\n\nfunc init() { println() }\n", "e2e/shop/all_test.go": c.beside})
+			text := shopTest
+			if imported != "none" {
+				text = gaining(t, text, `"`+imported+`"`)
+			}
+			updated := treeWith(old, map[string]string{"libs/kit/kit.go": list, "e2e/shop/shop_test.go": edit(t, text, "func TestFive(t *testing.T) {}", "func TestFive(t *testing.T) { "+c.five+" }") + c.updated})
+			got, reasons, _ := shopPicks(t, shopInput(t, shopLinked, old, updated))
+			if strings.Join(got, ", ") != c.want {
+				t.Fatalf("picked %q (%q), want %q", got, reasons, c.want)
+			}
+			if want := "the test file e2e/shop/shop_test.go imports " + imported + ", which it did not, and the initialiser of " + c.why + " may fail when the test binary starts, in every test of it alike: the cheapest test of its binary"; c.why != "" && reasons[c.want] != want {
+				t.Errorf("%s runs because %q, want %q", c.want, reasons[c.want], want)
+			}
+		})
+	}
+}

@@ -40,11 +40,12 @@ import (
 // That is what the imported package does. The importing one runs at start
 // too, and may do so otherwise for the import. A value it makes there for the
 // first time, or for the last, gives it a place in the order or takes it
-// (importerDelta). An initialiser of it that may fail by what the import
-// brought picks the cheapest test of the binary (mayFail). One that calls,
-// and an init function, are judged as any that changed is, and where the
-// import took a name the file held before, so are those that kept their text
-// (GoChange.File).
+// (importerDelta). An initialiser that may fail by what the import brought, of
+// the package or of one that imports it, picks the cheapest test of the binary
+// (mayFail); so does one of a test file that gained an import (testRefs). One
+// that calls, and an init function, are judged as any that changed is, and
+// where the import took a name the file held before, so are those that kept
+// their text (GoChange.File).
 //
 // A test file's first import of a package (testImport) is linked anew into
 // one binary, its own package's. There a closure of any number of packages
@@ -93,10 +94,10 @@ type startState struct {
 	// the judgements of the edge rule, by "<importer> <new package>".
 	deltas map[string]importerDelta
 	edges  map[string]string
-	// failing are the initialisers of each package of the tree under test
-	// that may fail at start and that the rule Live lets through
-	// (mayFail), by directory.
-	failing map[string]string
+	// failing are the initialisers that may fail at start by what an importer
+	// makes of its import, and that the rule Live lets through (mayFail), by
+	// the importer's directory and the one of their package.
+	failing map[string]map[string]string
 	// was are the counted files of each package a Go file of which changed
 	// since the map's commit, as the tree before the change has them
 	// (countedAt), by "<tree> <directory>"; changed are those packages, nil
@@ -117,7 +118,7 @@ func newStartState() *startState {
 	return &startState{
 		facts: map[string]*startFacts{}, counted: map[string][]countedFile{}, g0: map[string][]countedFile{},
 		closures: map[string]closureJudgement{}, deps: map[string]depWalk{}, kept: map[string]string{},
-		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{}, failing: map[string]string{},
+		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{}, failing: map[string]map[string]string{},
 	}
 }
 
@@ -220,9 +221,10 @@ var countedBuilds = [][2]string{
 // the import links anew does nothing at start and changes no package's
 // place in the order the packages start in (quiet). Of a quiet binary the
 // cheapest test runs where what is linked anew makes a value by a call that
-// may fail at start (startFacts.probe), or where the package itself has an
-// initialiser that may fail there by what the import brought (mayFail), else
-// none, but for the one the next map may need (relink).
+// may fail at start (startFacts.probe), or where the package itself, or one of
+// the binary that imports it, has an initialiser that may fail there by what
+// the import brought (mayFail), else none, but for the one the next map may
+// need (relink).
 func (s *selection) newImport(file, imported string) bool {
 	dir := path.Dir(file)
 	reason := "its binary links the package " + dir + ", which imports " + imported + " for the first time in " + file
@@ -253,21 +255,23 @@ func (s *selection) newImport(file, imported string) bool {
 		quiet[binary], keeper = append(quiet[binary], at), j
 		s.linksAnew(at, file, imported)
 	}
-	probe := ""
-	if len(quiet) > 0 {
-		if failing := s.mayFail(dir); s.startFacts(inner).probe {
+	// still counts the quiet binaries of which no test is picked.
+	still := 0
+	for _, binary := range sortedKeys(mapKeys(quiet)) {
+		probe := ""
+		if failing := s.mayFail(dir, quiet[binary][0]); s.startFacts(inner).probe {
 			probe = "what that links anew makes its values at start by calls that act on nothing else, and that may fail there alike in every test of the binary"
 		} else if failing != "" {
 			probe = "what that links anew does nothing at start, but by what it brings the initialiser of " + failing + " may fail there, alike in every test of the binary"
+		} else {
+			still++
+			continue
+		}
+		if at := s.cheapest(quiet[binary]); at >= 0 {
+			picked = s.pick(at, reason+": "+probe+": the cheapest test of its binary") || picked
 		}
 	}
-	if probe != "" {
-		for _, binary := range sortedKeys(mapKeys(quiet)) {
-			if at := s.cheapest(quiet[binary]); at >= 0 {
-				picked = s.pick(at, reason+": "+probe+": the cheapest test of its binary") || picked
-			}
-		}
-	} else if len(quiet) > 0 {
+	if still > 0 {
 		order := "(" + imported + " starts before " + keeper + " in the linker's order, " + dir + " waits for " + keeper + ", and " + keeper + " waits for every import of " + imported + ")"
 		switch keeper {
 		case dir:
@@ -275,7 +279,7 @@ func (s *selection) newImport(file, imported string) bool {
 		case inner:
 			order = "(" + imported + " imports nothing and gives no variable a value, so it has no place in the linker's order)"
 		}
-		s.notes = append(s.notes, file+" imports "+imported+" for the first time: what that links anew does nothing when a process starts (no init function, no initialiser that can act or fail, no link directive, no cgo, no file but Go), and no package starts in another order "+order+": no test is picked for it in "+strconv.Itoa(len(quiet))+" of the "+strconv.Itoa(len(binaries))+" binaries that link "+dir)
+		s.notes = append(s.notes, file+" imports "+imported+" for the first time: what that links anew does nothing when a process starts (no init function, no initialiser that can act or fail, no link directive, no cgo, no file but Go), and no package starts in another order "+order+": no test is picked for it in "+strconv.Itoa(still)+" of the "+strconv.Itoa(len(binaries))+" binaries that link "+dir)
 	}
 	return picked
 }
@@ -313,53 +317,97 @@ func (s *selection) relink(plan *Plan) {
 	}
 }
 
-// mayFail returns the first package-level variable by name of the package in
-// dir of the tree under test, "<name> in <file>", whose initialiser may fail
-// when a process starts though it neither calls nor receives (inertStrict,
-// inert): an index, a slice, a field of a pointer, a type assertion, a key
-// that may not hash. "" when it has none. The rule Live lets these through,
-// and one may read what a first-time import brought, in whatever file of the
-// package. So it counts where its own declaration differs from the map's
-// commit (importerDelta), or where it names one of the package that does,
-// directly or through others: var third = all[at] keeps its text while the
-// constant at becomes one of the package imported.
-func (s *selection) mayFail(dir string) string {
+// mayFail returns a package-level variable, "<name> in <file>", that the
+// binary of the test at place at makes at start and whose initialiser may fail
+// there by what the package in dir makes of an import it gained; "" where
+// there is none (failsBy).
+func (s *selection) mayFail(dir string, at int) string {
+	failing := s.failsBy(dir)
+	for _, user := range sortedKeys(mapKeys(failing)) {
+		if links, _ := s.ix.links(at, s.in.Config.ImportPath(user)); links {
+			return failing[user]
+		}
+	}
+	return ""
+}
+
+// failsBy returns the initialisers of the tree under test that may fail when a
+// process starts though they neither call nor receive (inertStrict, inert): an
+// index, a slice, a field of a pointer, a type assertion, a key that may not
+// hash. The rule Live lets these through, and one may read what a first-time
+// import of the package in dir brought. So it counts where its own declaration
+// is of that package and differs from the map's commit (importerDelta), and
+// where it names a declaration that counts, directly or through others, in the
+// same package or in one that imports it: var third = all[at] keeps its text
+// while the constant at becomes one of the package imported. Of each package
+// that has one the first by name is returned, by the package's directory.
+func (s *selection) failsBy(dir string) map[string]string {
 	if failing, ok := s.start.failing[dir]; ok {
 		return failing
 	}
-	// failing are the files of each such variable, by its name (varName).
-	known, failing, files := s.resolver(dir, false), map[string][]string{}, map[string]string{}
-	for _, file := range s.in.Source.GoFiles(dir) {
-		read, ok := readGo(s.in.Source.New(file), known)
-		if !ok {
-			continue
+	failing := map[string]string{}
+	s.start.failing[dir] = failing
+	// names are the declarations that count, by the directory of their
+	// package. The map does not say who imports it since the map's commit.
+	names := map[string]map[string]bool{dir: maps.Clone(s.importerDelta(dir).names)}
+	var landed []string
+	for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
+		if strings.HasSuffix(c.Path, ".go") && !strings.HasSuffix(c.Path, "_test.go") {
+			landed = append(landed, path.Dir(c.Path))
 		}
-		files[file] = read.pkg
-		for name := range read.vars {
-			if read.strict[name] && !read.live[name] {
-				failing[varName(name)] = append(failing[varName(name)], file)
+	}
+	for queue := []string{dir}; len(queue) > 0; queue = queue[1:] {
+		from := queue[0]
+		importPath := s.in.Config.ImportPath(from)
+		for _, user := range sortedSet(slices.Concat([]string{from}, s.ix.importers[from], landed)) {
+			grew := false
+			for _, file := range s.in.Source.GoFiles(user) {
+				src := s.in.Source.New(file)
+				if user != from && !bytes.Contains(src, []byte(importPath)) || !mentions(src, names[from], nil) {
+					continue
+				}
+				// The files of a package may not agree on its name, where one
+				// is a program that no build takes.
+				pkg := cmp.Or(s.clauseOf(from, false), path.Base(from))
+				if user == from {
+					if read, ok := readGo(src, nil); ok {
+						pkg = read.pkg
+					}
+				}
+				uses, _ := FindUses(src, importPath, pkg, user == from, names[from], nil)
+				for _, name := range uses.Decls {
+					if names[user] == nil {
+						names[user] = map[string]bool{}
+					}
+					grew = grew || !names[user][name]
+					names[user][name] = true
+				}
+			}
+			if grew {
+				queue = append(queue, user)
 			}
 		}
 	}
-	names := maps.Clone(s.importerDelta(dir).names)
-	for grew := len(failing) > 0 && len(names) > 0; grew; {
-		grew = false
-		for file, pkg := range files {
-			uses, _ := FindUses(s.in.Source.New(file), s.in.Config.ImportPath(dir), pkg, true, names, nil)
-			for _, name := range uses.Decls {
-				grew = grew || !names[name]
-				names[name] = true
+	for user, named := range names {
+		known := s.resolver(user, false)
+		for _, file := range s.in.Source.GoFiles(user) {
+			src := s.in.Source.New(file)
+			if !mentions(src, named, nil) {
+				continue
+			}
+			read, ok := readGo(src, known)
+			if !ok {
+				continue
+			}
+			for key := range read.vars {
+				which := varName(key) + " in " + file
+				if read.strict[key] && !read.live[key] && named[varName(key)] && (failing[user] == "" || which < failing[user]) {
+					failing[user] = which
+				}
 			}
 		}
 	}
-	s.start.failing[dir] = ""
-	for _, name := range sortedKeys(mapKeys(failing)) {
-		if names[name] {
-			s.start.failing[dir] = name + " in " + failing[name][0]
-			break
-		}
-	}
-	return s.start.failing[dir]
+	return failing
 }
 
 // firstLink judges what a first-time import of the workspace package in
