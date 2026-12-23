@@ -58,6 +58,9 @@ const (
 	byRecorder = "record"
 	// byGoTest: go test -count=1 -v -run '^<name>$' in its package.
 	byGoTest = "go test"
+	// byGoTestBeside: go test -count=1 -json in its package of the tests it
+	// ran beside when it failed plainly.
+	byGoTestBeside = "go test beside others"
 )
 
 // attributionFile is what attribute writes.
@@ -107,7 +110,7 @@ type attributed struct {
 type rerunDone struct {
 	// Commit is the commit it ran at: the recording's, or a landing's.
 	Commit string `json:"commit"`
-	// By is byRecorder or byGoTest, and Ended how it ended.
+	// By is byRecorder, byGoTest or byGoTestBeside, and Ended how it ended.
 	By    string `json:"by"`
 	Ended string `json:"ended"`
 }
@@ -224,7 +227,7 @@ func attribute(ctx context.Context, args []string, w world, stdout, stderr io.Wr
 	}
 	file := attributionFile{Format: attributionFormat, Module: dir, Commit: done.Commit, MapCommit: whole.MapCommit, Since: whole.Since, Rerun: runs, Budget: budget.String()}
 	line := func(format string, args ...any) { _, _ = fmt.Fprintf(stdout, format+"\n", args...) }
-	if whole.Mode != testimpact.ModeFull || whole.Since == "" {
+	if whole.Mode != testimpact.ModeFull && whole.Rest == nil || whole.Since == "" {
 		file.Problem = "the recording is not of every test (plan -every): its failed tests are not attributed"
 		line("testimpact: %s: attribute: %s", dir, file.Problem)
 		return writeAttribution(&file, *out)
@@ -254,6 +257,9 @@ func attribute(ctx context.Context, args []string, w world, stdout, stderr io.Wr
 	}
 	for _, t := range before.Tests {
 		a.held[t.ID()] = t
+	}
+	if done.Rest != nil {
+		a.plain = done.Rest.Failed
 	}
 	a.candidates, a.cut, a.problem = candidatesOf(*selectionsFile, dir, done.Commit)
 	if a.scratch, err = os.MkdirTemp("", "testimpact-attribute"); err != nil {
@@ -350,6 +356,9 @@ type attributor struct {
 	recorded []byte
 	// held are the tests of the map before, by "<package> <name>".
 	held map[string]testimpact.Test
+	// plain says of each failed test that failed when it ran plainly how it
+	// did, by "<package> <name>" (restDone.Failed).
+	plain map[string]plainFailure
 	// candidates are the landings since the module's recording of every
 	// test before (candidatesOf), cut set where more landed; problem says
 	// why there are none.
@@ -404,10 +413,28 @@ func (a *attributor) attribute(id string) (attributed, error) {
 		atHead = ended
 		return nil
 	}
+	// again runs it in the tree of a landing, as the search for the one that
+	// broke it does; cannot says why it runs nowhere.
+	again, cannot := func(dir, commit string) (string, error) { return a.goTest(dir, commit, f) }, ""
+	how, plainly := a.plain[id]
+	runs := a.runs
+	if plainly {
+		// It failed when it ran plainly: the recorder has no part in it.
+		done, err := a.plainAgain(f, how)
+		if err != nil {
+			return t, err
+		}
+		t.Reruns = done.reruns
+		if done.flake != "" {
+			t.Class, t.Why = testimpact.ClassFlake, done.flake
+			return t, nil
+		}
+		past, atHead, cannot, again, runs = done.past, done.atHead, done.cannot, done.again, 0
+	}
 	// A run again under the recorder at the recording's commit: a pass is a
 	// flake. Then go test -run there: a pass is a failure of the recorder
 	// alone.
-	for i := 0; i < a.runs && past == ""; i++ {
+	for i := 0; i < runs && past == ""; i++ {
 		if a.spent() {
 			past = "it ran again under the recorder"
 			break
@@ -418,16 +445,16 @@ func (a *attributor) attribute(id string) (attributed, error) {
 		}
 		t.Reruns = append(t.Reruns, rerunDone{Commit: a.commit, By: byRecorder, Ended: ended})
 		if ended == endPassed {
-			t.Class, t.Why = testimpact.ClassFlake, fmt.Sprintf("it passed under the recorder at %s on run %d of %d again", short(a.commit), i+1, a.runs)
+			t.Class, t.Why = testimpact.ClassFlake, fmt.Sprintf("it passed under the recorder at %s on run %d of %d again", short(a.commit), i+1, runs)
 			return t, nil
 		}
 	}
-	if a.runs > 0 && past == "" {
+	if runs > 0 && past == "" {
 		if err := headRun(); err != nil {
 			return t, err
 		}
 		if atHead == endPassed {
-			t.Class, t.Why = testimpact.ClassRecorderOnly, fmt.Sprintf("it did not pass under the recorder on %d runs again at %s, and passed under go test -run", a.runs, short(a.commit))
+			t.Class, t.Why = testimpact.ClassRecorderOnly, fmt.Sprintf("it did not pass under the recorder on %d runs again at %s, and passed under go test -run", runs, short(a.commit))
 			return t, nil
 		}
 	}
@@ -442,12 +469,14 @@ func (a *attributor) attribute(id string) (attributed, error) {
 	if a.problem != "" {
 		return unknown("no landing that broke it can be searched for: "+a.problem, nil)
 	}
-	if a.runs == 0 && past == "" {
+	if a.runs == 0 && !plainly && past == "" {
 		if err := headRun(); err != nil {
 			return t, err
 		}
 	}
 	switch {
+	case cannot != "":
+		return unknown(cannot, everyCandidate)
 	case past != "":
 		return unknown(fmt.Sprintf("past the budget of %s, before %s", a.budget, past), everyCandidate)
 	case atHead != endFailed:
@@ -461,7 +490,11 @@ func (a *attributor) attribute(id string) (attributed, error) {
 		}
 		searched++
 		l := candidates[place]
-		ended, err := a.goTestAt(l.Commit, f)
+		dir, err := a.treeAt(l.Commit)
+		if err != nil {
+			return false, err
+		}
+		ended, err := again(dir, l.Commit)
 		if err != nil {
 			return false, err
 		}
@@ -586,9 +619,9 @@ func (a *attributor) underRecorder(f testimpact.Failure) (string, error) {
 	return endNotRun, nil
 }
 
-// goTestAt runs a failed test at a landing's commit, in a worktree of the
-// clone made for that commit once.
-func (a *attributor) goTestAt(commit string, f testimpact.Failure) (string, error) {
+// treeAt returns the directory of a worktree of the clone at a landing's
+// commit, made for that commit once.
+func (a *attributor) treeAt(commit string) (string, error) {
 	dir, ok := a.worktrees[commit]
 	if !ok {
 		dir = filepath.Join(a.scratch, short(commit))
@@ -597,7 +630,7 @@ func (a *attributor) goTestAt(commit string, f testimpact.Failure) (string, erro
 		}
 		a.worktrees[commit] = dir
 	}
-	return a.goTest(dir, commit, f)
+	return dir, nil
 }
 
 // goTest runs a failed test once in its package under the tree at dir, as
@@ -606,12 +639,17 @@ func (a *attributor) goTestAt(commit string, f testimpact.Failure) (string, erro
 // where go test did not end well; a run that skipped the test or matched
 // none, and a package the tree does not have, did neither.
 func (a *attributor) goTest(dir, commit string, f testimpact.Failure) (string, error) {
+	return a.goTestOf(a.cfg, dir, commit, f)
+}
+
+// goTestOf is goTest in the pass cfg is of.
+func (a *attributor) goTestOf(cfg *testimpact.Config, dir, commit string, f testimpact.Failure) (string, error) {
 	pkgDir := filepath.Join(dir, filepath.FromSlash(f.Package))
 	if !isDir(pkgDir) {
 		return endNotRun, nil
 	}
 	goArgs := []string{"test", "-count=1", "-v"}
-	if tags := a.cfg.Build.Tags; len(tags) > 0 {
+	if tags := cfg.Build.Tags; len(tags) > 0 {
 		goArgs = append(goArgs, "-tags="+strings.Join(tags, ","))
 	}
 	goArgs = append(goArgs, "-run", "^"+regexp.QuoteMeta(f.Name)+"$", ".")

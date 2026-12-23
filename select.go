@@ -797,6 +797,10 @@ func selectReached(in Input) (Plan, map[string]bool) {
 		s.place[t.ID()] = at
 		plan.Millis += t.Millis
 		switch {
+		case t.Plain && t.Skipped:
+			s.pick(at, "it skipped itself when it last ran, after its recording: what it executes now is not known")
+		case t.Plain && !t.Passed:
+			s.pick(at, "it failed when it last ran, after its recording")
 		case t.Skipped:
 			s.pick(at, "it skipped itself when it was recorded, so what it executes is not known")
 		case !t.Passed:

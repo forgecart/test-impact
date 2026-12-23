@@ -63,9 +63,10 @@ type recordedOnly struct {
 // confirmMisses runs each test that would be a MISS again (ids, at most
 // most of them, within budget), in the clone at root, which must be at the
 // recording's commit. It returns the tests that failed only when recorded,
-// and a line for each other test that says why it stays a MISS. It fails
-// only for a command stopped mid-run.
-func confirmMisses(ctx context.Context, w world, cfg *testimpact.Config, root, configFile, module, commit string, ids []string, most int, budget time.Duration, stdout io.Writer) (map[string]recordedOnly, []string, error) {
+// and a line for each other test that says why it stays a MISS. A test that
+// failed plainly (plain says how) stays one in any case: its run again says
+// more of it (confirmPlain). It fails only for a command stopped mid-run.
+func confirmMisses(ctx context.Context, w world, cfg *testimpact.Config, root, configFile, module, commit string, ids []string, plain map[string]plainFailure, most int, budget time.Duration, stdout io.Writer) (map[string]recordedOnly, []string, error) {
 	if len(ids) == 0 {
 		return nil, nil, nil
 	}
@@ -112,7 +113,14 @@ func confirmMisses(ctx context.Context, w world, cfg *testimpact.Config, root, c
 			break
 		}
 		pkg, name, _ := strings.Cut(id, " ")
-		why, isOnly, err := a.confirm(testimpact.Failure{Package: pkg, Name: name})
+		f := testimpact.Failure{Package: pkg, Name: name}
+		var why string
+		var isOnly recordedOnly
+		if how, plainly := plain[id]; plainly {
+			why, err = a.confirmPlain(f, how)
+		} else {
+			why, isOnly, err = a.confirm(f)
+		}
 		switch {
 		case ctx.Err() != nil:
 			return nil, nil, fail.Wrap(ctx.Err(), codeProgram, "run "+id+" again")

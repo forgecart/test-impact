@@ -328,6 +328,8 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	trunk := flags.String("trunk", "", "refuse a map whose commit this commit does not descend from: the trunk's tip as the clone has it")
 	fullAfter := flags.Duration("full-after", 0, "for a recording: every test when the map's last full recording is older than this")
 	fullSpread := flags.Duration("full-spread", 0, "for a recording: take up to this off -full-after, by the module's name, so that the modules' recordings of every test do not all fall due at once")
+	fullLandings := flags.Int("full-landings", 0, "for a recording: every test when more than this many landings came since the map's last full recording")
+	leaveRest := flags.Bool("rest", false, "for a recording: every test runs whatever the rules pick, as with -every, but only what they pick is recorded; the plan deals the others, the rest, over the same shards, where testimpact run -rest runs them with go test (the run after a merge). Takes -full-after and -full-landings: every test is recorded when either is past, when the recorder records otherwise than the map's did, and wherever a plan is of every test")
 	every := flags.Bool("every", false, "for a recording: record every test whatever the rules pick, and keep what they picked, each with its reason, for the recording to be held against (the run after a merge)")
 	minAge := flags.Duration("min-age", 0, "for a recording: when the map was recorded less than this ago and the plan is not of every test, say so in the plan (\"young\"); testimpact matrix records nothing when every module's plan says so")
 	shards := flags.Int("shards", 0, "for a recording: write into the plan the shards to record it in: as many as its tests fill at 300 s each, by the time the map says their last recording took (10 s for a test it holds no time of), and at most this many")
@@ -343,6 +345,14 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	}
 	if *module == "" {
 		return fail.New(entry.CodeUsage, "plan takes -module <dir>, the module's directory under the root")
+	}
+	if *fullLandings < 0 {
+		return fail.New(entry.CodeUsage, "plan -full-landings takes a number of landings, 1 or more")
+	}
+	if *leaveRest {
+		if problem := checkRestFlags(*every, *base, *variant, *testsFile, *fullAfter > 0 && *fullLandings > 0); problem != "" {
+			return fail.New(entry.CodeUsage, "plan "+problem)
+		}
 	}
 	cfg, err := readConfig(*configFile, *root)
 	if err != nil {
@@ -377,10 +387,17 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	}
 	in.Map, in.MapProblem = m, problem
 	// due says why a recording records every test whatever the rules pick,
-	// -every aside: the map's last recording of every test is too old.
+	// -every aside: the map's last recording of every test is too old, or
+	// what the map holds is not to be carried any further.
 	due := ""
 	if m != nil && *fullAfter > 0 {
 		due = stale(m, w.clock.Now(), *fullAfter-phase(in.Module, *fullSpread))
+	}
+	if m != nil && *fullLandings > 0 && due == "" {
+		due = landedSince(g, m, *head, *fullLandings)
+	}
+	if m != nil && *leaveRest && due == "" {
+		due = recordedOtherwise(m)
 	}
 	src := &trees{git: g, root: *root, base: from, head: *head, changeBase: *base, cfg: cfg}
 	// The config's module prefix holds for the tree under test, or is
@@ -436,8 +453,14 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	// was last recorded together on says which landings the recording is
 	// the first whole one after.
 	var whole afterMerge
-	if *every && m != nil {
-		whole = wholeRecording(g, m, &result)
+	switch {
+	case m == nil:
+	case *every:
+		whole = wholeRecording(g, m, &result, everyTest)
+	case *leaveRest && due != "":
+		whole = wholeRecording(g, m, &result, due)
+	case *leaveRest:
+		whole.Since = allRanAt(g, m)
 	}
 	if due != "" && result.Mode != testimpact.ModeFull {
 		// What the plan would have been is kept: the recording of every
@@ -498,12 +521,22 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		}
 		result.Shards, result.ShardLoads = recordingShards(result, m, toRecord(result, in.Tests), *shards)
 	}
+	var rest *restPlan
+	if *leaveRest {
+		numbers, loads, left := dealRest(result, m, in.Tests, max(*shards, 1))
+		if rest = left; *shards > 0 {
+			result.Shards, result.ShardLoads = numbers, loads
+		}
+	}
 	if *variant != "" {
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: the plan is of the variant %s: go test -tags=%s\n", result.Module, *variant, strings.Join(cfg.Build.Tags, ","))
 	}
 	result.Print(stdout)
 	if result.Levels != nil && (result.Tests > 0 || len(result.Picks) > 0) {
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: levels (%s): %d selections at the levels took %.1f s\n", result.Module, result.Levels.ModeText(), levelSelections, levelsTook.Seconds())
+	}
+	if rest != nil && result.Tests > 0 {
+		rest.print(result.Module, result.Tests, stdout)
 	}
 	if fresh != nil {
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: the map was recorded %d minutes ago (%s), under the least age of %d minutes, and the plan is not of every test: this module alone asks for no recording\n", in.Module, fresh.Minutes, fresh.RecordedAt, fresh.LimitMinutes)
@@ -530,7 +563,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	}
 	// Without -min-age, Young is nil and the file is the plan alone, as
 	// the gate reads it.
-	data, err := json.MarshalIndent(recordingPlan{Plan: result, Young: fresh, afterMerge: whole}, "", " ")
+	data, err := json.MarshalIndent(recordingPlan{Plan: result, Young: fresh, afterMerge: whole, Rest: rest}, "", " ")
 	if err != nil {
 		return fail.Wrap(err, codeRead, "write the plan")
 	}
@@ -570,6 +603,8 @@ type recordingPlan struct {
 	Young *youngMap `json:"young,omitempty"`
 	// What plan -every added (missed.go).
 	afterMerge
+	// Rest is what plan -rest added (rest.go); nil for any other plan.
+	Rest *restPlan `json:"rest,omitempty"`
 }
 
 // youngMap is a map recorded less than the least age ago.
@@ -921,8 +956,14 @@ func runPlan(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 	count := flags.Int("count", 1, "go test's -count, 1 or more: each picked test runs that many times and is never answered from Go's test cache")
 	only := flags.String("packages", "", "run only the picked tests of these package directories under the root, separated by commas, each one the plan picks tests in (default: every package of the plan)")
 	variant := variantFlag(flags, "run the picked tests; the plan must be of the same variant (plan -variant),")
+	rest := flags.Bool("rest", false, "run the tests that a plan made with plan -rest leaves out of the recording, and write how each ended to -out for testimpact merge; -packages then takes the rest of each package whole, whatever its shard, and -variant runs it in that variant's pass")
+	shardText := flags.String("shard", "", "with -rest: run what the plan deals to shard k of n, as k/n (default: 0/1)")
+	out := flags.String("out", "", "with -rest: write how each test ended to this file; testimpact merge takes it among the shards")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
+	}
+	if !*rest && (*shardText != "" || *out != "") {
+		return fail.New(entry.CodeUsage, "run takes -shard and -out with -rest alone")
 	}
 	// -packages given, even empty, names the packages to run; left out, the
 	// plan runs whole.
@@ -956,6 +997,11 @@ func runPlan(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 	cfg, err := readConfig(*configFile, *root)
 	if err != nil {
 		return err
+	}
+	if *rest {
+		return runRest(ctx, w, cfg, restFlags{
+			root: *root, plan: *planFile, shard: cmp.Or(*shardText, "0/1"), out: *out, packages: listed, variant: *variant, count: *count, dryRun: *dryRun,
+		}, stdout, stderr)
 	}
 	data, err := os.ReadFile(*planFile)
 	if err != nil {
@@ -1108,24 +1154,21 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 		return err
 	}
 	g := &git{ctx: ctx, root: *root, programs: w.programs}
-	var p *testimpact.Plan
+	var p *recordingPlan
 	var picked map[string][]string
 	if *planFile != "" {
-		if p, picked, err = readPlan(*planFile); err != nil {
+		if p, picked, err = readRecordingPlan(*planFile); err != nil {
 			return err
 		}
 	}
-	var shards []*testimpact.Map
-	for _, file := range flags.Args() {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			return fail.Wrap(err, codeRead, "read the shard "+file)
-		}
-		shard, err := testimpact.ReadBytes(data)
-		if err != nil {
-			return err
-		}
-		shards = append(shards, shard)
+	// The shards' maps, and what the plain runs beside them came to
+	// (testimpact run -rest).
+	shards, ran, err := splitResults(flags.Args(), os.ReadFile)
+	if err != nil {
+		return err
+	}
+	if p == nil && len(shards) == 0 {
+		return fail.New(entry.CodeUsage, "merge takes -out <map> and the shard files")
 	}
 	var m *testimpact.Map
 	if len(shards) == 0 {
@@ -1146,6 +1189,9 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	if p != nil && p.Module != m.Module {
 		return fail.Newf(entry.CodeUsage, "the plan is of the module %q, the recording of %q", p.Module, m.Module)
 	}
+	if err := checkRan(ran, p, m.Module, m.Commit); err != nil {
+		return err
+	}
 	fresh := m
 	all := p == nil || picked == nil
 	if all && len(shards) == 0 {
@@ -1158,8 +1204,10 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 		// Every test was recorded: the map says so.
 		m.FullCommit, m.FullAt = m.Commit, now
 	}
+	var before *testimpact.Map
 	if *previous != "" {
-		before, problem := readMap(*previous)
+		var problem string
+		before, problem = readMap(*previous)
 		switch {
 		case before != nil && !g.hasCommit(before.Commit):
 			// A trunk that was rewritten: the map before is of a commit
@@ -1169,6 +1217,7 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 				return fail.New(codeGit, "the map before is of "+before.Commit+", which is not in this clone, and the recording is not of every test")
 			}
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: the map before is of %s, which is not in this clone: nothing is kept from it\n", m.Module, before.Commit)
+			before = nil
 		case before != nil:
 			var relinked []string
 			if p != nil {
@@ -1179,7 +1228,7 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 				return err
 			}
 			if all {
-				carried.FullCommit, carried.FullAt = m.Commit, now
+				carried.FullCommit, carried.FullAt, carried.RanCommit = m.Commit, now, ""
 			}
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: %d tests recorded at %s, %d carried from the map of %s\n", m.Module, len(m.Tests), m.Commit, len(carried.Tests)-len(m.Tests), before.Commit)
 			m = carried
@@ -1193,6 +1242,13 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	// Every map merge writes says when: a recorded one and one carried to
 	// the landing's commit alike (plan -min-age reads it).
 	m.RecordedAt = now
+	var rest *restDone
+	if p != nil && p.Rest != nil {
+		if rest, err = restOf(cfg, g, *root, m, before, fresh, p, shards, ran); err != nil {
+			return err
+		}
+		rest.print(m.Module, p.Rest.Tests, stdout)
+	}
 	if *forgetFile != "" {
 		keys, err := readForget(*forgetFile)
 		if err != nil {
@@ -1202,17 +1258,30 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: %d of %d listed functions no longer marked as executed only sometimes\n", m.Module, dropped, len(keys))
 	}
 	if *recordedFile != "" {
-		done := recordedTests{Commit: fresh.Commit}
+		done := recordedTests{Commit: fresh.Commit, Rest: rest}
+		seed := func(id, failure string) {
+			if failure == "" {
+				return
+			}
+			if done.SeedFailures == nil {
+				done.SeedFailures = map[string]string{}
+			}
+			done.SeedFailures[id] = failure
+		}
 		for _, t := range fresh.Tests {
 			done.Recorded = append(done.Recorded, t.ID())
 			if !t.Passed {
 				done.Failed = append(done.Failed, t.ID())
+				seed(t.ID(), t.SeedFailure)
 			}
-			if !t.Passed && t.SeedFailure != "" {
-				if done.SeedFailures == nil {
-					done.SeedFailures = map[string]string{}
+		}
+		if rest != nil {
+			// A test that failed plainly is one of the failed ones.
+			for _, id := range slices.Sorted(maps.Keys(rest.Failed)) {
+				if !slices.Contains(done.Failed, id) {
+					done.Failed = append(done.Failed, id)
 				}
-				done.SeedFailures[t.ID()] = t.SeedFailure
+				seed(id, rest.Failed[id].Seed)
 			}
 		}
 		data, err := json.MarshalIndent(done, "", " ")
@@ -1262,6 +1331,10 @@ type recordedTests struct {
 	// SeedFailures are how the failed tests that failed in Seed failed
 	// there (testimpact.SeedFailure), by "<package> <name>".
 	SeedFailures map[string]string `json:"seedFailures,omitempty"`
+	// Rest is what the plain runs of the tests the plan left out came to
+	// (plan -rest, rest.go); nil for the recording of any other plan. The
+	// tests that failed plainly are in Failed too.
+	Rest *restDone `json:"rest,omitempty"`
 }
 
 // readPlan reads a plan and the tests it picks, by package; nil for a plan
@@ -1385,6 +1458,9 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 		}
 	}
 	sort.Strings(due)
+	if whole.Rest != nil && done.Rest == nil {
+		return fail.Newf(entry.CodeUsage, "the plan %s leaves tests to run plainly, and %s says nothing of them: testimpact merge -plan writes it", *planFile, *recordedFile)
+	}
 	var lost, missed []string
 	// answered are the failed tests a stand-in for Seed answered for, each
 	// with the stand-in (testimpact.SeedAnswer).
@@ -1429,10 +1505,27 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 			}
 			missed = append(missed, id)
 		}
+	case whole.Rest != nil && picked != nil:
+		// The rest ran plainly beside the plan's picks: what the plan left
+		// out and that failed.
+		for _, id := range done.Failed {
+			if _, isPick := whole.reasonOf(id); isPick {
+				continue
+			}
+			if standIn := testimpact.SeedAnswer(id, done.SeedFailures[id], p.SeedStandIns, p.SeedDropped, done.SeedFailures); standIn != "" {
+				answered[id] = standIn
+				continue
+			}
+			missed = append(missed, id)
+		}
+	}
+	var plain map[string]plainFailure
+	if done.Rest != nil {
+		plain = done.Rest.Failed
 	}
 	// A test that would be a MISS runs again: one that failed only when
 	// recorded is no MISS (recordedonly.go).
-	only, stays, err := confirmMisses(ctx, w, cfg, *root, *configFile, p.Module, done.Commit, missed, *confirm, *confirmWithin, stdout)
+	only, stays, err := confirmMisses(ctx, w, cfg, *root, *configFile, p.Module, done.Commit, missed, plain, *confirm, *confirmWithin, stdout)
 	if err != nil {
 		return err
 	}
@@ -1449,6 +1542,11 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 		_, _ = fmt.Fprintf(&text, "testimpact: not recorded: %s\n", id)
 		_, _ = fmt.Fprintf(&mark, "- not recorded `%s`\n", id)
 	}
+	if done.Rest != nil && whole.Rest != nil {
+		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: %d of %d tests of the rest ran plainly, %d were not judged\n", p.Module, len(done.Rest.Ran), whole.Rest.Tests, done.Rest.unjudged())
+		_, _ = fmt.Fprintf(&mark, "**%d of %d** tests that the plan left out of the recording ran plainly, **%d were not judged**.\n\n", len(done.Rest.Ran), whole.Rest.Tests, done.Rest.unjudged())
+		done.Rest.printUnjudged(p.Module, &text, &mark)
+	}
 	if unread != "" {
 		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: what the %s selected before the merge was not read (%s): the recording is held against its own plan\n", p.Module, cfg.GateName(), unread)
 	}
@@ -1463,6 +1561,9 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 		held.print(&text, &mark)
 	case p.Instead == nil && picked == nil:
 		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: every test was to be recorded, with no plan to hold the recording against\n", p.Module)
+	case whole.Rest != nil && picked != nil:
+		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: the tests the plan for the changes since the map's commit %s left out ran plainly beside its %d picks; %d MISS%s\n", p.Module, p.MapCommit, len(p.Picks), len(missed), onlyCount(len(only)))
+		_, _ = fmt.Fprintf(&mark, "The tests the plan for the changes since the map's commit `%s` left out ran plainly beside its %d picks. **MISS: %d** (a test that failed and that the plan had not picked)%s.\n\n", p.MapCommit, len(p.Picks), len(missed), onlyCount(len(only)))
 	case p.Instead == nil:
 		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: the recording is of the plan's own picks: nothing to hold it against\n", p.Module)
 	default:
@@ -1476,6 +1577,11 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 		if held != nil {
 			// held.print named each with its pull requests and its rule.
 			break
+		}
+		if how, plainly := plain[id]; plainly {
+			_, _ = fmt.Fprintf(&text, "testimpact: MISS%s %s: the plan for the changes since the map's commit had not picked it. %s\n", classTag(classes, id), id, how.text(id))
+			_, _ = fmt.Fprintf(&mark, "- MISS%s `%s`: %s\n", classTag(classes, id), id, how.text(id))
+			continue
 		}
 		_, _ = fmt.Fprintf(&text, "testimpact: MISS%s %s: it failed in the recording of every test, and the plan for the changes since the map's commit had not picked it\n", classTag(classes, id), id)
 		_, _ = fmt.Fprintf(&mark, "- MISS%s `%s`\n", classTag(classes, id), id)
@@ -2323,19 +2429,25 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	if err != nil {
 		return err
 	}
-	packages, declared, err := r.list()
-	if err != nil {
-		return err
-	}
 	// picked are the tests to record by package; nil for every test.
 	var picked map[string][]string
 	if *planFile != "" {
-		var p *testimpact.Plan
-		if p, picked, err = readPlan(*planFile); err != nil {
+		var p *recordingPlan
+		if p, picked, err = readRecordingPlan(*planFile); err != nil {
 			return err
 		}
 		if p.Module != r.module {
 			return fail.Newf(entry.CodeUsage, "the plan is of the module %q, the recording of %q", p.Module, r.module)
+		}
+		if p.Rest != nil && *only == "" {
+			// The shards that record are the first ones: the others only run
+			// their part of the rest (testimpact run -rest).
+			if count != len(p.Rest.Shards) {
+				return fail.Newf(entry.CodeUsage, "record -shard %s: the plan deals the run over %d shards", *shardText, len(p.Rest.Shards))
+			}
+			if count = p.Rest.Recorded; shard >= count {
+				return recordNothing(strings.TrimSpace(string(commit)), r.module, *variant, *shardText, *out, stdout)
+			}
 		}
 		// What each test cost when it was recorded before sets its limit
 		// this time (testLimit) and sizes it among the tests that run
@@ -2347,6 +2459,10 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 		for id, cost := range p.Costs {
 			r.history[id] = cost
 		}
+	}
+	packages, declared, err := r.list()
+	if err != nil {
+		return err
 	}
 	// toRecord are the tests the recording is of, by package: the shards
 	// deal them between them, each by the same tests and the same costs.
@@ -3305,13 +3421,22 @@ func matrix(args []string, stdout, stderr io.Writer) error {
 			if len(p.Shards) == 1 {
 				whole = slug
 			}
+			all += weight.Millis
+			if rp.Rest != nil && i < len(rp.Rest.Shards) {
+				// What the shard runs plainly beside its recording.
+				weight.Millis += rp.Rest.Shards[i].Millis
+				weight.Tests += rp.Rest.Shards[i].count()
+			}
 			items = append(items, item{
 				name:   fmt.Sprintf("%s:%s:%d:%d", p.Module, slug, p.Shards[i], len(p.Shards)),
 				module: p.Module, shard: p.Shards[i], millis: weight.Millis, tests: weight.Tests, whole: whole,
 			})
-			all += weight.Millis
 		}
-		_, _ = fmt.Fprintf(stdout, "testimpact: %s: %s, %d shards, %d s of tests as recorded\n", p.Module, p.Mode, len(p.Shards), all/1000)
+		plainly := ""
+		if rp.Rest != nil {
+			plainly = fmt.Sprintf(", %d s of plain runs", rp.Rest.Millis/1000)
+		}
+		_, _ = fmt.Fprintf(stdout, "testimpact: %s: %s, %d shards, %d s of tests as recorded%s\n", p.Module, p.Mode, len(p.Shards), all/1000, plainly)
 	}
 	slices.SortFunc(items, func(a, b item) int {
 		return cmp.Or(cmp.Compare(b.millis, a.millis), strings.Compare(a.module, b.module), cmp.Compare(a.shard, b.shard))
