@@ -157,7 +157,7 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
 
   Wherever the file stands, a change to its comments (keys that start with `//`), or to the `inputs` of its targets `test` and `lint`, makes nothing run by itself either.
   Inputs decide when Nx may use a result again, and a target that runs, runs as before.
-  Of the module's own file, and of one above or inside it, such a change also picks the tests whose code changed since the map's commit, at every level of `stale`: nothing recorded what they open now.
+  Of the module's own file, and of one above or inside it, such a change also picks the tests whose code changed since the map's commit, and those that opened another file that did, at every level of `stale`: nothing recorded what they open now.
   Any other change counts, also one to the `inputs` of any other target, such as `build`, a code generator or the `e2e` of the example.
   Such a target may leave files for the tests, and its inputs decide whether Nx takes an older result for a new one.
   That it names no `outputs` does not show that it leaves none: Nx also takes them from a plugin, from a `package.json` beside the project file and from `options.outputPath`, and has its own for `build` and `prepare`.
@@ -167,23 +167,31 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
   With more inputs Nx takes an older result less often, and a target that runs, runs as before.
   With fewer it may take an old result for code that changed.
   So every list has to hold all that it held: each set of `namedInputs`, and the `inputs` of each target and of each entry of `targetDefaults`.
+  And what came to a list must not have changed with it.
+  A generator may read a file that no list names yet, as one that reads each file of a folder does.
+  A change that adds such a file and names it changes the generated code, and no recording has seen that.
   A list is read as each project has it: a name stands for what its set holds, and a project's own set goes over the one of that name in `nx.json`.
   So the name of a set may take the place of the files it holds.
-  More is a pattern of files, a variable, a command that another list holds already, and a pattern with `!` fewer.
+  Of a project file that the change touches too, only one that `fullRun` lists is held against what it was: any other is read as it is now.
+  More is a pattern of files, a variable, `go version` (a file that picks the Go release belongs in `fullRun`), and a pattern with `!` fewer.
   The plan stays `full` for everything else:
   - any other key: an option, `dependsOn`, `outputs`, `cache`, a plugin, or `inputs` where a target had none;
-  - a set that came, went or has another name, for a plugin may ask for it;
+  - an input that came with what it names: the change also touches a file under a pattern that came or under one with `!` that went, or a file that holds the name of a variable that came and may set it, which a test file does not;
+  - a set that came, went or has another name, for a plugin may ask for it; but a project's own set that comes over one of `nx.json`, or goes, is held against that one;
   - one more pattern with `!`, and any change of the patterns of a list that has only such ones under a root, for these alone take every other file of it;
-  - a command that no list held, and any other kind of input that came or went, such as `^name` or `externalDependencies`;
+  - a list with a pattern that does otherwise than its first character says: a `!` further in, for `{projectRoot}/src/!(vendor)/**/*` leaves `vendor` out for every other pattern too; a `!` before a group at the root, for `!{workspaceRoot}/(a|b)/**/*` takes every other folder; and a part that ends in `?`, `+` or `@`, for Nx before 24 may drop such a pattern;
+  - a command other than `go version` that came or went, for any file of the change may decide what it answers, and any other kind of input that did, such as `^name` or `externalDependencies`;
   - a list that is not read: sets that name each other, an object that names a set or files (`{"input": ...}`, `{"fileset": ...}`), an `nx.json` that `extends` another file, a `package.json` that gives its project sets or targets (`nx`), a file that does not parse;
   - what a landing since the map's commit gave a list, and the change takes back.
 
   Such a change picks the tests that opened the file.
-  In a module where one did, it also picks those whose code changed since the map's commit, at every level of `stale`: nothing recorded what they open now.
-  In any other module an older record is trusted, as it is for every other file outside the module.
-  Two things stay unseen.
-  The lists that a plugin gives a project are not read.
-  And where Nx's cache outlives the job, a generator that lacked an input may have answered with old code: once it has the input it runs, and what it leaves may differ though nothing else changed.
+  It also picks those that opened another file that changed since the map's commit, at every level of `stale`: that one may lead them to this file now, as the list of projects in `nx.json` does.
+  In a module where a test opened the file, those whose code changed since the map's commit are picked too, for nothing recorded what they open now.
+  In any other module such a record is trusted, as it is for every other file outside the module.
+  Three things stay unseen:
+  - the lists that a plugin gives a project;
+  - what a generator reads of `nx.json` or of a project file itself: where it leaves something of a comment or of the inputs, the change alters that;
+  - what an earlier job left in Nx's cache, where it outlives the job: a generator that lacked an input may have answered with old code, and once it has the input it runs, so what it leaves may differ though nothing else changed.
 - **The project file of a project whose targets every Go test target runs first**, such as a shared code generation project.
   Its targets change generated code that no recording has seen.
   List that file in `fullRun` as well.

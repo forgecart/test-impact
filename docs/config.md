@@ -185,6 +185,7 @@ A test file is left out because an example's `// Output:` comment is what the te
 
 With the [`nx`](#nx) section, no `fullRun` rule takes a change of `nx.json` or of a project file that is in comments (keys that start with `//`) and in inputs that only grew ([which those are](nx.md#changes-to-nxs-own-files)).
 Nx then takes an older result less often, and a target that runs, runs as before.
+An input that came with the file it names is none of these: that change still runs every test.
 Such a file picks the tests that opened it; `prune` keeps every job for it all the same.
 
 ```yaml
