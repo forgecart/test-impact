@@ -553,6 +553,8 @@ A module without a map keeps its job, and so does every module when `prune` is g
   Where the generator puts the code elsewhere (buf's managed mode, an `M` option of protoc), the `.proto` files belong in `nx.jobInputs` or `fullRun`.
 - What else the generated code depends on belongs there too: the generator's configuration and scripts outside the root, the versions and the code of its plugins, the packages that a program under the root imports, and the `.proto` files of a second root.
 - So do the `.proto` files of a generated file that a Go package embeds, such as an OpenAPI document.
+- So do the `.proto` files where a plugin writes an import of a hand-written package of the workspace into the package their `go_package` names.
+  `prune` takes that package to import what the `.proto` files say, and knows the rest only for a module that built with it when its map was recorded.
 - Any further package that holds code generated from `.proto` files belongs in `proto.importsEvery`, whether or not hand-written files lie in it.
   The maps are no more than a safety net: they do not show generated code without functions or in test files, any that no test links, or any that came after they were recorded.
 
