@@ -478,8 +478,9 @@ func lostOfPass(variant string, before *testimpact.Map, left, of int, shards []*
 //   - One that failed is held as failed, and one that skipped itself as
 //     skipped, though its record says that it ran: every plan picks it from
 //     then on, and the next run records it.
-//   - One that go test ran nothing of has no result, but where its record
-//     says the same: it executed nothing when it was recorded either.
+//   - One that go test ran nothing of has no result, but in a package of
+//     which every test's record says the same: none executed anything when
+//     it was recorded either, for the package's TestMain runs no test.
 //   - The map says that every test ran at its commit where each has a
 //     result and none that was to be recorded is lost. Else it says what
 //     the map before said, whole.Since: the next run counts the landings
@@ -503,10 +504,14 @@ func foldRest(m, before *testimpact.Map, whole *recordingPlan, recorded map[stri
 			}
 		}
 	}
-	was := map[string]testimpact.Test{}
+	// was are the tests the map before holds, and idle says of each package
+	// it holds one of whether no record of its tests names a function.
+	was, idle := map[string]bool{}, map[string]bool{}
 	if before != nil {
 		for _, t := range before.Tests {
-			was[t.ID()] = t
+			was[t.ID()] = true
+			none, known := idle[t.Package]
+			idle[t.Package] = (none || !known) && len(t.Executed) == 0
 		}
 	}
 	at := map[string]int{}
@@ -544,10 +549,8 @@ func foldRest(m, before *testimpact.Map, whole *recordingPlan, recorded map[stri
 					continue
 				}
 				ended, why := joinEnds(said[id])
-				if ended == ranAbsent {
-					if t, ok := was[id]; ok && t.Passed && !t.Skipped && len(t.Executed) == 0 {
-						ended = ranPassed
-					}
+				if ended == ranAbsent && idle[dir] {
+					ended = ranPassed
 				}
 				switch ended {
 				case ranPassed:
@@ -579,10 +582,8 @@ func foldRest(m, before *testimpact.Map, whole *recordingPlan, recorded map[stri
 	// a map holds it.
 	for dir, names := range toRecord(whole.Plan, tree) {
 		for _, name := range names {
-			if id := dir + " " + name; !recorded[id] {
-				if _, ok := was[id]; ok || lostMap {
-					done.Lost = append(done.Lost, id)
-				}
+			if id := dir + " " + name; !recorded[id] && (was[id] || lostMap) {
+				done.Lost = append(done.Lost, id)
 			}
 		}
 	}

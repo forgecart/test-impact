@@ -519,19 +519,52 @@ func TestMergeFoldsThePlainRunsIntoTheMap(t *testing.T) {
 	}
 }
 
-// A test whose record executed nothing and passed is one its TestMain never
-// ran: the plain run says the same, and it is no missing result. A test the
-// map holds as skipped or failed is a pick, never of the rest.
+// A package whose TestMain runs no test has tests whose records name no
+// function: the plain run says the same of them, and none is a missing result.
+// Where one test of the package executed something when it was recorded, the
+// TestMain does run them, and those without a result did not run this time, the
+// one whose own record names nothing too. (A test that the map holds as skipped
+// or failed is a pick, never of the rest.)
 func TestATestThatItsTestMainNeverRunsIsNoMissingResult(t *testing.T) {
 	t.Parallel()
-	absent := ranTest{ID: testG, Ended: ranAbsent, Why: "go test ended its package well and ran no such test"}
-	r := newRestRun(t, func(_ *clone, m *testimpact.Map) { m.Tests[1].Executed, m.Tests[1].Seen = nil, nil })
-	if p := recordingOf(t, r.plan); p.Rest.Tests != 1 {
-		t.Skipf("the rules pick a test whose record executed nothing: %+v", p.Picks)
-	}
-	m, done, _, err := r.merge(append(slices.Clone(r.shards), r.results("0/2", ""), r.results("1/2", "", absent))...)
-	if err != nil || !done.Rest.whole() || !slices.Equal(done.Rest.Ran, []string{testG}) || m.RanCommit != secondCommit {
-		t.Errorf("a test that never ran: %v, rest %+v; want it to count as it was recorded", err, done.Rest)
+	const one, two, why = "e2e/idle TestOne", "e2e/idle TestTwo", "go test ended its package well and ran no such test"
+	for _, c := range []struct {
+		name string
+		// executed says that the record of TestOne names a function.
+		executed bool
+		ran      string
+	}{
+		{"no test of the package ever ran", false, secondCommit},
+		{"one of them did", true, firstCommit},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRestRun(t, func(w *clone, m *testimpact.Map) {
+				w.write("e2e/idle/idle_test.go", "package idle\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\n\nfunc TestTwo(t *testing.T) {}\n")
+				for _, name := range []string{"TestOne", "TestTwo"} {
+					test := testimpact.Test{Package: "e2e/idle", Name: name, Passed: true, Millis: 10}
+					if name == "TestOne" && c.executed {
+						test.Executed = []int{slices.Index(m.Funcs, "libs/p/p.go#G")}
+					}
+					m.Tests = append(m.Tests, test)
+				}
+			})
+			if p := recordingOf(t, r.plan); p.Rest.Tests != 3 || len(p.Rest.Shards) != 2 || p.Rest.Shards[1].count() != 3 {
+				t.Fatalf("the plan picks %q and leaves %+v; want TestG and the tests of e2e/idle left, in the second shard", names(p.Picks), p.Rest)
+			}
+			absent := func(id string) ranTest { return ranTest{ID: id, Ended: ranAbsent, Why: why} }
+			m, done, _, err := r.merge(append(slices.Clone(r.shards), r.results("0/2", ""), r.results("1/2", "", ranTest{ID: testG, Ended: ranPassed}, absent(one), absent(two)))...)
+			if err != nil {
+				t.Fatalf("merge: %v", err)
+			}
+			ran, missing := []string{testG}, []string{one, two}
+			if !c.executed {
+				ran, missing = append(ran, missing...), nil
+			}
+			if !slices.Equal(done.Rest.Ran, ran) || !slices.Equal(done.Rest.Unjudged[why], missing) || m.RanCommit != c.ran {
+				t.Errorf("ran %q, not judged %v, every test at %s; want %q and %q, at %s", done.Rest.Ran, done.Rest.Unjudged, short(m.RanCommit), ran, missing, short(c.ran))
+			}
+		})
 	}
 }
 
