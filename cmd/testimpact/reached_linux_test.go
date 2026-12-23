@@ -58,8 +58,12 @@ func newRealWorkspace(t *testing.T, files map[string]string) *realWorkspace {
 		// The coverage test file goes to a cache directory of the test's
 		// own (coverInitHome), not the user's.
 		getenv: func(name string) string {
-			if name == "XDG_CACHE_HOME" {
+			switch name {
+			case "XDG_CACHE_HOME":
 				return filepath.Join(dir, "cache")
+			case eventVariable:
+				// The run that tests this module may be one of a merge queue.
+				return ""
 			}
 			return os.Getenv(name)
 		},

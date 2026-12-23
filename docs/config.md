@@ -299,12 +299,13 @@ The file is judged like any other, as above, and the plan's notes, which its log
 testimpact: -full-later: .github/workflows/tests.yml changed: a later run of this change runs every test for it before it lands (once), so it is judged as any other file here
 ```
 
-Give the flag to `prune` as well where a matrix is pruned: a job that only such files reach is then left out of it.
+Give the flag to `prune` as well where a matrix is pruned: a job that only such files reach is then left out of it, unless `nx.jobInputs` lists one of them.
 Nothing else changes: every test still runs for a file that a rule without `once` takes too, for `go.work` and for the module's own project file, and a changed `go.mod` of a module of `go.work` is judged by its versions.
 A command line with both `-full-later` and `-proven` is refused, and so is `-full-later false`: write `-full-later=false`.
 A plan without `-base` does not use the flag, and a note says so.
 
-**When to use it.** At the pushes to a pull request, and never in the queue:
+**When to use it.** At the pushes to a pull request, and never in the queue.
+In a run of GitHub's merge queue (`GITHUB_EVENT_NAME` is `merge_group`) the flag is refused, for the change lands after it and no later run is left:
 
 ```sh
 # main is the branch that the merge queue guards.
@@ -318,6 +319,7 @@ For a push that is to run every test, leave the flag out.
 
 **Be sure of the later run.** testimpact takes your word for it: it cannot see that run.
 No change may land without it: not into a branch that has no queue, not by a merge past the queue, and not through a queue that takes over the result of a push.
+A pull request that is moved to a branch without a queue keeps the green check of its last push, so have the gate run again then (the event `pull_request`, type `edited`).
 The run must judge the whole change, without `-full-later`.
 Nor may it name with `-proven` a commit that was judged with `-full-later`: that gate passed without the run of every test, and the change would land without one.
 So the queue names its own earlier green runs alone, as [the script above](#once-one-green-run-is-enough) does, and never the pull request's head.
@@ -331,7 +333,8 @@ To run every test at each such push, do not mark the config's own file, nor the 
 No change gets around the full run that way.
 The later run goes by the same config, and without the flag a rule runs every test for its file, marked or not.
 It also runs every test for the changed config, whatever the change did to the rules.
-A landing in between may take a rule away: the later run goes by that, as every run does from then on.
+A landing in between may take the rule away, for `quiet` or with `otherFiles: reached`, or give the file to `tooling`, and so may an entry ahead where the queue judges from that one.
+The later run goes by that, as every run does from then on, and then no run is of every test for the file.
 
 ### `tooling`
 

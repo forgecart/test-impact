@@ -25,19 +25,29 @@ func provenFlag(flags *flag.FlagSet) *string {
 // laterFlag adds -full-later to the flags of a subcommand that judges a
 // change from its base.
 func laterFlag(flags *flag.FlagSet) *bool {
-	return flags.Bool("full-later", false, "with -base: a later run of the same change, which cannot land without it, is planned without this flag and runs every test for the files of a fullRun rule marked once, as a merge queue does. Such a rule then does not count here, whatever its file holds. Not together with -proven")
+	return flags.Bool("full-later", false, "with -base: a later run of the same change, which cannot land without it, is planned without this flag and runs every test for the files of a fullRun rule marked once, as a merge queue does. Such a rule then does not count here, whatever its file holds. Not together with -proven, and refused in a run of GitHub's merge queue ("+eventVariable+" is "+queueEvent+")")
 }
+
+// GitHub Actions names the event of a run in eventVariable. queueEvent is that
+// of its merge queue, after whose run a change lands.
+const (
+	eventVariable = "GITHUB_EVENT_NAME"
+	queueEvent    = "merge_group"
+)
 
 // checkLater refuses a command line that cannot mean its -full-later. With
 // -proven it says that every test has run for the change's files, and that it
 // is still to. With an argument that is no flag it may be "-full-later false",
-// which sets the flag and ends the reading of flags.
-func checkLater(subcommand, proven string, later bool, rest []string) error {
+// which sets the flag and ends the reading of flags. And in a run of the merge
+// queue there is no later run: every test would be left out for good.
+func checkLater(subcommand, proven string, later bool, rest []string, getenv func(string) string) error {
 	switch {
 	case later && proven != "":
 		return fail.Newf(entry.CodeUsage, "%s takes -proven <commit> or -full-later, not both: either an earlier run of every test is enough for the files of a rule marked once, or a later one is to come", subcommand)
 	case later && len(rest) > 0:
 		return fail.Newf(entry.CodeUsage, "%s -full-later: %q is no flag, and no flag after it was read; a value needs an equals sign, as in -full-later=false", subcommand, rest[0])
+	case later && getenv(eventVariable) == queueEvent:
+		return fail.Newf(entry.CodeUsage, "%s -full-later in a run of the merge queue (%s is %s): the change lands after it, and no later run is left for every test", subcommand, eventVariable, queueEvent)
 	}
 	return nil
 }

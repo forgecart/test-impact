@@ -116,7 +116,7 @@
 // while all that the commit changed is still as it was there. -full-later says
 // instead that a later run of the change, planned without it, runs every test
 // for such a file before the change can land, as a merge queue does: the rule
-// does not count then, whatever the file holds.
+// does not count then, whatever the file holds. The queue's own run refuses it.
 //
 // modules prints the Go modules of the workspace, each of which has a map
 // of its own, and matrix turns their recording plans into the jobs of the
@@ -350,7 +350,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
-	if err := checkLater("plan", *proven, *later, flags.Args()); err != nil {
+	if err := checkLater("plan", *proven, *later, flags.Args(), w.getenv); err != nil {
 		return err
 	}
 	if *module == "" {
@@ -3405,7 +3405,7 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
-	if err := checkLater("prune", *proven, *later, flags.Args()); err != nil {
+	if err := checkLater("prune", *proven, *later, flags.Args(), w.getenv); err != nil {
 		return err
 	}
 	if *matrixFile == "" || (*out == "" && !*candidates) {

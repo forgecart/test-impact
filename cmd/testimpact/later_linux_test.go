@@ -199,6 +199,59 @@ func TestAFileLeftToALaterRunIsTestedInFullThere(t *testing.T) {
 	}
 }
 
+// Two pull requests leave the run of every test to the merge queue, the second
+// one stacked on the first. The first one's workflow fails a test there, and it
+// leaves. The second one holds that workflow too, and lands only after a run of
+// every test for it: whether the gate judges an entry from the trunk or from
+// the entry ahead of it (merge_group.base_sha), an earlier green run of the
+// queue is no word on the workflow.
+func TestAStackedChangeIsTestedInFullBeforeItLands(t *testing.T) {
+	t.Parallel()
+	first := step{files: map[string]string{provenWorkflow: "jobs: two\n"}}
+	second := step{files: map[string]string{"libs/a/a.go": "package a\n\nfunc A() int { return 2 }\n"}}
+	every := []string{runsEvery(provenWorkflow, "the workflows run the tests")}
+	for _, c := range []struct {
+		name string
+		// ahead says that the gate judges an entry from the one ahead, and
+		// mode what the plan of the second one's entry behind the first is
+		// then: judged from the trunk it is of every test, and as red.
+		ahead bool
+		mode  string
+	}{
+		{"judged from the trunk", false, testimpact.ModeFull},
+		{"judged from the entry ahead", true, testimpact.ModePicked},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			h := &provenHistory{realWorkspace: newRealWorkspace(t, provenFiles)}
+			h.fork = h.git("rev-parse", "HEAD")
+			h.git("branch", "-f", "trunk")
+			// runs plans the commit from a base.
+			runs := func(what, base, head, mode string, notes []string, more ...string) {
+				h.base, h.head = base, head
+				if plan, _ := h.plan(more...); plan.Mode != mode || !slices.Equal(plan.Notes, notes) || mode == testimpact.ModeFull && !slices.Equal(plan.Full, every) {
+					t.Errorf("%s: %s for %q, notes %q; want %s for %q and %q", what, plan.Mode, plan.Full, plan.Notes, mode, every, notes)
+				}
+			}
+			pushed := h.stack("the first one, pushed", h.fork, first)
+			left := []string{leftLater(provenWorkflow)}
+			runs("the push of the first", h.fork, pushed, testimpact.ModeEmpty, left, laterArgs()...)
+			runs("the push of the second", h.fork, h.stack("the second one, pushed", pushed, second), testimpact.ModePicked, left, laterArgs()...)
+
+			ahead := h.stack("the first one's entry", h.fork, first)
+			runs("the entry of the first", h.fork, ahead, testimpact.ModeFull, nil, "-proven", "")
+			behind, base := h.stack("the second one's entry", ahead, second), h.fork
+			if c.ahead {
+				base = ahead
+			}
+			runs("the entry of the second, behind the first", base, behind, c.mode, nil, "-proven", "")
+			alone := h.stack("the second one's entry, alone", h.fork, step{files: map[string]string{provenWorkflow: first.files[provenWorkflow], "libs/a/a.go": second.files["libs/a/a.go"]}})
+			h.earlier = behind
+			runs("the entry of the second, alone", h.fork, alone, testimpact.ModeFull, []string{"-proven " + behind + " is not used: no changed file is one that it is sure to have run every test for and whose rules are all marked once"})
+		})
+	}
+}
+
 // Without -head the tree under test is the working tree. What is not
 // committed does not land either: once it is, the later run sees it.
 func TestAFileLeftToALaterRunNeedNotBeCommitted(t *testing.T) {
@@ -244,9 +297,9 @@ func TestALaterRunIsForThePlanOfAChange(t *testing.T) {
 
 // -full-later beside -proven is a wrong command line, for each command that
 // takes them, and so is an argument that is no flag: "-full-later false" would
-// set the flag. An empty -proven names no commit, -full-later=false leaves
-// nothing to a later run, and without the flag no argument is refused that was
-// not before.
+// set the flag. In a run of the merge queue no later run is left. An empty
+// -proven names no commit, -full-later=false leaves nothing to a later run,
+// and without the flag no argument is refused that was not before.
 func TestACommandLineThatCannotMeanItsLaterRunIsRefused(t *testing.T) {
 	t.Parallel()
 	h := newProvenHistory(t, nil, step{files: map[string]string{provenWorkflow: "jobs: two\n"}}, step{}, nil)
@@ -259,29 +312,53 @@ func TestACommandLineThatCannotMeanItsLaterRunIsRefused(t *testing.T) {
 		{"prune", "-mode", "on", "-matrix", matrix, "-out", filepath.Join(h.dir, "outputs")},
 		{"prune", "-mode", "on", "-matrix", matrix, "-candidates"},
 	} {
-		ran := func(more ...string) (code int, stderr string) {
+		ran := func(event string, more ...string) (code int, stderr string) {
 			var log bytes.Buffer
+			w := h.world
+			w.getenv = func(name string) string {
+				if name == "GITHUB_EVENT_NAME" {
+					return event
+				}
+				return h.world.getenv(name)
+			}
 			body := func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-				return command(ctx, args, h.world, stdout, stderr)
+				return command(ctx, args, w, stdout, stderr)
 			}
 			code = entry.Run(t.Context(), "testimpact", body, slices.Concat(args, h.args(), more), io.Discard, &log)
 			return code, log.String()
 		}
+		const noFlag = " is no flag, and no flag after it was read; a value needs an equals sign, as in -full-later=false"
 		for _, wrong := range []struct {
-			more []string
-			why  string
+			event string
+			more  []string
+			why   string
 		}{
-			{[]string{"-full-later"}, " takes -proven <commit> or -full-later, not both: either an earlier run of every test is enough for the files of a rule marked once, or a later one is to come"},
-			{[]string{"-proven", "", "-full-later", "false", "-mode", "on"}, " -full-later: \"false\" is no flag, and no flag after it was read; a value needs an equals sign, as in -full-later=false"},
+			{"pull_request", []string{"-full-later"}, " takes -proven <commit> or -full-later, not both: either an earlier run of every test is enough for the files of a rule marked once, or a later one is to come"},
+			{"pull_request", []string{"-proven", "", "-full-later", "false", "-mode", "on"}, " -full-later: \"false\"" + noFlag},
+			// As the last words, and with another value.
+			{"pull_request", []string{"-proven", "", "-full-later", "false"}, " -full-later: \"false\"" + noFlag},
+			{"pull_request", []string{"-proven", "", "-full-later", "0"}, " -full-later: \"0\"" + noFlag},
+			{"pull_request", []string{"-proven", "", "-full-later", ""}, " -full-later: \"\"" + noFlag},
+			{"merge_group", []string{"-proven", "", "-full-later"}, " -full-later in a run of the merge queue (GITHUB_EVENT_NAME is merge_group): the change lands after it, and no later run is left for every test"},
 		} {
 			want := "testimpact: entry.usage: " + args[0] + wrong.why + "\n"
-			if code, stderr := ran(wrong.more...); code != entry.ExitUsage || stderr != want {
-				t.Errorf("%s with %q: exit %d and %q, want %d and %q", args[0], wrong.more, code, stderr, entry.ExitUsage, want)
+			if code, stderr := ran(wrong.event, wrong.more...); code != entry.ExitUsage || stderr != want {
+				t.Errorf("%s with %q, on %s: exit %d and %q, want %d and %q", args[0], wrong.more, wrong.event, code, stderr, entry.ExitUsage, want)
 			}
 		}
-		for _, right := range [][]string{{"-full-later=false"}, {"-full-later", "-proven", ""}, {"false"}} {
-			if code, stderr := ran(right...); code != entry.ExitOK {
-				t.Errorf("%s with %q: exit %d, %s", args[0], right, code, stderr)
+		for _, right := range []struct {
+			event string
+			more  []string
+		}{
+			{"pull_request", []string{"-full-later=false"}},
+			{"pull_request", []string{"-full-later", "-proven", ""}},
+			{"", []string{"-full-later", "-proven", ""}},
+			{"pull_request", []string{"false"}},
+			{"merge_group", nil},
+			{"merge_group", []string{"-full-later=false"}},
+		} {
+			if code, stderr := ran(right.event, right.more...); code != entry.ExitOK {
+				t.Errorf("%s with %q, on %q: exit %d, %s", args[0], right.more, right.event, code, stderr)
 			}
 		}
 	}
