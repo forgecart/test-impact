@@ -1918,14 +1918,13 @@ func (s *selection) goFile(c Change) bool {
 			reached = s.pick(at, s.ix.opened(at, dir+"/")+", whose file "+c.Path+" imports "+strings.Join(change.Imports, ", ")+", which it did not") || reached
 		}
 	}
-	reached = s.gained(dir, change.Package, change.Gained, c.Path) || reached
 	if len(change.Names)+len(change.Members) > 0 {
 		reached = s.users(dir, change.Package, change.Names, change.Members, c.Path) || reached
 	}
 	if len(change.Gone) > 0 {
 		s.gone = append(s.gone, goneMembers{dir: dir, pkg: change.Package, file: c.Path, members: change.Gone})
 	}
-	return reached
+	return s.gained(dir, change.Package, change.Gained, c.Path) || reached
 }
 
 // sharedFile: a changed Go file that is part of what one test process

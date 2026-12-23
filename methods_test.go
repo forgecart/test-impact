@@ -524,16 +524,21 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 func TestWhatATestOpenedIsReadOnceAChangeReachesTheTest(t *testing.T) {
 	t.Parallel()
 	const page, every = "libs/u/testdata/page.tmpl", "libs/u/testdata/every.tmpl"
+	both := []string{every, page}
 	for _, c := range []struct {
 		name string
-		// zone is what the type Zone, which both tests of libs/u use, gains.
-		zone        string
+		// half is what the type Handler gains, which TestUse uses, and zone
+		// what Zone does, which both tests of libs/u use. TestUse opened the
+		// page, and TestNone these files.
+		half, zone  string
+		none        []string
 		page, every int
 		want        []string
 	}{
-		{"one reaches one of the tests", "", 1, 0, []string{"libs/h TestIdle", "libs/u TestUse"}},
-		{"another reaches both", "Whole", 1, 1, []string{"libs/h TestIdle", "libs/u TestNone", "libs/u TestUse"}},
-		{"another reaches both, and none of the files names it", "Quarter", 1, 1, []string{"libs/h TestIdle", "libs/u TestUse"}},
+		{"one reaches one of the tests", "Half", "", both, 1, 0, []string{"libs/h TestIdle", "libs/u TestUse"}},
+		{"another reaches both", "Half", "Whole", both, 1, 1, []string{"libs/h TestIdle", "libs/u TestNone", "libs/u TestUse"}},
+		{"another reaches both, and none of the files names it", "Half", "Quarter", both, 1, 1, []string{"libs/h TestIdle", "libs/u TestUse"}},
+		{"one reaches both, and what one of them opened names it", "", "Whole", []string{every}, 1, 1, []string{"libs/h TestIdle", "libs/u TestNone"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -543,18 +548,19 @@ func TestWhatATestOpenedIsReadOnceAChangeReachesTheTest(t *testing.T) {
 				case "TestUse":
 					m.Tests[at].Read = []string{page}
 				case "TestNone":
-					m.Tests[at].Read = []string{every, page}
+					m.Tests[at].Read = c.none
 				}
 			}
 			tree[page], tree[every] = "{{.Half}}", "{{.Half}} {{.Whole}}"
 			tree["libs/h/zone.go"] = "package h\n\ntype Zone struct{}\n\nfunc (Zone) Serve() {}\n"
 			tree["libs/u/list.go"] = "package u\n\nimport \"example.com/repo/libs/h\"\n\nfunc List(z h.Zone) {}\n"
 			updated := maps.Clone(tree)
-			updated["libs/h/h.go"] += "\nfunc (x *Handler) Half() int { return x.n / 2 }\n"
-			changes := []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}}
-			if c.zone != "" {
-				updated["libs/h/zone.go"] += "\nfunc (Zone) " + c.zone + "() {}\n"
-				changes = append(changes, testimpact.Change{Path: "libs/h/zone.go", Status: 'M'})
+			var changes []testimpact.Change
+			for _, gains := range [][3]string{{"libs/h/h.go", "*Handler", c.half}, {"libs/h/zone.go", "Zone", c.zone}} {
+				if file, receiver, method := gains[0], gains[1], gains[2]; method != "" {
+					updated[file] += "\nfunc (x " + receiver + ") " + method + "() int { return 1 }\n"
+					changes = append(changes, testimpact.Change{Path: file, Status: 'M'})
+				}
 			}
 			from := countedSource{source: source{old: tree, updated: updated}, asked: map[string]int{}}
 			// With levels, selectPlan selects once.

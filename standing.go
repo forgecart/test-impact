@@ -85,6 +85,9 @@ func (s *selection) standing() *standing {
 		for _, c := range s.in.Since {
 			st.landed[c.Path] = true
 		}
+		if s.read.stood == nil {
+			s.read.stood = map[bool]*standing{}
+		}
 		s.read.stood[s.sinceBase] = st
 	}
 	return st

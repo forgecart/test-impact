@@ -49,8 +49,7 @@ func (s countedSource) TestFiles(dir string) []string {
 // readingFixture is a change behind many landings: libs/l0 to libs/l19 landed
 // since the map's commit, each a body and a constant that a package beside it
 // names; the change edits libs/a, whose constant twenty packages name, and
-// libs/b, which a landing changed too. The change gives a method to the type
-// Kit of libs/a, which libs/u0 uses; the test of that opened a page.
+// libs/b, which a landing changed too.
 func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 	t.Helper()
 	old, base, updated := map[string]string{}, map[string]string{}, map[string]string{}
@@ -65,9 +64,6 @@ func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 		}
 		put(landed+"/l.go", body(1), body(2), body(2))
 		names := fmt.Sprintf("package u%d\n\nimport (\n\t\"example.com/repo/libs/a\"\n\t\"example.com/repo/%s\"\n)\n\nvar both = a.Limit + l%d.Most\n\nfunc User() int { return both + a.Limit }\n", i, landed, i)
-		if i == 0 {
-			names += "\nfunc Kit(k a.Kit) int { return k.Size() }\n"
-		}
 		put(user+"/u.go", names, names, names)
 		packages[landed], packages[user] = testimpact.Package{}, testimpact.Package{Imports: []string{"libs/a", landed}}
 		packages["e2e/a"] = testimpact.Package{Imports: append(packages["e2e/a"].Imports, user, "libs/b")}
@@ -75,10 +71,9 @@ func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 		in.Since = append(in.Since, testimpact.Change{Path: landed + "/l.go", Status: 'M'})
 	}
 	limit := func(n int) string {
-		return fmt.Sprintf("package a\n\nconst Limit = %d\n\nfunc A() int { return %d }\n\ntype Kit struct{}\n\nfunc (Kit) Size() int { return 1 }\n", n, n)
+		return fmt.Sprintf("package a\n\nconst Limit = %d\n\nfunc A() int { return %d }\n", n, n)
 	}
-	put("libs/a/a.go", limit(1), limit(1), limit(2)+"\nfunc (Kit) Fresh() int { return 2 }\n")
-	put("e2e/a/testdata/page", "{{.Size}}", "{{.Size}}", "{{.Size}}")
+	put("libs/a/a.go", limit(1), limit(1), limit(2))
 	both := func(first, second int) string {
 		return fmt.Sprintf("package b\n\nfunc First() int { return %d }\n\nfunc Second() int { return %d }\n", first, second)
 	}
@@ -93,14 +88,7 @@ func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 		names = append(names, name)
 		recorded = append(recorded, passedTest("e2e/a", name, 10, []string{fmt.Sprintf("libs/l%d/l.go#Landed", i), fmt.Sprintf("libs/u%d/u.go#User", i)}))
 	}
-	recorded[1].Funcs, recorded[1].Read = append(recorded[1].Funcs, "libs/u0/u.go#Kit"), []string{"e2e/a/testdata/page"}
 	in.Map, in.Tests = testimpact.Build("c0", "e2e", nil, recorded, packages), map[string][]string{"e2e/a": names}
-	linked := []string{"text/template"}
-	for dir := range packages {
-		linked = append(linked, testimpact.FixturePrefix+dir)
-	}
-	in.Map.SetLinked(map[string][]string{"e2e/a": linked})
-	in.Map.Methods = &testimpact.Methods{Version: testimpact.MethodsVersion}
 	in.Map.Sometimes = []int{slices.Index(in.Map.Funcs, "libs/a/a.go#A")}
 	asked := map[string]int{}
 	in.Source = countedSource{source: source{old: old, updated: updated}, base: base, asked: asked}
@@ -123,8 +111,8 @@ func TestTheSelectionsAtTheLevelsReadNothingAgain(t *testing.T) {
 	clear(asked)
 	one := testimpact.SelectAfter(testimpact.Plan{}, in)
 	first := maps.Clone(asked)
-	if first["new libs/u7/u.go"] == 0 || first["new e2e/a/testdata/page"] == 0 {
-		t.Fatal("a selection does not read the users of a changed name, or what a test opened that a gained method may reach")
+	if got := first["new libs/u7/u.go"]; got == 0 {
+		t.Fatal("a selection does not read the users of a changed name")
 	}
 	levels, err := testimpact.ParseLevels("sometimes=function")
 	if err != nil {

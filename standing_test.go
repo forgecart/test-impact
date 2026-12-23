@@ -119,6 +119,50 @@ func TestOneScanLooksForEveryMethodThatCame(t *testing.T) {
 	}
 }
 
+// The selections at the levels of a plan ask once, all of them together, what
+// the code that was there says of a method that came with the change or with a
+// landing: who writes its name, who lists methods, what a test opened, and
+// whether another module tests the package.
+func TestTheLevelsOfAPlanAskOnceWhatWasThere(t *testing.T) {
+	t.Parallel()
+	const page = "libs/u/testdata/page.tmpl"
+	m, tests, old := gainFixture()
+	m.Module = "e2e"
+	m.Tests = slices.DeleteFunc(m.Tests, func(t testimpact.Test) bool { return t.Package == "libs/h" })
+	delete(tests, "libs/h")
+	m.Tests[slices.IndexFunc(m.Tests, func(t testimpact.Test) bool { return t.Name == "TestUse" })].Read = []string{page}
+	old[page] = "{{.Half}}"
+	base := maps.Clone(old)
+	base["libs/h/h.go"] += "\nfunc (x *Handler) Whole() int { return x.n }\n"
+	updated := maps.Clone(base)
+	updated["libs/h/h.go"] += "\nfunc (x *Handler) Half() int { return x.n / 2 }\n"
+	asked := map[string]int{}
+	in := withTrust(testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests,
+		Source:  countedSource{source: source{old: old, updated: updated}, base: base, asked: asked},
+		Since:   []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}},
+		Changes: []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}},
+	}, map[testimpact.RuleID][]string{testimpact.RuleSometimes: {"package", "function"}})
+	widest := testimpact.SelectAfter(testimpact.Plan{}, in)
+	first := maps.Clone(asked)
+	for _, what := range []string{"new " + page, "new libs/u/u.go", "new libs/h/h_test.go"} {
+		if first[what] == 0 {
+			t.Errorf("the first selection does not ask for %s", what)
+		}
+	}
+	levels, err := testimpact.ParseLevels("sometimes=function")
+	if err != nil {
+		t.Fatalf("levels: %v", err)
+	}
+	if _, selections := testimpact.ShadowLevels(in, widest, levels, "", nil); selections < 2 {
+		t.Fatalf("%d further selections, want one for each rule", selections)
+	}
+	for what, times := range asked {
+		if again := times - first[what]; again > 0 {
+			t.Errorf("%s: asked %d times by the first selection and %d times more by the others", what, first[what], again)
+		}
+	}
+}
+
 // What is read off the bytes of a file is what a parse of it says, for every
 // word of this repository's own files: which names it selects, which of them
 // it calls, but for a call with nothing and a dot behind it, which its strings
