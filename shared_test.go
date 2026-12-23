@@ -273,6 +273,47 @@ func TestAChangeNoBuilderReachesIsJudgedByTheTestsThatExecutedIt(t *testing.T) {
 	}
 }
 
+// The builders' reach is read in both trees: the code of the map's commit built
+// what the recorded tests stood on. A call that the change takes out of a
+// package outside the share's paths still led a builder to what changed with
+// it.
+func TestWhatABuilderReachedAtTheMapsCommitCounts(t *testing.T) {
+	t.Parallel()
+	const (
+		entry  = builderFile + "#server.makeTemplate"
+		quotes = "libs/quotes/quotes.go"
+	)
+	rec := func(name string, funcs ...string) testimpact.Recorded {
+		return testimpact.Recorded{Test: testimpact.Test{Package: "e2e/a", Name: name, Passed: true}, Funcs: funcs}
+	}
+	m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+		rec("TestBuilder", entry, builderFile+"#prepare", quotes+"#Quote", migrateFile+"#Unused"),
+		rec("TestSecond", entry),
+		rec("TestNoDatabase", "libs/z/z.go#Z"),
+	}, nil)
+	cfg := fixtureConfig(t)
+	cfg.Shared = []testimpact.Share{{
+		Paths: []string{"libs/pkg/dbtest/", "libs/pkg/db/"}, Package: "libs/pkg/dbtest", Entry: entry,
+		Builders: []string{entry}, Why: "the template every test process copies",
+	}}
+	old := map[string]string{
+		builderFile: strings.NewReplacer("libs/pkg/db\"", "libs/pkg/db\"\nimport \"example.com/repo/libs/quotes\"", "quote(name)", "quotes.Quote(name)").Replace(builderSrc),
+		quotes:      "package quotes\n\nimport \"example.com/repo/libs/pkg/db\"\n\nfunc Quote(name string) string { return name + db.Unused() }\n",
+		migrateFile: migrateSrc,
+	}
+	updated := treeWith(old, map[string]string{
+		quotes:      "package quotes\n\nfunc Quote(name string) string { return name }\n",
+		migrateFile: edit(t, migrateSrc, `return ""`, `return "x"`),
+	})
+	got, reasons := picked(selectPlan(t, testimpact.Input{
+		Config: cfg, Map: m, Tests: map[string][]string{"e2e/a": {"TestBuilder", "TestNoDatabase", "TestSecond"}},
+		Source: source{old: old, updated: updated}, Changes: changesBetween(old, updated),
+	}))
+	if want := []string{"TestBuilder", "TestSecond"}; !slices.Equal(got, want) {
+		t.Errorf("picked %q (%q), want %q", got, reasons, want)
+	}
+}
+
 // A file under the paths of two shares is judged by each: a change only
 // the second's builders reach picks the tests that stand on its state, and
 // not those that stand on the first's.
