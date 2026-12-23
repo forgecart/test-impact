@@ -466,9 +466,12 @@ Where only `//go:embed` directives of the package's test files take it, and no d
 Of the package's tests it picks those that name the variable, directly or through other declarations of the test files, with the reason `references <helper>, which references the //go:embed variable <variable> of <file>, ...`.
 Where no test does, all that the file can break is the build of the test binary, and the cheapest test of the package is picked, which shows it as any other would.
 Where a directive of the package's other Go files takes the file as well, it picks these tests, and beside them the ones below.
-That holds for a file added or removed as well; it does not for an imported map, or where a Go file of the package does not parse, which leave the rule as below.
+That holds for a file that was removed as well; it does not for an imported map, or where a Go file of the package does not parse, which leave the rule as below.
 Every test of the package is picked instead, with a reason that ends `(every test of the package stands for it: <why>)`, when:
 
+- the map's commit does not hold the file, for it was added since: a test may have looked for it in vain when it was recorded, as a fuzz target does for its first corpus file or a test for a file it can do without, and no recording shows that.
+  Once these tests are recorded with the file, the map knows which of them open it.
+  A Go file that was added outside `testdata` is code, and no reason to run every test;
 - the directive stands before no variable of its own, before a blank one or before an exported one;
 - a Go file of the package that is no test file names the variable, or a declaration of the test files that reads it: any test may run that code, which builds together with the test files alone;
 - `TestMain`, an `init` function of a test file, or the initialiser of a variable that calls, receives or may fail reads the variable: each runs when every test starts;
@@ -477,13 +480,16 @@ Every test of the package is picked instead, with a reason that ends `(every tes
 - a test file carries the mark of generated code, or [`generated.dirs`](#generated) lists the package;
 - a Go file of the package holds a `//go:linkname` directive or imports `"C"`.
 
-Names do not show every way to the variable.
+Names and recordings do not show every way to such a file.
 A test that breaks in one of these is missed:
 
 - it starts its own binary without `-test.run`, so that the child process runs every test;
-- it starts another test through a function of another package, which holds the flag, and does not name that test in full;
+- it starts another test through a function of another package, which holds the flag, and does not name that test in full.
+  The flag is not seen either where the package's code puts it together (`"-test"+".run="`, `fmt.Sprintf`) or reads it from a file;
 - it runs code of another package that uses an exported declaration of the test files, and so builds within this test binary alone;
-- it runs code of another package whose `//go:linkname` directive names the variable, or a declaration that reads it.
+- it runs code of another package whose `//go:linkname` directive names the variable, or a declaration that reads it;
+- it only asks after the file with `os.Stat` and never opens it, which the recording does not see, and the file was removed or has another size;
+- it looks for a Go file by its name, outside `testdata`, that was not there when it was recorded.
 
 Where the pattern stands before an unexported variable, the package's own source can say which functions read it, and the file picks only the tests that executed one of them:
 a function that names the variable (one that returns it or hands it to another function among them), a function that names a package-level variable initialised from it without a call (`var sources = []fs.FS{files}`), and a function literal of such a variable.

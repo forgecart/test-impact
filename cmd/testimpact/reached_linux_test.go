@@ -187,7 +187,8 @@ func (w *realWorkspace) land(change map[string]string, recorded string) (next st
 }
 
 // results runs every test of the module as go test does and returns how
-// each ended, "pass" or "fail", by "<package> <test>".
+// each ended, "pass" or "fail", by "<package> <test>". What a test runs below
+// it, as a fuzz target its corpus files, is that test's.
 func (w *realWorkspace) results() map[string]string {
 	w.t.Helper()
 	// go test fails where a test does; what it says of each is read.
@@ -200,7 +201,7 @@ func (w *realWorkspace) results() map[string]string {
 		} else if err != nil {
 			w.t.Fatalf("read what go test says: %v\n%s", err, out)
 		}
-		if event.Test != "" && (event.Action == "pass" || event.Action == "fail") {
+		if event.Test != "" && !strings.Contains(event.Test, "/") && (event.Action == "pass" || event.Action == "fail") {
 			ended[strings.TrimPrefix(event.Package, fixturePrefix)+" "+event.Test] = event.Action
 		}
 	}
@@ -747,4 +748,62 @@ func TestParent(t *testing.T) {
 	w.holds("a package's own source came, and the only files of two patterns went", map[string]string{
 		"libs/own/two.go": "package own\n\nfunc Two() int { panic(2) }\n", "libs/gone/data/only.txt": "", "libs/pace/data/only.txt": "",
 	}, before, recorded, base, of("own", "TestNoPanic"), all(of("own", "TestNoPanic"), of("gone", "TestData"), of("pace", "TestApart")))
+}
+
+// No recording sees a test look for a file that is not there. Here such a file
+// comes: the first corpus file of a fuzz target, a text file that a test can do
+// without, and a Go file in testdata. A test file of each package embeds the
+// package's testdata, which one other test reads. The next map knows who opened
+// the file. And where the change takes away what a landing brought since the map,
+// the map holds neither the file nor which test needs it.
+func TestAFileATestLookedForInVainPicksItWhenItComes(t *testing.T) {
+	t.Parallel()
+	// source is a test file that embeds the package's testdata, with a test that
+	// reads the variable, and the code given.
+	source := func(name, code string, paths ...string) string {
+		text := "package " + name + "\n\nimport (\n"
+		for _, path := range append(paths, "embed", "testing") {
+			text += "\t\"" + path + "\"\n"
+		}
+		return text + ")\n\n//go:embed testdata\nvar data embed.FS\n\nfunc TestData(t *testing.T) { _ = data }\n" + code
+	}
+	// asks is a test that fails where the error of reading the file is as said,
+	// and one that does nothing.
+	asks := func(file, is string) string {
+		return "\nfunc TestMore(t *testing.T) {\n\tif _, err := os.ReadFile(\"testdata/" + file + "\"); err " + is + " {\n\t\tt.Fatal(err)\n\t}\n}\n\nfunc TestApart(t *testing.T) {}\n"
+	}
+	corpus := func(text string) map[string]string {
+		return map[string]string{"libs/parse/testdata/fuzz/FuzzParse/first": "go test fuzz v1\nstring(\"" + text + "\")\n"}
+	}
+	files := reachedModule("")
+	maps.Copy(files, map[string]string{
+		"libs/parse/parse.go":      "package parse\n",
+		"libs/parse/parse_test.go": source("parse", "\nfunc FuzzParse(f *testing.F) {\n\tf.Fuzz(func(t *testing.T, text string) {\n\t\tif text == \"two\" {\n\t\t\tt.Fatal(text)\n\t\t}\n\t})\n}\n"),
+		"libs/text/text.go":        "package text\n",
+		"libs/text/text_test.go":   source("text", asks("more.txt", "== nil"), "os"),
+		"libs/code/code.go":        "package code\n",
+		"libs/code/code_test.go":   source("code", asks("more.go", "== nil"), "os"),
+	})
+	for _, name := range []string{"parse", "text", "code"} {
+		files["libs/"+name+"/testdata/kept.txt"] = "one\n"
+	}
+	w := newRealWorkspace(t, files)
+	base := w.git("rev-parse", "HEAD")
+	recorded := w.record()
+	came := corpus("two")
+	maps.Copy(came, map[string]string{"libs/text/testdata/more.txt": "two\n", "libs/code/testdata/more.go": "package more\n"})
+	w.holds("the files came", came, w.results(), recorded, base,
+		[]string{"libs/code TestMore", "libs/parse FuzzParse", "libs/text TestMore"},
+		[]string{"libs/code TestApart", "libs/code TestData", "libs/code TestMore", "libs/parse FuzzParse", "libs/parse TestData", "libs/text TestApart", "libs/text TestData", "libs/text TestMore"})
+
+	// Of libs/parse the plan picks both tests in any case, one for the file it
+	// opened: a recording credits an open to each test that ran beside it.
+	next, _ := w.land(corpus("one"), recorded)
+	w.holds("a file changed that came with the landing before", corpus("two"), w.results(), next, w.git("rev-parse", "HEAD"),
+		[]string{"libs/parse FuzzParse"}, []string{"libs/parse FuzzParse", "libs/parse TestData"})
+
+	w.git("reset", "-q", "--hard", base)
+	landed := w.commit(map[string]string{"libs/text/testdata/more.txt": "one\n", "libs/text/text_test.go": source("text", asks("more.txt", "!= nil"), "os")})
+	w.holds("a file went that came with a landing since the map", map[string]string{"libs/text/testdata/more.txt": ""}, w.results(), recorded, landed,
+		[]string{"libs/text TestMore"}, []string{"libs/text TestApart", "libs/text TestData", "libs/text TestMore"})
 }

@@ -152,12 +152,14 @@
 //     of the package embeds reaches the package's own tests that name the
 //     variable, directly or through other declarations of its test files, or
 //     the cheapest of them where none does, and no other test where only
-//     test files embed it (testEmbedReaders has every fallback to all of
+//     test files embed it. It reaches all of them where the map's commit does
+//     not hold it, for one may have looked for it in vain when it was recorded
+//     (lookedFor; testEmbedReaders has every other fallback to all of
 //     them). It does not see what a test reads in a child process that it
 //     starts without -test.run, or by a function of another package that
 //     holds that flag, nor by another package that uses an exported
 //     declaration of the test files, or names one in a //go:linkname
-//     directive (embedreaders.go). Of a JSON file the
+//     directive (embedreaders.go has every such way). Of a JSON file the
 //     config lists as keyed (KeyedEmbeds), a key that came, went or
 //     changed its value reaches only the readers' tests that may have
 //     asked for it: those of the embedding package, those that executed a

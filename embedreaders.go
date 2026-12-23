@@ -42,19 +42,26 @@ import (
 // the variable, directly or through other declarations of the test files
 // (testEmbedReaders): only code that names it hands on what it holds. Where a
 // directive of the package's other Go files takes the file as well, it
-// reaches these tests, and beside them those that its own rule says.
+// reaches these tests, and beside them those that its own rule says. A file
+// that the map's commit does not hold reaches every test of the package, for
+// one may have looked for it in vain when it was recorded (lookedFor).
 //
-// Names do not show every way to the variable of a test file, and a test that
-// breaks in one of these is left out:
+// Names and recordings do not show every way to a file that a test file embeds,
+// and a test that breaks in one of these is left out:
 //
 //   - it starts its own binary without the flag that picks tests (startFlag),
 //     so that the child process runs every test;
 //   - it starts another test through a function of another package, which holds
-//     the flag, and does not name that test in full;
+//     the flag, or by a flag that the package's code puts together or reads from
+//     a file, and does not name that test in full;
 //   - it runs code of another package that uses an exported declaration of the
 //     test files, and so builds within this test binary alone;
 //   - it runs code of another package whose //go:linkname directive names the
-//     variable, or a declaration that reads it.
+//     variable, or a declaration that reads it;
+//   - it only asks after the file with os.Stat, which opens nothing, and the
+//     file went or has another size;
+//   - it looks for a Go file by its name, outside testdata, that was not there
+//     when it was recorded.
 //
 // Every test that executed the package is picked, as before, where that
 // cannot be shown (embedReaders): for a file added or removed (a pattern
@@ -288,9 +295,10 @@ func (s *selection) tookBefore(dir string, src *embedSource, takes func(pattern 
 
 // pickTestEmbedded picks, for a changed file that the directives embeds of
 // the package's test files take, the tests that read one of their variables,
-// or every test of the package where those cannot be told. What a file that no
-// test reads can break is the build of the test binary, where it came, went or
-// is no regular file any more: any test shows that, so the cheapest runs.
+// or every test of the package where those cannot be told, or where one may
+// have looked for the file (lookedFor). What a file that no test reads can break
+// is the build of the test binary, where it came, went or is no regular file any
+// more: any test shows that, so the cheapest runs.
 func (s *selection) pickTestEmbedded(dir string, c Change, embeds []*testEmbed) bool {
 	links := func(e *testEmbed) string {
 		of := "the //go:embed directive of " + e.file
@@ -298,6 +306,9 @@ func (s *selection) pickTestEmbedded(dir string, c Change, embeds []*testEmbed) 
 			of = e.name + " of " + e.file
 		}
 		return "a test of " + dir + ", whose test binary alone links " + of + ", whose patterns take " + c.Path + ", which changed"
+	}
+	if s.lookedFor(c) {
+		return s.pickPackage(dir, links(embeds[0])+" (every test of the package stands for it: the map's commit does not hold the file, and a test may have looked for it when it was recorded)")
 	}
 	for _, e := range embeds {
 		if !e.followed {
@@ -328,6 +339,21 @@ func (s *selection) pickTestEmbedded(dir string, c Change, embeds []*testEmbed) 
 	}
 	// Tests the map does not hold are picked already (extra).
 	return len(s.in.Tests[dir]) > 0
+}
+
+// lookedFor reports whether a test may have looked for a changed file in vain
+// when it was recorded, as a fuzz target does for its first corpus file, or a
+// test for a file it can do without. No recording shows that, and the next map
+// would not know the file either: it takes the record of a test that a plan
+// leaves out from the map before. That is any file that the map's commit does
+// not hold: one that came, or one that a landing brought since, with a test that
+// needs it perhaps, and the change took away. A Go file is code, and judged as
+// such, unless it lies in testdata.
+func (s *selection) lookedFor(c Change) bool {
+	if strings.HasSuffix(c.Path, ".go") && !inTestdata(c.Path) {
+		return false
+	}
+	return c.Status == 'A' || slices.Contains(s.in.Since, Change{Path: c.Path, Status: 'A'})
 }
 
 // testEmbedReaders returns the tests that can read the variable of the
