@@ -302,7 +302,6 @@ func TestAnEmbeddedFileBesideACommentEditReachesItsReaders(t *testing.T) {
 	t.Parallel()
 	const file = "libs/catalog/catalog.go"
 	commented := strings.Replace(catalogGo(""), "func Load(", "// Load reads one of the files.\nfunc Load(", 1)
-	renamed := strings.ReplaceAll(catalogGo(""), "Load", "Read")
 	cases := []struct {
 		name  string
 		files goFilesOf
@@ -320,7 +319,7 @@ func TestAnEmbeddedFileBesideACommentEditReachesItsReaders(t *testing.T) {
 		},
 		{"a landing did it", goFilesOf{base: map[string]string{file: commented}, updated: map[string]string{file: commented}}},
 		{"a landing did it, and the change too", goFilesOf{base: map[string]string{file: commented}, updated: map[string]string{file: commented + "\n// The end.\n"}}},
-		{"the change took back what a landing did to the code", goFilesOf{base: map[string]string{file: renamed}, updated: map[string]string{file: commented}}},
+		{"the change took back a comment of a landing", goFilesOf{base: map[string]string{file: commented}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -369,6 +368,13 @@ func TestAnEmbeddedFileBesideMoreThanACommentEditReachesThePackage(t *testing.T)
 			goFilesOf{base: is(renamed), updated: is(comment + renamed)},
 		},
 		{"a landing changed the code", goFilesOf{base: map[string]string{describe: split}, updated: map[string]string{describe: split}}},
+		{
+			// The tests a landing edited together with the code stay as it
+			// left them: the code as the map knows it may fail them.
+			"the change took back what a landing did to the code",
+			goFilesOf{base: is(edit("return 1", "return 2"))},
+		},
+		{"the change took it back beside a comment", goFilesOf{base: is(edit("return 1", "return 2")), updated: is(comment + catalogGo(""))}},
 		{"a Go file came", goFilesOf{updated: map[string]string{"libs/catalog/doc.go": comment + "package catalog\n"}}},
 		{"a Go file went", goFilesOf{mapped: map[string]string{"libs/catalog/doc.go": comment + "package catalog\n"}}},
 		{"a comment whose new line ends the statement before it", goFilesOf{mapped: is(edit("return 1", "return 1 /* and */ + 1")), updated: is(edit("return 1", "return 1 /* and\n*/ + 1"))}},
@@ -376,6 +382,7 @@ func TestAnEmbeddedFileBesideMoreThanACommentEditReachesThePackage(t *testing.T)
 		{"an embed pattern", goFilesOf{updated: is(edit("//go:embed data", "//go:embed data all:data"))}},
 		{"a build constraint", goFilesOf{updated: is("//go:build linux\n\n" + catalogGo(""))}},
 		{"an old build constraint", goFilesOf{updated: is("// +build linux\n\n" + catalogGo(""))}},
+		{"a comment go vet refuses", goFilesOf{updated: is("// The +build line went.\n\n" + catalogGo(""))}},
 		{"a generator's call", goFilesOf{updated: is(edit("func Load(", "//go:generate go run ./textgen\nfunc Load("))}},
 		{"a link name", goFilesOf{updated: is(catalogGo("\n//go:linkname helper libs/catalog.Helper\n"))}},
 		{"a line directive", goFilesOf{updated: is(edit("func Load(", "//line texts.go:1\nfunc Load("))}},

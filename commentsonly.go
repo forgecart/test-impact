@@ -25,8 +25,9 @@ import (
 // //export and //extern. So is where it stands (placeOf), for a directive
 // that shares its line with code is none, and fails the build. Every
 // comment of a file that imports "C" in either version counts, for its
-// preamble is C code. A version that is missing, does not scan or does not
-// parse is never only comments.
+// preamble is C code, and so does every comment of a file that holds one go
+// vet may refuse (vetReads). A version that is missing, does not scan or
+// does not parse is never only comments.
 func CommentsOnly(old, updated []byte) bool {
 	if old == nil || updated == nil {
 		return false
@@ -41,7 +42,8 @@ func CommentsOnly(old, updated []byte) bool {
 
 // codeTokens returns a Go file's tokens, each its kind and its text, with
 // the comments the go command does not read left out; false for a file
-// that does not scan or parse, or that imports "C".
+// that does not scan or parse, that imports "C", or that holds a comment go
+// vet may refuse.
 func codeTokens(src []byte) ([]string, bool) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "", src, parser.ImportsOnly|parser.SkipObjectResolution)
@@ -53,6 +55,7 @@ func codeTokens(src []byte) ([]string, bool) {
 			return nil, false
 		}
 	}
+	clause, constraints := int(file.Package-file.FileStart), constraintsEnd(src)
 	scanned := fset.AddFile("", fset.Base(), len(src))
 	failed := false
 	var s scanner.Scanner
@@ -60,13 +63,19 @@ func codeTokens(src []byte) ([]string, bool) {
 	var out []string
 	for {
 		pos, tok, lit := s.Scan()
-		switch {
-		case tok == token.EOF:
+		if tok == token.EOF {
 			return out, !failed
-		case tok == token.COMMENT && !readComment(lit):
-			continue
-		case tok == token.COMMENT:
-			lit = placeOf(src, scanned.Offset(pos), lit) + " " + lit
+		}
+		if tok == token.COMMENT {
+			at := scanned.Offset(pos)
+			switch {
+			case readComment(lit), at < constraints && constraint.IsPlusBuild(lit):
+				lit = placeOf(src, at) + " " + lit
+			case vetReads(lit, at < clause):
+				return nil, false
+			default:
+				continue
+			}
 		}
 		// A semicolon the end of a line puts in has the text "\n", one
 		// written out ";": the same code either way, but kept apart so that
@@ -75,31 +84,52 @@ func codeTokens(src []byte) ([]string, bool) {
 	}
 }
 
-// readComment reports whether the go command, or cgo, reads a comment.
+// readComment reports whether the go command, or cgo, reads a comment
+// wherever it stands. An old build constraint (// +build) is one only above
+// constraintsEnd.
 func readComment(text string) bool {
 	for _, prefix := range []string{"//go:", "//line ", "/*line ", "//export ", "//extern "} {
 		if strings.HasPrefix(text, prefix) {
 			return true
 		}
 	}
-	return constraint.IsPlusBuild(text)
+	return false
 }
 
-// placeOf says where the comment with that text, at an offset of a file,
-// stands, in so far as the go command asks: at the start of its line, after
-// spaces alone, or after code; and of an old build constraint (// +build)
-// whether it stands where those are looked for.
-func placeOf(src []byte, at int, text string) string {
-	place := "at the start of its line"
-	if before := src[bytes.LastIndexByte(src[:at], '\n')+1 : at]; len(bytes.TrimSpace(before)) > 0 {
-		place = "after code"
-	} else if len(before) > 0 {
-		place = "after spaces"
+// vetReads reports whether go vet, which go test runs on the package under
+// test, may refuse a comment that is no build constraint and that the go
+// command does not read, for what it says of one: an old constraint where
+// none is looked for, a line comment above the package clause that names
+// +build, and a constraint on a line of its own between /* and */. Which of
+// them it does refuse hangs on the comments around them and on its version.
+func vetReads(text string, aboveClause bool) bool {
+	if within, ok := strings.CutPrefix(text, "/*"); ok {
+		for line := range strings.Lines(within) {
+			if constraint.IsGoBuild(line) || constraint.IsPlusBuild(line) {
+				return true
+			}
+		}
+		return false
 	}
-	if constraint.IsPlusBuild(text) && at < constraintsEnd(src) {
-		place += ", among the build constraints"
+	return constraint.IsPlusBuild(text) || aboveClause && strings.Contains(text, "+build")
+}
+
+// byteOrderMark may start a Go file. The go command leaves it out; to the
+// compiler what follows it does not start its line.
+var byteOrderMark = []byte("\ufeff")
+
+// placeOf says where the comment at an offset of a file stands, in so far
+// as the go command asks: at the start of its line, after spaces alone, or
+// after code.
+func placeOf(src []byte, at int) string {
+	before := src[bytes.LastIndexByte(src[:at], '\n')+1 : at]
+	switch {
+	case len(before) == 0:
+		return "at the start of its line"
+	case len(bytes.TrimSpace(bytes.TrimPrefix(before, byteOrderMark))) == 0:
+		return "after spaces"
 	}
-	return place
+	return "after code"
 }
 
 // constraintsEnd returns the offset up to which the go command looks for old
@@ -108,8 +138,12 @@ func placeOf(src []byte, at int, text string) string {
 // documentation or code, and a comment between /* and */ ends the search as
 // code does.
 func constraintsEnd(src []byte) int {
-	end, at := 0, 0
-	for line := range bytes.Lines(src) {
+	at := 0
+	if bytes.HasPrefix(src, byteOrderMark) {
+		at = len(byteOrderMark)
+	}
+	end := 0
+	for line := range bytes.Lines(src[at:]) {
 		at += len(line)
 		switch line = bytes.TrimSpace(line); {
 		case len(line) == 0:
