@@ -197,6 +197,7 @@ func TestAnyOtherChangeOfTheWorkspacesFileRunsEveryTest(t *testing.T) {
 		{"defaults that are null", []string{`"targetDefaults": {`, `"targetDefaults": null, "// was": {`}, []string{`tools/check.sh"]`, grown}},
 		{"a key given twice", []string{`"parallel": 4`, `"parallel": 4, "parallel": 1`}, []string{`tools/check.sh"]`, grown}},
 		{"a default given twice", []string{`"codegen": {`, `"test": {}, "codegen": {`}, []string{`tools/check.sh"]`, grown}},
+		{"a file that takes the rest from another", []string{`"parallel"`, `"extends": "./tools/nx.json", "parallel"`}, []string{`tools/check.sh"]`, grown}},
 		{"a text that does not parse", nil, []string{`"none": []`, `"none": [],`}},
 		{"a text that did not parse", []string{`"none": []`, `"none": [],`}, []string{`"none": [],`, `"none": []`}},
 		{"a comment of a language that has them", nil, []string{`"parallel"`, "// why\n  \"parallel\""}},
@@ -224,6 +225,7 @@ func TestInputsOfTheWorkspaceAreReadAsEachProjectHasThem(t *testing.T) {
 	t.Parallel()
 	const (
 		file     = "libs/orders/project.json"
+		pkg      = "libs/orders/package.json"
 		checks   = `"checks": ["{workspaceRoot}/go.work", `
 		ownSet   = `{"name": "orders", "namedInputs": {"versions": ["{projectRoot}/go.mod"]}}`
 		anOption = `{"name": "orders", "targets": {"build": {"options": {"race": true}}}}`
@@ -240,7 +242,11 @@ func TestInputsOfTheWorkspaceAreReadAsEachProjectHasThem(t *testing.T) {
 		{"a set of its own that takes less", listed(taskTree(), taskTree("nx.json", named, file, ownSet)), false},
 		{"a set of its own that takes as much", listed(taskTree(), taskTree("nx.json", named, file, edit(t, ownSet, `{projectRoot}/go.mod`, `{workspaceRoot}/go.work`))), true},
 		{"such a set in test data", listed(taskTree(), taskTree("nx.json", named, "libs/orders/testdata/project.json", ownSet)), true},
-		{"such a set in another file", listed(taskTree(), taskTree("nx.json", named, "libs/orders/package.json", ownSet)), true},
+		{"such a set of a package.json", listed(taskTree(), taskTree("nx.json", named, pkg, `{"nx": `+ownSet+`}`)), false},
+		{"targets of a package.json", listed(taskTree(), taskTree("nx.json", named, pkg, `{"nx": {"targets": {"test": {}}}}`)), false},
+		{"a package.json that does not parse", listed(taskTree(), taskTree("nx.json", named, pkg, `{"nx": {},}`)), false},
+		{"a package.json without either", listed(taskTree(), taskTree("nx.json", named, pkg, `{"namedInputs": {"versions": []}, "nx": {"tags": ["a"]}}`)), true},
+		{"such a package.json in test data", listed(taskTree(), taskTree("nx.json", named, "libs/orders/testdata/package.json", `{"nx": `+ownSet+`}`)), true},
 		{"a list that only leaves files out", listed(taskTree(), taskTree("nx.json", first)), false},
 		{"no list that only leaves files out", listed(taskTree(), taskTree("nx.json", first, "proto/project.json", edit(t, protoText, `"quiet", `, ``))), true},
 		{"an option it changed too", listed(taskTree(file, edit(t, anOption, `true`, `false`)), taskTree("nx.json", named, file, anOption)), true},
@@ -294,6 +300,13 @@ func TestAProjectFileUnderFullRunPassesWithInputsThatOnlyGrew(t *testing.T) {
 			t.Parallel()
 			checkTaskPlan(t, exampleConfig(t), file, source{old: taskTree(file, projectText), updated: taskTree(file, updated)}, false)
 		})
+	}
+	// What a package.json gives the project is not read. That of another
+	// project says nothing of this one.
+	const lists = `{"nx": {"namedInputs": {"checks": []}}}`
+	more := edit(t, protoText, `["checks", `, `["checks", "versions", `)
+	for at, grew := range map[string]bool{"proto/package.json": false, "libs/orders/package.json": true} {
+		checkTaskPlan(t, exampleConfig(t), file, source{old: taskTree(at, lists), updated: taskTree(at, lists, file, more)}, grew)
 	}
 	for name, updated := range map[string]string{
 		"a set of its own that came":                             edit(t, protoText, `"targets"`, `"namedInputs": {"contracts": []}, "targets"`),

@@ -175,13 +175,13 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
   - a set that came, went or has another name, for a plugin may ask for it;
   - one more pattern with `!`, and any change of the patterns of a list that has only such ones under a root, for these alone take every other file of it;
   - a command that no list held, and any other kind of input that came or went, such as `^name` or `externalDependencies`;
-  - a list that is not read: sets that name each other, an object that names a set or files (`{"input": ...}`, `{"fileset": ...}`), a file that does not parse;
+  - a list that is not read: sets that name each other, an object that names a set or files (`{"input": ...}`, `{"fileset": ...}`), an `nx.json` that `extends` another file, a `package.json` that gives its project sets or targets (`nx`), a file that does not parse;
   - what a landing since the map's commit gave a list, and the change takes back.
 
   Such a change picks the tests that opened the file.
   In a module where one did, it also picks those whose code changed since the map's commit, at every level of `stale`: nothing recorded what they open now.
   Two things stay unseen.
-  The lists that a plugin or a `package.json` gives a project are not read.
+  The lists that a plugin gives a project are not read.
   And where Nx's cache outlives the job, a generator that lacked an input may have answered with old code: once it has the input it runs, and what it leaves may differ though nothing else changed.
 - **The project file of a project whose targets every Go test target runs first**, such as a shared code generation project.
   Its targets change generated code that no recording has seen.

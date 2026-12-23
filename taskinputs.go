@@ -6,6 +6,7 @@ package testimpact
 import (
 	"encoding/json"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -28,7 +29,7 @@ const workspaceFile = "nx.json"
 func (s *selection) onlyGrew(c Change) bool {
 	cfg, now := s.in.Config, s.in.Source.New
 	isProject := func(file string) bool { return cfg.IsProjectFile(file) && !inTestdata(file) }
-	projects := []string{c.Path}
+	projects, packages := []string{c.Path}, []string{path.Join(path.Dir(c.Path), "package.json")}
 	if cfg.Nx != nil && c.Path == workspaceFile {
 		var files []string
 		lister, ok := s.in.Source.(ListSource)
@@ -41,9 +42,14 @@ func (s *selection) onlyGrew(c Change) bool {
 		for _, file := range files {
 			if isProject(file) {
 				projects = append(projects, file)
+			} else if path.Base(file) == "package.json" && !inTestdata(file) {
+				packages = append(packages, file)
 			}
 		}
 	} else if !isProject(c.Path) {
+		return false
+	}
+	if slices.ContainsFunc(packages, func(file string) bool { return ownLists(now(file)) }) {
 		return false
 	}
 	return s.fromBoth(c, func(before func(file string) []byte) bool {
@@ -55,6 +61,15 @@ func (s *selection) onlyGrew(c Change) bool {
 		}
 		return !slices.ContainsFunc(projects, func(project string) bool { return !grew(older, now, project) })
 	})
+}
+
+// ownLists reports whether a package.json gives its project sets or targets
+// ("nx") beside those of a project file, or may: no list of it is read here.
+func ownLists(src []byte) bool {
+	var file struct {
+		Nx struct{ NamedInputs, Targets any }
+	}
+	return src != nil && json.Unmarshal(src, &file) != nil || file.Nx.NamedInputs != nil || file.Nx.Targets != nil
 }
 
 // plainInput is the text of an entry of which it is known what it does to its
@@ -120,6 +135,9 @@ func readInputs(read func(file string) []byte, project string) (runs map[[4]stri
 		for at, text := range said {
 			place := [4]string{file, at[0], at[1], at[2]}
 			switch {
+			case at == [3]string{"project", "extends"}:
+				// Another file says what nx.json does not.
+				return nil, nil, false
 			case at == [3]string{"project", "namedInputs"}:
 				if json.Unmarshal([]byte(text), &sets) != nil || sets == nil {
 					return nil, nil, false
