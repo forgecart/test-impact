@@ -173,6 +173,7 @@ The first rule that matches gives the reason.
 No `fullRun` rule takes a changed Go file of a package (no test file, and none under `testdata` or named, or in a directory named, with a leading `.` or `_`) whose change is in its comments and spacing alone: the go command builds the same code from both versions.
 Such a file is judged like any other file: it picks the tests that opened it, and the tests of the packages that embed it.
 What the go command reads of a comment counts as code: a `//go:` directive (a build constraint, an embed pattern), a `// +build` line, a `//line` directive, cgo's `//export` and `//extern`, every comment of a file that imports `"C"`, and where a line ends (a split line may end a statement).
+So does where such a comment stands: a directive that shares its line with code is none, and fails the build.
 A test file is left out because an example's `// Output:` comment is what the test asserts; a new or a removed file under a rule still runs every test.
 
 ```yaml
@@ -327,7 +328,8 @@ Every test that executed the package is picked instead, as before, when any of t
 - the variable, or a variable that holds it, is exported or blank, or is named by a `//go:linkname` directive;
 - an `init` function reads it, or the initialiser of a package-level variable reads it with a call (`var parsed = parse(files)`): each runs when any process that links the package starts;
 - it is handed to `reflect` or `unsafe`;
-- a Go file of the package does not parse, or changed since the map's commit;
+- a Go file of the package does not parse, or changed since the map's commit in more than its comments;
+  a comment the go command reads (a `//go:` directive, a `// +build` or `//line` line) counts as code, and so does every comment of a file that imports `"C"` or carries the mark of generated code (`// Code generated ... DO NOT EDIT.`) in either version;
 - the map holds no function of the package, or is an imported one, or `shared` lists a Go file of the package;
 - a reader is one a test executes in one run and not in another, unless the level is `sometimes=function` ([levels](levels.md)).
 

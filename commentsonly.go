@@ -4,6 +4,7 @@
 package testimpact
 
 import (
+	"bytes"
 	"go/parser"
 	"go/scanner"
 	"go/token"
@@ -20,9 +21,11 @@ import (
 // A comment the go command reads is no comment here, and is compared as a
 // token: a //go: directive (a build constraint, an embed pattern, a
 // linkname), a // +build line, a //line or /*line directive, and cgo's
-// //export and //extern. Every comment of a file that imports "C" in
-// either version counts, for its preamble is C code. A version that is
-// missing, does not scan or does not parse is never only comments.
+// //export and //extern. So is where it stands (placeOf), for a directive
+// that shares its line with code is none, and fails the build. Every
+// comment of a file that imports "C" in either version counts, for its
+// preamble is C code. A version that is missing, does not scan or does not
+// parse is never only comments.
 func CommentsOnly(old, updated []byte) bool {
 	if old == nil || updated == nil {
 		return false
@@ -55,12 +58,14 @@ func codeTokens(src []byte) ([]string, bool) {
 	s.Init(scanned, src, func(token.Position, string) { failed = true }, scanner.ScanComments)
 	var out []string
 	for {
-		_, tok, lit := s.Scan()
+		pos, tok, lit := s.Scan()
 		switch {
 		case tok == token.EOF:
 			return out, !failed
 		case tok == token.COMMENT && !readComment(lit):
 			continue
+		case tok == token.COMMENT:
+			lit = placeOf(src, scanned.Offset(pos)) + " " + lit
 		}
 		// A semicolon the end of a line puts in has the text "\n", one
 		// written out ";": the same code either way, but kept apart so that
@@ -77,4 +82,30 @@ func readComment(text string) bool {
 		}
 	}
 	return false
+}
+
+// placeOf says where the comment at an offset of a file stands, in so far as
+// the go command asks: at the start of its line, after spaces alone, or
+// after code; and, for what an old build constraint is (// +build), whether
+// a blank line follows the line comments it stands among, without which it
+// is the package's documentation.
+func placeOf(src []byte, at int) string {
+	place := "at the start of its line"
+	if before := src[bytes.LastIndexByte(src[:at], '\n')+1 : at]; len(bytes.TrimSpace(before)) > 0 {
+		place = "after code"
+	} else if len(before) > 0 {
+		place = "after spaces"
+	}
+	if !bytes.HasPrefix(src[at:], []byte("// +build")) {
+		return place
+	}
+	for line := range bytes.Lines(src[at:]) {
+		switch line = bytes.TrimSpace(line); {
+		case len(line) == 0:
+			return place + ", before a blank line"
+		case !bytes.HasPrefix(line, []byte("//")):
+			return place
+		}
+	}
+	return place
 }

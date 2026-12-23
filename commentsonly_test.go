@@ -44,6 +44,25 @@ func TestAGoFileIsOnlyCommentsApartWhenItsCodeIsTheSame(t *testing.T) {
 			t.Errorf("%s, the other way: CommentsOnly = %v, want %v", c.name, got, c.want)
 		}
 	}
+	const embeds = "package steps\n\nimport \"embed\"\n\n//go:embed texts\nvar texts embed.FS\n"
+	const constrained = "// +build linux\n\n// Package steps runs the steps.\npackage steps\n"
+	for _, c := range []struct {
+		name, old, updated string
+		want               bool
+	}{
+		{"a comment beside a directive", embeds, "package steps\n\nimport \"embed\"\n\n// texts are the texts.\n//\n//go:embed texts\nvar texts embed.FS // read once\n", true},
+		{"a directive moved to the end of a line of code, where it is none", embeds, "package steps\n\nimport \"embed\" //go:embed texts\nvar texts embed.FS\n", false},
+		{"a line directive that no longer starts its line, where it is none", "package steps\n\n//line steps.go:9\nvar texts int\n", "package steps\n\n\t//line steps.go:9\nvar texts int\n", false},
+		{"a comment beside an old build constraint", constrained, "// Written by hand.\n// +build linux\n\n// Package steps runs all steps.\npackage steps\n", true},
+		{"an old build constraint that became documentation", constrained, "// +build linux\n// Package steps runs the steps.\npackage steps\n", false},
+	} {
+		if got := testimpact.CommentsOnly([]byte(c.old), []byte(c.updated)); got != c.want {
+			t.Errorf("%s: CommentsOnly = %v, want %v", c.name, got, c.want)
+		}
+		if got := testimpact.CommentsOnly([]byte(c.updated), []byte(c.old)); got != c.want {
+			t.Errorf("%s, the other way: CommentsOnly = %v, want %v", c.name, got, c.want)
+		}
+	}
 	const cgo = "package steps\n\n// #include <stdio.h>\nimport \"C\"\n\nfunc Run() int { return 1 }\n"
 	for _, c := range []struct{ name, old, updated string }{
 		{"a comment of a file that imports C, whose preamble is C code", cgo, "package steps\n\n// #include <stdlib.h>\nimport \"C\"\n\nfunc Run() int { return 1 }\n"},

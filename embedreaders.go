@@ -45,15 +45,16 @@ import (
 // that names a file it no longer finds fails the build of every binary that
 // links the package); where no //go:embed variable of the package's source
 // takes the file, or a test file's does as well as one of the package's
-// own (test code is no function of the map); where a Go file of the package does not parse, or changed since the
-// map's commit (the map's functions are those of its commit); where the map
-// holds no function of the package, is an imported one (its tests ran
-// against one program, which may have read the files for another test), or
-// the config lists a Go file of the package as Shared (one test process
-// builds from it for the others); and where the variable, or a variable
-// that holds it, is exported or blank, is read by an init function or by
-// an initialiser that calls (each runs when every process that links the
-// package starts), is handed to reflect or unsafe, is named by a
+// own (test code is no function of the map); where a Go file of the package
+// does not parse, or changed since the map's commit in more than its
+// comments (the map's functions are those of its commit: sameFunctions);
+// where the map holds no function of the package, is an imported one (its
+// tests ran against one program, which may have read the files for another
+// test), or the config lists a Go file of the package as Shared (one test
+// process builds from it for the others); and where the variable, or a
+// variable that holds it, is exported or blank, is read by an init function
+// or by an initialiser that calls (each runs when every process that links
+// the package starts), is handed to reflect or unsafe, is named by a
 // //go:linkname directive, or is named by a test file of the package.
 //
 // A changed function among the readers that a test executes only sometimes
@@ -331,7 +332,7 @@ func (s *selection) embedPackageProblem(dir string, files []parsedFile) string {
 	}
 	for _, list := range [][]Change{s.in.Changes, s.in.Since} {
 		for _, c := range list {
-			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !strings.HasSuffix(c.Path, "_test.go") {
+			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !strings.HasSuffix(c.Path, "_test.go") && !s.sameFunctions(c) {
 				return c.Path + " changed since the map's commit, whose functions the map holds"
 			}
 		}
@@ -344,6 +345,39 @@ func (s *selection) embedPackageProblem(dir string, files []parsedFile) string {
 		}
 	}
 	return ""
+}
+
+// sameFunctions reports whether a changed Go file of a package holds, for
+// certain, the functions the map knows, each under the name the map knows
+// it by: whether the map's commit and the tree under test differ in the
+// file's comments alone (commentsOnly).
+//
+// Why no reader can be missed: the readers are read from the tree under
+// test, and the tests that executed them from the map. The two meet by name,
+// so all that could part them is a function that has another name in the map,
+// or a reader that came. Two versions with the same tokens in the same
+// order declare the same functions with the same bodies, and embed by the
+// same directives into the same variables. It does not matter which commit
+// changed the comments, the change's or one that landed before it, since
+// both ends are compared and not the steps between them.
+//
+// A comment that is more than a comment is compared as code, or refuses the
+// proof: a //go:embed pattern, a //go:build line, a //go:linkname, a
+// //go:generate and every other //go: directive, a //line directive, and
+// each comment of a file that imports "C", whose preamble is C code. So is a
+// file that carries the mark of generated code in either version
+// ("// Code generated ... DO NOT EDIT."): its generator may write it anew
+// before the tests are built, and then the text the repository holds says
+// nothing of the functions the map was recorded with.
+func (s *selection) sameFunctions(c Change) bool {
+	return s.commentsOnly(c) && !generatedMark(s.in.Source.Old(c.Path)) && !generatedMark(s.in.Source.New(c.Path))
+}
+
+// generatedMark reports whether a Go file carries the mark of generated
+// code, or cannot be asked.
+func generatedMark(body []byte) bool {
+	file, err := parser.ParseFile(token.NewFileSet(), "", body, parser.PackageClauseOnly|parser.ParseComments)
+	return err != nil || ast.IsGenerated(file)
 }
 
 // parseForEmbeds parses a Go file with its comments.
