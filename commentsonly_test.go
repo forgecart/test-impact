@@ -54,7 +54,11 @@ func TestAGoFileIsOnlyCommentsApartWhenItsCodeIsTheSame(t *testing.T) {
 		{"a directive moved to the end of a line of code, where it is none", embeds, "package steps\n\nimport \"embed\" //go:embed texts\nvar texts embed.FS\n", false},
 		{"a line directive that no longer starts its line, where it is none", "package steps\n\n//line steps.go:9\nvar texts int\n", "package steps\n\n\t//line steps.go:9\nvar texts int\n", false},
 		{"a comment beside an old build constraint", constrained, "// Written by hand.\n// +build linux\n\n// Package steps runs all steps.\npackage steps\n", true},
+		{"a blank line after a build constraint", "//go:build linux\npackage steps\n", "//go:build linux\n\npackage steps\n", true},
 		{"an old build constraint that became documentation", constrained, "// +build linux\n// Package steps runs the steps.\npackage steps\n", false},
+		{"an old build constraint that became documentation, below a blank line", "// Written by hand.\n\n// +build linux\n\npackage steps\n", "// Written by hand.\n\n// +build linux\npackage steps\n", false},
+		{"an old build constraint a block comment came before, after which it is none", constrained, "/* Written by hand. */\n\n// +build linux\n\n// Package steps runs the steps.\npackage steps\n", false},
+		{"an old build constraint written without its space", "//+build linux\n\npackage steps\n", "//+build darwin\n\npackage steps\n", false},
 	} {
 		if got := testimpact.CommentsOnly([]byte(c.old), []byte(c.updated)); got != c.want {
 			t.Errorf("%s: CommentsOnly = %v, want %v", c.name, got, c.want)
