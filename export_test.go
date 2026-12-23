@@ -4,6 +4,7 @@
 package testimpact
 
 import (
+	"go/ast"
 	"maps"
 	"sort"
 	"strings"
@@ -53,6 +54,19 @@ func SelectAfter(plan Plan, in Input) Plan {
 // SinceRead is the selection of the files since the map's commit that the
 // selections of a plan share (readSince), for a test to see it is made once.
 func SinceRead(plan Plan) any { return plan.read.since }
+
+// KeptSyntaxes returns the parse of a store of parsed files (syntaxes), and
+// RoundBytes how much text a round of it holds.
+func KeptSyntaxes() func(src []byte) (*ast.File, error) { return (&syntaxes{}).parse }
+
+const RoundBytes = roundBytes
+
+// EveryBuild is everyBuild, and CountedBuilds the systems and processors it
+// asks for.
+var (
+	EveryBuild    = everyBuild
+	CountedBuilds = countedBuilds
+)
 
 // Executors returns the places of the tests of m that executed a function of
 // the package in dir (index.testsOf).

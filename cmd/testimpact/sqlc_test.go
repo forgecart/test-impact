@@ -72,4 +72,9 @@ func TestPlanFindsTheConfigsOfSqlcInTheTree(t *testing.T) {
 	if want := "git ls-tree -r --name-only -z " + secondCommit; !slices.Contains(c.calls, want) {
 		t.Errorf("-head: git was asked %q, want %q among it", c.calls, want)
 	}
+	// A commit is listed once, whichever directories the plan asks for.
+	lists := slices.DeleteFunc(slices.Clone(c.calls), func(call string) bool { return !strings.HasPrefix(call, "git ls-tree ") })
+	if len(lists) != 1 {
+		t.Errorf("-head: git listed the commit's files %d times (%q), want once", len(lists), lists)
+	}
 }

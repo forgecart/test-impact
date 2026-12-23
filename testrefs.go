@@ -166,7 +166,7 @@ func readTestRefs(tests, others, was map[string][]byte, known *typeResolver) *te
 			return refs
 		}
 	}
-	refs.own, refs.aliases = ownTypes(tests, others, was)
+	refs.own, refs.aliases = ownTypes(tests, others, was, known.files())
 	for _, name := range sortedFiles(tests) {
 		src := tests[name]
 		if src == nil {
@@ -220,10 +220,10 @@ func (r *testRefs) index() {
 // type need not name the alias. So is a name that was an alias at the map's
 // commit: that code had its methods then, and may have lost them. was are the
 // files of both kinds that differ, as the map's commit has them.
-func ownTypes(tests, others, was map[string][]byte) (own, aliases map[string]bool) {
+func ownTypes(tests, others, was map[string][]byte, syntax *syntaxes) (own, aliases map[string]bool) {
 	own, aliases = map[string]bool{}, map[string]bool{}
 	for _, src := range tests {
-		pkg, types := packageTypes(src)
+		pkg, types := packageTypes(src, syntax)
 		for name, defined := range types {
 			own[pkg+"."+name] = true
 			if !defined {
@@ -232,7 +232,7 @@ func ownTypes(tests, others, was map[string][]byte) (own, aliases map[string]boo
 		}
 	}
 	for _, src := range was {
-		pkg, types := packageTypes(src)
+		pkg, types := packageTypes(src, syntax)
 		for name, defined := range types {
 			if !defined {
 				aliases[pkg+"."+name] = true
@@ -240,7 +240,7 @@ func ownTypes(tests, others, was map[string][]byte) (own, aliases map[string]boo
 		}
 	}
 	for _, src := range others {
-		pkg, types := packageTypes(src)
+		pkg, types := packageTypes(src, syntax)
 		if types == nil {
 			return nil, aliases
 		}
@@ -1002,7 +1002,7 @@ func judgeTestFile(refs *testRefs, c testChange) (fileReach, string) {
 	// A method of a type no test file alone defines, in either tree: the
 	// package's own code may call it through an interface, and any code one
 	// declared on an alias.
-	oldTypes := declaredTypes(c.old)
+	oldTypes := declaredTypes(c.old, nil)
 	for _, d := range changed {
 		if d.method && !refs.own[d.pkg+"."+d.receiver] && !oldTypes[d.receiver] {
 			return fileReach{}, d.key + refs.lentMethod(d.pkg, d.receiver)
@@ -1069,14 +1069,14 @@ func (r *testRefs) lentMethod(pkg, receiver string) string {
 // package level: true for a type it defines, false for an alias, whose
 // methods are those of another type; nil where the file does not parse. An
 // alias that no method can be declared on is left out (carriesMethods).
-func declaredTypes(src []byte) map[string]bool {
-	_, names := packageTypes(src)
+func declaredTypes(src []byte, syntax *syntaxes) map[string]bool {
+	_, names := packageTypes(src, syntax)
 	return names
 }
 
 // packageTypes is declaredTypes with the name in the file's package clause.
-func packageTypes(src []byte) (pkg string, names map[string]bool) {
-	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+func packageTypes(src []byte, syntax *syntaxes) (pkg string, names map[string]bool) {
+	file, err := syntax.parse(src)
 	if err != nil {
 		return "", nil
 	}

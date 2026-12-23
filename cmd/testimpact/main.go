@@ -1928,7 +1928,7 @@ type git struct {
 	ctx      context.Context
 	root     string
 	programs programs
-	// failed is the first time git gave no answer about a file (show).
+	// failed is the first time git gave no answer about a file (show, files).
 	failed error
 }
 
@@ -2060,7 +2060,12 @@ type trees struct {
 	base, head string
 	// changeBase is the change's base (plan -base); empty without one.
 	changeBase string
-	listed     map[string][]string
+	// listed are the files directly in each directory listed so far (files):
+	// of the commit head all of them, once the first is asked for.
+	listed map[string][]string
+	// texts are the files of the commit head read so far: a selection asks
+	// for the files of a package once for every change that may reach it.
+	texts map[string][]byte
 	// every is every file of the tree under test, once listed (List).
 	every []string
 	// cfg says which test files declare tests (Config.Built) and where
@@ -2083,7 +2088,15 @@ func (t *trees) Base(file string) []byte {
 
 func (t *trees) New(file string) []byte {
 	if t.head != "" {
-		return t.git.show(t.head, file)
+		text, read := t.texts[file]
+		if !read {
+			if t.texts == nil {
+				t.texts = map[string][]byte{}
+			}
+			text = t.git.show(t.head, file)
+			t.texts[file] = text
+		}
+		return text
 	}
 	data, err := os.ReadFile(filepath.Join(t.root, filepath.FromSlash(file)))
 	if err != nil {
@@ -2133,27 +2146,33 @@ func (t *trees) FixturesIn(dir string) ([]string, bool) {
 	return files, true
 }
 
-// files lists the files directly in dir of the tree under test.
+// files lists the files directly in dir of the tree under test. A selection
+// may ask for the directory of every package: git, a process of its own each
+// time, is started once for all those of a commit. Where it gives no answer,
+// a directory reads as empty, and failed says so (show).
 func (t *trees) files(dir string) []string {
-	if files, ok := t.listed[dir]; ok {
-		return files
-	}
-	var files []string
-	if t.head != "" {
-		out, err := t.git.output("ls-tree", "--name-only", "-z", t.head, dir+"/")
-		if err == nil {
-			files = splitZero(out)
-		}
-	} else {
-		entries, _ := os.ReadDir(filepath.Join(t.root, filepath.FromSlash(dir)))
-		for _, e := range entries {
-			if !e.IsDir() {
-				files = append(files, dir+"/"+e.Name())
+	if t.listed == nil {
+		t.listed = map[string][]string{}
+		if t.head != "" {
+			every, ok := t.List()
+			if !ok && t.git.failed == nil {
+				t.git.failed = fail.New(codeGit, "list the files of "+t.head)
+			}
+			for _, file := range every {
+				in := path.Dir(file)
+				t.listed[in] = append(t.listed[in], file)
 			}
 		}
 	}
-	if t.listed == nil {
-		t.listed = map[string][]string{}
+	files, listed := t.listed[dir]
+	if listed || t.head != "" {
+		return files
+	}
+	entries, _ := os.ReadDir(filepath.Join(t.root, filepath.FromSlash(dir)))
+	for _, e := range entries {
+		if !e.IsDir() {
+			files = append(files, dir+"/"+e.Name())
+		}
 	}
 	t.listed[dir] = files
 	return files
