@@ -373,6 +373,12 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		m, problem = nil, "the change's base "+*base+" is not in this clone"
 	}
 	in.Map, in.MapProblem = m, problem
+	// due says why a recording records every test whatever the rules pick,
+	// -every aside: the map's last recording of every test is too old.
+	due := ""
+	if m != nil && *fullAfter > 0 {
+		due = stale(m, w.clock.Now(), *fullAfter-phase(in.Module, *fullSpread))
+	}
 	src := &trees{git: g, root: *root, base: from, head: *head, changeBase: *base, cfg: cfg}
 	// The config's module prefix holds for the tree under test, or is
 	// derived from it. Where git did not hand over go.work or a go.mod,
@@ -396,8 +402,10 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		in.Source = src
 		// A change judged from its base is judged block by block where the
 		// map holds blocks; the recording after a landing (no base) records
-		// every test that executed a changed function (testimpact.Carry).
+		// every test that executed a changed function, and carries the
+		// others where it is not of every test (testimpact.Carry).
 		in.Blocks = *base != ""
+		in.Carries = *base == "" && !*every && due == ""
 		in.BuildList = selectorBuildList(g, src, w, in.Changes)
 		if in.BuildList != nil && in.BuildList.Problem == "" {
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: module files changed; of the versions the workspace is built from, %d moved\n", in.Module, len(in.BuildList.Moved))
@@ -428,13 +436,11 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	if *every && m != nil {
 		whole = wholeRecording(g, m, &result)
 	}
-	if m != nil && *fullAfter > 0 && result.Mode != testimpact.ModeFull {
-		if why := stale(m, w.clock.Now(), *fullAfter-phase(in.Module, *fullSpread)); why != "" {
-			// What the plan would have been is kept: the recording of
-			// every test is then held against it (backstop).
-			result.Stead()
-			result.Full = []string{why}
-		}
+	if due != "" && result.Mode != testimpact.ModeFull {
+		// What the plan would have been is kept: the recording of every
+		// test is then held against it (backstop).
+		result.Stead()
+		result.Full = []string{due}
 	}
 	// The impact levels judge the gate's question alone, a change from its
 	// base, once every reason to run every test is known. In shadow the
@@ -1073,9 +1079,8 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	}
 	var m *testimpact.Map
 	if len(shards) == 0 {
-		// Nothing was recorded: a plan that picked nothing, or every shard
-		// was lost. The map is of the clone's commit, with no test of its
-		// own.
+		// Nothing was recorded. The map is of the clone's commit, with no
+		// test of its own.
 		commit, err := g.output("rev-parse", "HEAD")
 		if err != nil {
 			return err
@@ -1092,10 +1097,12 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	}
 	fresh := m
 	all := p == nil || picked == nil
-	if all && len(shards) == 0 {
-		// Every shard was lost: nothing says a test passed, and a map
+	if len(shards) == 0 && (all || len(picked) > 0) {
+		// Every shard was lost. Nothing says that a test passed, and a map
 		// stamped as a recording of every test would put the next one off.
-		return fail.New(codeRead, "no shard of a recording of every test is there: no map is written, and the map before stays the newest")
+		// Nor does anything say what the test binaries link now, which may
+		// be all that a picked test was to tell (testimpact.Input.Carries).
+		return fail.New(codeRead, "no shard of the recording is there: no map is written, and the map before stays the newest")
 	}
 	now := w.clock.Now().UTC().Format(time.RFC3339)
 	if all {

@@ -114,8 +114,9 @@
 //     //go: directive other than an embed pattern or that is linked and is
 //     not Go (edgeRule); every such binary where the map does not list
 //     what it links; but where the code the initialisers run is the listed
-//     calls of a pure one, which act on nothing else, only the cheapest test
-//     of each binary, and none where they cannot fail (besideListed);
+//     calls of a pure one, which act on nothing else, and no package moves in
+//     that order, only the cheapest test of each binary, and none where they
+//     cannot fail (besideListed);
 //   - it executed generated code whose source changed: the query of a
 //     changed .sql file, the code of a changed .proto file (one under
 //     testdata, or outside Generated.Proto.Root where the config names
@@ -195,7 +196,16 @@
 // the same selection, function by function and never block by block, and
 // carries the others from the map before (Carry): every test that executed
 // a function the landing changed is recorded on the function's new text,
-// so no carried record holds blocks of a text the tree no longer has.
+// so no carried record holds blocks of a text the tree no longer has. A
+// carried record must also say all that the test executes from then on, and
+// the map all that its binary links. So the plan of such a recording
+// (Input.Carries) picks tests that the landing does not reach yet, but whose
+// process runs more of the workspace at start than it did: every test whose
+// binary runs an initialiser that calls a function of the workspace, pure as
+// it may be, where the initialiser or what it names is new or changed, or an
+// init function, new or changed, that registers into a listed registry; and
+// one test where a binary links a package anew and nothing else is recorded
+// (relink).
 // Every test is recorded together when the selection says every test, and
 // again when that was last done too long ago (FullAt). A test recorded
 // again keeps what it was seen to execute before: what a test executes
@@ -220,6 +230,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"io"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -1038,9 +1049,13 @@ func joinPackage(a, b Package) Package {
 // Carry makes the map of a landing from the map before it and a recording
 // made on the landing's commit (fresh). A recording of the tests the
 // landing reaches carries every other test of the map before as it was:
-// that holds because of what a selection claims, that a test it did not
-// pick executes after the landing what it executed before. A recording of
-// every test (all) carries no test.
+// that holds because of what the plan of such a recording claims
+// (Input.Carries), that a test it did not pick executes after the landing
+// what its record says. What each binary links is the recording's, which
+// lists every binary of the module however few tests it is of; one of no
+// test claims that the map before's lists still hold. Imported tests all
+// run against one program: what a recording of some says it links holds for
+// the carried ones. A recording of every test (all) carries no test.
 //
 // A test recorded again keeps what the map before says it executed and
 // opened, beside what it did this time: a test does not execute the same
@@ -1272,9 +1287,36 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		tests = append(tests, rec)
 	}
 	tests = append(tests, carryHolders(previous, fresh, all, head, kept)...)
-	packages := fresh.Packages
+	packages, links := fresh.Packages, fresh.links()
 	if len(packages) == 0 {
 		packages = previous.Packages
+	}
+	if len(links) == 0 {
+		links = previous.links()
+	}
+	if fresh.Imported {
+		// The recording notes the program its tests ran against, and what
+		// that links, for the packages of those tests alone (testimpact
+		// import). The tests carried in other packages run against it too.
+		var program Package
+		var linked []string
+		own := map[string]bool{}
+		for _, t := range fresh.Tests {
+			if !own[t.Package] {
+				own[t.Package] = true
+				program, linked = joinPackage(program, packages[t.Package]), append(linked, links[t.Package]...)
+			}
+		}
+		packages = maps.Clone(packages)
+		for _, t := range tests {
+			if own[t.Package] {
+				continue
+			}
+			packages[t.Package] = program
+			if len(linked) > 0 {
+				links[t.Package] = linked
+			}
+		}
 	}
 	for key, set := range varying {
 		layout := layouts[key]
@@ -1311,10 +1353,6 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		}
 	}
 	slices.Sort(m.Sometimes)
-	links := fresh.links()
-	if len(links) == 0 {
-		links = previous.links()
-	}
 	m.SetLinked(links)
 	// What each test used of its database rides with the test (Test.DB).
 	// The catalog is the recording's, where it holds one: it is of the

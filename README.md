@@ -123,16 +123,17 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | a file a `//go:embed` pattern takes | the tests that executed the embedding package, or only those that executed a reader of an unexported variable; for JSON the config lists as keyed, those whose code names a changed key |
 | a `.proto` file code is generated from | the tests that executed its generated code, or whose test files name its descriptor; under `testdata` it is a fixture, judged by the tests that opened it |
 | `go.mod` or `go.sum` | the tests whose binary links a module whose version moved |
-| a package's first import of another package | no more than the code that uses it does, where what it links anew does nothing at start and makes no package start in another order; the cheapest test of each binary that links the package, where all it does at start is a call such as `regexp.MustCompile` of a constant; else every test whose binary links the package |
+| a package's first import of another package | where no package starts in another order for it: no more than the code that uses it does, if what it links anew does nothing at start, and the cheapest test of each binary that links the package, if all that does is a call such as `regexp.MustCompile` of a constant; else every test whose binary links the package |
 | a migration, fixture or roles file, with a test kit | the tests that used an object the file touches, or one that depends on it |
 | an sqlc query file (`generated.sqlc`) | the tests that executed the changed `Queries.<name>` methods |
 | a Go file's comments alone (not a test file) | no test for its code, and no `fullRun` rule takes it; the tests that opened it still run |
 | a function a test executes only in some runs | every test that executed its package (level `sometimes`) |
 | a Go file under the paths of state one test process builds and others use (`shared`) | every test that executed the share's entry |
 
-Two cases are about the map rather than the change:
+Three cases are about the map rather than the change:
 
 - A test the map does not hold, new or never recorded, always runs.
+- A recording may carry the tests it does not pick from the map before (`plan` without `-base`, `merge -previous -plan`). Its plan also picks the tests whose record would no longer say all they run at start: every test whose binary runs a pure initialiser that calls a function of the workspace, or an `init` function that registers into a listed registry, where one is new or changed. And it picks the cheapest test where a binary links a package for the first time and nothing else is recorded: what the binaries link is read with a recording.
 - Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, or a package that came after the map's commit (level `stale`); the backstop names what such a record misses.
 
 ## Install

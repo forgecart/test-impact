@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -39,6 +40,13 @@ import (
 // (Registries, registryOnly) is seen only by the tests that executed the
 // registry's readers: it picks them, and the cheapest test of each binary
 // that links the package as a start probe.
+//
+// Both say what a change can do to a test today, which is all the gate
+// asks. A recording that carries the tests it does not pick (Input.Carries)
+// needs their records to hold for the next change too: it records every
+// test that executes a registry's writers at start from now on
+// (registryOnly), and one where a binary links a package anew and no other
+// is recorded (relink).
 
 // startState is what the startup rules read of the trees: it depends on
 // them alone, so the selection of stale shares it.
@@ -154,7 +162,8 @@ var countedBuilds = [][2]string{
 // the import links anew does nothing at start and changes no package's
 // place in the order the packages start in (quiet). Of a quiet binary the
 // cheapest test runs where what is linked anew makes a value by a call that
-// may fail at start (startFacts.probe).
+// may fail at start (startFacts.probe), else none, but for the one the next
+// map may need (relink).
 func (s *selection) newImport(file, imported string) bool {
 	dir := path.Dir(file)
 	reason := "its binary links the package " + dir + ", which imports " + imported + " for the first time in " + file
@@ -183,6 +192,7 @@ func (s *selection) newImport(file, imported string) bool {
 			continue
 		}
 		quiet[binary], keeper = append(quiet[binary], at), j
+		s.linksAnew(at, file, imported)
 	}
 	if len(quiet) > 0 && s.startFacts(inner).probe {
 		for _, binary := range sortedKeys(mapKeys(quiet)) {
@@ -201,6 +211,30 @@ func (s *selection) newImport(file, imported string) bool {
 		s.notes = append(s.notes, file+" imports "+imported+" for the first time: what that links anew does nothing when a process starts (no init function, no initialiser that can act or fail, no link directive, no cgo, no file but Go), and no package starts in another order "+order+": no test is picked for it in "+strconv.Itoa(len(quiet))+" of the "+strconv.Itoa(len(binaries))+" binaries that link "+dir)
 	}
 	return picked
+}
+
+// linksAnew notes that an import of a file links a package anew into the
+// binary of the test at place at, for which it does not pick it (relink).
+func (s *selection) linksAnew(at int, file, imported string) {
+	if s.relinked == nil {
+		s.relinked = map[int]string{}
+	}
+	s.relinked[at] = file + " imports " + imported
+}
+
+// relink picks a test for what linksAnew noted where no rule picks any, for
+// a plan that carries the others (Input.Carries). What the test binaries
+// link is read with a recording, of however few tests: a landing that
+// records none carries what the map before says of them (Carry). By that, a
+// binary that links a package anew does not link it, and a later change of
+// the package would not reach its tests.
+func (s *selection) relink() {
+	if !s.in.Carries || len(s.picks)+len(s.extra) > 0 {
+		return
+	}
+	if at := s.cheapest(slices.Sorted(maps.Keys(s.relinked))); at >= 0 {
+		s.pick(at, s.relinked[at]+" for the first time, and no other test runs: the next map learns what the test binaries link only from a recording, so one test runs")
+	}
 }
 
 // firstLink judges what a first-time import of the workspace package in
@@ -872,6 +906,11 @@ func (s *selection) initChange(c Change, change GoChange) bool {
 // that order as it was (edgeRule); a file of it that came with a //go:
 // directive other than an embed pattern, this one among them, is never
 // narrowed, for diffGo compares directives only between two versions.
+//
+// The writers those calls name run in every test of the binaries from then
+// on. That is nothing a test sees, by what the config says of the registry,
+// but a later change of a writer may be: a recording that carries tests
+// needs each to say that it executes them, and is not narrowed.
 func (s *selection) registryOnly(c Change, change GoChange) (touched []Registry, why string, ok bool) {
 	dir := path.Dir(c.Path)
 	oldSrc, newSrc := s.in.Source.Old(c.Path), s.in.Source.New(c.Path)
@@ -917,6 +956,9 @@ func (s *selection) registryOnly(c Change, change GoChange) (touched []Registry,
 	for at, r := range s.in.Config.Registries {
 		if !registries[at] {
 			continue
+		}
+		if s.in.Carries {
+			return nil, "its binary links the package " + dir + ", whose init function in " + c.Path + " registers into " + r.Var + ": every test of the binary executes the registry's writers from now on, and a record carried to the next map would not say so", false
 		}
 		for _, key := range r.Readers {
 			if place, held := s.ix.place[key]; !held || len(s.ix.byFunc[place]) == 0 {

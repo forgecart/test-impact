@@ -353,6 +353,21 @@ type Input struct {
 	// says why). Being the gate's question, it also leaves out the paths of
 	// FullRun only the recording runs (recordingOnly).
 	Blocks bool
+	// Carries is set for the plan of a recording that carries the tests it
+	// does not pick from the map before (Carry). A carried record stands for
+	// the landing's commit: the test must execute no more than it says, and
+	// its binary link no more than the map lists, or a later change of what
+	// came would not reach the test. So a landing that has a process run a
+	// function of the workspace at start picks every test of the binary,
+	// though none sees it yet: an initialiser that calls one is not pure
+	// (workspaceCall), and an init function that registers runs the writers
+	// of the registry (registryOnly). And where a binary links a package
+	// anew one test is picked, for what the binaries link is read with a
+	// recording (relink). It is not set for a recording of every test, which
+	// carries none, and Select drops it where a file runs every test: what
+	// the failures of such a recording are held against (Plan.Instead) is
+	// what the gate's rules pick.
+	Carries bool
 	// Levels narrows the rules that have levels (levels.go): the zero
 	// value is every rule at its widest, the selection as it always was. A
 	// reason that only a narrower level gives ends with
@@ -465,6 +480,10 @@ type selection struct {
 	// start is what the startup rules read of the trees (startup.go),
 	// shared with the selection of stale.
 	start *startState
+	// relinked are the tests, by their places, whose binary an import of the
+	// change links a package into anew without picking them, each with the
+	// import (linksAnew).
+	relinked map[int]string
 	// inDB is set while the rules of a migration or fixture pick
 	// (dbChange); codeReached are the tests any other rule picked, which
 	// no stand-in for Seed may be (resolveSeeds).
@@ -831,8 +850,14 @@ func selectReached(in Input) (Plan, map[string]bool) {
 	// later file or the stale pass picks is no stand-in.
 	s.resolveSeeds(func(at int) bool { return s.codeReached[at] || s.staleReached[at] }, &plan)
 	s.seedAnswers(&plan)
+	s.relink()
 
 	full := len(plan.Full) > 0
+	if full && in.Carries {
+		// Every test is recorded: none is carried.
+		in.Carries = false
+		return selectReached(in)
+	}
 	for at, p := range s.picks {
 		t := in.Map.Tests[at]
 		p.Package, p.Name, p.Millis = t.Package, t.Name, t.Millis
@@ -1947,6 +1972,7 @@ func (s *selection) structIn(dir string, old bool) func(string) bool {
 func (s *selection) resolver(dir string, old bool) *typeResolver {
 	cfg := s.in.Config
 	return &typeResolver{
+		carries:  s.in.Carries && !old,
 		dirOf:    cfg.PackageDir,
 		declares: s.declaredIn(dir, old),
 		structs:  s.structIn(dir, old),

@@ -330,6 +330,9 @@ type typeResolver struct {
 	// package whose files do not parse (pureNames).
 	funcs         func(name string) (pureFunc, bool)
 	importedFuncs func(importPath, name string) (pureFunc, bool)
+	// carries is set for the tree under test of a plan that carries tests
+	// (Input.Carries): no call of such a function is pure (workspaceCall).
+	carries bool
 	// vars and importedVars return a variable so, of a package's name
 	// that only one of its files declares, as a variable (pureVar).
 	vars         func(name string) (pureVar, bool)
