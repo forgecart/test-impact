@@ -77,7 +77,7 @@ The widest level is the rule as it always was.
 | rule | ladder, widest first | what the narrower level does |
 |---|---|---|
 | `sometimes` | `package` → `function` | a function a test executes only in some runs picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came` → `came` | a record older than the code it runs (landings came after the map's commit) is picked again only for a file in a package that came after the map's commit, or for a project file, not for a migration, fixture or roles file |
+| `stale` | `db+came` → `came` | a record older than the code it runs (landings came after the map's commit) is picked again only for a file in a package that came after the map's commit, not for a migration, fixture or roles file |
 | `registration` | `readers+probe` → `readers` | an `init` function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker` → `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive` → `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |
@@ -133,7 +133,7 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 Two cases are about the map rather than the change:
 
 - A test the map does not hold, new or never recorded, always runs.
-- Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, the module's project file, or a package that came after the map's commit (level `stale`); the backstop names what such a record misses.
+- Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, or a package that came after the map's commit (level `stale`); the backstop names what such a record misses.
 
 ## Install
 
