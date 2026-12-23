@@ -1948,7 +1948,9 @@ func (s *selection) goFile(c Change) bool {
 // sharedFile: a changed Go file that is part of what one test process
 // builds for the others (Shared), of each share whose paths it is under and
 // whose builders may reach the change (reachesChange), or of a package a
-// test lost a function of (Test.Lost).
+// test lost a function of (Test.Lost). What a builder meets is in no test's
+// record: the package's types are not asked here, so an exported method that
+// one of them gains is a change of it (GoChange.Gained).
 func (s *selection) sharedFile(c Change) bool {
 	change, _ := s.changeOf(c, false)
 	if change.Empty() {

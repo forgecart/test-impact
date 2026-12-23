@@ -273,6 +273,42 @@ func TestAChangeNoBuilderReachesIsJudgedByTheTestsThatExecutedIt(t *testing.T) {
 	}
 }
 
+// What a builder meets as it builds is in no test's record. So a method that
+// a type under the paths of a share gains reaches every test that stands on
+// what was built, as any change beyond the bodies of functions does, though
+// nothing asks for a method of its name, the builder names nothing of the type
+// and the holder executed nothing that changed.
+func TestAMethodThatATypeOfASharesCodeGainsReachesAllThatStandOnIt(t *testing.T) {
+	t.Parallel()
+	const (
+		file = "libs/p/p.go"
+		src  = "package p\n\ntype Step struct{ n int }\n\nfunc (s Step) Serve() int { return s.n }\n\nfunc Take() {}\n\nfunc build() {}\n"
+	)
+	rec := func(name string, funcs ...string) testimpact.Recorded {
+		return testimpact.Recorded{Test: testimpact.Test{Package: "e2e/a", Name: name, Passed: true, Millis: int64(len(name))}, Funcs: funcs, Holder: name == ""}
+	}
+	m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+		rec("", file+"#Take", file+"#build"), rec("TestOne", file+"#Take"), rec("TestOther", file+"#Take"), rec("TestNoDatabase", "libs/z/z.go#Z"),
+	}, map[string]testimpact.Package{"e2e/a": {Imports: []string{"libs/p", "libs/z"}}, "libs/p": {}, "libs/z": {}})
+	m.Methods = &testimpact.Methods{Version: testimpact.MethodsVersion}
+	for name, share := range map[string]testimpact.Share{"builders": {Builders: []string{file + "#build"}}, "a holder": {Held: true}} {
+		share.Paths, share.Package, share.Entry, share.Why = []string{"libs/p/"}, "libs/p", file+"#Take", "the database every test copies"
+		cfg := fixtureConfig(t)
+		cfg.Shared = []testimpact.Share{share}
+		plan := selectPlan(t, testimpact.Input{Config: cfg,
+			Map: m, Tests: map[string][]string{"e2e/a": {"TestNoDatabase", "TestOne", "TestOther"}}, Changes: []testimpact.Change{{Path: file, Status: 'M'}},
+			Source: source{old: map[string]string{file: src}, updated: map[string]string{file: src + "\nfunc (s Step) Half() int { return s.n / 2 }\n"}},
+		})
+		var got []string
+		for _, pick := range plan.Picks {
+			got = append(got, pick.Name)
+		}
+		if want := []string{"TestOne", "TestOther"}; !slices.Equal(got, want) {
+			t.Errorf("a share with %s: picked %q, want %q; notes %q", name, got, want, plan.Notes)
+		}
+	}
+}
+
 // A file under the paths of two shares is judged by each: a change only
 // the second's builders reach picks the tests that stand on its state, and
 // not those that stand on the first's.
