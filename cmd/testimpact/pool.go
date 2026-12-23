@@ -567,7 +567,12 @@ func (p *pool) finish(e ended) (again *waiting) {
 			}
 		}
 	}
-	blocks, found, err := r.readProfile(filepath.Join(dir, profileFileName), !p.folded, &rec)
+	profile := filepath.Join(dir, profileFileName)
+	uncounted := p.foldChildren(t.name, a.cover, profile)
+	blocks, found, err := r.readProfile(profile, !p.folded, &rec)
+	// What a process without counters executed is in no record. (None has any
+	// where the binary holds no code that go counts: they executed none.)
+	rec.ChildLost = uncounted > 0 && (blocks > 0 || !found)
 	// The counters are in the profile: their files, as large as the
 	// workspace's coverage, are not kept. A process that writes there
 	// later finds no directory, and its counters reach no test.
@@ -613,6 +618,9 @@ func (p *pool) finish(e ended) (again *waiting) {
 	}
 	if e.end.left > 0 {
 		where += ", " + strconv.Itoa(e.end.left) + " processes it left running were ended"
+	}
+	if rec.ChildLost {
+		where += ", " + strconv.Itoa(uncounted) + " of the processes of its binary left no coverage: its record is not whole, and it is always selected"
 	}
 	_, _ = fmt.Fprintf(r.stdout, "testimpact: recorded %s %s: %s, %d ms, %d functions, %d files opened, %s, %d MiB, %d ms of processor\n",
 		p.dir, t.name, state, rec.Millis, len(rec.Funcs), len(rec.Read), where, rec.PeakKiB/kib, rec.CPUMillis)

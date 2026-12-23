@@ -70,6 +70,9 @@ type holderRun struct {
 	// once its input is closed (coveredFileName); children's is what
 	// processes it started wrote into its GOCOVERDIR.
 	covers, children string
+	// leftAtEnd and left are what it and the processes of its binary left
+	// in those two directories (leave).
+	leftAtEnd, left map[string]string
 }
 
 // fakeHolders are the holders of a clone's packages, by package directory,
@@ -180,8 +183,10 @@ func (f *fakeHolder) cover() {
 	}
 	if kit := f.h.c.cfg.Kit; kit != nil && kit.Hold != nil && kit.Hold.CoverVar != "" {
 		write(valueOf(f.call.env, kit.Hold.CoverVar), f.run.covers)
+		leave(f.h.c.t, valueOf(f.call.env, kit.Hold.CoverVar), f.run.leftAtEnd)
 	}
 	write(valueOf(f.call.env, "GOCOVERDIR"), f.run.children)
+	leave(f.h.c.t, valueOf(f.call.env, "GOCOVERDIR"), f.run.left)
 }
 
 func (f *fakeHolder) stop() {

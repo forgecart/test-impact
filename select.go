@@ -821,6 +821,8 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			s.pick(at, "it failed when it was recorded, so what it executes is not known")
 		case t.ReadsLost:
 			s.pick(at, "it opened more files than the recording could follow")
+		case t.ChildLost:
+			s.pick(at, "a process of its test binary that it started left no coverage when it was recorded, so not all that it executes is known")
 		}
 	}
 	for dir, names := range in.Tests {

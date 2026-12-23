@@ -256,9 +256,10 @@ func TestATestTheMapCannotAnswerForAlwaysRuns(t *testing.T) {
 		{Test: testimpact.Test{Package: "e2e/a", Name: "TestGreen", Passed: true}},
 		{Test: testimpact.Test{Package: "e2e/a", Name: "TestRed", Passed: false}},
 		{Test: testimpact.Test{Package: "e2e/a", Name: "TestBusy", Passed: true, ReadsLost: true}},
+		{Test: testimpact.Test{Package: "e2e/a", Name: "TestParent", Passed: true, ChildLost: true}},
 		{Test: testimpact.Test{Package: "e2e/a", Name: "TestGone", Passed: false}},
 	}, nil)
-	tests := map[string][]string{"e2e/a": {"TestBusy", "TestGreen", "TestNew", "TestRed"}, "e2e/b": {"TestOfANewPackage"}}
+	tests := map[string][]string{"e2e/a": {"TestBusy", "TestGreen", "TestNew", "TestParent", "TestRed"}, "e2e/b": {"TestOfANewPackage"}}
 	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests, Source: source{}})
 	var got []string
 	for _, pick := range plan.Picks {
@@ -267,6 +268,7 @@ func TestATestTheMapCannotAnswerForAlwaysRuns(t *testing.T) {
 	want := []string{
 		"TestBusy: it opened more files than the recording could follow",
 		"TestNew: the map does not hold it: new, or never recorded",
+		"TestParent: a process of its test binary that it started left no coverage when it was recorded, so not all that it executes is known",
 		"TestRed: it failed when it was recorded, so what it executes is not known",
 		"TestOfANewPackage: the map does not hold it: new, or never recorded",
 	}

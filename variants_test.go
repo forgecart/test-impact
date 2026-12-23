@@ -92,6 +92,14 @@ func TestMergeJoinsTheRecordsOfATestsPasses(t *testing.T) {
 		t.Errorf("Merge with a pass that failed: %+v, %v; want TestQuery failed and its use not known", merged, err)
 	}
 
+	// Nor is the record of both whole where that of either is not.
+	lacking := passShard("proxy", testimpact.Recorded{Test: testimpact.Test{Package: "e2e/host", Name: "TestQuery", Passed: true, ChildLost: true}}, nil, nil)
+	for _, passes := range [][]*testimpact.Map{{plain, lacking}, {lacking, plain}} {
+		if merged, err := testimpact.Merge(passes); err != nil || !merged.Tests[0].Passed || !merged.Tests[0].ChildLost {
+			t.Errorf("Merge with a pass that lacks what a child executed: %+v, %v; want TestQuery passed, its record not whole", merged, err)
+		}
+	}
+
 	for _, again := range []*testimpact.Map{plain, proxy} {
 		if _, err := testimpact.Merge([]*testimpact.Map{plain, proxy, again}); !fail.Has(err, testimpact.CodeMap) || !strings.Contains(err.Error(), "TestQuery") {
 			t.Errorf("a pass of the variant %q recorded twice: %v, want %s", again.Variant, err, testimpact.CodeMap)
