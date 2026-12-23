@@ -1096,7 +1096,7 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		}
 		// So may such a package, or a function that landed since, ask for a
 		// changed key of a keyed file.
-		if asks := once(s, "asked for since", c.Path, func() string { return s.namedSince(c.Path, came) }); asks != "" {
+		if asks := once(s, "asked for since", c, func() string { return s.namedSince(c.Path, came) }); asks != "" {
 			for _, at := range stale {
 				reached[c.Path] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+c.Path+", "+asks) || reached[c.Path]
 			}
@@ -1597,7 +1597,7 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 // of it runs too, though comments are no code otherwise (changedChecks).
 func (s *selection) testFile(c Change) bool {
 	reached := s.testFileCode(c)
-	for _, name := range once(s, "checks", c.Path, func() []string { return s.changedChecks(c) }) {
+	for _, name := range once(s, "checks", c, func() []string { return s.changedChecks(c) }) {
 		reached = s.pickTest(path.Dir(c.Path), name, "the output its example checks changed in "+c.Path) || reached
 	}
 	return reached
@@ -1639,12 +1639,12 @@ func (s *selection) changedChecks(c Change) []string {
 func (s *selection) testFileCode(c Change) bool {
 	dir := path.Dir(c.Path)
 	change, _ := s.changeOf(c, false)
-	head := once(s, "head", c.Path, func() bool { return s.headChanged(c) })
+	head := once(s, "head", c, func() bool { return s.headChanged(c) })
 	if change.Empty() && !head {
 		return false
 	}
-	onlyTests := !head && !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0 && !once(s, "starts tests", dir, func() bool { return s.startsTests(dir) })
-	held := once(s, "functions", c.Path, func() []string { return ParseFuncs(s.in.Source.New(c.Path)).Names() })
+	onlyTests := !head && !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0 && !once(s, "starts tests", Change{Path: dir}, func() bool { return s.startsTests(dir) })
+	held := once(s, "functions", c, func() []string { return ParseFuncs(s.in.Source.New(c.Path)).Names() })
 	var changed []string
 	for _, fn := range append(append([]string(nil), change.Funcs...), change.Added...) {
 		switch {
@@ -1657,7 +1657,7 @@ func (s *selection) testFileCode(c Change) bool {
 	}
 	if !onlyTests {
 		reached, why := s.testFileDecls(c, dir)
-		if why == "" && once(s, "takes a name", c.Path, func() bool { return s.takesName(c, dir) }) {
+		if why == "" && once(s, "takes a name", c, func() bool { return s.takesName(c, dir) }) {
 			why = "an import of it takes a name that the package declared, and what kept its text may read the import now"
 		}
 		if why == "" {

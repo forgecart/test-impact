@@ -863,7 +863,7 @@ func (r *testRefs) way(reach testReach, at int) string {
 // constraint, a predeclared name) reaches every test of the package, as for
 // any change.
 func (s *selection) testFileDecls(c Change, dir string) (reached bool, why string) {
-	read := once(s, "declarations", c.Path, func() testFileRead { return s.readTestFile(c, dir) })
+	read := once(s, "declarations", c, func() testFileRead { return s.readTestFile(c, dir) })
 	if read.why != "" {
 		return false, read.why
 	}

@@ -138,7 +138,7 @@ func (s *selection) keyedOf(dir string, c Change) *keyReach {
 	}
 	// What the file reaches is one for every level. Which tests no changed
 	// key reaches is noted as each selection picks (pickReaders).
-	r := *once(s, "keys of "+dir, c.Path, func() *keyReach { return s.readKeyReach(dir, c, entry) })
+	r := *once(s, "keys of "+dir, c, func() *keyReach { return s.readKeyReach(dir, c, entry) })
 	r.left = map[int]bool{}
 	s.keyed[key] = &r
 	return &r

@@ -163,17 +163,23 @@ func (s *selection) note(text string) {
 	}
 }
 
-// question is what a selection asks of a changed file, of or since the map's
-// commit alone where the selection judges the landings (sinceBase).
+// question is what a selection asks of a changed file (once), named by what.
+// The file is named with its status: one that the index lacks, but the map's
+// commit and the working tree have, is listed twice, as gone and as new, and
+// each of the two is judged. since tells apart the selection that judges the
+// landings since the map's commit (sinceBase). Whatever else an answer depends
+// on has to stand in what: the package that embeds a keyed file, or the version
+// a file is compared from, where that is not the map's commit's.
 type question struct {
-	what, file string
-	since      bool
+	what  string
+	of    Change
+	since bool
 }
 
-// once returns what read says of the changed file, for every selection of the
+// once returns what read says of a changed file, for every selection of the
 // plan (keep); what names the question.
-func once[T any](s *selection, what, file string, read func() T) T {
-	return keep(s, s.read.answers, question{what: what, file: file, since: s.sinceBase}, func() any { return read() }).(T)
+func once[T any](s *selection, what string, of Change, read func() T) T {
+	return keep(s, s.read.answers, question{what: what, of: of, since: s.sinceBase}, func() any { return read() }).(T)
 }
 
 // changeKey names one reading of a changed Go file: with what the types of
