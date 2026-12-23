@@ -788,7 +788,6 @@ func selectReached(in Input) (Plan, map[string]bool) {
 	}
 	plan.read = read
 	s := read.selection(in)
-	s.asBefore = map[string]bool{}
 	for at, t := range in.Map.Tests {
 		if !s.held[at] {
 			continue
@@ -847,7 +846,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			continue
 		}
 		if why := cfg.ProjectOf(c.Path, in.Map.Module); why != "" {
-			if s.asBefore[c.Path] = s.sameRuns(c); !s.asBefore[c.Path] {
+			if !s.marksAsBefore(c.Path, s.sameRuns(c)) {
 				plan.Full = append(plan.Full, c.Path+" changed: "+why)
 				continue
 			}
@@ -949,9 +948,9 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // its database (but at the level stale=came), a file of the task runner
 // whose targets run as before (asBefore), which reaches a test by what its
 // record says it opened (one that is not the module's own, where a recorded
-// test opened it), or a file in or under a package that came after
-// the map's commit, which no record knows: one the
-// map does not know and of which the repository held no Go file but test
+// test opened it; toldSince asks the other files a test opened), or a file in
+// or under a package that came after the map's commit, which no record knows:
+// one the map does not know and of which the repository held no Go file but test
 // files at the map's commit (heldGo); and a keyed file of which such a
 // package, or a function that a landing added to another, names a changed
 // key (namedSince), or of which a key came or went, for the tests that read
@@ -1429,6 +1428,9 @@ func (s *selection) change(c Change, plan *Plan) bool {
 	reached := false
 	for _, at := range s.ix.readers[c.Path] {
 		reached = s.pick(at, s.ix.opened(at, c.Path)+", which changed") || reached
+	}
+	if s.asBefore[c.Path] {
+		reached = s.toldSince(c) || reached
 	}
 	if c.Status != 'M' {
 		// A test that listed a directory finds what was added to it or

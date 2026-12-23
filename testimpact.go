@@ -60,7 +60,10 @@
 // binary links nearly every package). What such a record misses is named
 // after the landing: a recording of every test after every push to the
 // trunk, held against what the gate selected (testimpact backstop
-// -selections), names a failed test the selection left out. Without a base (B = M) the change is everything since the map's
+// -selections), names a failed test the selection left out. But a file of the
+// task runner such as the above picks every test that opened another file
+// that differs between M and B too, for that one may lead the test to it
+// (toldSince). Without a base (B = M) the change is everything since the map's
 // commit, as the recording after a landing reads it. A test runs only for
 // a reason that names it:
 //
@@ -220,7 +223,7 @@
 // package it stands in either, as another file does; one in testdata does.
 // A project file the config lists under fullRun runs every test everywhere,
 // as nx.json there does, but where the change is in comments and in inputs
-// that only grew (onlyGrew).
+// that only grew, and touches nothing that the new ones name (onlyGrew).
 //
 // For a file that decides merely how the tests run, one green run of every
 // test is enough (Rule.Once): where an earlier commit of the change was tested
