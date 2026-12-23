@@ -390,13 +390,13 @@ func TestAMethodOfATypeThatMayBeTheNonTestCodesReachesThePackage(t *testing.T) {
 		{
 			"a method of the package's own type that names what changed",
 			helper, "func (s *Store) Label() int { return outer() }\n\nfunc TestSix(t *testing.T) { _ = Describe(&Store{}) }", nil,
-			"Store.Label is a method of Store, which the package's non-test code declares and may call through an interface, and references outer, which references helper of " + file + ", which changed",
+			"Store.Label is a method of Store, which the package's non-test code declares and may call through an interface, and references outer, which references helper of the changed file",
 		},
 		{
 			"a method of the package's own type that hands out a fake",
 			count, "func (s *Store) Counter() Counter { return &fake{} }\n\nfunc TestSix(t *testing.T) { _ = CounterOf(&Store{}).Count() }",
 			map[string]string{"counter.go": "package shop\n\ntype Counter interface{ Count() int }\n\nfunc CounterOf(v any) Counter { return v.(interface{ Counter() Counter }).Counter() }\n"},
-			"Store.Counter is a method of Store, which the package's non-test code declares and may call through an interface, and references fake.Count of " + file + ", which changed",
+			"Store.Counter is a method of Store, which the package's non-test code declares and may call through an interface, and references fake.Count of the changed file",
 		},
 	}
 	for _, c := range cases {

@@ -134,6 +134,7 @@ func readTestRefs(tests, others map[string][]byte) *testRefs {
 			return refs
 		}
 	}
+	refs.own = ownTypes(tests, others)
 	for _, name := range sortedFiles(tests) {
 		src := tests[name]
 		if src == nil {
@@ -153,7 +154,6 @@ func readTestRefs(tests, others map[string][]byte) *testRefs {
 			refs.add(name, decl)
 		}
 	}
-	refs.own = ownTypes(tests, others)
 	for at, d := range refs.decls {
 		for _, name := range d.names {
 			refs.byName[name] = append(refs.byName[name], at)
@@ -658,9 +658,28 @@ func (r *testRefs) reach(changed []changedDecl) testReach {
 	return out
 }
 
+// lent says which method that reaches a changed declaration belongs to a
+// type the test files do not define alone (own), "" for none. What it hands
+// out, the package's other code may hand on to a test that names nothing of
+// it.
+func (r *testRefs) lent(reach testReach) string {
+	for at, d := range r.decls {
+		receiver, _, method := strings.Cut(d.key, ".")
+		if _, ok := reach.next[at]; ok && method && !r.own[receiver] {
+			return d.key + lentMethod(receiver) + ", and " + r.way(reach, at) + " of the changed file"
+		}
+	}
+	return ""
+}
+
 // how says how the declaration at reaches a changed declaration of file:
 // "references h, which references g of <file>, which changed".
 func (r *testRefs) how(reach testReach, at int, file string) string {
+	return r.way(reach, at) + " of " + file + ", which " + reach.changed[at].state()
+}
+
+// way is the start of how: "references h, which references g".
+func (r *testRefs) way(reach testReach, at int) string {
 	var via []string
 	for next := reach.next[at]; next >= 0; next = reach.next[next] {
 		via = append(via, r.decls[next].key)
@@ -669,8 +688,7 @@ func (r *testRefs) how(reach testReach, at int, file string) string {
 	for _, key := range via {
 		text += key + ", which references "
 	}
-	changed := reach.changed[at]
-	return text + changed.key + " of " + file + ", which " + changed.state()
+	return text + reach.changed[at].key
 }
 
 // testFileDecls picks, for a test file whose change lies outside its test
@@ -780,13 +798,8 @@ func judgeTestFile(refs *testRefs, file string, old, updated []byte, files map[s
 		}
 	}
 	reach := refs.reach(changed)
-	for at, d := range refs.decls {
-		// What such a method hands out, the package's own code may hand on
-		// to a test that names nothing of it.
-		receiver, _, method := strings.Cut(d.key, ".")
-		if _, ok := reach.next[at]; ok && method && !refs.own[receiver] {
-			return fileReach{}, d.key + lentMethod(receiver) + ", and " + refs.how(reach, at, file)
-		}
+	if why := refs.lent(reach); why != "" {
+		return fileReach{}, why
 	}
 	for at, d := range refs.decls {
 		if _, ok := reach.next[at]; ok && d.start {
