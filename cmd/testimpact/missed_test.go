@@ -160,9 +160,10 @@ func TestThePlanOfTheRunAfterAMergeIsOfEveryTestAndKeepsWhatTheRulesPicked(t *te
 	}
 	r, m := twoTests(t)
 	p := read(r, m)
-	if p.Mode != testimpact.ModeFull || !slices.Equal(p.Full, []string{everyTest}) || len(p.Shards) != 3 {
-		// The two tests took 900 s when recorded: three shards of 300 s.
-		t.Errorf("plan -every = %s %q in %d shards, want every test, for the run after a merge, in 3", p.Mode, p.Full, len(p.Shards))
+	if p.Mode != testimpact.ModeFull || !slices.Equal(p.Full, []string{everyTest}) || len(p.Shards) != 2 {
+		// The two tests took 900 s when recorded, which fill three shards of
+		// 300 s, and no shard is made for no test.
+		t.Errorf("plan -every = %s %q in %d shards, want every test, for the run after a merge, in 2", p.Mode, p.Full, len(p.Shards))
 	}
 	if p.Instead == nil || p.Instead.Mode != testimpact.ModePicked || !slices.Equal(p.Instead.Picks, []string{"e2e/a TestF"}) {
 		t.Errorf("plan -every took the place of %+v, want the plan that picked TestF", p.Instead)
@@ -175,8 +176,8 @@ func TestThePlanOfTheRunAfterAMergeIsOfEveryTestAndKeepsWhatTheRulesPicked(t *te
 	}
 	// A landing that reaches no test is recorded whole all the same.
 	r.changed = ""
-	if p = read(r, m); p.Mode != testimpact.ModeFull || p.Instead == nil || p.Instead.Mode != testimpact.ModeEmpty || len(p.Shards) != 3 {
-		t.Errorf("plan -every of a landing that reaches no test = %s in %d shards, in place of %+v, want every test in 3, in place of an empty plan", p.Mode, len(p.Shards), p.Instead)
+	if p = read(r, m); p.Mode != testimpact.ModeFull || p.Instead == nil || p.Instead.Mode != testimpact.ModeEmpty || len(p.Shards) != 2 {
+		t.Errorf("plan -every of a landing that reaches no test = %s in %d shards, in place of %+v, want every test in 2, in place of an empty plan", p.Mode, len(p.Shards), p.Instead)
 	}
 	// A map carried on from a recording of a part: the tests that one did
 	// not reach last ran at the whole recording before it.
