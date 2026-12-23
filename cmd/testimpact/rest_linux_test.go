@@ -152,8 +152,9 @@ type ranAfterMerge struct {
 // afterMerge makes the run after a merge as a workflow's jobs do, over the
 // map before: the plan with its rest, each shard's recording and plain runs,
 // and the merge. Where the plain runs are lost, no job gets to them, and the
-// run ends with merge's error.
-func (w *realWorkspace) afterMerge(number int, previous string, lost bool) (*ranAfterMerge, error) {
+// run ends with merge's error. made is done once the plan is there, before
+// the first job.
+func (w *realWorkspace) afterMerge(number int, previous string, lost bool, made ...func()) (*ranAfterMerge, error) {
 	w.t.Helper()
 	dir := filepath.Join(w.dir, fmt.Sprint("run", number))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -167,6 +168,9 @@ func (w *realWorkspace) afterMerge(number int, previous string, lost bool) (*ran
 		w.t.Fatalf("plan -rest: %v\n%s", err, printed)
 	}
 	r.plan = recordingOf(w.t, r.planFile)
+	for _, do := range made {
+		do()
+	}
 	merge := []string{"-previous", previous, "-plan", r.planFile, "-recorded", r.recordedFile, "-out", r.mapFile}
 	for shard := range r.plan.Shards {
 		of := fmt.Sprintf("%d/%d", shard, len(r.plan.Shards))
@@ -208,6 +212,42 @@ func (w *realWorkspace) afterMerge(number int, previous string, lost bool) (*ran
 		r.plainly = r.done.Rest.Ran
 	}
 	return r, nil
+}
+
+// A test of a file that a job generates is one no test file of the tree
+// declares when the plan is made. It runs with its package all the same:
+// plainly with the package's rest, and in the recording where every test the
+// plan knows of the package is a pick, or where it knows none. A failure of
+// any is seen.
+func TestATestOfAGeneratedFileRunsWithItsPackage(t *testing.T) {
+	t.Parallel()
+	files := reachedModule("")
+	files["libs/sum/sum.go"] = "package sum\n\nfunc Sum(a, b int) int { return a + b }\n\nfunc Double(a int) int { return 2 * a }\n"
+	files["libs/sum/sum_test.go"] = "package sum\n\nimport \"testing\"\n\nfunc TestSum(t *testing.T) { Sum(1, 2) }\n\nfunc TestDouble(t *testing.T) { Double(2) }\n"
+	files["libs/one/one.go"] = "package one\n\nfunc One() int { return 1 }\n"
+	files["libs/one/one_test.go"] = "package one\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) { One() }\n"
+	files["libs/none/none.go"] = "package none\n"
+	files[".gitignore"] = "made_test.go\n"
+	w := newRealWorkspace(t, files)
+	first, _ := w.afterMerge(1, "", false)
+	w.commit(map[string]string{"libs/sum/sum.go": strings.Replace(files["libs/sum/sum.go"], "a + b", "b + a", 1), "libs/one/one.go": "package one\n\nfunc One() int { return 2 - 1 }\n"})
+	second, _ := w.afterMerge(2, first.mapFile, false, func() {
+		for _, name := range []string{"sum", "one", "none"} {
+			body := "package " + name + "\n\nimport \"testing\"\n\nfunc TestMade(t *testing.T) { t.Error(\"made\") }\n"
+			if err := os.WriteFile(filepath.Join(w.root, "libs", name, "made_test.go"), []byte(body), 0o600); err != nil {
+				t.Fatalf("generate a test: %v", err)
+			}
+		}
+	})
+	if picks := names(second.plan.Picks); !slices.Equal(picks, []string{"TestOne", "TestSum"}) || second.plan.Rest.Tests != 1 {
+		t.Fatalf("the plan records %q and leaves %d tests; want TestOne, all of its package, and TestSum, with TestDouble left", picks, second.plan.Rest.Tests)
+	}
+	if want := []string{"libs/none TestMade", "libs/one TestMade", "libs/sum TestMade"}; !slices.Equal(slices.Sorted(slices.Values(second.done.Failed)), want) {
+		t.Errorf("failed: %q, want %q", second.done.Failed, want)
+	}
+	if want := []string{"libs/none TestMade", "libs/one TestMade", "libs/one TestOne", "libs/sum TestSum"}; !slices.Equal(second.recorded, want) {
+		t.Errorf("recorded: %q, want %q", second.recorded, want)
+	}
 }
 
 // The whole of it, with the go command and git: a workspace is recorded, a

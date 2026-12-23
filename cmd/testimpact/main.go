@@ -2464,23 +2464,26 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	if err != nil {
 		return err
 	}
-	// picked are the tests to record by package; nil for every test.
+	// picked are the tests to record by package; nil for every test. rest are
+	// those that run plainly beside them (plan -rest); nil without any.
 	var picked map[string][]string
+	var rest *restPlan
 	if *planFile != "" {
 		var p *recordingPlan
 		if p, picked, err = readRecordingPlan(*planFile); err != nil {
 			return err
 		}
+		rest = p.Rest
 		if p.Module != r.module {
 			return fail.Newf(entry.CodeUsage, "the plan is of the module %q, the recording of %q", p.Module, r.module)
 		}
-		if p.Rest != nil && *only == "" {
+		if rest != nil && *only == "" {
 			// The shards that record are the first ones: the others only run
 			// their part of the rest (testimpact run -rest).
-			if count != len(p.Rest.Shards) {
-				return fail.Newf(entry.CodeUsage, "record -shard %s: the plan deals the run over %d shards", *shardText, len(p.Rest.Shards))
+			if count != len(rest.Shards) {
+				return fail.Newf(entry.CodeUsage, "record -shard %s: the plan deals the run over %d shards", *shardText, len(rest.Shards))
 			}
-			if count = p.Rest.Recorded; shard >= count {
+			if count = rest.Recorded; shard >= count {
 				return recordNothing(strings.TrimSpace(string(commit)), r.module, *variant, *shardText, *out, stdout)
 			}
 		}
@@ -2502,8 +2505,14 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	// toRecord are the tests the recording is of, by package: the shards
 	// deal them between them, each by the same tests and the same costs.
 	toRecord := map[string][]string{}
+	// A plan of picks names what to record of each package. But where the
+	// others run plainly beside the recording, a package of which none does is
+	// recorded whole, as its binary holds it: a test that no test file of the
+	// plan's tree declares, one of a file this job generated, would run
+	// nowhere else.
+	whole := func(dir string) bool { return picked == nil || rest != nil && !rest.holds(dir) }
 	for dir, names := range declared {
-		if picked != nil {
+		if !whole(dir) {
 			names = picked[dir]
 		}
 		if len(names) > 0 {
@@ -2571,7 +2580,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	holders := 0
 	for _, part := range mine {
 		var names []string
-		if picked != nil {
+		if !whole(part.Package) {
 			names = picked[part.Package]
 		}
 		recorded, err := r.recordPart(ctx, part, declared[part.Package], names, scratch, watch)

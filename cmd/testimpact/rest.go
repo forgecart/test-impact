@@ -76,6 +76,11 @@ func (s restShard) count() int {
 	return n
 }
 
+// holds reports whether a test of the package is in the rest.
+func (r *restPlan) holds(dir string) bool {
+	return slices.ContainsFunc(r.Shards, func(s restShard) bool { return len(s.Tests[dir]) > 0 })
+}
+
 // checkRestFlags says what is wrong with the flags of plan -rest, empty for
 // nothing. A rest without a bound would leave a hole in the map for ever.
 func checkRestFlags(every bool, base, variant, tests string, bounded bool) string {

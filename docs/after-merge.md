@@ -283,6 +283,7 @@ Notes:
 - The run is red when a test failed, in the job that ran it, and once more in `judge` when it is a `MISS`.
 - Without impact levels (`trust.mode: off`, the default), `levels` writes no file, and the artifact holds the map alone.
 - `-min-age` keeps its meaning: while every map is younger than that, nothing is recorded, and then the rest does not run either. Leave it out when every test must run after every merge.
+- Make the plan in a checkout that has every test file. A test whose file only a later job generates is in no plan. It mostly runs, or is recorded, with the other tests of its package, but nothing promises it before the next recording of every test.
 - Give the plain runs the environment that your gate gives its tests. A test that skips itself for want of a database is counted as skipped, and the log says how many are.
 - `GOFLAGS=-p=1` in the step runs one package at a time, for packages that share one database.
 - A package of the rest gets the ten minutes `go test` gives it, or five times what its tests are taken for where that is more. A `-timeout` in `GOFLAGS` wins.

@@ -224,8 +224,9 @@ func TestPlanRestRecordsNoTestForWhatTheGateAloneReads(t *testing.T) {
 			if !c.full && (!slices.Equal(names(p.Picks), []string{"TestF"}) || p.Rest.Tests != 1) {
 				t.Errorf("the plan records %q and leaves %d tests, want TestF, which the changed code reaches, and one", names(p.Picks), p.Rest.Tests)
 			}
-			// What a recording of every test is held against is what the marked
-			// plan records: the mark changes no verdict.
+			// A recording of every test is held against what the rules pick, as
+			// without the mark. (With it a test that opened the file is a pick
+			// too.)
 			if c.full && (p.Instead == nil || !slices.Equal(p.Instead.Picks, []string{"e2e/a TestF"})) {
 				t.Errorf("a plan of every test for %q takes the place of %+v, want TestF", p.Full, p.Instead)
 			}
