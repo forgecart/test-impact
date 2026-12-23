@@ -589,7 +589,7 @@ func goWords(src []byte, names *wantedNames, see func(name string, how manner)) 
 					how |= asMember | asCall
 				case last == '.':
 					how |= asMember
-				case (fresh || last == '{' || last == ';') && takes(src[i:]):
+				case (fresh || last == '{' || last == ';') && startsCall(src[i:]):
 					how |= asHead
 				}
 				see(name, how)
@@ -651,9 +651,9 @@ func goWords(src []byte, names *wantedNames, see func(name string, how manner)) 
 	}
 }
 
-// takes reports whether a text starts with what a function takes, behind
+// startsCall reports whether a text starts with what a function takes, behind
 // spaces or, it may be, a comment.
-func takes(src []byte) bool {
+func startsCall(src []byte) bool {
 	src = bytes.TrimLeft(src, " \t\r")
 	return bytes.HasPrefix(src, []byte("(")) || bytes.HasPrefix(src, []byte("/*"))
 }
@@ -663,7 +663,7 @@ func takes(src []byte) bool {
 // and its Methods returns a function, which has no member and is of one type.
 func called(src []byte) bool {
 	rest, empty := bytes.CutPrefix(bytes.TrimLeft(src, " \t\r"), []byte("()"))
-	return !(empty && bytes.HasPrefix(rest, []byte("."))) && takes(src)
+	return !(empty && bytes.HasPrefix(rest, []byte("."))) && startsCall(src)
 }
 
 // wordsAfterDots calls see for each word that stands right after a dot in a
