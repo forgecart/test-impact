@@ -25,12 +25,12 @@ const projectText = `{
       "executor": "nx:run-commands",
       "options": {"command": "go run ./gen", "cwd": "orders"},
       "inputs": ["{projectRoot}/schema/**/*"],
-      "outputs": ["{projectRoot}/gen"],
-      "cache": true
+      "outputs": ["{projectRoot}/gen"]
     },
     "test": {
       "executor": "nx:run-commands",
       "dependsOn": ["codegen"],
+      "cache": true,
       "inputs": ["source", "{workspaceRoot}/schemas/a.json"],
       "options": {"command": "go test ./...", "args": ["-short"]},
       "configurations": {"race": {"args": ["-race"]}}
@@ -55,11 +55,10 @@ func TestAProjectFileThatChangedItsInputsSaysTheSameOfItsRuns(t *testing.T) {
 		{"no inputs any more", []string{testInputs, ``}},
 		{"inputs of every kind", []string{testInputs, `"inputs": [{"runtime": "go version"}, {"env": "CI"}, {"dependentTasksOutputFiles": "**/*.go", "transitive": true}, "^source"],`}},
 		{"inputs that stand last in the target", []string{testInputs, ``, `"configurations": {"race": {"args": ["-race"]}}`, `"configurations": {"race": {"args": ["-race"]}}, "inputs": ["source"]`}},
-		{"the inputs of two targets, one taking the other's", []string{testInputs, `"inputs": ["{projectRoot}/schema/**/*"],`, `"inputs": ["{projectRoot}/schema/**/*"],`, testInputs}},
-		{"the named inputs", []string{`"namedInputs": {"source": ["{projectRoot}/**/*.go"]},`, `"namedInputs": {"source": ["{projectRoot}/**/*"], "docs": ["{projectRoot}/*.md"]},`}},
-		{"no named inputs any more", []string{`"namedInputs": {"source": ["{projectRoot}/**/*.go"]},`, ``}},
+		{"inputs that moved to another target", []string{testInputs, ``, `"lint": {}`, `"lint": {"inputs": ["source", "{workspaceRoot}/schemas/a.json"]}`}},
 		{"the project's comment", []string{`"//": "The orders service."`, `"//": "The service of the orders, and of their returns."`}},
 		{"a comment of a target", []string{`"lint": {}`, `"lint": {"//": "Nothing to lint yet.", "// inputs": ["none"]}`}},
+		{"a comment of a target with outputs", []string{`"outputs": ["{projectRoot}/gen"]`, `"// outputs": "The typed queries.", "outputs": ["{projectRoot}/gen"]`}},
 		{"the layout of the text", []string{`{"command": "go run ./gen", "cwd": "orders"}`, "{\n        \"command\": \"go run ./gen\",\n        \"cwd\":     \"orders\"\n      }"}},
 		{"the order of a target's keys", []string{`"dependsOn": ["codegen"],`, ``, `"options": {"command": "go test ./...", "args": ["-short"]},`, `"options": {"command": "go test ./...", "args": ["-short"]}, "dependsOn": ["codegen"],`}},
 	}
@@ -82,7 +81,8 @@ func TestProjectFilesWithoutTargetsAreComparedToo(t *testing.T) {
 	t.Parallel()
 	const file = `{"name": "orders", "implicitDependencies": ["rules"]}`
 	for updated, want := range map[string]bool{
-		`{"name": "orders", "implicitDependencies": ["rules"], "namedInputs": {"source": ["{projectRoot}/**/*"]}}`: true,
+		`{"name": "orders", "implicitDependencies": ["rules"], "//": "No target of its own."}`:                     true,
+		`{"name": "orders", "implicitDependencies": ["rules"], "namedInputs": {"source": ["{projectRoot}/**/*"]}}`: false,
 		`{"name": "orders", "implicitDependencies": ["rules"], "targets": {}}`:                                     true,
 		`{"name": "orders", "implicitDependencies": []}`:                                                           false,
 		`{"name": "orders", "implicitDependencies": ["rules"], "targets": {"test": {"inputs": ["source"]}}}`:       false,
@@ -110,6 +110,12 @@ func projectChanges(t *testing.T) map[string]string {
 		"whether it runs beside others":           with(`"dependsOn"`, `"parallelism": false, "dependsOn"`),
 		"the outputs of a target that runs first": with(`"outputs": ["{projectRoot}/gen"]`, `"outputs": ["{projectRoot}/gen/api"]`),
 		"whether a target's result is kept":       with(`"cache": true`, `"cache": false`),
+		"an input more of a target with outputs":  with(`"inputs": ["{projectRoot}/schema/**/*"]`, `"inputs": ["{projectRoot}/schema/**/*", "source"]`),
+		"an input fewer of a target with outputs": with(`"inputs": ["{projectRoot}/schema/**/*"]`, `"inputs": []`),
+		"no inputs of a target with outputs":      with(`"inputs": ["{projectRoot}/schema/**/*"],`, ``),
+		"inputs that move to one with outputs":    with(`"inputs": ["source", "{workspaceRoot}/schemas/a.json"],`, ``, `"inputs": ["{projectRoot}/schema/**/*"]`, `"inputs": ["source", "{workspaceRoot}/schemas/a.json"]`),
+		"the named inputs":                        with(`"namedInputs": {"source": ["{projectRoot}/**/*.go"]}`, `"namedInputs": {"source": ["{projectRoot}/**/*"]}`),
+		"no named inputs any more":                with(`"namedInputs": {"source": ["{projectRoot}/**/*.go"]},`, ``),
 		"a target that came":                      with(`"lint": {}`, `"lint": {}, "e2e": {}`),
 		"a target that came with inputs alone":    with(`"lint": {}`, `"lint": {}, "e2e": {"inputs": ["source"]}`),
 		"a target that went":                      with("},\n    \"lint\": {}", "}"),

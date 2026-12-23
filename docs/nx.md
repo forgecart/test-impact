@@ -155,9 +155,10 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
     A test that opened it when it was recorded is picked.
     Otherwise the plan lists it among the files that reach no test.
 
-  Wherever the file stands, a change to its targets' `inputs`, its `namedInputs` or its comments (keys that start with `//`) alone makes nothing run by itself either: they decide when Nx may use a result again, and a target that runs, runs as before.
-  A target's `outputs` and `cache` count like any other key.
-  When Nx uses the result of a target again that runs before the tests, such as a code generator, it leaves the outputs the target names and no other file.
+  Wherever the file stands, a change to its comments (keys that start with `//`), or to the `inputs` of a target that names no `outputs`, makes nothing run by itself either.
+  Inputs decide when Nx may use a result again, and a target that runs, runs as before.
+  Any other change counts, also one to the `inputs`, the `outputs` or the `cache` of a target that names `outputs`: it may decide which files Nx leaves for the tests, such as generated code.
+  The rule reads the project file alone, so name a generator's `outputs` there, not only in the `targetDefaults` of `nx.json`.
 - **The project file of a project whose targets every Go test target runs first**, such as a shared code generation project.
   Its targets change generated code that no recording has seen.
   List that file in `fullRun` as well.

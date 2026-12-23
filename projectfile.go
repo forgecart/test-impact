@@ -17,20 +17,21 @@ import (
 //
 // Only these keys may differ:
 //
-//   - inputs of a target, and namedInputs of the project, which inputs
-//     name: by them the runner knows that a result it holds is of the same
-//     files, and may be used again. A target that runs, runs the same;
+//   - the inputs of a target that names no outputs: by them the runner
+//     knows that a result it holds is of the same files, and may be used
+//     again. A target that runs, runs the same;
 //   - a key that starts with "//", of the project or of a target, the
 //     comment of a format that has none.
 //
-// Everything else counts, a key this rule does not know too. So do a
-// target's outputs and cache, which also decide only what becomes of a
-// result: of a target that runs before the tests, such as one that
-// generates code, a result used again leaves the outputs it names and no
-// other file, and the tests are built from what is there. And so does each
-// of the keys above in another place, where it is a target's or an option's
-// name, and a target that came or went, though it holds nothing: the
-// workspace may give a target of that name its options.
+// Everything else counts, a key this rule does not know too. A target that
+// names outputs leaves files, and the tests may be built from them, as from
+// generated code: which older result the runner takes for a new one, and
+// what of it, decides what they are. So the inputs of such a target count,
+// as every target's outputs and cache do, and the project's namedInputs,
+// which any target's inputs may name. And so does each of the keys above in
+// another place, where it is a target's or an option's name, and a target
+// that came or went, though it holds nothing: the workspace may give a
+// target of that name its options.
 //
 // A version that is not there, does not parse or is not laid out as a
 // project file cannot be compared: SameRuns then answers false. The layout
@@ -56,7 +57,7 @@ func projectRuns(src []byte) (map[[3]string]string, bool) {
 	}
 	runs := map[[3]string]string{}
 	for key, value := range project {
-		if key == "targets" || key == "namedInputs" || strings.HasPrefix(key, "//") {
+		if key == "targets" || strings.HasPrefix(key, "//") {
 			continue
 		}
 		runs[[3]string{"project", key}] = string(value)
@@ -74,8 +75,9 @@ func projectRuns(src []byte) (map[[3]string]string, bool) {
 		if problem != "" {
 			return nil, false
 		}
+		_, leaves := keys["outputs"]
 		for key, value := range keys {
-			if key == "inputs" || strings.HasPrefix(key, "//") {
+			if key == "inputs" && !leaves || strings.HasPrefix(key, "//") {
 				continue
 			}
 			runs[[3]string{"key", name, key}] = string(value)

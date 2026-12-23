@@ -376,7 +376,7 @@ These make the whole plan full, so every test of the module runs, with the reaso
 
 - no map it can trust: none, one of another module, one whose commit the clone does not hold or, with `-trunk`, that the trunk does not hold, or, with `-variant`, one that holds no recording of the variant;
 - a change to `go.work`, `go.work.sum`, `.testimpact.yaml` or a path the config's `fullRun` lists;
-- with the `nx` section, a change to the module's project file, or to one of a directory above or inside it, beyond the `inputs` of its targets and its comments;
+- with the `nx` section, a change to the module's project file, or to one of a directory above or inside it, beyond its comments and the `inputs` of targets that name no `outputs`;
 - a changed file outside the module that no rule covers, with `otherFiles: full`, the default;
 - a `go.mod` or `go.sum` whose module versions cannot be worked out, or a moved module the selector itself is built with;
 - a `.proto` file whose `go_package` lies outside the workspace;
