@@ -42,19 +42,16 @@ import (
 // (reach.protoReach), and for that every proto file is read whole or not at
 // all (internal/protofile): one that cannot be read, or that says something
 // these rules do not know, is a problem of the answer (generated.problem),
-// and a changed proto file then keeps every job. A generated package none
-// of these rules produces stays unknown, and a module that imports it keeps
-// its job. Without generated.proto.root no proto file is read, and without
-// sqlc no sqlc file.
+// and a changed proto file then keeps every job. So does a config without
+// generated.proto.root, for which no proto file is read. A generated package
+// none of these rules produces stays unknown, and a module that imports it
+// keeps its job. Without sqlc no sqlc file is read.
 
 // generated is what the generated packages are made of.
 type generated struct {
 	// imports are the packages of the workspace each generated package
 	// imports, by directory.
 	imports map[string][]string
-	// protoPackage is the package of the workspace each proto file's code
-	// goes to, by the file; it holds no file whose code goes elsewhere.
-	protoPackage map[string]string
 	// problem says why it is not known which generated code hangs on which
 	// proto file; "" where it is.
 	problem string
@@ -64,10 +61,12 @@ type generated struct {
 // import, from the proto files and the sqlc files. A file it cannot read
 // leaves the packages it would have answered for unknown.
 func readGenerated(src *trees) generated {
-	gen := generated{imports: map[string][]string{}, protoPackage: map[string]string{}}
+	gen := generated{imports: map[string][]string{}}
 	cfg := src.cfg
 	if root := cfg.Generated.Proto.Root; root != "" {
 		gen.readProto(src, root)
+	} else {
+		gen.problem = "the config names no generated.proto.root, so which proto files import it was not read"
 	}
 	if sqlc := cfg.Generated.Sqlc; sqlc != nil && sqlc.Configs != "" {
 		readSqlc(src, sqlc.Configs, gen.imports)
@@ -106,14 +105,19 @@ func (g *generated) readProto(src *trees, root string) {
 	}
 	// Proto files import each other by their paths under the root. byBase are
 	// all of them by their last element, fixtures too.
-	files := src.allFiles(root)
+	files, ok := src.allFiles(root)
+	if !ok {
+		problem("the proto files under "+root, "could not be listed")
+	}
 	byBase := map[string][]string{}
 	for _, file := range files {
 		byBase[path.Base(file)] = append(byBase[path.Base(file)], file)
 	}
-	// The proto code: each file's package and the files it imports.
+	// The proto code: each file's package and the files it imports. through
+	// are the imports of the files whose code goes outside the workspace.
 	packageOf := map[string]string{}
 	imports := map[string][]string{}
+	through := map[string][]string{}
 	for _, file := range files {
 		if !cfg.ProtoSource(file) {
 			continue
@@ -129,20 +133,21 @@ func (g *generated) readProto(src *trees, root string) {
 				continue
 			}
 			// A file outside the root (google/protobuf/...) is code outside
-			// the workspace. One that seems to lie under it, in a directory
-			// the name does not say or as a fixture, is a file whose package
-			// would be missed.
+			// the workspace. One that seems to lie under it, named from a
+			// directory above or below the root or as a fixture, is a file
+			// whose package would be missed.
 			for _, other := range same {
-				if strings.HasSuffix(other, "/"+name) {
+				if other == name || strings.HasSuffix(other, "/"+name) || strings.HasSuffix(name, "/"+other) {
 					problem(file, "imports "+name+", which "+other+" may be")
 				}
 			}
 		}
+		name := strings.TrimPrefix(file, root+"/")
 		if dir == "" {
+			through[name] = imported
 			continue
 		}
-		g.protoPackage[file] = dir
-		packageOf[strings.TrimPrefix(file, root+"/")] = dir
+		packageOf[name] = dir
 		imports[dir] = append(imports[dir], imported...)
 	}
 	gen := g.imports
@@ -154,11 +159,18 @@ func (g *generated) readProto(src *trees, root string) {
 	}
 	for _, dir := range packageOf {
 		inner := []string{}
-		for _, name := range imports[dir] {
+		seen := map[string]bool{}
+		for names := slices.Clone(imports[dir]); len(names) > 0; names = names[1:] {
 			// A proto file outside the root (google/protobuf/...) is code
-			// outside the workspace.
+			// outside the workspace. One under it whose code goes there may
+			// hand on what it imports (import public).
+			name := names[0]
 			if other, ok := packageOf[name]; ok && other != dir && !contains(inner, other) {
 				inner = append(inner, other)
+			}
+			if !seen[name] {
+				seen[name] = true
+				names = append(names, through[name]...)
 			}
 		}
 		sort.Strings(inner)
@@ -175,7 +187,8 @@ func (g *generated) readProto(src *trees, root string) {
 func readSqlc(src *trees, configs string, gen map[string][]string) {
 	// The typed queries: each sqlc file's out directories and the
 	// workspace's packages its overrides name.
-	for _, file := range src.allFiles(configs) {
+	files, _ := src.allFiles(configs)
+	for _, file := range files {
 		if path.Dir(file) != configs || !strings.HasSuffix(file, ".yaml") {
 			continue
 		}
@@ -269,17 +282,14 @@ func (t *trees) List() ([]string, bool) {
 	return files, true
 }
 
-// allFiles lists every file in or under dir of the tree under test.
-func (t *trees) allFiles(dir string) []string {
+// allFiles lists every file in or under dir of the tree under test; ok is
+// false when it could not list them.
+func (t *trees) allFiles(dir string) (files []string, ok bool) {
 	if t.head != "" {
 		out, err := t.git.output("ls-tree", "-r", "--name-only", "-z", t.head, dir+"/")
-		if err != nil {
-			return nil
-		}
-		return splitZero(out)
+		return splitZero(out), err == nil
 	}
-	var files []string
-	_ = filepath.WalkDir(filepath.Join(t.root, filepath.FromSlash(dir)), func(file string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(filepath.Join(t.root, filepath.FromSlash(dir)), func(file string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -289,5 +299,5 @@ func (t *trees) allFiles(dir string) []string {
 		}
 		return nil
 	})
-	return files
+	return files, err == nil
 }

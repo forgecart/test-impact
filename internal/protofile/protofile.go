@@ -66,8 +66,8 @@ func Parse(src []byte) (File, bool) {
 		case "option":
 			known = true
 			if len(s.Tokens) > 2 && s.Tokens[1] == "go_package" && s.Tokens[2] == "=" {
-				value, ok := text(s.Tokens[3:])
-				if !ok || value == "" || file.GoPackage != "" {
+				value := text(s.Tokens[3:])
+				if value == "" || file.GoPackage != "" {
 					return File{}, false
 				}
 				file.GoPackage = value
@@ -77,8 +77,8 @@ func Parse(src []byte) (File, bool) {
 			if len(names) > 0 && (names[0] == "public" || names[0] == "weak" || names[0] == "option") {
 				names = names[1:]
 			}
-			name, ok := text(names)
-			known = ok && name != ""
+			name := text(names)
+			known = name != ""
 			file.Imports = append(file.Imports, name)
 		}
 		if !known || s.Block != body {
@@ -89,16 +89,16 @@ func Parse(src []byte) (File, bool) {
 }
 
 // text returns the string that string tokens standing side by side make, and
-// false for anything else, an escape among them.
-func text(tokens []string) (string, bool) {
+// "" for anything else, an escape among them.
+func text(tokens []string) string {
 	var b strings.Builder
 	for _, token := range tokens {
 		if token[0] != '"' && token[0] != '\'' || strings.Contains(token, `\`) {
-			return "", false
+			return ""
 		}
 		b.WriteString(token[1 : len(token)-1])
 	}
-	return b.String(), len(tokens) > 0
+	return b.String()
 }
 
 // scan splits a file into its tokens, and returns false for one that holds

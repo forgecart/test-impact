@@ -289,7 +289,7 @@ func (s *selection) startFacts(dir string) *startFacts {
 // something when a process starts, or why that cannot be told; "" when it
 // does nothing.
 func (s *selection) startWork(dir string, files []string, parsed map[string]*ast.File) string {
-	if s.in.Config.generatedDir(dir) {
+	if s.in.Config.GeneratedDir(dir) {
 		// The plan's tree holds no generated code (Generated.Dirs of the
 		// config), and generated code registers what it declares when a
 		// process starts.

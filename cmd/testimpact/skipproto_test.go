@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,6 +20,10 @@ import (
 // The cases of this file are proto files that change in a workspace whose
 // generated code is not in the tree: which Go jobs build with the code made
 // from them. No file of proto/ is an input of every Go job here.
+
+// mapsCommit is the commit the modules' maps were recorded at. The base
+// (firstCommit) came after it.
+var mapsCommit = strings.Repeat("4", 40)
 
 // protoFile is a proto file of the workspace whose code goes to the package
 // of module (libs/<module>/api/gen/example/<module>/v1), with body beside.
@@ -35,7 +40,8 @@ var protoSources = map[string]string{
 	"proto/example/lone/v1/lone.proto": protoFile("lone", "message Lone {}\n"),
 }
 
-// protoWorkspace is a workspace of eight modules, each with the package x.
+// protoWorkspace is a workspace of eight modules, each with the package x,
+// whose file x.go is in the tree.
 //
 //	libs/a         x imports the code of a.proto
 //	libs/b         holds the code of b.proto, which x does not import
@@ -46,7 +52,8 @@ var protoSources = map[string]string{
 //	libs/u         x imports the package x of libs/a
 //	apps/fleetctl  holds a contract made of every proto file, which x imports
 //
-// packages changes what go list says of them, by directory.
+// packages changes what go list says of them, by directory. A case adds the
+// files of a package it brings.
 func protoWorkspace(t *testing.T, packages map[string]listedPackage) *clone {
 	t.Helper()
 	const gen = "/api/gen/example/"
@@ -60,21 +67,26 @@ func protoWorkspace(t *testing.T, packages map[string]listedPackage) *clone {
 		"libs/u/x":        {Imports: []string{"libs/a/x"}},
 		"apps/fleetctl/x": {Imports: []string{"apps/fleetctl/internal/contract/gen"}},
 	}
-	maps.Copy(listed, packages)
 	c := newClone(t)
-	c.commits = []string{firstCommit, secondCommit}
+	c.commits = []string{mapsCommit, firstCommit, secondCommit}
+	c.whole = true
 	c.config = exampleWithout(t, everyProtoInput)
 	files := maps.Clone(protoSources)
 	files["go.work"] = "go 1.27\n\nuse (\n"
 	for _, dir := range slices.Sorted(maps.Keys(listed)) {
-		module := path2(dir)
-		if _, had := files[module+"/go.mod"]; !had {
-			files["go.work"] += "\t./" + module + "\n"
-			files[module+"/go.mod"] = "module " + fixturePrefix + module + "\n\ngo 1.27\n"
-		}
+		files[dir+"/x.go"] = "package x\n"
+		files[path2(dir)+"/go.mod"] = "module " + fixturePrefix + path2(dir) + "\n\ngo 1.27\n"
+		files["go.work"] += "\t./" + path2(dir) + "\n"
+	}
+	files["go.work"] += ")\n"
+	for file, body := range files {
+		c.add(file, body)
+	}
+	maps.Copy(listed, packages)
+	for _, dir := range slices.Sorted(maps.Keys(listed)) {
 		p := listed[dir]
 		p.ImportPath = fixturePrefix + dir
-		for _, imports := range [][]string{p.Imports, p.TestImports} {
+		for _, imports := range [][]string{p.Imports, p.TestImports, p.XTestImports} {
 			for i := range imports {
 				imports[i] = fixturePrefix + imports[i]
 			}
@@ -85,10 +97,6 @@ func protoWorkspace(t *testing.T, packages map[string]listedPackage) *clone {
 		}
 		c.work += string(line) + "\n"
 	}
-	files["go.work"] += ")\n"
-	for file, body := range files {
-		c.add(file, body)
-	}
 	return c
 }
 
@@ -97,41 +105,47 @@ func path2(dir string) string {
 	return strings.Join(strings.SplitN(dir, "/", 3)[:2], "/")
 }
 
-// add puts a file into both commits, or changes it in both.
+// add puts a file into every commit, or changes it in every one.
 func (c *clone) add(file, body string) {
 	for _, commit := range c.commits {
 		c.blobs[commit+":"+file] = body
 	}
-	if !slices.Contains(strings.Split(c.tracked, "\x00"), file) {
-		c.tracked += file + "\x00"
-	}
+}
+
+// came puts a file into the base and the tree under test: it came after the
+// maps were recorded, and no file of the change.
+func (c *clone) came(file, body string) {
+	c.add(file, body)
+	delete(c.blobs, mapsCommit+":"+file)
+}
+
+// went leaves a file to the maps' commit alone.
+func (c *clone) went(file, body string) {
+	c.blobs[mapsCommit+":"+file] = body
 }
 
 // change puts a version of a file into the second commit, "" for none.
 func (c *clone) change(file, body string) {
-	before, had := c.blobs[firstCommit+":"+file]
-	c.add(file, body)
+	_, had := c.blobs[firstCommit+":"+file]
 	status := "A"
 	if had {
 		status = "M"
-		c.blobs[firstCommit+":"+file] = before
-	} else {
-		delete(c.blobs, firstCommit+":"+file)
 	}
+	c.blobs[secondCommit+":"+file] = body
 	if body == "" {
 		status = "D"
 		delete(c.blobs, secondCommit+":"+file)
-		c.tracked = strings.Replace(c.tracked, file+"\x00", "", 1)
 	}
 	c.changed += status + "\x00" + file + "\x00"
 }
 
 // everyProtoInput is the line of the example config that makes every file of
-// proto/ an input of every Go job, and everyProtoPackage what names a package
-// made of every proto file.
+// proto/ an input of every Go job, everyProtoPackage what names a package
+// made of every proto file, and protoLayout the line that holds it.
 const (
 	everyProtoInput   = "    - {path: proto/, why: \"code is generated from it\"}\n"
 	everyProtoPackage = ", importsEvery: [apps/fleetctl/internal/contract/gen]"
+	protoLayout       = "  proto: {root: proto" + everyProtoPackage + "}\n"
 )
 
 // exampleWithout is the example config without these parts of its text.
@@ -155,10 +169,22 @@ func exampleWithout(t *testing.T, parts ...string) string {
 	return file
 }
 
+// noMap stands in place of what a module's map holds for a module without
+// tests, which has none. A module named after it is the one whose map lies
+// under the module's name.
+const noMap = "no map"
+
 // jobsKept runs prune over a matrix of every module's job, each with a plan
-// that picks nothing, and returns the modules whose job stays, sorted, and
-// what the log says of each. recorded are the packages the maps hold beside
-// the module's own, by module.
+// that picks nothing and a map, and returns the modules whose job stays,
+// sorted, and what the log says of each.
+//
+// A map holds, of the packages go list names and the maps' commit has files
+// of, the ones its module builds with, and with their functions those the
+// one test binary of the module links, the one of its package x. It holds
+// no generated package, so that a case shows what the tree alone says of
+// them. recorded adds to it, by module: a package by its directory, one
+// the test binary links ("<directory>#", or "<file>#<function>" with a
+// function of it), or noMap.
 func jobsKept(t *testing.T, c *clone, recorded map[string][]string) (kept []string, log map[string]string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -171,19 +197,19 @@ func jobsKept(t *testing.T, c *clone, recorded map[string][]string) (kept []stri
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	var jobs []map[string]string
-	for file := range strings.SplitSeq(c.tracked, "\x00") {
-		module, ok := strings.CutSuffix(file, "/go.mod")
-		if !ok || !strings.Contains(c.blobs[secondCommit+":go.work"], "./"+module+"\n") {
+	jobs := c.jobs()
+	for _, job := range jobs {
+		module, more := job["dir"], recorded[job["dir"]]
+		plan, of := testimpact.Plan{Module: module, Mode: testimpact.ModeEmpty, MapCommit: mapsCommit, Tests: 1}, module
+		if len(more) > 0 && more[0] == noMap {
+			plan, of = testimpact.Plan{Module: module, Mode: testimpact.ModeFull, Full: more[:1]}, strings.Join(more[1:], "")
+			more = nil
+		}
+		write(testimpact.Slug(module)+".plan.json", plan)
+		if of == "" {
 			continue
 		}
-		jobs = append(jobs, map[string]string{"project": module, "dir": module})
-		write(testimpact.Slug(module)+".plan.json", testimpact.Plan{Module: module, Mode: testimpact.ModeEmpty, MapCommit: firstCommit, Tests: 1})
-		packages := map[string]testimpact.Package{module + "/x": {}}
-		for _, pkg := range recorded[module] {
-			packages[pkg] = testimpact.Package{}
-		}
-		if err := os.Rename(c.writeMap("map", testimpact.Build(firstCommit, module, nil, nil, packages)), filepath.Join(dir, testimpact.Slug(module)+".json.gz")); err != nil {
+		if err := os.Rename(c.writeMap("map", c.recording(of, more)), filepath.Join(dir, testimpact.Slug(module)+".json.gz")); err != nil {
 			t.Fatalf("place the map: %v", err)
 		}
 	}
@@ -204,14 +230,93 @@ func jobsKept(t *testing.T, c *clone, recorded map[string][]string) (kept []stri
 	return kept, log
 }
 
+// jobs is the matrix of a job for every module go.work uses.
+func (c *clone) jobs() []map[string]string {
+	var jobs []map[string]string
+	for line := range strings.Lines(c.blobs[secondCommit+":go.work"]) {
+		if module, ok := strings.CutPrefix(line, "\t./"); ok {
+			module = strings.TrimSuffix(module, "\n")
+			jobs = append(jobs, map[string]string{"project": module, "dir": module})
+		}
+	}
+	return jobs
+}
+
+// recording is the map of a module as jobsKept says.
+func (c *clone) recording(module string, more []string) *testimpact.Map {
+	c.t.Helper()
+	files := map[string]string{} // a Go file of each package
+	for file := range strings.SplitSeq(c.tree(mapsCommit, nil), "\x00") {
+		if strings.HasSuffix(file, ".go") {
+			files[path.Dir(file)] = file
+		}
+	}
+	listed := map[string]listedPackage{}
+	for decoder := json.NewDecoder(strings.NewReader(c.work)); decoder.More(); {
+		var p listedPackage
+		if err := decoder.Decode(&p); err != nil {
+			c.t.Fatalf("read the packages: %v", err)
+		}
+		if dir := strings.TrimPrefix(p.ImportPath, fixturePrefix); files[dir] != "" {
+			listed[dir] = p
+		}
+	}
+	// with adds to packages what those of the import paths build with, they
+	// among them.
+	var with func(packages map[string]testimpact.Package, importPaths ...string)
+	with = func(packages map[string]testimpact.Package, importPaths ...string) {
+		for _, importPath := range importPaths {
+			dir := strings.TrimPrefix(importPath, fixturePrefix)
+			p, ok := listed[dir]
+			if _, had := packages[dir]; ok && !had {
+				packages[dir] = testimpact.Package{}
+				with(packages, p.Imports...)
+			}
+		}
+	}
+	packages, linked := map[string]testimpact.Package{}, map[string]testimpact.Package{}
+	for dir, p := range listed {
+		tests := append(append([]string{p.ImportPath}, p.TestImports...), p.XTestImports...)
+		if path2(dir) == module {
+			with(packages, tests...)
+		}
+		if dir == module+"/x" {
+			with(linked, tests...)
+		}
+	}
+	var functions []string
+	for dir := range linked {
+		functions = append(functions, files[dir]+"#Run")
+	}
+	for _, one := range more {
+		dir, function, links := strings.Cut(one, "#")
+		if function != "" {
+			functions = append(functions, one)
+			dir = path.Dir(dir)
+		}
+		if links {
+			linked[dir] = testimpact.Package{}
+		}
+		packages[dir] = testimpact.Package{}
+	}
+	m := testimpact.Build(mapsCommit, module, functions, nil, packages)
+	var paths []string
+	for dir := range linked {
+		paths = append(paths, fixturePrefix+dir)
+	}
+	m.SetLinked(map[string][]string{module + "/x": paths})
+	return m
+}
+
 // everyJob are the jobs of protoWorkspace.
 var everyJob = []string{"apps/fleetctl", "libs/a", "libs/b", "libs/c", "libs/d", "libs/s", "libs/t", "libs/u"}
 
 func TestAChangedProtoFileKeepsTheJobsThatBuildWithItsCode(t *testing.T) {
 	t.Parallel()
 	const (
-		a = "proto/example/a/v1/a.proto"
-		b = "proto/example/b/v1/b.proto"
+		a    = "proto/example/a/v1/a.proto"
+		b    = "proto/example/b/v1/b.proto"
+		lone = "proto/example/lone/v1/lone.proto"
 	)
 	cases := []struct {
 		name     string
@@ -234,9 +339,7 @@ func TestAChangedProtoFileKeepsTheJobsThatBuildWithItsCode(t *testing.T) {
 		},
 		{
 			"a file nothing imports: the contract made of every one", nil,
-			func(c *clone) {
-				c.change("proto/example/lone/v1/lone.proto", protoFile("lone", "message Lone { string name = 1; }\n"))
-			},
+			func(c *clone) { c.change(lone, protoFile("lone", "message Lone { string name = 1; }\n")) },
 			[]string{"apps/fleetctl"}, nil,
 		},
 		{
@@ -259,6 +362,16 @@ func TestAChangedProtoFileKeepsTheJobsThatBuildWithItsCode(t *testing.T) {
 				c.change("proto/example/d/v1/d.proto", "")
 			},
 			[]string{"apps/fleetctl", "libs/d"}, nil,
+		},
+		{
+			"a file that went, whose code nothing builds with but the module it lay in",
+			map[string]listedPackage{"apps/fleetctl/x": {}},
+			func(c *clone) {
+				c.config = exampleWithout(c.t, everyProtoInput, everyProtoPackage)
+				c.add("proto/example/c/v1/c.proto", protoFile("c", ""))
+				c.change("proto/example/c/v1/c.proto", "")
+			},
+			[]string{"libs/c"}, nil,
 		},
 		{
 			"a file whose code moved to another module's package: both ends count", nil,
@@ -296,6 +409,86 @@ func TestAChangedProtoFileKeepsTheJobsThatBuildWithItsCode(t *testing.T) {
 			func(c *clone) {
 				c.add("libs/c/tool/go.mod", "module "+fixturePrefix+"libs/c/tool\n")
 				c.add("libs/c/tool/main.go", "package main\n\nimport _ \""+fixturePrefix+"libs/a/api/gen/example/a/v1\"\n")
+				c.change(a, protoSources[a]+"message More {}\n")
+			},
+			[]string{"apps/fleetctl", "libs/a", "libs/d", "libs/t", "libs/u"}, nil,
+		},
+		{
+			"files in directories the go command passes over import its code", nil,
+			func(c *clone) {
+				for _, dir := range []string{"libs/c/testdata/m", "libs/c/_old", "libs/c/.old/m"} {
+					c.add(dir+"/m.go", "package m\n\nimport _ \""+fixturePrefix+"libs/a/api/gen/example/a/v1\"\n")
+				}
+				c.change(a, protoSources[a]+"message More {}\n")
+			},
+			[]string{"apps/fleetctl", "libs/a", "libs/d", "libs/t", "libs/u"}, nil,
+		},
+		{
+			"a package made from two files, the first of which imports the file", nil,
+			func(c *clone) {
+				c.add("proto/example/d/v1/e.proto", protoFile("d", "message E {}\n"))
+				c.change(a, protoSources[a]+"message More {}\n")
+			},
+			[]string{"apps/fleetctl", "libs/a", "libs/d", "libs/t", "libs/u"}, nil,
+		},
+		{
+			"a file others import through one whose code goes outside the workspace", nil,
+			func(c *clone) {
+				c.add("proto/vendored/w.proto", "syntax = \"proto3\";\noption go_package = \"example.org/other/w\";\nimport public \"example/lone/v1/lone.proto\";\n")
+				c.add("proto/example/d/v1/d.proto", protoFile("d", "import \"vendored/w.proto\";\n"))
+				c.change(lone, protoSources[lone]+"message More {}\n")
+			},
+			[]string{"apps/fleetctl", "libs/d"}, nil,
+		},
+		{
+			"an external test imports its code",
+			map[string]listedPackage{"libs/c/x": {XTestImports: []string{"libs/a/api/gen/example/a/v1"}}},
+			func(c *clone) { c.change(a, protoSources[a]+"message More {}\n") },
+			[]string{"apps/fleetctl", "libs/a", "libs/c", "libs/d", "libs/t", "libs/u"}, nil,
+		},
+		{
+			"a package generated from a file that imports it, which nothing imports",
+			map[string]listedPackage{"apps/fleetctl/x": {}},
+			func(c *clone) {
+				c.config = exampleWithout(c.t, everyProtoInput, everyProtoPackage)
+				c.add("proto/example/c/v1/c.proto", protoFile("c", "import \"example/a/v1/a.proto\";\n"))
+				c.change(a, protoSources[a]+"message More {}\n")
+			},
+			[]string{"libs/a", "libs/c", "libs/d", "libs/t", "libs/u"}, nil,
+		},
+		{
+			// Go files of its own lie beside the code generated into it: go
+			// list names it, and what the generated code imports it does not
+			// see.
+			"a package partly generated from a file that imports it, which nothing imports",
+			map[string]listedPackage{"libs/c/api/gen/example/c/v1": {}},
+			func(c *clone) {
+				c.add("proto/example/c/v1/c.proto", protoFile("c", "import \"example/a/v1/a.proto\";\n"))
+				c.change(a, protoSources[a]+"message More {}\n")
+			},
+			[]string{"apps/fleetctl", "libs/a", "libs/c", "libs/d", "libs/t", "libs/u"}, nil,
+		},
+		{
+			"a package partly generated from a file that does not, whose own file imports its code",
+			map[string]listedPackage{"libs/c/api/gen/example/c/v1": {Imports: []string{"libs/a/api/gen/example/a/v1"}}},
+			func(c *clone) {
+				c.add("proto/example/c/v1/c.proto", protoFile("c", ""))
+				c.change(a, protoSources[a]+"message More {}\n")
+			},
+			[]string{"apps/fleetctl", "libs/a", "libs/c", "libs/d", "libs/t", "libs/u"}, nil,
+		},
+		{
+			"a file behind a build constraint beside generated code imports its code", nil,
+			func(c *clone) {
+				c.add("libs/d/api/gen/example/d/v1/slow.go", "//go:build slow\n\npackage dv1\n\nimport _ \""+fixturePrefix+"libs/lone/api/gen/example/lone/v1\"\n")
+				c.change(lone, protoSources[lone]+"message More {}\n")
+			},
+			[]string{"apps/fleetctl", "libs/d"}, nil,
+		},
+		{
+			"a file behind a build constraint that does not parse: no job builds with it", nil,
+			func(c *clone) {
+				c.add("libs/c/templates/main.go", "//go:build ignore\n\npackage {{.Name}}\n")
 				c.change(a, protoSources[a]+"message More {}\n")
 			},
 			[]string{"apps/fleetctl", "libs/a", "libs/d", "libs/t", "libs/u"}, nil,
@@ -380,6 +573,22 @@ func TestAChangedProtoFileKeepsEveryJobWhoseCodeCannotBeTold(t *testing.T) {
 			everyJob, "libs/c", "proto/example/d/v1/d.proto imports a/v1/a.proto, which proto/example/a/v1/a.proto may be",
 		},
 		{
+			"proto files import each other by their paths in the repository", nil, nil,
+			func(c *clone) {
+				c.add("proto/example/d/v1/d.proto", protoFile("d", "import \"proto/example/a/v1/a.proto\";\n"))
+				more(c)
+			},
+			everyJob, "libs/c", "proto/example/d/v1/d.proto imports proto/example/a/v1/a.proto, which proto/example/a/v1/a.proto may be",
+		},
+		{
+			"proto files import each other by paths that begin above the repository", nil, nil,
+			func(c *clone) {
+				c.add("proto/example/d/v1/d.proto", protoFile("d", "import \"example.com/repo/proto/example/a/v1/a.proto\";\n"))
+				more(c)
+			},
+			everyJob, "libs/c", "proto/example/d/v1/d.proto imports example.com/repo/proto/example/a/v1/a.proto, which proto/example/a/v1/a.proto may be",
+		},
+		{
 			"a proto file imports a fixture, which is none then", nil, nil,
 			func(c *clone) {
 				c.add("proto/testdata/f.proto", protoFile("f", ""))
@@ -389,17 +598,41 @@ func TestAChangedProtoFileKeepsEveryJobWhoseCodeCannotBeTold(t *testing.T) {
 			everyJob, "libs/c", "proto/example/d/v1/d.proto imports testdata/f.proto, which proto/testdata/f.proto may be",
 		},
 		{
+			// The package of a.proto holds a Go file of its own: nothing would
+			// say that a module builds with the code of a file a.proto imports.
+			"the config does not say where the proto files lie", map[string]listedPackage{"libs/a/api/gen/example/a/v1": {}, "apps/fleetctl/x": {}}, nil,
+			func(c *clone) {
+				c.config = exampleWithout(c.t, everyProtoInput, protoLayout)
+				c.add("libs/a/api/gen/example/a/v1/text.go", "package av1\n")
+				c.change("proto/example/b/v1/b.proto", protoSources["proto/example/b/v1/b.proto"]+"message More {}\n")
+			},
+			everyJob, "libs/c", "the config names no generated.proto.root",
+		},
+		{
+			"git does not list the proto files", nil, nil,
+			func(c *clone) {
+				c.change("proto/example/lone/v1/lone.proto", "")
+				c.brokenTree = secondCommit + " proto/"
+			},
+			everyJob, "libs/c", "the proto files under proto could not be listed",
+		},
+		{
+			"git does not list the files of the tree", nil, nil,
+			func(c *clone) { more(c); c.brokenTree = secondCommit },
+			everyJob, "libs/c", "the files of the workspace could not be listed",
+		},
+		{
 			"a file beside the proto files", nil, nil,
 			func(c *clone) { c.change("proto/buf.yaml", "version: v2\n") },
 			everyJob, "libs/c", "proto/buf.yaml changed: it lies beside the proto files",
 		},
 		{
-			"a file whose code nothing builds with", map[string]listedPackage{"apps/fleetctl/x": {}}, nil,
+			"a file whose code no module holds", map[string]listedPackage{"apps/fleetctl/x": {}}, nil,
 			func(c *clone) {
 				c.config = exampleWithout(c.t, everyProtoInput, everyProtoPackage)
 				c.change("proto/example/new/v1/new.proto", protoFile("new", "message New {}\n"))
 			},
-			everyJob, "libs/c", "nothing in the workspace builds with the code generated from it",
+			everyJob, "libs/c", "no module of the workspace holds the code generated from it",
 		},
 		{
 			"a module that builds with a generated package no rule answers for", map[string]listedPackage{c1: {Imports: []string{"libs/c/other/gen"}}},
@@ -432,8 +665,9 @@ func TestAChangedProtoFileKeepsEveryJobWhoseCodeCannotBeTold(t *testing.T) {
 			"libs/c", "the code of libs/a/api/gen/example/a/v1",
 		},
 		{
+			// The test is no part of the package that libs/b/x imports.
 			"a test a build constraint keeps out of the listing imports its code",
-			map[string]listedPackage{c1: {IgnoredGoFiles: []string{"x_test.go"}}}, nil,
+			map[string]listedPackage{c1: {IgnoredGoFiles: []string{"x_test.go"}}, "libs/b/x": {Imports: []string{c1}}}, nil,
 			func(c *clone) {
 				c.add("libs/c/x/x_test.go", "//go:build slow\n\npackage x_test\n\nimport _ \""+fixturePrefix+"libs/a/api/gen/example/a/v1\"\n")
 				more(c)
@@ -451,9 +685,9 @@ func TestAChangedProtoFileKeepsEveryJobWhoseCodeCannotBeTold(t *testing.T) {
 			"libs/c", "the code of libs/a/api/gen/example/a/v1",
 		},
 		{
-			"a file that a build constraint keeps out of the listing cannot be read", nil, nil,
-			func(c *clone) { c.add("libs/c/slow/slow.go", "//go:build slow\n\npackage\n"); more(c) },
-			everyJob, "libs/c", "what libs/c/slow/slow.go imports",
+			"a file that a build constraint keeps out of the listing is not in the tree under test",
+			map[string]listedPackage{c1: {IgnoredGoFiles: []string{"made_windows.go"}}}, nil, more,
+			everyJob, "libs/c", "what libs/c/x/made_windows.go imports",
 		},
 	}
 	for _, c := range cases {
@@ -469,5 +703,182 @@ func TestAChangedProtoFileKeepsEveryJobWhoseCodeCannotBeTold(t *testing.T) {
 				t.Errorf("the job of %s stays with %q, want it to hold %q", c.job, log[c.job], c.why)
 			}
 		})
+	}
+}
+
+// A generator may write beside the packages the go_package lines name: those
+// of a further plugin, or the same code in another directory (buf's managed
+// mode). No rule answers for such a package, and the tree holds no more of
+// it than the hand-written files that may lie beside its code. A module that
+// builds with one keeps its job, and so does one whose maps do not show that
+// its packages hold no such code. In every case lone.proto changes, and only
+// the contract is made from it as far as the rules say.
+func TestAPackageThatMayHoldGeneratedCodeKeepsTheJob(t *testing.T) {
+	t.Parallel()
+	const handWritten = "package p\n"
+	cases := []struct {
+		name     string
+		packages map[string]listedPackage
+		recorded map[string][]string
+		edit     func(c *clone)
+		want     []string // the jobs that stay beside the contract's
+		why      string   // part of what the log says of the last of them
+	}{
+		{
+			"a map names the external tests of a package by its directory", nil,
+			map[string][]string{"libs/b": {"libs/b/x_test"}, "libs/c": {"libs/c/x_test"}}, nil, nil, "",
+		},
+		{
+			"a map names a package as the tests of a package of another module would be", nil,
+			map[string][]string{"libs/c": {"libs/a/x_test"}}, nil,
+			[]string{"libs/c"}, "the module builds with libs/a/x_test, some of whose code may be generated from it",
+		},
+		{
+			"a map names a package as the tests of one that is not there would be", nil,
+			map[string][]string{"libs/c": {"libs/c/mocks_test"}}, nil,
+			[]string{"libs/c"}, "the module builds with libs/c/mocks_test",
+		},
+		{
+			"generated code lies in a directory named as the tests of a package", nil,
+			map[string][]string{"libs/c": {"libs/c/x_test/lone.go#New"}}, nil,
+			[]string{"libs/c"}, "the module builds with libs/c/x_test",
+		},
+		{
+			"a further plugin's code, beside a hand-written file",
+			map[string]listedPackage{"libs/c/mocks": {}, "libs/c/x": {Imports: []string{"libs/c/mocks"}}},
+			map[string][]string{"libs/c": {"libs/c/mocks/lone.go#New"}},
+			func(c *clone) { c.add("libs/c/mocks/doc.go", handWritten) },
+			[]string{"libs/c"}, "the module builds with libs/c/mocks, some of whose code may be generated from it: the modules' maps do not show that the repository held all of it",
+		},
+		{
+			// No test of libs/a links the package: the map of libs/c shows
+			// what it holds.
+			"the code in another package than the go_package, beside a hand-written file",
+			map[string]listedPackage{"libs/a/pb": {}, "libs/c/x": {Imports: []string{"libs/a/pb"}}},
+			map[string][]string{"libs/c": {"libs/a/pb/lone.pb.go#init"}},
+			func(c *clone) { c.add("libs/a/pb/text.go", handWritten) },
+			[]string{"libs/a", "libs/c"}, "the module builds with libs/a/pb",
+		},
+		{
+			"a package of another module that no test links",
+			map[string]listedPackage{"libs/a/pb": {}, "libs/c/cmd": {Imports: []string{"libs/a/pb"}}}, nil,
+			func(c *clone) {
+				c.add("libs/a/pb/text.go", handWritten)
+				c.add("libs/c/cmd/main.go", handWritten)
+			},
+			[]string{"libs/c"}, "the module builds with libs/a/pb",
+		},
+		{
+			"a package that came after the maps were recorded",
+			map[string]listedPackage{"libs/c/mocks": {}}, nil,
+			func(c *clone) { c.came("libs/c/mocks/doc.go", handWritten) },
+			[]string{"libs/c"}, "the module builds with libs/c/mocks",
+		},
+		{
+			"a package of which the repository held no Go file", nil,
+			map[string][]string{"libs/c": {"libs/c/mocks"}},
+			func(c *clone) { c.add("libs/c/mocks/README.md", "Mocks.\n") },
+			[]string{"libs/c"}, "the module builds with libs/c/mocks",
+		},
+		{
+			"a package without functions of which the repository held no Go file", nil,
+			map[string][]string{"libs/c": {"libs/c/kinds#"}}, nil,
+			[]string{"libs/c"}, "the module builds with libs/c/kinds",
+		},
+		{
+			"a package in a directory of generated code",
+			map[string]listedPackage{"libs/c/mocks/gen": {}}, nil,
+			func(c *clone) { c.add("libs/c/mocks/gen/doc.go", handWritten) },
+			[]string{"libs/c"}, "the module builds with libs/c/mocks/gen, which may be generated from it: the config's generated.dirs names its directory",
+		},
+		{
+			"a package that is there no longer, and that nothing asks for", nil,
+			map[string][]string{"libs/c": {"libs/c/old"}},
+			func(c *clone) { c.went("libs/c/old/old.go", handWritten) }, nil, "",
+		},
+		{
+			"a package that is there no longer, and that the module still asks for",
+			map[string]listedPackage{"libs/c/x": {Imports: []string{"libs/c/old"}}},
+			map[string][]string{"libs/c": {"libs/c/old"}},
+			func(c *clone) { c.went("libs/c/old/old.go", handWritten) },
+			[]string{"libs/c"}, "the module builds with libs/c/old, which is not there when the matrix is made and may be generated from it",
+		},
+		{
+			"a package of which the tree holds the generator alone, behind a build constraint",
+			map[string]listedPackage{"libs/c/x": {Imports: []string{"libs/c/mocks"}}},
+			map[string][]string{"libs/c": {"libs/c/mocks"}},
+			func(c *clone) { c.add("libs/c/mocks/main.go", "//go:build ignore\n\npackage main\n") },
+			[]string{"libs/c"}, "the module builds with libs/c/mocks, which is not there when the matrix is made",
+		},
+		{
+			// Generated code that libs/c builds with imported libs/a/y when
+			// the maps were recorded; libs/a/y imports the code since.
+			"a package the module built with when it was recorded imports the code now",
+			map[string]listedPackage{"libs/a/x": {Imports: []string{"libs/a/y"}}, "libs/a/y": {Imports: []string{"libs/lone/api/gen/example/lone/v1"}}},
+			map[string][]string{"libs/c": {"libs/a/y"}},
+			func(c *clone) { c.add("libs/a/y/y.go", handWritten) },
+			[]string{"libs/a", "libs/c", "libs/u"}, "the code of libs/lone/api/gen/example/lone/v1, which the module builds with, is generated from it",
+		},
+		{
+			// The map of libs/u shows the one package go list names.
+			"a module without tests and without a map, which may hold generated packages nothing imports",
+			map[string]listedPackage{"libs/u/x": {Imports: []string{"libs/c/x"}}},
+			map[string][]string{"libs/c": {noMap}}, nil,
+			[]string{"libs/c"}, "no map of the module is at hand",
+		},
+		{
+			"a module without a map, under whose name lies the map of another module",
+			map[string]listedPackage{"libs/u/x": {Imports: []string{"libs/c/x"}}},
+			map[string][]string{"libs/c": {noMap, "libs/u"}}, nil,
+			[]string{"libs/c"}, "no map of the module is at hand",
+		},
+		{
+			"git does not list the files of the maps' commit", nil, nil,
+			func(c *clone) { c.brokenTree = mapsCommit },
+			[]string{"libs/a", "libs/b", "libs/c", "libs/d", "libs/s", "libs/t", "libs/u"}, "the module builds with libs/a/x",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := protoWorkspace(t, c.packages)
+			if c.edit != nil {
+				c.edit(r)
+			}
+			r.change("proto/example/lone/v1/lone.proto", protoFile("lone", "message Lone { string name = 1; }\n"))
+			got, log := jobsKept(t, r, c.recorded)
+			want := append([]string{"apps/fleetctl"}, c.want...)
+			if !slices.Equal(got, want) {
+				t.Errorf("the jobs that stay are %q, want %q\n%v", got, want, log)
+			}
+			if last := want[len(want)-1]; !strings.Contains(log[last], c.why) {
+				t.Errorf("the job of %s stays with %q, want it to hold %q", last, log[last], c.why)
+			}
+		})
+	}
+}
+
+// Before the maps are at hand, a module is worth one where the tree alone
+// does not keep its job: libs/c builds with a generated package no rule
+// answers for, and libs/b holds one in a directory of generated code.
+func TestAChangedProtoFileLeavesTheModulesWorthAMap(t *testing.T) {
+	t.Parallel()
+	r := protoWorkspace(t, map[string]listedPackage{"libs/c/x": {Imports: []string{"libs/c/mocks"}}, "libs/b/mocks/gen": {}})
+	r.add("libs/b/mocks/gen/doc.go", "package gen\n")
+	r.change("proto/example/a/v1/a.proto", protoSources["proto/example/a/v1/a.proto"]+"message More {}\n")
+	matrix := filepath.Join(t.TempDir(), "matrix.json")
+	data, err := json.Marshal(r.jobs())
+	if err != nil {
+		t.Fatalf("write the matrix: %v", err)
+	}
+	if err := os.WriteFile(matrix, data, 0o600); err != nil {
+		t.Fatalf("write the matrix: %v", err)
+	}
+	var stdout bytes.Buffer
+	if err := r.do(&stdout, "prune", "-candidates", "-root", r.root, "-matrix", matrix, "-mode", "on", "-base", firstCommit, "-head", secondCommit); err != nil {
+		t.Fatalf("prune -candidates: %v", err)
+	}
+	if got, want := stdout.String(), "libs/s\n"; got != want {
+		t.Errorf("the candidates are %q, want %q", got, want)
 	}
 }

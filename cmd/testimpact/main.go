@@ -3355,7 +3355,7 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	configFile := configFlag(flags)
 	base := flags.String("base", "", "with -head: judge the job of each Go module's project by the change from this commit")
 	head := flags.String("head", "", "the commit under test, checked out in the working tree")
-	maps := flags.String("maps", "", "the directory of the modules' maps, for what a module was built with when recorded")
+	maps := flags.String("maps", "", "the directory of the modules' maps, for what a module was built with when recorded and how much of that the repository held")
 	candidates := flags.Bool("candidates", false, "print the directories of the Go modules whose job the change may leave out, one a line, and nothing else: the modules a plan is worth making for")
 	out := flags.String("out", "", "append the outputs to this file")
 	if err := flags.Parse(args); err != nil {
