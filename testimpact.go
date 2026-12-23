@@ -133,7 +133,7 @@
 //     has the rule and every fallback to the whole package: a file added or
 //     removed, an exported or escaping variable, an init function or an
 //     initialiser that reads it, reflection, a test file that names it or
-//     embeds the file, a Go file of the package changed since the map's
+//     embeds the file, code of the package that changed since the map's
 //     commit, a map without the package's functions). Of a JSON file the
 //     config lists as keyed (KeyedEmbeds), a changed value reaches only
 //     the readers' tests that may have asked for its key: those of the
