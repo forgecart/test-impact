@@ -55,9 +55,10 @@ A job may die or never start. Its tests have not run, and nothing says that they
 | a job gave no file, or was stopped before a test ran | `merge` and `backstop` name the tests as *not judged*, with the reason. The map says that not every test ran. The next run counts the landings from the last run in which every test did. `levels` takes the run for no evidence |
 | no job at all gave a file | `merge` fails and writes no map: the map before stays the newest |
 | a package does not build, or `go vet` refuses it | each of its tests failed. The other packages run |
-| a test ends the process: a panic, `os.Exit`, the time limit | the test failed. Those that had not run yet run again without it |
+| a test ends the process: a panic, `os.Exit`, the time limit | the test failed, also where another one failed before it started. Those that had not run yet run again without it |
+| a test fails, and the process ends while others run beside it | that test failed. Nothing says which of them ended the process, so the others run again without it, and that run counts |
 | the package failed and none of its tests did (`TestMain`, or what runs after the tests) | each of its tests failed, since it may be any of them. The next run records them one by one |
-| `TestMain` ended well without running a test | *not judged*, but where its record says that it executed nothing either |
+| `TestMain` ended well without running a test | *not judged*. Its tests count as passed only where the record of none of them names a function: then they did no more when they were recorded |
 | a test skipped itself | it counts as skipped, never as passed |
 
 ### How a failed test is judged
@@ -99,9 +100,26 @@ testimpact run -rest -plan "$plan" -variant proxy -packages "$packages" -out "sh
 
 `-packages` takes the whole rest of each package named, whichever shard it is dealt to.
 A test failed when it failed in one pass, and `backstop` says in which.
-When neither file of a variant's pass is there, though the map before holds it, the pass is named as *not judged*.
+When neither file of a variant's pass is there, though the map before holds it, the pass is named as *not judged*. When only its recording is there, its plain runs are named so.
 A pass over all packages can run over the plan's shards too: `-shard "$shard/$shards"` in the place of `-packages`. A shard of it that is lost is then named.
 Run a pass whose packages you name in one job for each module: nothing says which packages a lost job was to run.
+
+## What one job hands to the next
+
+The jobs share no disk, so each hands on files. `<slug>` is the module's directory with a dash for each slash, `<k>` the shard. The names are those of the workflow below:
+
+| from | file | read by |
+|---|---|---|
+| the plan | `plans/<slug>/plan.json` | `record`, `run -rest`, `merge`, `attribute`, `backstop`, `levels` |
+| the plan | `plans/<slug>/before.json.gz`, the map the plan was made from | `merge -previous`, and `attribute` and `levels` as `-map-before` |
+| the plan | `plans/<slug>/levels-before.json`, the levels published with that map | `levels -before` |
+| the plan | `plans/selections.json`, what the gate had selected | `attribute`, `backstop`, `levels` |
+| a recording job | `shards/<slug>.<k>.json.gz`, the records | `merge` |
+| a recording job | `shards/<slug>.<k>.ran.json.gz`, how the plain runs ended | `merge` |
+| a recording job, for each pass of a [variant](#variants) | `shards/<slug>.<variant>.json.gz` and `shards/<slug>.<variant>.ran.json.gz` | `merge` |
+
+Upload the `shards/` files when a test failed too, and both of a pair: without its `.ran` file, a shard's plain tests are *not judged*.
+The job that merges writes `recorded.json` and `attribution.json` for the commands after it, and publishes the map and its level file.
 
 ## A complete workflow
 
@@ -283,12 +301,18 @@ Notes:
 - The run is red when a test failed, in the job that ran it, and once more in `judge` when it is a `MISS`.
 - Without impact levels (`trust.mode: off`, the default), `levels` writes no file, and the artifact holds the map alone.
 - `-min-age` keeps its meaning: while every map is younger than that, nothing is recorded, and then the rest does not run either. Leave it out when every test must run after every merge.
+  With it, `judge` is red at each landing that comes so early, since no file holds a result. To leave the job out there, add `&& needs.plan.outputs.jobs != '0'` to its `if`.
 - Make the plan in a checkout that has every test file. A test whose file only a later job generates is in no plan. It mostly runs, or is recorded, with the other tests of its package, but nothing promises it before the next recording of every test.
-- Give the plain runs the environment that your gate gives its tests. A test that skips itself for want of a database is counted as skipped, and the log says how many are.
-- `GOFLAGS=-p=1` in the step runs one package at a time, for packages that share one database.
+- Give the plain runs the environment and the `GOFLAGS` that your gate gives its tests. A test that skips itself for want of a database is counted as skipped, and the log says how many are.
+  `GOFLAGS=-p=1` in the step runs one package at a time, for packages that share one database.
+  `record` refuses `-race` and the coverage flags in `GOFLAGS`. If your gate sets one, set it for the plain runs alone: `GOFLAGS="$GOFLAGS -race" testimpact run -rest ...`.
 - A package of the rest gets the ten minutes `go test` gives it, or five times what its tests are taken for where that is more. A `-timeout` in `GOFLAGS` wins.
 
 ## What it does not see
 
 - The picks are recorded, each test in a process of its own, and the rest runs without them. A test that fails only beside a *picked* test of its package is not seen, and it was not seen by a recording of every test either.
+- A test that fails only beside others of its package changes its colour from landing to landing. It fails when it runs plainly, so the next run records it: there it runs alone, and passes. Then it runs plainly again, and fails.
+  So a green run after a red one does not say that it is mended.
+- Where every test of a package needs one of the config's [`build.tags`](config.md#build), none of them runs after a merge, whatever the shape. `record` finds a package only by a test that needs no such tag. So tests like these are in no map, and each plan leaves them to the recording, as new ones.
+  The gate picks and runs them each time, and `backstop` names them as `not recorded`. One test in the package that needs no such tag cures it.
 - A test that fails only at times is seen when it fails.

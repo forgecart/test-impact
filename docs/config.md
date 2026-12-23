@@ -580,6 +580,7 @@ The tests of the embedding package, for their part, have to read every file thro
   Use it when the tests always run on one system with a fixed set of tags.
 
 `build.tags`, when set, are also passed to `go test` as `-tags`, by `record` and by `run`, whatever `build.constraints` says.
+Without a variant, `record` finds a package by its tests that need none of these tags. When every test of a package needs one, none of them is recorded, and each plan picks them as new. One test that needs none cures it.
 
 ### `variants`
 
