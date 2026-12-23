@@ -13,15 +13,14 @@ import (
 	"time"
 
 	"github.com/forgecart/test-impact"
-	"github.com/forgecart/test-impact/internal/fail"
 )
 
-// linkingClone is a clone of two test packages, e2e/far and e2e/host, whose
-// binaries link e2e/lib, and the map of its first commit: TestFar took 5
-// ms, TestUses 9 ms. In the working tree a function of e2e/lib that no test
-// executes calls the new package e2e/size, which does nothing at start: the
-// change reaches no test, and both binaries link e2e/size for the first
-// time.
+// linkingClone is a clone of three test packages, e2e/far and e2e/host,
+// whose binaries link e2e/lib, and e2e/other, whose does not, and the map of
+// its first commit: TestFar took 5 ms, TestUses 9 ms and TestOther 1 ms. In
+// the working tree a function of e2e/lib that no test executes calls the new
+// package e2e/size, which does nothing at start: the change reaches no test,
+// and two binaries link e2e/size for the first time.
 func linkingClone(t *testing.T) (*clone, *testimpact.Map) {
 	t.Helper()
 	c := newClone(t)
@@ -34,6 +33,7 @@ func linkingClone(t *testing.T) (*clone, *testimpact.Map) {
 		"e2e/lib/later.go":      "package lib\n\nfunc Later() int { return 2 }\n",
 		"e2e/far/far_test.go":   "package far\n\nimport \"testing\"\n\nfunc TestFar(t *testing.T) {}\n",
 		"e2e/host/host_test.go": "package host\n\nimport \"testing\"\n\nfunc TestUses(t *testing.T) {}\n",
+		"e2e/other/o_test.go":   "package other\n\nimport \"testing\"\n\nfunc TestOther(t *testing.T) {}\n",
 	} {
 		c.blobs[firstCommit+":"+file] = body
 		c.write(file, body)
@@ -41,12 +41,13 @@ func linkingClone(t *testing.T) (*clone, *testimpact.Map) {
 	c.write("e2e/lib/later.go", "package lib\n\nimport \""+fixturePrefix+"e2e/size\"\n\nfunc Later() int { return size.Two }\n")
 	c.write("e2e/size/size.go", "package size\n\nconst Two = 2\n")
 	c.changed = "M\x00e2e/lib/later.go\x00A\x00e2e/size/size.go\x00"
-	c.tracked = "e2e/far/far_test.go\x00e2e/host/host_test.go\x00e2e/lib/later.go\x00e2e/lib/lib.go\x00e2e/size/size.go\x00"
+	c.tracked = "e2e/far/far_test.go\x00e2e/host/host_test.go\x00e2e/lib/later.go\x00e2e/lib/lib.go\x00e2e/other/o_test.go\x00e2e/size/size.go\x00"
 	m := testimpact.Build(firstCommit, "e2e", nil, []testimpact.Recorded{
 		{Test: testimpact.Test{Package: "e2e/far", Name: "TestFar", Passed: true, Millis: 5}, Funcs: []string{"e2e/lib/lib.go#Used"}},
 		{Test: testimpact.Test{Package: "e2e/host", Name: "TestUses", Passed: true, Millis: 9}, Funcs: []string{"e2e/lib/lib.go#Used"}},
-	}, map[string]testimpact.Package{"e2e/far": {Imports: []string{"e2e/lib"}}, "e2e/host": {Imports: []string{"e2e/lib"}}, "e2e/lib": {}})
-	m.SetLinked(map[string][]string{"e2e/far": {fixturePrefix + "e2e/lib"}, "e2e/host": {fixturePrefix + "e2e/lib"}})
+		{Test: testimpact.Test{Package: "e2e/other", Name: "TestOther", Passed: true, Millis: 1}},
+	}, map[string]testimpact.Package{"e2e/far": {Imports: []string{"e2e/lib"}}, "e2e/host": {Imports: []string{"e2e/lib"}}, "e2e/lib": {}, "e2e/other": {}})
+	m.SetLinked(map[string][]string{"e2e/far": {fixturePrefix + "e2e/lib"}, "e2e/host": {fixturePrefix + "e2e/lib"}, "e2e/other": {"testing"}})
 	m.FullCommit, m.FullAt = firstCommit, theDay.Add(-time.Hour).Format(time.RFC3339)
 	return c, m
 }
@@ -66,14 +67,15 @@ func TestOnlyAPlanThatCarriesTestsAsksWhatTheNextMapMustHoldOfThem(t *testing.T)
 		args []string
 		mode string
 		// picks are the plan's, or those of the plan that one of every test
-		// takes the place of.
-		picks []string
+		// takes the place of; relinked the packages whose binaries link
+		// e2e/size anew.
+		picks, relinked []string
 	}{
-		{"a recording", []string{"-map", recent}, testimpact.ModePicked, []string{"e2e/far TestFar"}},
-		{"a recording, the last one of every test not long ago", []string{"-map", recent, "-full-after", "168h", "-shards", "4"}, testimpact.ModePicked, []string{"e2e/far TestFar"}},
-		{"the gate", []string{"-map", recent, "-base", firstCommit}, testimpact.ModeEmpty, nil},
-		{"a recording of every test", []string{"-map", recent, "-every"}, testimpact.ModeFull, nil},
-		{"a recording, the last one of every test too long ago", []string{"-map", stale, "-full-after", "168h"}, testimpact.ModeFull, nil},
+		{"a recording", []string{"-map", recent}, testimpact.ModePicked, []string{"e2e/far TestFar"}, []string{"e2e/far", "e2e/host"}},
+		{"a recording, the last one of every test not long ago", []string{"-map", recent, "-full-after", "168h", "-shards", "4"}, testimpact.ModePicked, []string{"e2e/far TestFar"}, []string{"e2e/far", "e2e/host"}},
+		{"the gate", []string{"-map", recent, "-base", firstCommit}, testimpact.ModeEmpty, nil, nil},
+		{"a recording of every test", []string{"-map", recent, "-every"}, testimpact.ModeFull, nil, nil},
+		{"a recording, the last one of every test too long ago", []string{"-map", stale, "-full-after", "168h"}, testimpact.ModeFull, nil, nil},
 	} {
 		p, _ := c.plan(append([]string{"-module", "e2e", "-trunk", "trunk"}, plan.args...)...)
 		var picks []string
@@ -85,6 +87,9 @@ func TestOnlyAPlanThatCarriesTestsAsksWhatTheNextMapMustHoldOfThem(t *testing.T)
 		}
 		if p.Mode != plan.mode || (p.Instead != nil) != (plan.mode == testimpact.ModeFull) || !slices.Equal(picks, plan.picks) {
 			t.Errorf("%s: the plan is %s in place of %+v, picks %q, want %s with %q", plan.name, p.Mode, p.Instead, picks, plan.mode, plan.picks)
+		}
+		if !slices.Equal(p.Relinked, plan.relinked) {
+			t.Errorf("%s: the binaries that link a package anew are %q, want %q", plan.name, p.Relinked, plan.relinked)
 		}
 	}
 	// A module's first recording has no map to ask when every test was last
@@ -109,7 +114,8 @@ func TestARecordingOfOneTestTellsTheMapWhatEveryBinaryLinks(t *testing.T) {
 	links := `, "Deps": ["testing", "` + fixturePrefix + `e2e/lib", "` + fixturePrefix + `e2e/size"]`
 	c.listed = pkg("e2e/size", "") + pkg("e2e/lib", `, "Imports": ["`+fixturePrefix+`e2e/size"]`) +
 		pkg("e2e/far", `, "TestImports": ["`+fixturePrefix+`e2e/lib", "testing"], "TestGoFiles": ["far_test.go"]`) + pkg("e2e/far.test", links) +
-		pkg("e2e/host", `, "TestImports": ["`+fixturePrefix+`e2e/lib", "testing"], "TestGoFiles": ["host_test.go"]`) + pkg("e2e/host.test", links)
+		pkg("e2e/host", `, "TestImports": ["`+fixturePrefix+`e2e/lib", "testing"], "TestGoFiles": ["host_test.go"]`) + pkg("e2e/host.test", links) +
+		pkg("e2e/other", `, "TestImports": ["testing"], "TestGoFiles": ["o_test.go"]`) + pkg("e2e/other.test", `, "Deps": ["testing"]`)
 	c.binary = map[string]testRun{"TestFar": {
 		profile: fixturePrefix + "e2e/lib/lib.go:3.17,3.28 1 1\n", prints: "=== RUN   TestFar\n--- PASS: TestFar (0.00s)\nPASS\n",
 	}}
@@ -123,40 +129,66 @@ func TestARecordingOfOneTestTellsTheMapWhatEveryBinaryLinks(t *testing.T) {
 	if err := c.do(io.Discard, "merge", "-root", c.root, "-previous", previous, "-plan", plan, "-out", out, shard); err != nil {
 		t.Fatalf("merge: %v", err)
 	}
-
-	// e2e/size does something at start from now on.
-	for _, file := range strings.Split(strings.TrimSuffix(c.tracked, "\x00"), "\x00") {
-		data, err := os.ReadFile(filepath.Join(c.root, filepath.FromSlash(file)))
-		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
-		}
-		c.blobs[secondCommit+":"+file] = string(data)
+	if m, problem := readMap(out); m == nil || len(m.Tests) != 3 {
+		t.Fatalf("the map holds %+v (%s), want TestFar and the two carried tests", m, problem)
 	}
-	c.write("e2e/size/size.go", "package size\n\nconst Two = 2\n\nfunc init() { println() }\n")
-	c.changed = "M\x00e2e/size/size.go\x00"
-	p, _ := c.plan("-module", "e2e", "-map", out, "-trunk", "trunk", "-base", secondCommit)
-	if got, want := names(p.Picks), []string{"TestFar", "TestUses"}; !slices.Equal(got, want) {
+	if got, want := c.gateOfAStart(t, out), []string{"TestFar", "TestUses"}; !slices.Equal(got, want) {
 		t.Errorf("the gate of a change to what the package does at start picks %q, want %q", got, want)
 	}
 }
 
-// A plan may pick a test for no more than what the binaries link. Where
-// every shard of it was lost nothing says that, and the map before's lists
-// are not the landing's: no map is written, and the plans go on judging
-// every change since the one before.
-func TestMergeOfPickedTestsWithoutAShardWritesNoMap(t *testing.T) {
+// gateOfAStart are the tests the gate picks on the map in file when e2e/size
+// does something at start from now on: linkingClone's landing is the base.
+func (c *clone) gateOfAStart(t *testing.T, file string) []string {
+	t.Helper()
+	for _, landed := range strings.Split(strings.TrimSuffix(c.tracked, "\x00"), "\x00") {
+		data, err := os.ReadFile(filepath.Join(c.root, filepath.FromSlash(landed)))
+		if err != nil {
+			t.Fatalf("read %s: %v", landed, err)
+		}
+		c.blobs[secondCommit+":"+landed] = string(data)
+	}
+	c.write("e2e/size/size.go", "package size\n\nconst Two = 2\n\nfunc init() { println() }\n")
+	c.changed = "M\x00e2e/size/size.go\x00"
+	p, _ := c.plan("-module", "e2e", "-map", file, "-trunk", "trunk", "-base", secondCommit)
+	return names(p.Picks)
+}
+
+// The recording of a plan that picks one test for what the binaries link may
+// be lost. The map then says of no binary that links a package anew that it
+// links no more than before: it holds none of their tests, which are
+// therefore always selected. The tests of the others are carried.
+func TestMergeWithoutAShardCarriesNoTestWhoseBinaryLinksAPackageAnew(t *testing.T) {
 	t.Parallel()
 	c, before := linkingClone(t)
-	previous, dir := c.writeMap("before", before), t.TempDir()
-	p, plan := c.plan("-module", "e2e", "-map", previous, "-trunk", "trunk")
-	if len(p.Picks) != 1 {
-		t.Fatalf("the plan picks %q, want one test", names(p.Picks))
+	previous, out := c.writeMap("before", before), filepath.Join(t.TempDir(), "map.json.gz")
+	_, plan := c.plan("-module", "e2e", "-map", previous, "-trunk", "trunk")
+	if err := c.do(io.Discard, "merge", "-root", c.root, "-previous", previous, "-plan", plan, "-out", out); err != nil {
+		t.Fatalf("merge: %v", err)
 	}
-	out := filepath.Join(dir, "map.json.gz")
-	if err := c.do(io.Discard, "merge", "-root", c.root, "-previous", previous, "-plan", plan, "-out", out); !fail.Has(err, codeRead) {
-		t.Errorf("merge of a plan of one test without a shard: %v, want %s", err, codeRead)
+	m, problem := readMap(out)
+	if m == nil || m.Commit != secondCommit || len(m.Tests) != 1 || m.Tests[0].Name != "TestOther" {
+		t.Fatalf("the map = %+v (%s), want TestOther alone, at %s", m, problem, secondCommit)
 	}
-	if _, err := os.Stat(out); err == nil {
-		t.Errorf("merge of a plan of one test without a shard wrote a map")
+	if got, want := c.gateOfAStart(t, out), []string{"TestFar", "TestUses"}; !slices.Equal(got, want) {
+		t.Errorf("the gate of a change to what the package does at start picks %q, want %q", got, want)
+	}
+}
+
+// Without a plan the shards are of every test, and the map before gives only
+// what it says of those tests.
+func TestMergeOfEveryTestTakesTheMapBeforeWithoutAPlan(t *testing.T) {
+	t.Parallel()
+	c, before := linkingClone(t)
+	shard := c.writeMap("shard", testimpact.Build(secondCommit, "e2e", nil, []testimpact.Recorded{
+		{Test: testimpact.Test{Package: "e2e/far", Name: "TestFar", Passed: true}},
+	}, nil))
+	out := filepath.Join(t.TempDir(), "map.json.gz")
+	if err := c.do(io.Discard, "merge", "-root", c.root, "-previous", c.writeMap("before", before), "-out", out, shard); err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	m, problem := readMap(out)
+	if m == nil || len(m.Tests) != 1 || m.Tests[0].Name != "TestFar" || len(m.Tests[0].Executed) != 1 || m.FullCommit != secondCommit {
+		t.Errorf("the map = %+v (%s), want TestFar alone with what it executed before, every test recorded at %s", m, problem, secondCommit)
 	}
 }

@@ -205,6 +205,7 @@ func TestARecordingThatCarriesTestsRecordsOneWhereABinaryLinksAPackageAnew(t *te
 		bare   = "package f\n\nconst F = 1\n"
 		relink = "libs/i/a.go imports " + mp + "libs/f for the first time, and no other test runs: the next map learns what the test binaries link only from a recording, so one test runs"
 	)
+	both := []string{"e2e/a", "e2e/b"}
 	listed := func() (source, []testimpact.Change) {
 		return listedCall("libs/f", "package f\n\nimport \"regexp\"\n\nvar shape = regexp.MustCompile(\"^a$\")\n", nil)
 	}
@@ -216,9 +217,21 @@ func TestARecordingThatCarriesTestsRecordsOneWhereABinaryLinksAPackageAnew(t *te
 		tests          map[string][]string
 		gate, want     []string
 		reason         string
+		// relinked are the binaries that link the package anew, as the plan
+		// of the recording names them.
+		relinked []string
 	}{
-		{name: "nothing else is recorded", linksA: startupLinked, linksB: startupLinked, want: []string{"e2e/b TestC"}, reason: relink},
-		{name: "one binary links it already", linksA: startupLinked, linksB: append(slices.Clone(startupLinked), mp+"libs/f"), want: []string{"e2e/a TestB"}, reason: relink},
+		{name: "nothing else is recorded", linksA: startupLinked, linksB: startupLinked, want: []string{"e2e/b TestC"}, reason: relink, relinked: both},
+		{name: "one binary links it already", linksA: startupLinked, linksB: append(slices.Clone(startupLinked), mp+"libs/f"), want: []string{"e2e/a TestB"}, reason: relink, relinked: []string{"e2e/a"}},
+		{
+			name: "two files import a package each",
+			src: func() (source, []testimpact.Change) {
+				src, changes := firstImport(map[string]string{"libs/f/f.go": bare, "libs/e/e.go": "package e\n\nconst E = 1\n"}, mp+"libs/f")
+				src.updated["libs/i/b.go"] = "package i\n\nimport _ \"" + mp + "libs/e\"\n"
+				return src, append(changes, testimpact.Change{Path: "libs/e/e.go", Status: 'A'}, testimpact.Change{Path: "libs/i/b.go", Status: 'A'})
+			},
+			linksA: startupLinked, linksB: startupLinked, want: []string{"e2e/b TestC"}, reason: relink, relinked: both,
+		},
 		{
 			name: "every binary links it already", linksA: append(slices.Clone(startupLinked), mp+"libs/f"), linksB: append(slices.Clone(startupLinked), mp+"libs/f"),
 		},
@@ -229,17 +242,17 @@ func TestARecordingThatCarriesTestsRecordsOneWhereABinaryLinksAPackageAnew(t *te
 				src.updated["libs/i/i.go"] = strings.Replace(src.old["libs/i/i.go"], "return q.Const", "return 2*q.Const", 1)
 				return src, append(changes, testimpact.Change{Path: "libs/i/i.go", Status: 'M'})
 			},
-			linksA: startupLinked, linksB: startupLinked, gate: []string{"e2e/a TestA"}, want: []string{"e2e/a TestA"}, reason: "executed libs/i/i.go I, which changed",
+			linksA: startupLinked, linksB: startupLinked, gate: []string{"e2e/a TestA"}, want: []string{"e2e/a TestA"}, reason: "executed libs/i/i.go I, which changed", relinked: both,
 		},
 		{
 			name: "a test the map does not hold is recorded", linksA: startupLinked, linksB: startupLinked,
 			tests: map[string][]string{"e2e/a": {"TestA", "TestB"}, "e2e/b": {"TestC", "TestNew"}},
-			gate:  []string{"e2e/b TestNew"}, want: []string{"e2e/b TestNew"}, reason: "the map does not hold it: new, or never recorded",
+			gate:  []string{"e2e/b TestNew"}, want: []string{"e2e/b TestNew"}, reason: "the map does not hold it: new, or never recorded", relinked: both,
 		},
 		{
 			name: "a listed call picks one test of each binary", src: listed, linksA: listedLinked, linksB: listedLinked,
 			gate: []string{"e2e/a TestB", "e2e/b TestC"}, want: []string{"e2e/a TestB", "e2e/b TestC"},
-			reason: "its binary links the package libs/i, which imports " + mp + "libs/f for the first time in libs/i/a.go: " + listedProbe,
+			reason: "its binary links the package libs/i, which imports " + mp + "libs/f for the first time in libs/i/a.go: " + listedProbe, relinked: both,
 		},
 	}
 	for _, c := range cases {
@@ -257,13 +270,16 @@ func TestARecordingThatCarriesTestsRecordsOneWhereABinaryLinksAPackageAnew(t *te
 			}
 			for _, carries := range []bool{false, true} {
 				plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests, Source: src, Changes: changes, Carries: carries})
-				want := c.gate
+				want, relinked := c.gate, []string(nil)
 				if carries {
-					want = c.want
+					want, relinked = c.want, c.relinked
 				}
 				got, reasons := picksOf(t, plan)
 				if !slices.Equal(got, want) {
 					t.Errorf("a plan that carries tests = %v: picked %q (%q), want %q", carries, got, reasons, want)
+				}
+				if !slices.Equal(plan.Relinked, relinked) {
+					t.Errorf("a plan that carries tests = %v: the binaries that link a package anew are %q, want %q", carries, plan.Relinked, relinked)
 				}
 				for _, reason := range reasons {
 					if reason != c.reason {

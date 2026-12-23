@@ -264,6 +264,12 @@ type Plan struct {
 	// testimpact backstop). Sorted.
 	SeedStandIns []string `json:"seedStandIns,omitempty"`
 	SeedDropped  []string `json:"seedDropped,omitempty"`
+	// Relinked are the test packages, by directory, whose binary the
+	// changes link a package into anew without picking their tests for it,
+	// in the plan of a recording that carries tests (Input.Carries). What
+	// they link now is read with the recording: where every shard of it was
+	// lost, testimpact merge carries none of their tests. Sorted.
+	Relinked []string `json:"relinked,omitempty"`
 	// Shards numbers the shards a recording of the plan is dealt over
 	// (testimpact plan -shards).
 	Shards []int `json:"shards,omitempty"`
@@ -850,7 +856,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 	// later file or the stale pass picks is no stand-in.
 	s.resolveSeeds(func(at int) bool { return s.codeReached[at] || s.staleReached[at] }, &plan)
 	s.seedAnswers(&plan)
-	s.relink()
+	s.relink(&plan)
 
 	full := len(plan.Full) > 0
 	if full && in.Carries {

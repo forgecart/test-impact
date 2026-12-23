@@ -5,6 +5,7 @@ package testimpact
 
 import (
 	"bytes"
+	"cmp"
 	"go/ast"
 	"go/build"
 	"go/parser"
@@ -219,20 +220,29 @@ func (s *selection) linksAnew(at int, file, imported string) {
 	if s.relinked == nil {
 		s.relinked = map[int]string{}
 	}
-	s.relinked[at] = file + " imports " + imported
+	s.relinked[at] = cmp.Or(s.relinked[at], file+" imports "+imported)
 }
 
 // relink picks a test for what linksAnew noted where no rule picks any, for
-// a plan that carries the others (Input.Carries). What the test binaries
-// link is read with a recording, of however few tests: a landing that
-// records none carries what the map before says of them (Carry). By that, a
-// binary that links a package anew does not link it, and a later change of
-// the package would not reach its tests.
-func (s *selection) relink() {
-	if !s.in.Carries || len(s.picks)+len(s.extra) > 0 {
+// a plan that carries the others (Input.Carries), and names the test
+// packages in it (Plan.Relinked). What the test binaries link is read with a
+// recording, of however few tests: a landing that records none carries what
+// the map before says of them (Carry). By that, a binary that links a
+// package anew does not link it, and a later change of the package would not
+// reach its tests.
+func (s *selection) relink(plan *Plan) {
+	if !s.in.Carries {
 		return
 	}
-	if at := s.cheapest(slices.Sorted(maps.Keys(s.relinked))); at >= 0 {
+	places := slices.Sorted(maps.Keys(s.relinked))
+	for _, at := range places {
+		plan.Relinked = append(plan.Relinked, s.in.Map.Tests[at].Package)
+	}
+	plan.Relinked = sortedSet(plan.Relinked)
+	if len(s.picks)+len(s.extra) > 0 {
+		return
+	}
+	if at := s.cheapest(places); at >= 0 {
 		s.pick(at, s.relinked[at]+" for the first time, and no other test runs: the next map learns what the test binaries link only from a recording, so one test runs")
 	}
 }

@@ -65,7 +65,8 @@
 // tests the plan picks are recorded. merge folds the shards into the map;
 // with -previous it carries every test the shards do not hold from the map
 // before (the recording after a landing), but for one the plan picked and
-// no shard holds.
+// no shard holds, and, without any shard, for those whose binary links a
+// package it did not (testimpact.Plan.Relinked).
 //
 // fetch downloads the newest map published as the artifact
 // test-impact-map-<module>, with the token in GH_TOKEN, and takes it only
@@ -1079,8 +1080,9 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	}
 	var m *testimpact.Map
 	if len(shards) == 0 {
-		// Nothing was recorded. The map is of the clone's commit, with no
-		// test of its own.
+		// Nothing was recorded: a plan that picked nothing, or every shard
+		// was lost. The map is of the clone's commit, with no test of its
+		// own.
 		commit, err := g.output("rev-parse", "HEAD")
 		if err != nil {
 			return err
@@ -1097,12 +1099,10 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	}
 	fresh := m
 	all := p == nil || picked == nil
-	if len(shards) == 0 && (all || len(picked) > 0) {
-		// Every shard was lost. Nothing says that a test passed, and a map
+	if all && len(shards) == 0 {
+		// Every shard was lost: nothing says a test passed, and a map
 		// stamped as a recording of every test would put the next one off.
-		// Nor does anything say what the test binaries link now, which may
-		// be all that a picked test was to tell (testimpact.Input.Carries).
-		return fail.New(codeRead, "no shard of the recording is there: no map is written, and the map before stays the newest")
+		return fail.New(codeRead, "no shard of a recording of every test is there: no map is written, and the map before stays the newest")
 	}
 	now := w.clock.Now().UTC().Format(time.RFC3339)
 	if all {
@@ -1121,7 +1121,11 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 			}
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: the map before is of %s, which is not in this clone: nothing is kept from it\n", m.Module, before.Commit)
 		case before != nil:
-			carried, err := carry(cfg, g, *root, before, m, all, picked, *testsFile)
+			var relinked []string
+			if p != nil {
+				relinked = p.Relinked
+			}
+			carried, err := carry(cfg, g, *root, before, m, all, picked, relinked, *testsFile)
 			if err != nil {
 				return err
 			}
@@ -1456,7 +1460,11 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 // shards do not hold (its shard was lost) is not carried: what the map
 // before says of it is what the landing changed. The map then does not hold
 // it, and a test the map does not hold is always selected.
-func carry(cfg *testimpact.Config, g *git, root string, before, fresh *testimpact.Map, all bool, picked map[string][]string, testsFile string) (*testimpact.Map, error) {
+//
+// relinked are the test packages whose binaries link more than the map
+// before lists (testimpact.Plan.Relinked). Where no shard says what the
+// binaries link now, no test of these packages is carried either.
+func carry(cfg *testimpact.Config, g *git, root string, before, fresh *testimpact.Map, all bool, picked map[string][]string, relinked []string, testsFile string) (*testimpact.Map, error) {
 	src := &trees{git: g, root: root, base: before.Commit, cfg: cfg}
 	head, err := src.testsOrGiven(fresh.Module, testsFile)
 	if err != nil {
@@ -1464,6 +1472,11 @@ func carry(cfg *testimpact.Config, g *git, root string, before, fresh *testimpac
 	}
 	for dir, names := range picked {
 		head[dir] = slices.DeleteFunc(head[dir], func(name string) bool { return contains(names, name) })
+	}
+	if len(fresh.Linked) == 0 {
+		for _, dir := range relinked {
+			delete(head, dir)
+		}
 	}
 	changes, err := g.changes(before.Commit, "")
 	if err != nil {
