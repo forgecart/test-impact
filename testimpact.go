@@ -171,8 +171,7 @@
 //     may change the order the packages start in (testImport, testLeft,
 //     startup.go), a directive, a build constraint, a method of a type of
 //     the package's own code, a //go:linkname directive or cgo); or a file
-//     under its package no test opened, but for a project file outside
-//     testdata whose targets run as before (SameRuns);
+//     under its package no test opened;
 //   - a changed Go file is part of what one test process builds for the
 //     others (Shared: the database template, the pool, the migrator): it
 //     reaches every test that stands on what was built, whichever test's
@@ -202,8 +201,10 @@
 // (project.json) runs every test of the module it is the project of, or
 // lies above or inside, and of no other module (ProjectOf): its targets
 // decide how its own tests run. So it does not where the change leaves how
-// they run as it was (SameRuns), as a new input of its target test does. A
-// project file the config lists under fullRun runs every test everywhere.
+// they run as it was (SameRuns), as a new input of its target test does.
+// Where no test opened such a file, it does not reach the tests of the
+// package it stands in either, as another file does; one in testdata does.
+// A project file the config lists under fullRun runs every test everywhere.
 //
 // The recording after a landing records the tests the landing reaches, by
 // the same selection, function by function and never block by block, and
