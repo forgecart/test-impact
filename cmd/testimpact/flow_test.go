@@ -69,6 +69,10 @@ type clone struct {
 	// follows its flags.
 	whole      bool
 	brokenTree string
+	// symlinks are the files that are symbolic links: the blob of one is the
+	// path it leads to. git ls-tree -r -z lists every file with its mode, and
+	// brokenTree names that listing with its -z.
+	symlinks []string
 	// brokenDiff is the range git diff gives no answer to, as diffs names
 	// it.
 	brokenDiff string
@@ -286,6 +290,19 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 			return nil, refused
 		}
 		return []byte(c.tree(args[4], args[5:])), nil
+	case strings.HasPrefix(line, "git ls-tree -r -z "):
+		if c.brokenTree == strings.Join(args[2:], " ") {
+			return nil, refused
+		}
+		var out strings.Builder
+		for _, file := range splitZero([]byte(c.tree(args[3], args[4:]))) {
+			mode := "100644"
+			if slices.Contains(c.symlinks, file) {
+				mode = "120000"
+			}
+			out.WriteString(mode + " blob " + sideCommit + "\t" + file + "\x00")
+		}
+		return []byte(out.String()), nil
 	case line == "git ls-files -z":
 		return []byte(c.tracked), nil
 	case strings.HasPrefix(line, "git log --first-parent "):

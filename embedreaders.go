@@ -517,6 +517,25 @@ func patternTakes(pattern, rel string) bool {
 	return false
 }
 
+// EmbedPatterns returns the patterns of a Go file's //go:embed directives,
+// whatever its build constraint says; ok is false for a file that does not
+// parse.
+func EmbedPatterns(src []byte) (patterns []string, ok bool) {
+	parsed, ok := parseForEmbeds("", src)
+	if !ok {
+		return nil, false
+	}
+	for _, d := range embedDirectives(parsed.file) {
+		patterns = append(patterns, d.patterns...)
+	}
+	return patterns, true
+}
+
+// EmbedTakes reports whether a //go:embed pattern takes the file rel, named
+// from the directory of the package the pattern stands in: the file itself,
+// or a directory above it.
+func EmbedTakes(pattern, rel string) bool { return patternTakes(pattern, rel) }
+
 // readersOf returns the keys of the functions of files that can read the
 // //go:embed variable name, sorted, or why they cannot be told (the
 // comment at the top of this file).

@@ -1246,6 +1246,10 @@ func packageTestFile(file string) bool {
 	return true
 }
 
+// PackageTestFile reports whether the go command builds file into the test
+// binary of its package, by the file's path alone.
+func PackageTestFile(file string) bool { return packageTestFile(file) }
+
 // pick selects the recorded test at place at, if the tree under test still
 // has it, and reports whether it does. While a narrower level withholds a
 // pick (withhold) it selects nothing and reports false, and the test still
