@@ -200,6 +200,7 @@ func projectChanges(t *testing.T) map[string]string {
 		"the projects it depends on":              with(`["rules"]`, `["rules", "taxes"]`),
 		"its tags":                                with(`["go"]`, `["go", "slow"]`),
 		"its name":                                with(`"name": "orders"`, `"name": "order"`),
+		"its schema":                              with(`schemas/project-schema.json`, `schemas/other.json`),
 		"a key the rule does not know":            with(`"tags"`, `"generators": {}, "tags"`),
 		"targets that are no object":              with(`"targets": {`, `"targets": [], "was": {`),
 		"targets that are null":                   with(`"targets": {`, `"targets": null, "was": {`),
@@ -232,6 +233,9 @@ func TestAProjectFileThatMayChangeARunSaysAnotherThing(t *testing.T) {
 		if testimpact.SameRuns([]byte(src), []byte(src), nil) {
 			t.Errorf("%s on both sides: the two cannot be compared, and are the same", name)
 		}
+	}
+	if testimpact.SameRuns([]byte("{"), []byte("{}"), nil) || testimpact.SameRuns([]byte("{}"), []byte("{"), nil) {
+		t.Error("a file that cannot be compared says the same as one that says nothing")
 	}
 	if testimpact.SameRuns(nil, []byte(projectText), nil) || testimpact.SameRuns([]byte(projectText), nil, nil) || testimpact.SameRuns(nil, nil, nil) {
 		t.Error("a file that is not there says the same as one that is")
