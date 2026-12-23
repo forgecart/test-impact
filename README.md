@@ -216,7 +216,7 @@ A plan has one of three modes: `picked`, `empty` (no test runs) or `full` (every
 | `record -module <dir> -out <file>` | records the tests of a module, or of one shard (`-shard k/n`), or the tests a plan picks (`-plan`); tests run side by side, as many as the container's processors and memory allow (`-jobs`); `-variant <name>` records the pass of one of the config's variants; Linux only |
 | `merge -out <map> <shard>...` | folds shards into a map; with `-previous` and `-plan`, carries the tests that were not recorded again from the map before; a test recorded in more than one pass gets one record of all of them |
 | `fetch -repo <owner/name> -module <dir> -out <map>` | downloads the newest map that a push run of the recording workflow on the trunk published as an artifact; reads the token from `GH_TOKEN`; `-levels-out <file>` also writes the shared level file of the same artifact |
-| `plan -module <dir> -map <map> -out <plan>` | plans the tests a change reaches; `-base`, `-head` and `-trunk` say which change, and which maps to trust; with `-base`, `-levels <file>` and `-own <file>` name the shared and the pull request's own level files, and `-proven <commit>` an earlier head that was tested in full and was green ([`once`](docs/config.md#once-one-green-run-is-enough)); `-every` plans a recording of every test; `-variant <name>` plans one variant's pass |
+| `plan -module <dir> -map <map> -out <plan>` | plans the tests a change reaches; `-base`, `-head` and `-trunk` say which change, and which maps to trust; with `-base`, `-levels <file>` and `-own <file>` name the shared and the pull request's own level files, and `-proven <commit>` an earlier commit of the change that was tested in full and was green ([`once`](docs/config.md#once-one-green-run-is-enough)); `-every` plans a recording of every test; `-variant <name>` plans one variant's pass |
 | `action -plan <plan> -mode on\|shadow` | prints what to do with a plan |
 | `run -plan <plan>` | runs the picked tests; `-n` prints the `go test` calls only; `-count <n>` runs each that many times; `-packages <dir,...>` runs only the picks of those packages; `GOFLAGS` reaches `go test` as it is |
 | `compare -plan <plan> -log <file>` | holds a plan against the output of a run of every test: a `MISS` line for each failed test the plan left out, a `LEVELS` line for each one the levels left out; `-summary` appends Markdown, `-out` writes JSON |
@@ -393,8 +393,8 @@ These make the whole plan full, so every test of the module runs, with the reaso
 - a file code is generated from, changed together with a module version;
 - a shallow clone that lacks the base, the map's commit or the trunk.
 
-So a pull request that changes the gate's workflow runs every test on each of its runs, and once more in the merge queue.
-For a file that decides merely how the tests run, one such run is enough: mark its `fullRun` entry `once: true`, and name with `plan -proven <commit>` an earlier head of the pull request that was tested in full and was green.
+So a pull request that changes the gate's workflow runs every test on each of its runs, and in the merge queue each time the queue builds it.
+For a file that decides merely how the tests run, one such run is enough while the change stays as it was tested: mark its `fullRun` entry `once: true`, and name with `plan -proven <commit>` an earlier commit of the change that was tested in full and was green.
 See [when that is right, and what it gives up](docs/config.md#once-one-green-run-is-enough).
 
 ## Documentation
