@@ -94,7 +94,8 @@ type Rule struct {
 	Except []string
 	// Once marks a path that decides merely how the tests run: one green
 	// run of every test with its content is enough. The rule says nothing of
-	// a file that such a run of an earlier head answers for (Input.Proven).
+	// a file that such a run of an earlier commit of the change answers for
+	// (Input.Proven).
 	Once bool
 	// moduleFile marks the built-in rules of a module's go.mod and go.sum,
 	// which Input.BuildList answers for where it is worked out.
@@ -390,7 +391,7 @@ type Input struct {
 	// Seed's stand-in is chosen, and the records old are judged, as at the
 	// widest levels (withhold); stale=came may still leave them out.
 	Levels Levels
-	// Proven is an earlier head of the change that was tested in full, and
+	// Proven is an earlier commit of the change that was tested in full, and
 	// the files its run answers for; nil for none. A recording has none.
 	Proven *Proven
 	// protos is what an earlier selection from the same trees read of the

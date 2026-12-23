@@ -643,24 +643,33 @@ func (t Trust) Floor(rule RuleID) string {
 }
 
 // BuiltinFullRun are the rules every config has, before its own: a
-// module's files, the workspace's, and the config's own file.
+// module's files, the workspace's, and the config's own file. None is marked
+// Once; fullRules marks that of the config's file where the config says so.
 func BuiltinFullRun() []Rule {
 	return []Rule{
 		{Pattern: "**/go.mod", Why: "a module's requirements decide what every test binary is built from", moduleFile: true},
 		{Pattern: "**/go.sum", Why: "a module's requirements decide what every test binary is built from", moduleFile: true},
 		{Pattern: "go.work", Why: "the workspace decides which modules every test binary is built from"},
 		{Pattern: "go.work.sum", Why: "the workspace decides which modules every test binary is built from"},
-		{Pattern: DefaultConfigFile, Why: configWhy, Once: true},
+		{Pattern: DefaultConfigFile, Why: configWhy},
 	}
 }
 
 // fullRules are the rules of every test in the order they are read: the
 // built-in ones, the config's file where it lies under the root elsewhere
-// than DefaultConfigFile, then the config's own.
+// than DefaultConfigFile, then the config's own. The built-in rule of the
+// config's file is marked Once where a rule of the config so marked lists that
+// very path. A directory or a name that covers it does not mark it: the config
+// decides which tests a change picks at all.
 func (c *Config) fullRules() []Rule {
 	rules := BuiltinFullRun()
 	if c.File != "" && c.File != DefaultConfigFile {
-		rules = append(rules, Rule{Pattern: c.File, Why: configWhy, Once: true})
+		rules = append(rules, Rule{Pattern: c.File, Why: configWhy})
+	}
+	if c.File != "" && slices.ContainsFunc(c.FullRun, func(r Rule) bool { return r.Once && r.Pattern == c.File }) {
+		for i := range rules {
+			rules[i].Once = rules[i].Pattern == c.File
+		}
 	}
 	return append(rules, c.FullRun...)
 }

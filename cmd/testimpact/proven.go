@@ -6,6 +6,7 @@ package main
 import (
 	"cmp"
 	"flag"
+	"maps"
 	"slices"
 	"strings"
 
@@ -16,22 +17,31 @@ import (
 // provenFlag adds -proven to the flags of a subcommand that judges a change
 // from its base.
 func provenFlag(flags *flag.FlagSet) *string {
-	return flags.String("proven", "", "with -base: an earlier head of the same change that was tested in full and was green. A fullRun rule marked once, as the built-in rule of the config's own file is, then does not count for a file that is in this commit as it is now, that the commit's own change touched (since its merge base with -trunk, by default -base), and for which the commit's own config ran every test. A commit that cannot be read is not used, and a note says why")
+	return flags.String("proven", "", "with -base: an earlier commit of the same change that was tested in full and was green. A fullRun rule marked once then does not count for a file that the commit changed, since its merge base with -trunk (by default -base) and since its parent, and for which its own config ran every test. A commit is not used where any file it changed since that merge base is no longer as it was there, where it cannot be read, or where it answers for no changed file: every test then runs as without it, and a note says why")
 }
 
-// provenBy returns what the run of an earlier head of the change answers for
-// (-proven); nil where none is named. That every test ran at the commit and
-// passed is the caller's word. Which files it ran them for is read here:
+// provenBy returns what the run of an earlier commit of the change answers for
+// (-proven); nil where none is named. That the commit's run was green, and ran
+// all its plans asked for, is the caller's word. Which files it ran every test
+// for is read here, by the commit's own config (testimpact.Config.EveryTest):
+// those the commit changed since its merge base with the trunk, and since its
+// parent too. For the gate may have judged it from either: in a merge queue an
+// entry is built on the one ahead, and a gate that judges it from that one runs
+// no test for what the entry ahead changed.
 //
-//   - the commit's own change, since its merge base with the trunk, touched
-//     the file, and its own config ran every test for that
-//     (testimpact.Config.EveryTest);
-//   - the commit has the file with the content and the mode the tree under
-//     test has, or neither has it.
+// The run says that each test passes with these files and with all else the
+// commit's own change held. So the tree under test must hold all of that still:
+// every file the commit changed since its merge base with the trunk, with the
+// content and the mode it had there. Where one differs, a later push may have
+// taken code back, or an entry ahead may have left the merge queue, and a test
+// may fail that nothing in the change reaches: the file reads as its base does.
+// A file that is still in the change may hide the same, for a Go file is judged
+// by its functions, and one of them may be as it was before the change again.
 //
 // The head need not descend from the commit: a merge queue may squash the
-// change into a new one. A commit this cannot be read of answers for nothing.
-// It is never an error: the plan is as without it, and its notes say why.
+// change into a new one. A commit this cannot be read of, or that answers for
+// no changed file, is not used. It is never an error: the plan is as without
+// it, and its notes say why.
 func provenBy(g *git, cfg *testimpact.Config, commit, trunk, base, head string) *testimpact.Proven {
 	if commit == "" {
 		return nil
@@ -63,21 +73,48 @@ func provenBy(g *git, cfg *testimpact.Config, commit, trunk, base, head string) 
 	if len(forks) != 1 {
 		return unused("the commit has no single merge base with " + trunk + " in this clone, so its own change is not known")
 	}
+	// On an older trunk the tree under test lacks what the commit was tested
+	// with and did not change itself.
+	if !asked.isAncestor(forks[0], base) {
+		return unused("it lies on a later trunk than the change, whose base does not hold its merge base with " + trunk)
+	}
 	own, ownErr := asked.changes(forks[0], commit)
+	if ownErr == nil && len(own) == 0 {
+		return unused("it has no change of its own since its merge base with " + trunk + " (a commit that landed has none)")
+	}
+	parent := commit + "^1"
+	last, lastErr := asked.changes(parent, commit)
 	since, sinceErr := asked.changes(commit, head)
-	files := then.EveryTest(own, &trees{git: asked, root: g.root, base: forks[0], head: commit, cfg: &then})
-	for _, err := range []error{ownErr, sinceErr, asked.failed} {
+	change, changeErr := asked.changes(base, head)
+	// ran are the files the gate ran every test for if it judged the commit
+	// from another one.
+	ran := func(from string, changes []testimpact.Change) map[string]bool {
+		return then.EveryTest(changes, &trees{git: asked, root: g.root, base: from, head: commit, cfg: &then})
+	}
+	files, alone := ran(forks[0], own), ran(parent, last)
+	for _, err := range []error{ownErr, lastErr, sinceErr, changeErr, asked.failed} {
 		if err != nil {
 			return unused("git gave no answer about the commit: " + firstLine(err))
 		}
 	}
-	for _, c := range since {
-		delete(files, c.Path)
+	maps.DeleteFunc(files, func(file string, _ bool) bool { return !alone[file] })
+	p := &testimpact.Proven{Commit: commit, Files: files}
+	if !slices.ContainsFunc(change, func(c testimpact.Change) bool { return cfg.Spared(p, c.Path) }) {
+		return unused("no changed file is one that it is sure to have run every test for and whose rules are all marked once")
 	}
-	return &testimpact.Proven{Commit: commit, Files: files}
+	differs := map[string]bool{}
+	for _, c := range since {
+		differs[c.Path] = true
+	}
+	for _, c := range own {
+		if differs[c.Path] {
+			return unused(c.Path + ", which its own change touched, is no longer as it was there")
+		}
+	}
+	return p
 }
 
-// after judges the jobs after the run of an earlier head of the change, and
+// after judges the jobs after the run of an earlier commit of the change, and
 // returns the log's notes on it. A file that run answers for keeps no job for
 // a rule of every test (jobInput, buildList).
 func (r *reach) after(p *testimpact.Proven) []string {

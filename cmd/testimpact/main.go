@@ -110,10 +110,10 @@
 // rule is at its widest, without the own file the own level is the shared
 // one (in mode on, every rule at its widest), and the plan says why.
 //
-// With -base, -proven names an earlier head of the change that was tested in
+// With -base, -proven names an earlier commit of the change that was tested in
 // full and was green, for plan and for prune (proven.go): a rule of every test
-// marked once, as that of the config's own file is, does not count for a file
-// that is as it was there.
+// marked once does not count for a file that this commit ran every test for,
+// while all that the commit changed is still as it was there.
 //
 // modules prints the Go modules of the workspace, each of which has a map
 // of its own, and matrix turns their recording plans into the jobs of the
@@ -2021,7 +2021,7 @@ type trees struct {
 	// cfg says which test files declare tests (Config.Built) and where
 	// the fixtures lie (Database.FixturesDir).
 	cfg *testimpact.Config
-	// proven is the earlier head of the change that was tested in full
+	// proven is the earlier commit of the change that was tested in full
 	// (-proven); nil without one. buildList asks it.
 	proven *testimpact.Proven
 }

@@ -51,11 +51,19 @@ func TestAFileARunOfEveryTestAnswersForRunsNoTestByARuleMarkedOnce(t *testing.T)
 		pin      = "tools/pins/lint/go.mod"
 		steps    = "tools/steps/steps.go"
 	)
-	configAt := func(file string) *testimpact.Config {
+	// configAt is a config that is file, and marks the paths once besides.
+	configAt := func(file string, paths ...string) *testimpact.Config {
 		cfg := onceConfig()
 		cfg.File = file
+		for _, path := range paths {
+			cfg.FullRun = append(cfg.FullRun, testimpact.Rule{Pattern: path, Why: "the selector's config", Once: true})
+		}
 		return cfg
 	}
+	const (
+		selector = "ci/selector.yaml"
+		decides  = " changed: the selector's config decides every rule"
+	)
 	cases := []struct {
 		name string
 		cfg  *testimpact.Config // onceConfig by default
@@ -106,9 +114,37 @@ func TestAFileARunOfEveryTestAnswersForRunsNoTestByARuleMarkedOnce(t *testing.T)
 			name: "a file no rule lists", changed: map[string]string{"docs/a.md": "a"},
 			full: []string{"docs/a.md changed: no rule of the config says what it reaches (otherFiles: full)"},
 		},
-		{name: "the config", changed: map[string]string{testimpact.DefaultConfigFile: "a"}, noted: []string{testimpact.DefaultConfigFile}},
-		{name: "a config of another name", cfg: configAt("ci/selector.yaml"), changed: map[string]string{"ci/selector.yaml": "a"}, noted: []string{"ci/selector.yaml"}},
+		{
+			name: "the config", cfg: configAt(testimpact.DefaultConfigFile, testimpact.DefaultConfigFile), changed: map[string]string{testimpact.DefaultConfigFile: "a"},
+			noted: []string{testimpact.DefaultConfigFile},
+		},
+		{
+			name: "the config, which nothing marks", cfg: configAt(testimpact.DefaultConfigFile), changed: map[string]string{testimpact.DefaultConfigFile: "a"},
+			full: []string{testimpact.DefaultConfigFile + decides},
+		},
+		{
+			name: "a config of another name", cfg: configAt(selector, selector), changed: map[string]string{selector: "a"},
+			noted: []string{selector},
+		},
+		{
+			name: "a config of another name, which nothing marks", cfg: configAt(selector), changed: map[string]string{selector: "a"},
+			full: []string{selector + decides},
+		},
+		{
+			// Neither is a word on the config's own file.
+			name: "a config whose directory and whose name elsewhere are marked", cfg: configAt(selector, "ci/", "**/selector.yaml"), changed: map[string]string{selector: "a"},
+			full: []string{selector + decides},
+		},
+		{
+			name: "the default config beside one of another name, which marks both", cfg: configAt(selector, selector, testimpact.DefaultConfigFile), changed: map[string]string{testimpact.DefaultConfigFile: "a"},
+			full: []string{testimpact.DefaultConfigFile + decides},
+		},
+		{
+			name: "the default config beside one outside the workspace, which marks it", cfg: configAt("", testimpact.DefaultConfigFile), changed: map[string]string{testimpact.DefaultConfigFile: "a"},
+			full: []string{testimpact.DefaultConfigFile + decides},
+		},
 		{name: "the workspace file", changed: map[string]string{"go.work": "a"}, full: []string{"go.work changed: the workspace decides which modules every test binary is built from"}},
+		{name: "the workspace's sums", changed: map[string]string{"go.work.sum": "a"}, full: []string{"go.work.sum changed: the workspace decides which modules every test binary is built from"}},
 		{
 			// The tools are read first.
 			name: "a tool's file", changed: map[string]string{"tools/kube.sh": "a"},
@@ -198,7 +234,11 @@ func TestAFileARunOfEveryTestAnswersForRunsNoTestByARuleMarkedOnce(t *testing.T)
 func TestAFileIsSparedWhereEachRuleThatTakesItIsMarkedOnce(t *testing.T) {
 	t.Parallel()
 	cfg := onceConfig()
-	cfg.FullRun = append(cfg.FullRun, testimpact.Rule{Pattern: "tools/record.sh", Why: "it records the map", RecordingOnly: true})
+	cfg.File = testimpact.DefaultConfigFile
+	cfg.FullRun = append(cfg.FullRun,
+		testimpact.Rule{Pattern: "tools/record.sh", Why: "it records the map", RecordingOnly: true},
+		testimpact.Rule{Pattern: testimpact.DefaultConfigFile, Why: "the selector's config", Once: true},
+	)
 	for file, want := range map[string]bool{
 		".github/workflows/ci.yml":     true,
 		".github/workflows/record.yml": true, // the second rule is the recording's alone
@@ -210,6 +250,7 @@ func TestAFileIsSparedWhereEachRuleThatTakesItIsMarkedOnce(t *testing.T) {
 		"tools/pins/lint/go.mod":       true, // the versions answer for the built-in rule
 		"libs/a/go.mod":                false,
 		"go.work":                      false,
+		"go.work.sum":                  false,
 		"docs/a.md":                    false,
 		testimpact.DefaultConfigFile:   true,
 	} {
