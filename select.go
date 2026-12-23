@@ -896,9 +896,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // package that came after the map's commit, which no record knows: one the
 // map does not know and of which the repository held no Go file but test
 // files at the map's commit (heldGo); a file of the change that picks one
-// is reached. Where the change took a type away, such a test is also picked
-// for code it executed that names a member of the type (GoChange.Gone).
-// Which records are old is judged at every rule's widest
+// is reached. Which records are old is judged at every rule's widest
 // level. For any other file of the change an older record is trusted as it
 // stands: its test runs where the record reaches the file by the rules of a
 // change, as every test does, and that its binary links the file's package
@@ -907,6 +905,10 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // landing: a recording of every test after every push to the trunk, held
 // against what the gate selected (testimpact backstop -selections), names a
 // failed test the selection left out.
+//
+// The members of a type that went with the change (GoChange.Gone) are
+// followed by name to these tests, and to no other: whether one can have
+// held a value of the type, an old record does not say.
 func (s *selection) stale(changes []Change, plan *Plan) {
 	touched := map[string]bool{}
 	for _, c := range changes {
