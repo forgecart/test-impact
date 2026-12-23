@@ -111,11 +111,11 @@ func TestAChangedTestFileDeclarationReachesTheTestsThatNameIt(t *testing.T) {
 			"TestFour: references fake.Count of " + file + ", which changed",
 		},
 		{
-			"a method, by a test that names it alone, through an interface",
-			shopTest + "\nfunc TestSix(t *testing.T) { var c interface{ Count() int }; _ = c }\n",
-			edit(t, shopTest, "return f.n", "return f.n + 1") + "\nfunc TestSix(t *testing.T) { var c interface{ Count() int }; _ = c }\n", nil,
+			"a method, by a test that calls it through an interface on what a helper makes",
+			shopTest + "\nfunc made() interface{ Count() int } { return &fake{} }\n\nfunc TestSix(t *testing.T) { _ = made().Count() }\n",
+			edit(t, shopTest, "return f.n", "return f.n + 1") + "\nfunc made() interface{ Count() int } { return &fake{} }\n\nfunc TestSix(t *testing.T) { _ = made().Count() }\n", nil,
 			[]string{"TestFour", "TestSix"},
-			"TestSix: references fake.Count of " + file + ", which changed",
+			"TestSix: references made, which references fake.Count of " + file + ", which changed",
 		},
 		{
 			"a method, by a test that names a type that embeds its type",
@@ -167,10 +167,10 @@ func TestAChangedTestFileDeclarationReachesTheTestsThatNameIt(t *testing.T) {
 		},
 		{
 			"a method a test reaches by reflection on its name",
-			shopTest + "\nfunc value() any { return nil }\n\nfunc TestSix(t *testing.T) { _ = reflect.ValueOf(value()).MethodByName(\"Count\") }\n",
-			edit(t, shopTest, "return f.n", "return f.n + 1") + "\nfunc value() any { return nil }\n\nfunc TestSix(t *testing.T) { _ = reflect.ValueOf(value()).MethodByName(\"Count\") }\n", nil,
+			shopTest + "\nfunc value() any { return &fake{} }\n\nfunc TestSix(t *testing.T) { _ = reflect.ValueOf(value()).MethodByName(\"Count\") }\n",
+			edit(t, shopTest, "return f.n", "return f.n + 1") + "\nfunc value() any { return &fake{} }\n\nfunc TestSix(t *testing.T) { _ = reflect.ValueOf(value()).MethodByName(\"Count\") }\n", nil,
 			[]string{"TestFour", "TestSix"},
-			"TestSix: references fake.Count of " + file + ", which changed",
+			"TestSix: references value, which references fake.Count of " + file + ", which changed",
 		},
 		{
 			"an import the testing package links that came, and one that went",
@@ -210,6 +210,202 @@ func TestAChangedTestFileDeclarationReachesTheTestsThatNameIt(t *testing.T) {
 			name, reason, _ := strings.Cut(c.wantReason, ": ")
 			if reasons[name] != reason {
 				t.Errorf("the reason of %s = %q, want %q", name, reasons[name], reason)
+			}
+		})
+	}
+}
+
+// A method of a type the test files define is followed by the name of the
+// type: a test that holds a value of it names the type, or a declaration
+// that leads to it. fake.Count changed its body in every case, and came,
+// went or changed its signature beside it where code of the case does not
+// name it on a fake.
+func TestAMethodOfATestTypeIsFollowedByTheNameOfItsType(t *testing.T) {
+	t.Parallel()
+	const file = "e2e/shop/shop_test.go"
+	const outside = "package shop_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/repo/e2e/shop\"\n)\n\n"
+	changes := map[string]string{
+		"its body":      edit(t, shopTest, "return f.n", "return f.n + 1"),
+		"its signature": edit(t, shopTest, "Count() int { return f.n }", "Count() int64 { return int64(f.n) }"),
+		"it went":       edit(t, shopTest, "func (f *fake) Count() int { return f.n }\n", ""),
+	}
+	cases := []struct {
+		name string
+		// tail is the end of the test file in both trees, more its package's
+		// other files.
+		tail string
+		more map[string]string
+		// also are the tests reached beside TestFour, which makes a fake.
+		also []string
+	}{
+		// Code that only shares the method's name.
+		{"an interface that no fake is stored in", "func TestSix(t *testing.T) { var c interface{ Count() int }; _ = c }", nil, nil},
+		{"a method of another test type", "type other struct{}\n\nfunc (other) Count() int { return 2 }\n\nfunc TestSix(t *testing.T) { _ = other{}.Count() }", nil, nil},
+		{"a method of a type of the package's own code", "func TestSix(t *testing.T) { _ = (&Store{}).Count() }", nil, nil},
+		{"a function of an imported package", "func TestSix(t *testing.T) { _ = strings.Count(\"a\", \"b\") }", nil, nil},
+		{"a type of an imported package, by a helper", "func amount() money.Count { return 1 }\n\nfunc TestSix(t *testing.T) { _ = amount() }", nil, nil},
+		{"a function of the package", "func Count() int { return 1 }\n\nfunc TestSix(t *testing.T) { _ = Count() }", nil, nil},
+		{"a local variable", "func TestSix(t *testing.T) { Count := 1; _ = Count }", nil, nil},
+		{"a field, and the key of a literal", "type stats struct{ Count int }\n\nfunc TestSix(t *testing.T) { s := stats{Count: 1}; _ = s.Count }", nil, nil},
+		{"the name of a subtest", "func TestSix(t *testing.T) { t.Run(\"Count\", func(t *testing.T) {}) }", nil, nil},
+		{"a reflection on another value", "func TestSix(t *testing.T) { _ = reflect.ValueOf(&Store{}).MethodByName(\"Count\") }", nil, nil},
+		{"a type of the external test package", "", map[string]string{"ext_test.go": outside + "type other struct{}\n\nfunc (other) Count() int { return 2 }\n\nfunc TestOutside(t *testing.T) { _ = other{}.Count() }\n"}, nil},
+		// Code that may hold a fake.
+		{"what a helper makes, through an interface", "func made() interface{ Count() int } { return &fake{} }\n\nfunc TestSix(t *testing.T) { _ = made().Count() }", nil, []string{"TestSix"}},
+		{"what a helper of a helper makes", "func made() any { return &fake{} }\n\nfunc handed() any { return made() }\n\nfunc TestSix(t *testing.T) { _ = handed() }", nil, []string{"TestSix"}},
+		{"a type that embeds it, whose value a helper makes", "type wrapper struct{ *fake }\n\nfunc wrapped() wrapper { return wrapper{} }\n\nfunc TestSix(t *testing.T) { _ = wrapped().Count() }", nil, []string{"TestSix"}},
+		{"a type with a field of it", "type stage struct{ c *fake }\n\nfunc TestSix(t *testing.T) { var s stage; _ = s.c.Count() }", nil, []string{"TestSix"}},
+		{"a method value a helper returns", "func counter() func() int { return (&fake{}).Count }\n\nfunc TestSix(t *testing.T) { _ = counter()() }", nil, []string{"TestSix"}},
+		{"a method expression in a table", "var table = []func(*fake) int{(*fake).Count}\n\nfunc TestSix(t *testing.T) { _ = table[0](nil) }", nil, []string{"TestSix"}},
+		{"a table whose elements leave the type out", "var fakes = []fake{{n: 1}}\n\nfunc TestSix(t *testing.T) { for i := range fakes { _ = fakes[i].Count() } }", nil, []string{"TestSix"}},
+		{"a generic helper on what another makes", "func total[C interface{ Count() int }](c C) int { return c.Count() }\n\nfunc made() *fake { return nil }\n\nfunc TestSix(t *testing.T) { _ = total(made()) }", nil, []string{"TestSix"}},
+		{"a value made of a function's type alone", "func take(f fake) {}\n\nfunc zero[T any](func(T)) (z T) { return }\n\nfunc TestSix(t *testing.T) { z := zero(take); _ = z.Count() }", nil, []string{"TestSix"}},
+		{"an alias of the type", "type alias = fake\n\nfunc TestSix(t *testing.T) { var a alias; _ = a.Count() }", nil, []string{"TestSix"}},
+		{"a template that calls it by its name", "func value() any { return &fake{} }\n\nfunc TestSix(t *testing.T) { _ = template.Must(template.New(\"\").Parse(\"{{.Count}}\")).Execute(io.Discard, value()) }", nil, []string{"TestSix"}},
+		{"a channel of it", "func stream() chan *fake { return nil }\n\nfunc TestSix(t *testing.T) { _ = (<-stream()).Count() }", nil, []string{"TestSix"}},
+		{"an interface whose method returns it", "type maker interface{ make() *fake }\n\nfunc with(m maker) int { return m.make().Count() }\n\nfunc TestSix(t *testing.T) { _ = with(nil) }", nil, []string{"TestSix"}},
+		{"another test file's helper", "", map[string]string{"made_test.go": "package shop\n\nimport \"testing\"\n\nfunc made() any { return &fake{} }\n\nfunc TestSix(t *testing.T) { _ = made() }\n"}, []string{"TestSix"}},
+		{"the external test package, by an alias", "", map[string]string{"export_test.go": "package shop\n\ntype Fake = fake\n", "ext_test.go": outside + "func TestOutside(t *testing.T) { _ = (&shop.Fake{}).Count() }\n"}, []string{"TestOutside"}},
+		{"the external test package, by a helper", "", map[string]string{"export_test.go": "package shop\n\nfunc Made() interface{ Count() int } { return &fake{} }\n", "ext_test.go": outside + "func TestOutside(t *testing.T) { _ = shop.Made().Count() }\n"}, []string{"TestOutside"}},
+	}
+	for _, c := range cases {
+		for what, changed := range changes {
+			t.Run(c.name+", "+what, func(t *testing.T) {
+				t.Parallel()
+				tail := "\n" + c.tail + "\n"
+				reasons, why := testimpact.ReachOfTestFile(shopPackage(changed+tail, c.more), file, shopTest+tail)
+				if why != "" {
+					t.Fatalf("the change could not be told apart: %s", why)
+				}
+				want := append([]string{"TestFour"}, c.also...)
+				slices.Sort(want)
+				if got := slices.Sorted(maps.Keys(reasons)); !slices.Equal(got, want) {
+					t.Errorf("reached %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+// A method that did not change, and names what did, is on the way to it by
+// the name of its type as well.
+func TestAMethodOfATestTypeThatNamesAChangeIsFollowedByTheNameOfItsType(t *testing.T) {
+	t.Parallel()
+	const file = "e2e/shop/shop_test.go"
+	const tail = `
+type crate struct{}
+
+func (crate) Size() int { return helper() }
+
+func packed() any { return crate{} }
+
+func TestSix(t *testing.T) { _ = packed() }
+
+func TestSeven(t *testing.T) { _ = len(t.Name()) + shelf.Size() }
+
+func TestEight(t *testing.T) { _ = reflect.ValueOf(crate{}).MethodByName("Size") }
+`
+	old, updated := shopTest+tail, edit(t, shopTest, "func helper() int { return 1 }", "func helper() int { return 2 }")+tail
+	reasons, why := testimpact.ReachOfTestFile(shopPackage(updated, nil), file, old)
+	if why != "" {
+		t.Fatalf("the change could not be told apart: %s", why)
+	}
+	if got, want := slices.Sorted(maps.Keys(reasons)), []string{"TestEight", "TestOne", "TestSix", "TestThree", "TestTwo"}; !slices.Equal(got, want) {
+		t.Errorf("reached %q, want %q: TestSeven names a Size of another package's type", got, want)
+	}
+	if got, want := reasons["TestSix"], "references packed, which references crate.Size, which references helper of "+file+", which changed"; got != want {
+		t.Errorf("the reason of TestSix = %q, want %q", got, want)
+	}
+}
+
+// Whose method it is cannot be told by the name of a type that is, or may
+// be, one of the package's non-test code too: a value of such a type may
+// come from any code.
+func TestAMethodOfATypeThatMayBeTheNonTestCodesReachesThePackage(t *testing.T) {
+	t.Parallel()
+	const file = "e2e/shop/shop_test.go"
+	count := []string{shopTest, edit(t, shopTest, "return f.n", "return f.n + 1")}
+	helper := []string{shopTest, edit(t, shopTest, "func helper() int { return 1 }", "func helper() int { return 2 }")}
+	cases := []struct {
+		name string
+		// change is the test file at the map's commit and in the tree under
+		// test, tail the end of both.
+		change []string
+		tail   string
+		more   map[string]string
+		why    string // part of why
+	}{
+		{
+			"a type the package's own code declares, under a name the external test package gives one too",
+			[]string{
+				"package shop\n\nfunc (c *Cart) Count() int { return 1 }\n",
+				"package shop\n\nfunc (c *Cart) Count() int { return 2 }\n",
+			}, "",
+			map[string]string{"cart.go": "package shop\n\ntype Cart struct{}\n", "ext_test.go": "package shop_test\n\ntype Cart struct{}\n"},
+			"Cart.Count is a method of Cart, which the package's non-test code declares",
+		},
+		{
+			"a type the package's own code declares, under a name the external test package gives an alias",
+			[]string{
+				"package shop\n\nfunc (c *Cart) Count() int { return 1 }\n",
+				"package shop\n\nfunc (c *Cart) Count() int { return 2 }\n",
+			}, "",
+			map[string]string{"cart_gen.go": "package shop\n\ntype (\n\tCart struct{}\n)\n", "ext_test.go": "package shop_test\n\ntype Cart = int\n"},
+			"Cart.Count is a method of Cart, which the package's non-test code declares",
+		},
+		{
+			"a type no file declares, as one of generated code no commit holds",
+			[]string{
+				"package shop\n\nfunc (r *Row) Count() int { return 1 }\n",
+				"package shop\n\nfunc (r *Row) Count() int { return 2 }\n",
+			}, "", nil,
+			"Row.Count is a method of Row, which the package's non-test code declares",
+		},
+		{
+			"an alias of a type of the package's own code",
+			[]string{
+				"package shop\n\ntype mine = Store\n\nfunc (m *mine) Count() int { return 1 }\n",
+				"package shop\n\ntype mine = Store\n\nfunc (m *mine) Count() int { return 2 }\n",
+			}, "", nil,
+			"mine.Count is a method of mine, which the package's non-test code declares",
+		},
+		{
+			"a type another test file declares, and a file of the package that does not parse may",
+			[]string{
+				"package shop\n\nfunc (c *Cart) Count() int { return 1 }\n",
+				"package shop\n\nfunc (c *Cart) Count() int { return 2 }\n",
+			}, "",
+			map[string]string{"broken.go": "package shop\n\nfunc broken( {\n", "cart_test.go": "package shop\n\ntype Cart struct{}\n"},
+			"Cart.Count is a method of Cart, which the package's non-test code declares",
+		},
+		{
+			"an alias of a type of the package's own code, under a name the external test package gives a type",
+			[]string{
+				"package shop\n\ntype mine = Store\n\nfunc (m *mine) Count() int { return 1 }\n",
+				"package shop\n\ntype mine = Store\n\nfunc (m *mine) Count() int { return 2 }\n",
+			}, "",
+			map[string]string{"ext_test.go": "package shop_test\n\ntype mine struct{}\n"},
+			"mine.Count is a method of mine, which the package's non-test code declares",
+		},
+		{
+			"a method of the package's own type that names what changed",
+			helper, "func (s *Store) Label() int { return outer() }\n\nfunc TestSix(t *testing.T) { _ = Describe(&Store{}) }", nil,
+			"Store.Label is a method of Store, which the package's non-test code declares and may call through an interface, and references outer, which references helper of " + file + ", which changed",
+		},
+		{
+			"a method of the package's own type that hands out a fake",
+			count, "func (s *Store) Counter() Counter { return &fake{} }\n\nfunc TestSix(t *testing.T) { _ = CounterOf(&Store{}).Count() }",
+			map[string]string{"counter.go": "package shop\n\ntype Counter interface{ Count() int }\n\nfunc CounterOf(v any) Counter { return v.(interface{ Counter() Counter }).Counter() }\n"},
+			"Store.Counter is a method of Store, which the package's non-test code declares and may call through an interface, and references fake.Count of " + file + ", which changed",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			tail := "\n" + c.tail + "\n"
+			reasons, why := testimpact.ReachOfTestFile(shopPackage(c.change[1]+tail, c.more), file, c.change[0]+tail)
+			if !strings.Contains(why, c.why) {
+				t.Errorf("why = %q, want it to hold %q (reached %q)", why, c.why, slices.Sorted(maps.Keys(reasons)))
 			}
 		})
 	}

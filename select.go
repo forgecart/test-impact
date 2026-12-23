@@ -1962,6 +1962,7 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 			return ok && s.structIn(inner, old)(name)
 		},
 		interfaces: s.interfacesIn(dir, old),
+		went:       s.wentFrom(dir),
 		constants: func(name string) bool {
 			return s.pureIn(dir, old).constants[name]
 		},
@@ -2112,6 +2113,25 @@ func (s *selection) readInterfaces(dir string, old bool, read func(string) []byt
 		return nil
 	}
 	return names
+}
+
+// wentFrom answers whether a type went from the package in dir: a file that
+// changed since the map's commit defined it there, and no file of the tree
+// under test, test files among them, declares its name. A type that moved
+// to another file of the package did not go, and none did from a package
+// that does not read whole (readInterfaces).
+func (s *selection) wentFrom(dir string) func(string) bool {
+	return func(name string) bool {
+		if s.interfacesIn(dir, false)("") || s.declaredIn(dir, false)(name) {
+			return false
+		}
+		for _, c := range append(slices.Clone(s.in.Changes), s.in.Since...) {
+			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && declaredTypes(s.in.Source.Old(c.Path))[name] {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // declaredIn answers whether the package in dir declares a name at package
