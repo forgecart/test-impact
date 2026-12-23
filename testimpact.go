@@ -169,9 +169,11 @@
 //     that the rule of init functions above picks for its start is none).
 //     Of the others only those run that used what Seed's writes reach
 //     (dbuse.go has every fallback);
-//   - its own test function changed; it names, directly or through other
-//     declarations of its package's test files, a declaration of a test
-//     file of its package that changed outside the test functions
+//   - its own test function changed, or that of a test whose name it hands
+//     on in a package whose test files start a test in a child process
+//     (startsTests); it names, directly or through other declarations of its
+//     package's test files, a declaration of a test file of its package that
+//     changed outside the test functions
 //     (testrefs.go has the rule, and every fallback to all of the
 //     package's tests: a file that came or went, TestMain, an init function
 //     or an initialiser that runs at start, an import that leaves the

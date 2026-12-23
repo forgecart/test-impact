@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // The tests a test file's declarations reach. A recording cannot say which
@@ -31,8 +32,13 @@ import (
 //
 //   - a name is a use wherever it stands: a call, a function value handed
 //     on or put in a table, a selector, a field, a key, a local of the same
-//     name; a string literal that reads as a name too, for reflection by
 //     name;
+//   - a string literal is a use of the tests whose names it holds, for a test
+//     may start another one so, in a child process
+//     (exec.Command(os.Args[0], "-test.run=^TestHelper$")). One that is only
+//     compared starts none: switch t.Name() { case "TestA": }. Nor is one a
+//     use of anything else: a program finds no function, variable, constant
+//     or type by a text, and a method only on a value it holds;
 //   - a method of a type the test files define is named by the type's name
 //     alone, as a field of it is: code that calls it, by its name, through
 //     an interface or a type that embeds its own, or by reflection, holds a
@@ -89,8 +95,8 @@ type testDecl struct {
 	// names are the names code reaches it by: its own, and a method's
 	// receiver type's too (testRefs.uses says which of the two counts).
 	names []string
-	// refs are the names its text holds, its own name left out, and the
-	// string literals that read as a name.
+	// refs are the names its text holds, its own name left out, and those of
+	// tests that its string literals hand on (namesIn).
 	refs map[string]bool
 	// start marks what runs as the test process starts: an init function,
 	// TestMain, a variable whose initialiser calls or receives. fails marks
@@ -325,22 +331,47 @@ func (r *testRefs) add(file string, decl ast.Decl, scope initScope) {
 	}
 }
 
-// namesIn adds to names every identifier under node, and every string
-// literal that reads as one.
+// startFlag is the flag by which a test binary runs some of its tests, and so
+// the one a test starts another by, in a child process.
+const startFlag = "test.run"
+
+// namesIn adds to names every identifier under node, and the names of tests
+// that its string literals hand on: those that are not only compared.
 func namesIn(node ast.Node, names map[string]bool) {
+	compared := map[ast.Expr]bool{}
 	ast.Inspect(node, func(n ast.Node) bool {
 		switch e := n.(type) {
 		case *ast.Ident:
 			names[e.Name] = true
+		case *ast.CaseClause:
+			for _, value := range e.List {
+				compared[ast.Unparen(value)] = true
+			}
+		case *ast.BinaryExpr:
+			if e.Op == token.EQL || e.Op == token.NEQ {
+				compared[ast.Unparen(e.X)], compared[ast.Unparen(e.Y)] = true, true
+			}
 		case *ast.BasicLit:
-			if e.Kind == token.STRING {
-				if text, err := strconv.Unquote(e.Value); err == nil && token.IsIdentifier(text) {
-					names[text] = true
-				}
+			if text, err := strconv.Unquote(e.Value); err == nil && !compared[e] {
+				testNames(text, names)
 			}
 		}
 		return true
 	})
+}
+
+// testNames adds to names those in a text that the go command could run a
+// function by. A text with a blank is a sentence, unless it holds the flag
+// that picks tests: " -test.run=^TestHelper$" is a part of a command line.
+func testNames(text string, names map[string]bool) {
+	if strings.ContainsFunc(text, unicode.IsSpace) && !strings.Contains(text, startFlag) {
+		return
+	}
+	for _, name := range strings.FieldsFunc(text, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		if isTestName(name) || strings.HasPrefix(name, "Benchmark") {
+			names[name] = true
+		}
+	}
 }
 
 // changedDecl is a declaration of a test file that changed, came or went.
