@@ -385,10 +385,6 @@ func (s *selection) testLinks(dir string, external bool) (linked map[string]bool
 // may be gone from the binary, with what it ran at start. Of a module whose
 // version a landing may have moved, no import is read.
 func (s *selection) landedLinks(dir string, external bool, linked map[string]bool) string {
-	if s.sinceBase {
-		// The landings themselves are held against the map's commit.
-		return ""
-	}
 	waits := s.testWalk(dir, external, true)
 	for _, c := range s.in.Since {
 		of, test := path.Dir(c.Path), strings.HasSuffix(c.Path, "_test.go")
@@ -402,7 +398,7 @@ func (s *selection) landedLinks(dir string, external bool, linked map[string]boo
 		is, _ := importSpecs(s.before(c.Path))
 		for _, spec := range slices.Concat(was, is) {
 			came, went := !importsPath(was, spec.path), !importsPath(is, spec.path)
-			if came && !linked[spec.path] || went && !waits[spec.path] && !testBinaryStd[spec.path] {
+			if came && !linked[spec.path] || went && !waits[spec.path] {
 				return "the map does not say what the test binary of " + dir + " links since a landing after the map's commit changed the import of " + spec.path + " in " + c.Path
 			}
 		}
