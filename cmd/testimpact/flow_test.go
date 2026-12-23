@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -62,6 +63,20 @@ type clone struct {
 	broken bool
 	// brokenFile is the one file git gives no answer about.
 	brokenFile string
+	// whole says that blobs hold every file of a commit: git ls-tree -r then
+	// answers with those, and with tracked for any commit without it.
+	// brokenTree is the git ls-tree -r git gives no answer to, by what
+	// follows its flags.
+	whole      bool
+	brokenTree string
+	// brokenDiff is the range git diff gives no answer to, as diffs names
+	// it.
+	brokenDiff string
+	// jobless are the modules without a job in the matrix, and targets those
+	// whose one job is of a target of its own; remap changes the map of each
+	// module before prune reads it (jobsKept).
+	jobless, targets []string
+	remap            func(m *testimpact.Map)
 	// listed is what go list answers; binary what the test binary does,
 	// by test.
 	listed string
@@ -257,6 +272,9 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 		}
 		return nil, refused
 	case strings.HasPrefix(line, "git diff --name-status --no-renames -z "):
+		if c.brokenDiff != "" && c.brokenDiff == strings.Join(args[4:], " ") {
+			return nil, refused
+		}
 		if answer, ok := c.diffs[strings.TrimPrefix(line, "git diff --name-status --no-renames -z ")]; ok {
 			return []byte(answer), nil
 		}
@@ -264,7 +282,10 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 	case line == "git ls-files --others --exclude-standard -z":
 		return []byte(c.untracked), nil
 	case strings.HasPrefix(line, "git ls-tree -r --name-only -z "):
-		return []byte(c.tracked), nil
+		if c.brokenTree != "" && c.brokenTree == strings.Join(args[4:], " ") {
+			return nil, refused
+		}
+		return []byte(c.tree(args[4], args[5:])), nil
 	case line == "git ls-files -z":
 		return []byte(c.tracked), nil
 	case strings.HasPrefix(line, "git log --first-parent "):
@@ -281,7 +302,7 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 		if c.work == "" {
 			return nil, refused
 		}
-		return []byte(c.work), nil
+		return c.asked(c.work, args), nil
 	case name == "env" && strings.Contains(line, " go list -m "):
 		return resolveLikeGo(dir)
 	case strings.HasPrefix(line, "go list "):
@@ -326,6 +347,54 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 	}
 	c.t.Errorf("the command started %q, which the test does not answer", line)
 	return nil, refused
+}
+
+// tree is what git ls-tree -r answers for a commit: its files, or those under
+// a directory alone where dirs names one ("proto/").
+func (c *clone) tree(commit string, dirs []string) string {
+	files := strings.Split(strings.TrimSuffix(c.tracked, "\x00"), "\x00")
+	if c.whole {
+		files = nil
+		for name := range c.blobs {
+			if file, ok := strings.CutPrefix(name, commit+":"); ok {
+				files = append(files, file)
+			}
+		}
+		slices.Sort(files)
+	}
+	var out strings.Builder
+	for _, file := range files {
+		if file != "" && (len(dirs) == 0 || strings.HasPrefix(file, dirs[0])) {
+			out.WriteString(file + "\x00")
+		}
+	}
+	return out.String()
+}
+
+// asked is what go list -json=<fields> prints of packages: the fields it is
+// asked for, and no other.
+func (c *clone) asked(packages string, args []string) []byte {
+	c.t.Helper()
+	var fields []string
+	for _, arg := range args {
+		if list, ok := strings.CutPrefix(arg, "-json="); ok {
+			fields = strings.Split(list, ",")
+		}
+	}
+	var out bytes.Buffer
+	for decoder := json.NewDecoder(strings.NewReader(packages)); decoder.More(); {
+		var p map[string]json.RawMessage
+		if err := decoder.Decode(&p); err != nil {
+			c.t.Fatalf("read the packages go list answers with: %v", err)
+		}
+		maps.DeleteFunc(p, func(field string, _ json.RawMessage) bool { return !slices.Contains(fields, field) })
+		line, err := json.Marshal(p)
+		if err != nil {
+			c.t.Fatalf("write a package as go list does: %v", err)
+		}
+		out.Write(append(line, '\n'))
+	}
+	return out.Bytes()
 }
 
 // gate returns the channel that is closed when what name says has

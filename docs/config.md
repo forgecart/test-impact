@@ -573,13 +573,53 @@ Generated code and what it is generated from.
   Generated code must be in place before `record`.
 - `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file code is generated from always counts.
   When a module version moves in the same change, such a file makes the plan full: code generated from it may link a module no recording has seen.
-- `proto.root`: the directory of the `.proto` files code is generated from; `prune` reads their imports, to learn what the generated packages import.
-  `proto.importsEvery`: generated packages that import every package of proto code.
+- `proto.root`: the directory of the `.proto` files code is generated from. They import each other by their paths under it.
+  `prune` reads their imports, to learn what the generated packages import and which jobs build with the code of a changed one. It needs the key for that: without it, or with `.`, which counts as not set, a changed `.proto` file keeps every job.
+  `proto.importsEvery`: generated packages that import every package of proto code, or that hold code made from any `.proto` file.
 
 **Proto files.** A changed `.proto` file code is generated from picks the tests that executed its generated code (the package its `go_package` names, the registration every process runs left out) and the tests that read its descriptor.
 When its `go_package` names no directory of the workspace, nothing says which code it makes, and every test runs.
 A `.proto` file under a `testdata` directory is a fixture, which the go command leaves out, and so is, with `proto.root` set, a `.proto` file outside the root: no code is generated from either, whatever its `go_package` says.
 It is judged like any other file: it picks the tests that opened it, and with `otherFiles: full` a fixture outside the planned module runs every test unless `quiet` lists it.
+
+For `prune`, a changed `.proto` file code is generated from keeps the job of every module that builds with a package generated from it: the one its `go_package` names, at the base or at the head, with its service package, those of the `.proto` files that import it, directly or through others, and those of `proto.importsEvery`.
+A module builds with the packages that lie in it, and with those that they or their tests import, directly or through others, in a file that a build constraint leaves out too.
+The other jobs may be left out.
+Every job stays when:
+
+- `proto.root` is not set;
+- a `.proto` file under the root does not parse, names no `go_package`, or imports another one by a path that does not start at the root;
+- the `go_package` of the changed file lies outside the workspace;
+- no job of the matrix builds with a package made from the changed file: a file that breaks the generation breaks every job, and none would show it;
+- the changed file lies under the root and may be the generator's own: one that is neither a `.proto` file nor a Go file, such as a `buf.yaml`, or a Go file that has a `//go:generate` line, is of `package main` or does not parse.
+
+A generator may write to more packages than those, such as the mocks of a further plugin.
+So a module also keeps its job when it builds with a package that no rule of this section answers for and that may hold such code:
+
+- one that is not in the tree;
+- one with a path element of `dirs`, though hand-written files lie in it too;
+- one that the modules' maps (`prune -maps`) do not show to be hand-written. A map names the file of each function that a test binary linked when it ran for the recording, and the repository held every such file.
+  A package that came later or that no test links is not shown. Only a package of the module itself that no test links is let pass.
+
+The recording after a landing runs only the tests the landing reaches. Its map may name a package that some other test binary has come to link since every test was last recorded together, and not what that package holds.
+So such a map shows a package only where its own tests ran, where a test executed one of its functions, or where a package that it shows and that has not changed since then imports it.
+What that costs: where no test executes a function of a package, one of constants or types say, and every package that imports it has changed since then, each module that builds with it keeps its job.
+The clone must hold the commit of that recording (`fetch-depth: 0` in `actions/checkout`). Without it, each package that has no tests of its own and of which no test executes a function costs those jobs.
+
+A module without a map keeps its job, and so does every module when `prune` is given no maps: nothing names the generated packages it may hold.
+
+**What the config has to name.** `prune` cannot see the following. Where the config does not name it, a job that the change breaks can be left out of the matrix, and nothing says so:
+
+- The `go_package` of a file must name the package its code goes to.
+  Where the generator puts the code elsewhere (buf's managed mode, an `M` option of protoc), the `.proto` files belong in `nx.jobInputs` or `fullRun`.
+- What else the generated code depends on belongs there too: the generator's configuration and scripts outside the root, the versions and the code of its plugins, the packages that a program under the root imports, and the `.proto` files of a second root.
+- So do the `.proto` files of a generated file that a Go package embeds, such as an OpenAPI document.
+- So do the `.proto` files where a plugin writes an import of a hand-written package of the workspace into the package their `go_package` names.
+  `prune` takes that package to import what the `.proto` files say, and knows the rest only for a module that built with it when its map was recorded.
+- Any further package that holds code generated from `.proto` files belongs in `proto.importsEvery`, whether or not hand-written files lie in it.
+  The maps are no more than a safety net: they do not show generated code without functions or in test files, any that no test links, or any that came after they were recorded.
+
+Once the config names all of that, `nx.jobInputs` needs no entry for the `.proto` files under the root. Until then, list them there: a file of `nx.jobInputs` keeps every job, and each job's plan still picks its tests. A file of `fullRun` runs every test as well.
 
 `generated.sqlc` describes typed queries made by sqlc. It names sqlc's own config files, or gives a fixed layout, or both:
 
@@ -818,8 +858,10 @@ The section is absent by default: a project file is then an ordinary file, and `
 | `nx.testsOnly` | list of `<project>:<target>` | `[]` | an entry without a project or a target |
 
 - `projectFile`: the base name of a project's file, usually `project.json`.
-  A changed project file runs every test of the planned module when it is the root's, the module's own, one of a directory the module lies under, or one inside the module.
+  A changed project file runs every test of the planned module when it is the root's, the module's own, one of a directory the module lies under, or one inside the module, unless only its comments (keys that start with `//`) or the `inputs` of a `test` or `lint` target that leaves no files ([Nx](nx.md#changes-to-nxs-own-files)) changed.
 - `jobInputs`: files that every Go job reads beside the code, such as Nx's named inputs. For `prune`, a change to one keeps every job.
+  The `.proto` files code is generated from are judged by who builds with that code, once the config names what that takes ([`generated`](#generated)). List them here until it does, and when a Go job reads them otherwise, such as a linter that opens them.
+  Do list what that code is generated with, here or under `fullRun`: the generator's configuration outside `generated.proto.root`, the versions of its plugins, a second root of `.proto` files.
 - `judgedInputs`: named inputs of `nx.json` whose files `prune` already judges, such as `goModule` or `goWorkspace`.
 - `implicitDependencies`: projects a module may name in its project file's `implicitDependencies` without keeping its job.
 - `testsOnly`: the jobs of the matrix, by their `project` field, whose only work is tests run by a plan. Only these can be left out when their plan picks no test.
@@ -938,14 +980,17 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
   - `counts`: the failures that count as the pull request's own red. Only `test`, a picked test that failed, exists for now.
   - `testimpact prlevels` works out the own level before the gate plans. It reads the gate's runs of this repository and workflow that are the pull request's own: its `pull_request` runs of its head branch that GitHub ties to it, and its `merge_group` runs, whose head branch starts with `gh-readonly-queue/<trunk>/pr-<n>-`. Each attempt of a run is read on its own, and each job's artifact of it; attempts are replayed in the order their artifacts were kept, so a run run again comes after the runs between.
     The queue's runs are listed down to the first page older than the pull request's oldest run of its own; without one (GitHub ties a fork's runs to no pull request), the newest page alone.
-    It starts at the shared level, clamped to the floors. An attempt whose verdict holds an `own` failure of a test the plan picked applies `onRed`, even in a run that was cancelled after; an attempt that ended in `success` and planned the module applies `onGreen`, whatever flakes its verdict holds; a flake, an inherited or nontest failure, a cancelled run and a missing verdict move nothing. After each the level is put back to the shared level wherever it is narrower.
+    It starts at the shared level, clamped to the floors. An attempt whose verdict holds an `own` failure of a test the plan picked applies `onRed`, even in a run that was cancelled after; an attempt that ended in `success` and planned the module applies `onGreen`, whatever flakes its verdict holds, but not with an `unjudged` test the plan picked; a flake, an inherited, nontest or unjudged failure, a cancelled run and a missing verdict move nothing. After each the level is put back to the shared level wherever it is narrower.
     Where an artifact has expired, no run can be read, or the request limit is reached, the own level is the shared level, and the file's `fallback` and the output say why; the events read before are kept, and moved nothing. Each run costs a request for its artifacts and one for each job's archive: raise `-requests` for a gate of many jobs.
     The file holds `format`, `pr`, `module`, the shared file's `mapCommit`, the levels by scope key and rule, and `events` (run, attempt, event, module, class, why, the level after) to audit by.
     `plan -levels … -own <file>` judges each rule at the wider of its shared and its own level; the plan's `levels` block records `shared`, `own`, `ownFrom` and `effective`. An own file of another map commit is taken all the same: the wider of the two is never narrower than the shared level. An own file that is not JSON, or that names a rule or a level this version does not know, is set aside: the own level is the shared one, and in `on` every rule is at its widest.
     In this version each module's own level is moved by that module's verdicts alone, also under `scope: repo`.
 - `checks.rerun`: how often a failed test runs again before it counts as red. `checks.base`: `known` takes a test known to fail on the base as not the pull request's own; `off` asks nothing of the base.
-  `verdict` applies them to a gate job's failures, in this order: a test that passes on a run again is a `flake`; with `base: known`, one that the map the plan read holds as failed or skipped is `inherited`; any other is the pull request's `own`. A package that failed without naming a test, and an empty log, are `nontest`, never `own`.
-  `rerun: 0` with `base: off` makes every failure `own`, flakes and inherited ones among them: unsafe.
+  `verdict` applies them to a gate job's failures, in this order: a test that passes on a run again is a `flake`; with `base: known`, one that the map the plan read holds as failed or skipped is `inherited`; one without an answer is `unjudged`; any other is the pull request's `own`. A package that failed without naming a test, such as one that a time limit cut, and an empty log are `nontest`, never `own`.
+  A test has no answer where it passed on no run again and not each of its `rerun` runs came to its end: `verdict` was stopped before or while it ran, as by a time limit around the command (`timeout 300 testimpact verdict …`); go test's own `-timeout`, or the system's kill for memory, cut it; or the test never began, as where its package did not build. The test may be the pull request's own red or a flake: it widens no level, and `green` in the file is false.
+  A run again that skips the test, or finds no test of its name, has come to its end without a pass.
+  `verdict` writes its file before each run again, so what stops it leaves the answers it had. Keep that file, and do not make the verdict again with `-rerun 0`: that runs nothing, and calls every test `own` that the map does not hold as failed or skipped, one that had just passed too.
+  With `rerun: 0` no test runs again, and the failure in the log is the answer: a flake is then `own`. `rerun: 0` with `base: off` makes every failure `own`, flakes and inherited ones among them: unsafe.
 
 ```yaml
 trust:

@@ -691,6 +691,19 @@ func TestAttributeJudgesItsInputs(t *testing.T) {
 			why:   "its gate ran it and it passed there",
 		},
 		{
+			name: "a gate whose verdict does not judge the test failed it",
+			change: func(r *attributionRun) {
+				r.w.recorder[broken] = []string{rerunFails}
+				r.w.redFrom[broken] = landingCommit(1)
+				s := r.selection(1)
+				s.Picks = []string{broken}
+				s.Verdict = &verdictFile{Format: verdictFormat, Module: "e2e", MapCommit: mapBeforeCommit, Tests: []verdictTest{{ID: broken, Class: classUnjudged, Picked: true}}}
+				r.set(1, s)
+			},
+			class: testimpact.ClassLandedRed,
+			why:   "its gate ran it and it failed there",
+		},
+		{
 			name: "past the budget, a test red in the map before is still inherited",
 			change: func(r *attributionRun) {
 				r.w.takes = time.Hour

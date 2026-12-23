@@ -218,7 +218,7 @@ A plan has one of three modes: `picked`, `empty` (no test runs) or `full` (every
 | `action -plan <plan> -mode on\|shadow` | prints what to do with a plan |
 | `run -plan <plan>` | runs the picked tests; `-n` prints the `go test` calls only; `-count <n>` runs each that many times; `-packages <dir,...>` runs only the picks of those packages; `GOFLAGS` reaches `go test` as it is |
 | `compare -plan <plan> -log <file>` | holds a plan against the output of a run of every test: a `MISS` line for each failed test the plan left out, a `LEVELS` line for each one the levels left out; `-summary` appends Markdown, `-out` writes JSON |
-| `verdict -plan <plan> -log <file> -map <map> -out <file>` | sorts each failed test of a gate job into `flake`, `inherited`, `own` or `nontest`; exits 0 whatever it finds |
+| `verdict -plan <plan> -log <file> -map <map> -out <file>` | runs each failed test of a gate job again and sorts it into `flake`, `inherited`, `own`, `nontest` or `unjudged`; exits 0 whatever it finds; stopped by a time limit, it keeps the answers it had, and a test without one is `unjudged` |
 | `modules` | prints the modules of `go.work`, each of which has a map of its own |
 | `matrix -dir <plans> -out <file>` | turns the recording plans of the modules (`plan -shards`) into the jobs of a recording workflow |
 | `backstop -plan <plan> -recorded <file>` | holds a recording of every test against what was selected before the merge, and prints `MISS`, `failed though selected` and `not judged`; runs a would-be MISS again first (`-confirm`, `-confirm-budget`) |
@@ -383,7 +383,7 @@ These make the whole plan full, so every test of the module runs, with the reaso
 
 - no map it can trust: none, one of another module, one whose commit the clone does not hold or, with `-trunk`, that the trunk does not hold, or, with `-variant`, one that holds no recording of the variant;
 - a change to `go.work`, `go.work.sum`, `.testimpact.yaml` or a path the config's `fullRun` lists;
-- with the `nx` section, a change to the module's project file, or to one of a directory above or inside it;
+- with the `nx` section, a change to the module's project file, or to one of a directory above or inside it, beyond its comments and the `inputs` of a `test` or `lint` target that leaves no files ([Nx](docs/nx.md#changes-to-nxs-own-files));
 - a changed file outside the module that no rule covers, with `otherFiles: full`, the default;
 - a `go.mod` or `go.sum` whose module versions cannot be worked out, or a moved module the selector itself is built with;
 - a `.proto` file whose `go_package` lies outside the workspace;

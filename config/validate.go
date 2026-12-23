@@ -442,7 +442,9 @@ func (v *validator) generated(f *fileKeys, cfg *testimpact.Config) {
 		v.nonEmpty(fmt.Sprintf("generated.fromContaining[%d]", i), part)
 	}
 	cfg.Generated.FromContaining = texts(g.FromContaining)
-	if g.Proto.Root != "" {
+	// "." names no directory the .proto files lie in: it says no more than a
+	// config without the key, and no file's path begins with "./".
+	if g.Proto.Root != "" && g.Proto.Root != "." {
 		cfg.Generated.Proto.Root = v.dir("generated.proto.root", g.Proto.Root)
 	}
 	cfg.Generated.Proto.ImportsEvery = v.dirs("generated.proto.importsEvery", g.Proto.ImportsEvery)

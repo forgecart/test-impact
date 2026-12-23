@@ -154,6 +154,14 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
   - any other project file makes nothing run by itself.
     A test that opened it when it was recorded is picked.
     Otherwise the plan lists it among the files that reach no test.
+
+  Wherever the file stands, a change to its comments (keys that start with `//`), or to the `inputs` of its targets `test` and `lint`, makes nothing run by itself either.
+  Inputs decide when Nx may use a result again, and a target that runs, runs as before.
+  Of the module's own file, and of one above or inside it, such a change also picks the tests whose code changed since the map's commit, at every level of `stale`: nothing recorded what they open now.
+  Any other change counts, also one to the `inputs` of any other target, such as `build`, a code generator or the `e2e` of the example.
+  Such a target may leave files for the tests, and its inputs decide whether Nx takes an older result for a new one.
+  That it names no `outputs` does not show that it leaves none: Nx also takes them from a plugin, from a `package.json` beside the project file and from `options.outputPath`, and has its own for `build` and `prepare`.
+  The `inputs` of `test` and `lint` count too when the project file, or a default for them in the `targetDefaults` of `nx.json`, names `outputs`, and when one of these two files says that another target runs them first (`dependsOn`).
 - **The project file of a project whose targets every Go test target runs first**, such as a shared code generation project.
   Its targets change generated code that no recording has seen.
   List that file in `fullRun` as well.
@@ -458,7 +466,7 @@ You may turn the Nx cache off for this target in `e2e/project.json`:
 ```
 
 That changes only the full runs. Picked tests never go through Nx's cache.
-With `nx.projectFile` set, a change to `e2e/project.json` runs every end-to-end test, since it is the module's own project file.
+With `nx.projectFile` set, this change to `e2e/project.json` runs every end-to-end test, since it is the module's own project file.
 
 ## Pitfalls
 
