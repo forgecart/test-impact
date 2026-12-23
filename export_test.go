@@ -42,7 +42,13 @@ var Spans = spans
 // SelectReached is Select, and returns too the tests a rule but the
 // database's reached by code, in the selection or its stale pass, by
 // "<package> <name>".
-var SelectReached = selectReached
+func SelectReached(in Input) (Plan, map[string]bool) {
+	plan, reached := selectReached(in)
+	if reached == nil {
+		return plan, nil
+	}
+	return plan, reached()
+}
 
 // Widened and Narrowed are widened and narrowed: the place on a ladder a
 // level moves to, for a ladder longer than any rule has yet.
@@ -71,8 +77,9 @@ func SelectAfter(plan Plan, in Input) Plan {
 }
 
 // SinceRead is the selection of the files since the map's commit that the
-// selections of a plan share (readSince), for a test to see it is made once.
-func SinceRead(plan Plan) any { return plan.read.since }
+// selections of a plan share (readSince), for a test to see it is made once;
+// nil where none of them asked for it.
+func SinceRead(plan Plan) *sinceRead { return plan.read.since }
 
 // KeptNotes lets two selections of one plan take a reading that makes a note
 // (keep), the second of them twice, and returns the notes of each and how
