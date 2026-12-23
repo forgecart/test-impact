@@ -459,7 +459,7 @@ type testChange struct {
 func changedTestDecls(c testChange) ([]changedDecl, string) {
 	before, ok := readGo(c.old, nil)
 	if !ok {
-		return nil, "its version at the map's commit does not parse"
+		return nil, "its version before the change does not parse"
 	}
 	after, ok := readGo(c.updated, nil)
 	if !ok {
@@ -867,8 +867,8 @@ func (r *testRefs) way(reach testReach, at int) string {
 // import that may act as the test binary starts, a //go: directive, a build
 // constraint, a predeclared name) reaches every test of the package, as for
 // any change.
-func (s *selection) testFileDecls(c Change, dir string) (reached bool, why string) {
-	old, updated := s.in.Source.Old(c.Path), s.in.Source.New(c.Path)
+func (s *selection) testFileDecls(c Change, dir string, old []byte) (reached bool, why string) {
+	updated := s.in.Source.New(c.Path)
 	var status string
 	switch c.Status {
 	case 'A':
@@ -882,10 +882,10 @@ func (s *selection) testFileDecls(c Change, dir string) (reached bool, why strin
 	case 'D':
 		status = "it is gone: "
 		if old == nil {
-			return false, "it is gone, and its version at the map's commit cannot be read"
+			return false, "it is gone, and its version before the change cannot be read"
 		}
 		if updated = clauseOf(old); updated == nil {
-			return false, "it is gone, and its version at the map's commit does not parse"
+			return false, "it is gone, and its version before the change does not parse"
 		}
 	}
 	if old == nil || updated == nil {

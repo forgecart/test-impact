@@ -1579,8 +1579,9 @@ func TestAnImportThatTakesThePackageClauseOfAnotherReachesThePackage(t *testing.
 }
 
 // Of a test file that a landing changed since the map's commit and the change
-// edits too, the change answers for the import it took itself. One the landing
-// took makes the records of the package's tests older than their code.
+// edits too, the change answers for the import it took itself, and for one
+// that it brought back or took away again. One the landing took makes the
+// records of the package's tests older than their code.
 func TestAnImportThatWentFromATestFileALandingChangedTooIsOfTheOneThatTookIt(t *testing.T) {
 	t.Parallel()
 	const file = "e2e/shop/shop_test.go"
@@ -1599,9 +1600,9 @@ func TestAnImportThatWentFromATestFileALandingChangedTooIsOfTheOneThatTookIt(t *
 	}{
 		{"the landing took it", with, shopTest, edited(shopTest), false, []string{"TestFour"}},
 		{"the change took it", with, edited(with), edited(shopTest), false, everyShopTest},
-		{"the landing brought it and the change took it", shopTest, with, edited(shopTest), false, []string{"TestFour"}},
+		{"the landing brought it and the change took it", shopTest, with, edited(shopTest), false, everyShopTest},
 		{"the landing took it, and the change touches the database", with, shopTest, edited(shopTest), true, everyShopTest},
-		{"the landing took it, and the change brought it back and touches the database", with, shopTest, edited(with), true, []string{"TestFive", "TestFour"}},
+		{"the landing took it, and the change brought it back", with, shopTest, edited(with), false, everyShopTest},
 		{"the landing left it, and the change touches the database", with, edited(with), edited(edit(t, with, "= kit.K", "= kit.K + 1")), true, []string{"TestFive", "TestFour"}},
 	}
 	for _, c := range cases {

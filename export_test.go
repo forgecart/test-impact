@@ -96,6 +96,11 @@ func DiffFromBase(old, base, updated []byte) (change GoChange, landed []string) 
 	return diffGo(old, updated, nil, nil, held), landedOnly(old, updated, held)
 }
 
+// TookBack is tookBack: what a change took back of a file, by its versions at
+// the map's commit, at the change's base and in the tree under test: names, or
+// the whole.
+var TookBack = tookBack
+
 // ReachOfTestFile is the reading of a package's test files (testrefs.go) on
 // its own. files are the package's Go files, test files among them, as both
 // trees have them, but for file, one of them, which was old at the map's

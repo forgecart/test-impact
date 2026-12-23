@@ -55,6 +55,11 @@ type reading struct {
 	changes  map[changeKey]kept[changeRead]
 	users    map[usersKey]kept[[]fileUses]
 	landings map[string]kept[landingRead]
+	// statuses are what became of each file that a landing and the change
+	// changed (asSince), and back what the change took back of it
+	// (takenBack).
+	statuses map[string]byte
+	back     map[string]string
 	// since is what the files since the map's commit reach (readSince), nil
 	// until a selection asked.
 	since *sinceRead
@@ -72,6 +77,7 @@ func newReading(in Input) *reading {
 		clauses: map[string]string{}, pure: map[string]pureDecls{}, embedded: map[string]*embedSource{}, testDecls: map[string]*testRefs{},
 		builders: map[string]*builderReach{}, values: map[string]map[string]bool{},
 		changes: map[changeKey]kept[changeRead]{}, users: map[usersKey]kept[[]fileUses]{}, landings: map[string]kept[landingRead]{},
+		statuses: map[string]byte{}, back: map[string]string{},
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {
@@ -160,11 +166,12 @@ func (s *selection) note(text string) {
 
 // changeKey names one reading of a changed Go file: with what the types of
 // its package and the proto files say of its initialisers, or without
-// (typed); and of what landed in it since the map's commit alone, for a file
-// the change changed too (landed).
+// (typed); and, for a file that both a landing and the change changed, of what
+// landed in it since the map's commit alone (landed), or of what the change
+// did to it since its base (own).
 type changeKey struct {
-	file          string
-	typed, landed bool
+	file               string
+	typed, landed, own bool
 }
 
 // changeRead is what a changed Go file differs in, and what the proto files
@@ -178,7 +185,7 @@ type changeRead struct {
 // set the types of its package and the proto files are asked about its
 // initialisers, and protos says what the proto files answered.
 func (s *selection) changeOf(c Change, typed bool) (change GoChange, protos *protoAnswers) {
-	key := changeKey{file: c.Path, typed: typed, landed: s.landedOf(c.Path) != nil && s.sinceBase}
+	key := changeKey{file: c.Path, typed: typed, landed: s.sinceBase && s.twice[c.Path]}
 	read := keep(s, s.read.changes, key, func() changeRead {
 		answered := &protoAnswers{}
 		if !typed {
@@ -188,6 +195,15 @@ func (s *selection) changeOf(c Change, typed bool) (change GoChange, protos *pro
 		return changeRead{change: s.goChange(c, s.resolverWithProtos(dir, true, answered), s.resolverWithProtos(dir, false, answered)), protos: answered}
 	})
 	return read.change, read.protos
+}
+
+// ownChange returns what a Go file that a landing changed too differs in since
+// the change's base (diffGo), by the types of its package in the tree under
+// test; nil for a test file.
+func (s *selection) ownChange(file string, types *typeResolver) GoChange {
+	return keep(s, s.read.changes, changeKey{file: file, typed: types != nil, own: true}, func() changeRead {
+		return changeRead{change: diffGo(s.former(file)[1], s.in.Source.New(file), types, types, nil)}
+	}).change
 }
 
 // fileUses is what a Go file of the tree under test names of a batch of

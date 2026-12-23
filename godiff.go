@@ -1059,6 +1059,20 @@ func same(a, b map[string]string, name string) bool {
 	return had == has && was == is
 }
 
+// likeBase returns the names that one table of two versions of a file (same)
+// holds in the second as in base's, and in the first otherwise.
+func likeBase(before, after, base map[string]string) []string {
+	var names []string
+	for _, table := range []map[string]string{before, after} {
+		for name := range table {
+			if !same(before, after, name) && same(base, after, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
 // landedOnly names what differs between two versions of a file, old and
 // updated, only as the change's base has it (base, see diffGo): the
 // functions, the package-level declarations (a blank variable as "_"),
@@ -1079,14 +1093,8 @@ func landedOnly(old, updated []byte, base *goFile) []string {
 	}
 	before, after := versions[0], versions[1]
 	names := map[string]bool{}
-	for _, tables := range [][3]map[string]string{{before.funcs, after.funcs, base.funcs}, {before.decls, after.decls, base.decls}} {
-		for _, table := range tables[:2] {
-			for name := range table {
-				if !same(tables[0], tables[1], name) && same(tables[2], tables[1], name) {
-					names[varName(name)] = true
-				}
-			}
-		}
+	for _, name := range slices.Concat(likeBase(before.funcs, after.funcs, base.funcs), likeBase(before.decls, after.decls, base.decls)) {
+		names[varName(name)] = true
 	}
 	for _, spec := range slices.Concat(before.imports, after.imports) {
 		if has := slices.Contains(after.imports, spec); slices.Contains(before.imports, spec) != has && slices.Contains(base.imports, spec) == has {

@@ -416,6 +416,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		if in.Changes, in.Since, err = g.judged(from, *base, *head); err != nil {
 			return err
 		}
+		src.since = in.Since
 		if len(in.Since) > 0 {
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: the change is %d files from %s; %d files differ between the map's commit and it, which only mark the records older than their code\n", in.Module, len(in.Changes), *base, len(in.Since))
 		}
@@ -556,9 +557,23 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 
 // selectorBuildList is buildList with the modules the selector itself is
 // built with: the selector is built from the tree under test, and must know
-// its own modules to say none of them moved.
+// its own modules to say none of them moved. Where a module file landed after
+// the map's commit, the versions of the change's base are held against the
+// tree under test as well: one that the landing moved and the change moved
+// back is the map's.
 func selectorBuildList(g *git, src *trees, w world, changes []testimpact.Change) *testimpact.BuildList {
 	list := buildList(g, src, changes)
+	if list != nil && list.Problem == "" && slices.ContainsFunc(src.since, saysVersions) {
+		from := *src
+		from.base = src.changeBase
+		since := buildList(g, &from, changes)
+		list.Problem = since.Problem
+		for _, moved := range since.Moved {
+			if !slices.ContainsFunc(list.Moved, func(m testimpact.Moved) bool { return m.Path == moved.Path }) {
+				list.Moved = append(list.Moved, moved)
+			}
+		}
+	}
 	if list == nil || list.Problem != "" {
 		return list
 	}
@@ -2078,6 +2093,9 @@ type trees struct {
 	// proven is another run of the change, an earlier commit's (-proven) or
 	// one to come (-full-later); nil without one. buildList asks it.
 	proven *testimpact.Proven
+	// since are the files that landed between the map's commit and the
+	// change's base (testimpact.Input.Since). selectorBuildList asks them.
+	since []testimpact.Change
 }
 
 func (t *trees) Old(file string) []byte { return t.git.show(t.base, file) }

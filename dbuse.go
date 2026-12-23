@@ -1405,7 +1405,7 @@ func (s *selection) db(name string) *dbState {
 	for _, c := range append(append([]Change(nil), in.Changes...), in.Since...) {
 		if kind := in.Config.dbKind(c.Path); (kind == "migration" || kind == "fixture") && g.files[c.Path] == nil {
 			f := &sqlFile{}
-			for _, src := range [][]byte{in.Source.Old(c.Path), in.Source.New(c.Path)} {
+			for _, src := range append(s.former(c.Path), in.Source.New(c.Path)) {
 				if src == nil {
 					continue
 				}
