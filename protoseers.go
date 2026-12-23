@@ -54,7 +54,8 @@ import (
 //
 // A text does not show every way. A test that sees a newcomer is left out
 // where a library outside the workspace lists the registry of its own accord,
-// or a descriptor it was handed in a way no declaration shows (protonames.go);
+// or a descriptor it was handed in a way no declaration shows (protonames.go)
+// or by a method that has the name of one of the workspace's (taker);
 // where code that was there reads the name, the newcomer's or a generated
 // file's, from a file or puts it together from parts; and where it asks what
 // methods a type has that embeds one the generated code gives a method for
@@ -554,10 +555,11 @@ type descriptorImports struct {
 // taker names what may list a descriptor that a declaration hands to a
 // function or a method: a package outside the workspace, or a method, whose
 // text does not show whose it is. "" is what does not list it: protobuf's
-// own (keepers), and the workspace's, which is asked itself. A method is the
-// workspace's where its name is not exported, or is that of one of its
-// methods that takes a descriptor; such a method may hand it on to one of its
-// own name.
+// own (keepers), and the workspace's, which is asked itself. A method counts
+// as the workspace's where its name is not exported, or is that of one of its
+// methods that takes a descriptor: where the text does not show whose a value
+// is, that is nearly always so, and a library's method of the same name is not
+// told apart. Such a method may hand the descriptor on to one of its own name.
 func (d descriptorImports) taker(decl ast.Decl, to ast.Expr, names bindings) string {
 	q := names.origin(to)
 	method, ok := to.(*ast.SelectorExpr)

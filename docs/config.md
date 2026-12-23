@@ -571,7 +571,7 @@ those that stand on [shared](#shared) state such a function built;
 those that executed generated code the plan cannot read (another generator's, such as a mock or a `_grpc.pb.go` file), opened a `go.mod` file, as the go command does, or a directory the tree does not hold, or executed a package that embeds a file the tree does not hold, which may be generated too;
 and, for a message that gained a field, those that executed code generated from a `.proto` file that imports its file.
 
-A test that sees what came in a way no text shows is left out: through a library that lists the registry of its own accord, or that is handed a descriptor by code whose declarations do not say so; by a name that is read from a file or put together from parts; or by the methods of a type that embeds `Unimplemented<Service>Handler`.
+A test that sees what came in a way no text shows is left out: through a library that lists the registry of its own accord, or that is handed a descriptor by code whose declarations do not say so, or by a method whose name one of the workspace's own has that takes a descriptor; by a name that is read from a file or put together from parts; or by the methods of a type that embeds `Unimplemented<Service>Handler`.
 
 Every test whose binary links the package is picked, as for an initialiser that may do anything, in any other case:
 
