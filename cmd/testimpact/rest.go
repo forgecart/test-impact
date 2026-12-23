@@ -323,8 +323,8 @@ type restDone struct {
 	// Lost are the tests that were to be recorded, that the map before holds
 	// and that no shard does: a shard was lost.
 	Lost []string `json:"lost,omitempty"`
-	// LostPasses are the variants of whose pass, or of a shard of it,
-	// nothing is there (lostOfPass).
+	// LostPasses are the variants of whose pass, of its plain runs or of a
+	// shard of them, nothing is there (lostOfPass).
 	LostPasses []string `json:"lostPasses,omitempty"`
 }
 
@@ -427,21 +427,21 @@ func restOf(cfg *testimpact.Config, g *git, root string, m, before, fresh *testi
 	}
 	var lostPasses []string
 	for _, v := range cfg.Variants {
-		lostPasses = append(lostPasses, lostOfPass(v.Name, before, len(whole.Rest.Shards), shards, ran)...)
+		lostPasses = append(lostPasses, lostOfPass(v.Name, before, whole.Rest.Tests, len(whole.Rest.Shards), shards, ran)...)
 	}
 	return foldRest(m, before, whole, recorded, plain < len(whole.Rest.Shards), lostPasses, tree, ran), nil
 }
 
 // lostOfPass names what is not there of a variant's pass, for a verdict's
 // line: the whole pass, where the map before holds the variant and neither a
-// shard nor a result of it is there, and, where its results are by shard,
-// each shard of the plan without one. Of a pass whose packages were named
-// (-packages) nothing says which others it was to run.
-func lostOfPass(variant string, before *testimpact.Map, of int, shards []*testimpact.Map, ran []*ranFile) []string {
+// shard nor a result of it is there; its plain runs, where a shard is there
+// and no result, though the plan leaves tests to run plainly (left); and,
+// where its results are by shard, each of the plan's shards (of) without one.
+// Of a pass whose packages were named (-packages) nothing says which others it
+// was to run.
+func lostOfPass(variant string, before *testimpact.Map, left, of int, shards []*testimpact.Map, ran []*ranFile) []string {
+	recorded := slices.ContainsFunc(shards, func(shard *testimpact.Map) bool { return shard.Variant == variant })
 	there, byShard := false, map[string]bool{}
-	for _, shard := range shards {
-		there = there || shard.Variant == variant
-	}
 	for _, file := range ran {
 		if file.Variant != variant {
 			continue
@@ -451,7 +451,11 @@ func lostOfPass(variant string, before *testimpact.Map, of int, shards []*testim
 			byShard[file.Shard] = true
 		}
 	}
-	if !there && before != nil && slices.Contains(before.Variants, variant) {
+	switch {
+	case there:
+	case recorded && left > 0:
+		return []string{variant + " (its plain runs)"}
+	case !recorded && before != nil && slices.Contains(before.Variants, variant):
 		return []string{variant}
 	}
 	var lost []string
@@ -702,7 +706,7 @@ func (d *restDone) printUnjudged(module string, text, mark *strings.Builder) {
 		_, _ = fmt.Fprintf(mark, "- not judged: %d tests of the rest did not run (%s): %s\n", len(ids), why, names)
 	}
 	for _, variant := range d.LostPasses {
-		_, _ = fmt.Fprintf(text, "testimpact: %s: not judged in the pass of the variant %s: neither a shard nor a result of it is there\n", module, variant)
-		_, _ = fmt.Fprintf(mark, "- not judged in the pass of the variant `%s`: neither a shard nor a result of it is there\n", variant)
+		_, _ = fmt.Fprintf(text, "testimpact: %s: not judged in the pass of the variant %s: no result of it is there\n", module, variant)
+		_, _ = fmt.Fprintf(mark, "- not judged in the pass of the variant `%s`: no result of it is there\n", variant)
 	}
 }

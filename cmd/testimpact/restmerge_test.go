@@ -737,7 +737,9 @@ func TestThePassesOfThePlainRunsAreJoined(t *testing.T) {
 
 // A variant's pass over the plan's shards of which one is lost: the shard is
 // named, and the run is no whole one. Where the pass names its packages,
-// nothing says that another was to run.
+// nothing says that another was to run. One that was recorded and never ran
+// plainly is no whole one either, though the plain pass has every result: its
+// workflow lacks a line, or its job died between the two commands.
 func TestALostShardOfAVariantsPassIsNamed(t *testing.T) {
 	t.Parallel()
 	const variant = "proxy"
@@ -749,6 +751,9 @@ func TestALostShardOfAVariantsPassIsNamed(t *testing.T) {
 	})
 	passed := ranTest{ID: testG, Ended: ranPassed}
 	plain := append(slices.Clone(r.shards), r.results("0/2", ""), r.results("1/2", "", passed))
+	inVariant := testimpact.Build(secondCommit, "e2e", nil, nil, nil)
+	inVariant.CoverVersion, inVariant.Variant = testimpact.CoverVersion, variant
+	recorded := r.writeMap("variant", inVariant)
 	for _, c := range []struct {
 		name  string
 		files []string
@@ -759,6 +764,9 @@ func TestALostShardOfAVariantsPassIsNamed(t *testing.T) {
 		{"the first lost, which had nothing to run", []string{r.results("1/2", variant, passed)}, []string{variant + " (shard 0 of 2)"}},
 		{"by packages", []string{r.results("", variant, passed)}, nil},
 		{"none, and no map before holds the variant", nil, nil},
+		{"recorded, and none of its plain runs is there", []string{recorded}, []string{variant + " (its plain runs)"}},
+		{"recorded in both shards, and neither ran plainly", []string{recorded, recorded}, []string{variant + " (its plain runs)"}},
+		{"recorded, and it ran plainly", []string{recorded, r.results("", variant, passed)}, nil},
 	} {
 		m, done, printed, err := r.merge(append(slices.Clone(plain), c.files...)...)
 		if err != nil || !slices.Equal(done.Rest.LostPasses, c.lost) || (m.RanCommit == secondCommit) != (c.lost == nil) {
@@ -770,24 +778,28 @@ func TestALostShardOfAVariantsPassIsNamed(t *testing.T) {
 	}
 }
 
-// Of two variants the pass of one is there, by its results or by a map alone:
-// it says nothing of the other.
+// Of two variants the pass of one is there: it says nothing of the other. Its
+// results alone say that it ran plainly, and a map of it that it was to, where
+// the plan leaves a test to run so.
 func TestTheLostPassOfOneOfTwoVariantsIsNamed(t *testing.T) {
 	t.Parallel()
 	before := &testimpact.Map{Variants: []string{"one", "two"}}
 	plain := &testimpact.Map{}
 	for _, c := range []struct {
 		name     string
+		left     int
 		shards   []*testimpact.Map
 		ran      []*ranFile
 		one, two []string
 	}{
-		{"neither", []*testimpact.Map{plain}, []*ranFile{{Shard: "0/1"}}, []string{"one"}, []string{"two"}},
-		{"a map of the first", []*testimpact.Map{plain, {Variant: "one"}}, nil, nil, []string{"two"}},
-		{"results of the first", []*testimpact.Map{plain}, []*ranFile{{Shard: "0/1"}, {Variant: "one", Shard: "0/1"}}, nil, []string{"two"}},
-		{"both", []*testimpact.Map{plain, {Variant: "one"}}, []*ranFile{{Variant: "two"}}, nil, nil},
+		{"neither", 3, []*testimpact.Map{plain}, []*ranFile{{Shard: "0/1"}}, []string{"one"}, []string{"two"}},
+		{"a map of the first", 3, []*testimpact.Map{plain, {Variant: "one"}}, []*ranFile{{Shard: "0/1"}}, []string{"one (its plain runs)"}, []string{"two"}},
+		{"a map of the first, and no test is left to run plainly", 0, []*testimpact.Map{plain, {Variant: "one"}}, nil, nil, []string{"two"}},
+		{"results of the first", 3, []*testimpact.Map{plain}, []*ranFile{{Shard: "0/1"}, {Variant: "one", Shard: "0/1"}}, nil, []string{"two"}},
+		{"a map of the first and results of the second", 3, []*testimpact.Map{plain, {Variant: "one"}}, []*ranFile{{Variant: "two"}}, []string{"one (its plain runs)"}, nil},
+		{"both of each", 3, []*testimpact.Map{plain, {Variant: "one"}, {Variant: "two"}}, []*ranFile{{Variant: "two"}, {Variant: "one"}}, nil, nil},
 	} {
-		if one, two := lostOfPass("one", before, 1, c.shards, c.ran), lostOfPass("two", before, 1, c.shards, c.ran); !slices.Equal(one, c.one) || !slices.Equal(two, c.two) {
+		if one, two := lostOfPass("one", before, c.left, 1, c.shards, c.ran), lostOfPass("two", before, c.left, 1, c.shards, c.ran); !slices.Equal(one, c.one) || !slices.Equal(two, c.two) {
 			t.Errorf("%s: lost %q and %q, want %q and %q", c.name, one, two, c.one, c.two)
 		}
 	}

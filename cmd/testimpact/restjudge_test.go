@@ -206,7 +206,7 @@ func TestATestThatDidNotRunIsNotJudged(t *testing.T) {
 		"testimpact: e2e: not judged: 1 tests of the rest did not run (the run was stopped before it ran): " + broken + "\n",
 		"testimpact: e2e: not judged: 28 tests of the rest did not run (its job died): e2e/b Testx, ",
 		", " + ids[namedMost-1] + " and 8 more\n",
-		"testimpact: e2e: not judged in the pass of the variant proxy: neither a shard nor a result of it is there\n",
+		"testimpact: e2e: not judged in the pass of the variant proxy: no result of it is there\n",
 		"after the merge 1 tests were recorded and 1 ran plainly, and not every test ran (29 tests of the rest have no result, nothing is there of the pass of proxy); every test last ran together at",
 	} {
 		if !strings.Contains(printed, line) {
