@@ -46,17 +46,18 @@ const verdictFormat = 1
 // checked for them: a flake before an inherited failure, an inherited one
 // before one that is not judged, and that before the pull request's own.
 // The one that is not judged is classUnjudged (missed.go): no run of the
-// test again came to its end, and nothing says it was red before the
-// change. It may be the pull request's own red and it may be a flake, so it
-// counts as neither, and the verdict is not green.
+// test again passed, not each of them came to its end, and nothing says it
+// was red before the change. It may be the pull request's own red and it
+// may be a flake, so it counts as neither, and the verdict is not green.
 const (
 	// classFlake: a run of the test again passed.
 	classFlake = "flake"
 	// classInherited: no run again passed, and the map the plan read holds
 	// it as failed or skipped: it was red before the change.
 	classInherited = "inherited"
-	// classOwn: it failed each run again that came to its end, and nothing
-	// says it was red before the change: the pull request's own red.
+	// classOwn: it ran again as often as trust.checks.rerun says, each run
+	// came to its end, none passed, and nothing says it was red before the
+	// change: the pull request's own red.
 	classOwn = "own"
 	// classNontest: no test is named (a package that did not build, whose
 	// process died or ran out of time, or an empty log): never the pull
@@ -197,12 +198,11 @@ func gateVerdict(ctx context.Context, args []string, w world, stdout, stderr io.
 		v.Tests = append(v.Tests, verdictTest{Class: classNontest, Why: "the log is empty: nothing says which test failed"})
 	}
 	// judge gives a failed test its class by its runs again: whether one of
-	// them passed, and whether any came to its end.
-	judge := func(t *verdictTest, passed, ended bool) {
-		again := "no run of it again came to its end"
-		if ended {
-			again = notPassedAgain(t.Reruns)
-		}
+	// them passed, and how many came to their end. A test counts as red once
+	// it ran again as often as it was to (trust.checks.rerun): with fewer
+	// runs that came to their end, nothing says yet that it is no flake.
+	judge := func(t *verdictTest, passed bool, ended int) {
+		again := notPassedAgain(runs, ended)
 		recorded, known := held[t.ID]
 		switch {
 		case passed:
@@ -211,7 +211,7 @@ func gateVerdict(ctx context.Context, args []string, w world, stdout, stderr io.
 			t.Class, t.Why = classInherited, fmt.Sprintf("%s, and the map of %s holds it as %s", again, short(p.MapCommit), endOf(recorded))
 		default:
 			t.Class, t.Why = classOwn, again
-			if !ended {
+			if ended < runs {
 				t.Class = classUnjudged
 			}
 			switch {
@@ -242,20 +242,23 @@ func gateVerdict(ctx context.Context, args []string, w world, stdout, stderr io.
 			return fail.Newf(codeRead, "run %s again: the package's directory %s is not there: -root is the workspace's root", f, dir)
 		default:
 			// Without a run again to come, the log's failure is the answer.
-			judge(&t, false, runs == 0)
+			judge(&t, false, 0)
 		}
 		failures, v.Tests = append(failures, f), append(v.Tests, t)
 	}
 	for i, f := range failures {
 		t := &v.Tests[i]
-		passed, ended := false, false
+		passed, ended := false, 0
 		for f.Name != "" && !passed && t.Reruns < runs && ctx.Err() == nil {
 			if err := v.write(*out); err != nil {
 				return err
 			}
 			t.Reruns++
 			end := rerunTest(ctx, w, cfg, *root, p.Module, f, stdout)
-			passed, ended = end == endPassed, ended || end != endCut
+			if end != endCut {
+				ended++
+			}
+			passed = end == endPassed
 			judge(t, passed, ended)
 		}
 	}
@@ -371,8 +374,8 @@ func packageDir(root string, f testimpact.Failure) string {
 }
 
 // endCut is how a run of a test again ended, beside attribute's endPassed,
-// endFailed and endNotRun, that something other than the test ended: it
-// says nothing of the test.
+// endFailed and endNotRun, that something other than the test ended, or that
+// failed before the test began: it says nothing of the test.
 const endCut = "cut"
 
 // rerunTest runs a failed test once again in its package, as the gate ran
@@ -380,10 +383,12 @@ const endCut = "cut"
 // config's build tags; and with -v, so that go test names how the test
 // ended. It passed only where go test ended well and says the test passed:
 // a run that skipped it, matched no test or found no test file proves
-// nothing. The run was cut where the command was stopped meanwhile, where a
-// signal ended go test (a stop reaches it with the command, which may not
-// know yet), and where go test's own time limit ended the package before
-// the test had failed.
+// nothing. The run was cut where the command was stopped meanwhile, and
+// where a signal ended go test (a stop reaches it with the command, which
+// may not know yet). Where the test did not fail by name, the run was cut
+// too if go test's own time limit or a kill (the system's, for memory) ended
+// its process, or if the test never began: its package did not build, or
+// the package's set-up failed.
 func rerunTest(ctx context.Context, w world, cfg *testimpact.Config, root, module string, f testimpact.Failure, stdout io.Writer) string {
 	goArgs := []string{"test", "-count=1", "-v"}
 	if tags := cfg.Build.Tags; len(tags) > 0 {
@@ -393,36 +398,48 @@ func rerunTest(ctx context.Context, w world, cfg *testimpact.Config, root, modul
 	_, _ = fmt.Fprintf(stdout, "testimpact: %s: verdict: in %s: go %s\n", module, f.Package, shellLine(goArgs))
 	printed, err := w.programs.output(ctx, packageDir(root, f), true, "go", goArgs...)
 	_, _ = stdout.Write(printed)
-	// go test -v puts a top-level test's end at the start of its line, and a
-	// test binary the limit it passed.
-	says := func(start string) bool {
+	// go test -v puts a top-level test's end at the start of its line.
+	named := func(end string) bool {
 		for line := range strings.Lines(string(printed)) {
-			if strings.HasPrefix(line, start) {
+			if strings.HasPrefix(line, "--- "+end+": "+f.Name+" ") {
 				return true
 			}
 		}
 		return false
 	}
+	// What ends a test's process may stand behind a line the test left open.
+	holds := func(text string) bool { return bytes.Contains(printed, []byte(text)) }
 	exit, exited := errors.AsType[*exec.ExitError](err)
 	switch {
-	case err == nil && says("--- PASS: "+f.Name+" "):
+	case err == nil && named("PASS"):
 		return endPassed
 	case err == nil:
 		return endNotRun
 	case ctx.Err() != nil, exited && exit.ExitCode() == -1:
 		return endCut
-	case says(timedOut) && !says("--- FAIL: "+f.Name+" "):
+	case named("FAIL"):
+		return endFailed
+	case !holds("=== RUN   " + f.Name + "\n"):
+		// The test never began.
+		return endCut
+	case holds(timedOut), holds("*** Test killed"), holds("signal: killed\n"):
+		// The limit, go test's end of a process that ran on after it, a kill.
 		return endCut
 	}
 	return endFailed
 }
 
-// notPassedAgain words how often a failed test ran again without passing.
-func notPassedAgain(runs int) string {
-	switch runs {
-	case 0:
+// notPassedAgain words how a failed test did not pass again: ended of the
+// runs it was to run again came to their end.
+func notPassedAgain(runs, ended int) string {
+	switch {
+	case runs == 0:
 		return "it did not run again (-rerun 0)"
-	case 1:
+	case ended == 0:
+		return "no run of it again came to its end"
+	case ended < runs:
+		return fmt.Sprintf("of %d runs of it again %d came to an end, and it passed on none", runs, ended)
+	case runs == 1:
 		return "it did not pass again"
 	}
 	return "it passed on none of " + strconv.Itoa(runs) + " runs again"

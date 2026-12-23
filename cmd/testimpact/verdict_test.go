@@ -49,6 +49,19 @@ const (
 	// rerunDies: the test's process dies by itself, and names no failed
 	// test either.
 	rerunDies = "dies"
+	// rerunTimesOutMidLine: go test's limit cuts the package behind a line
+	// the test left open; rerunOutlivesLimit: the test passes, and go test
+	// ends its process, which runs on after the limit; rerunIsOutOfMemory:
+	// the system kills it.
+	rerunTimesOutMidLine = "times out in the middle of a line"
+	rerunOutlivesLimit   = "outlives the limit"
+	rerunIsOutOfMemory   = "is out of memory"
+	// The test never begins. rerunDoesNotBuild: the package does not build;
+	// rerunSetUpFails: its TestMain ends the process first; rerunHasNoGo:
+	// the go command does not start.
+	rerunDoesNotBuild = "does not build"
+	rerunSetUpFails   = "set-up fails"
+	rerunHasNoGo      = "has no go"
 )
 
 // timedOutText is what a test binary prints when it passes go test's time
@@ -125,6 +138,18 @@ func (r *reruns) output(ctx context.Context, dir string, _ bool, name string, ar
 		return []byte(ran + "fatal error: concurrent map writes\n" + cut), fail.New(codeProgram, "go: exit status 1")
 	case rerunTimesOut:
 		return []byte(ran + timedOutText(test) + cut), fail.New(codeProgram, "go: exit status 1")
+	case rerunTimesOutMidLine:
+		return []byte(ran + "waiting" + timedOutText(test) + cut), fail.New(codeProgram, "go: exit status 1")
+	case rerunOutlivesLimit:
+		return []byte(ran + "--- PASS: " + test + " (0.00s)\nPASS\nSIGQUIT: quit\n*** Test killed with quit: ran too long (6m0s).\n" + cut), fail.New(codeProgram, "go: exit status 1")
+	case rerunIsOutOfMemory:
+		return []byte(ran + "signal: killed\n" + cut), fail.New(codeProgram, "go: exit status 1")
+	case rerunDoesNotBuild:
+		return []byte("# " + fixturePrefix + pkg + " [" + fixturePrefix + pkg + ".test]\n./a_test.go:9:2: undefined: nothing\nFAIL\t" + fixturePrefix + pkg + " [build failed]\nFAIL\n"), fail.New(codeProgram, "go: exit status 1")
+	case rerunSetUpFails:
+		return []byte("the server did not start\nFAIL\t" + fixturePrefix + pkg + "\t0.010s\nFAIL\n"), fail.New(codeProgram, "go: exit status 1")
+	case rerunHasNoGo:
+		return nil, &exec.Error{Name: "go", Err: exec.ErrNotFound}
 	case rerunFailsPrintingLimit:
 		return []byte(ran + timedOutText("TestOfTheChild") + "--- FAIL: " + test + " (0.00s)\nFAIL\n" + cut), fail.New(codeProgram, "go: exit status 1")
 	}
@@ -579,11 +604,11 @@ func TestVerdictFailsOnlyForAnInputItCannotRead(t *testing.T) {
 
 // A time limit around the command stops it while the failed tests run
 // again. The answers it had stay: a test that passed again is a flake, one
-// that failed again is the pull request's own, and one the map holds as
-// failed or skipped is inherited with or without a run. Any other test, its
-// run cut or never started, is not judged: it is not the pull request's
-// own, and the verdict is not green. No further test starts, and the
-// command fails, since its verdict is not whole.
+// that failed as often as it was to run again is the pull request's own, and
+// one the map holds as failed or skipped is inherited with or without a run.
+// Any other test, one of its runs cut or never started, is not judged: it is
+// not the pull request's own, and the verdict is not green. No further test
+// starts, and the command fails, since its verdict is not whole.
 func TestAStoppedVerdictKeepsTheAnswersItHad(t *testing.T) {
 	t.Parallel()
 	const passes, fails = "TestAPasses", "TestBFails"
@@ -643,13 +668,16 @@ func TestAStoppedVerdictKeepsTheAnswersItHad(t *testing.T) {
 			says:     []string{"3 failed: 0 own, 0 flake, 0 inherited, 1 nontest, 2 unjudged; neither red nor green: an unjudged test may be the pull request's own\n"},
 		},
 		{
-			name:     "a test that failed again before the stop",
+			name:     "a test that failed all of its three runs again, and one that failed the first",
 			args:     []string{"-rerun", "3"},
-			log:      failedLog(heldPassed, heldNot),
-			outcomes: map[string][]string{"e2e/a " + heldPassed: {rerunFails, rerunCancels}},
-			want:     []verdictTest{of(heldPassed, classOwn, true, 2), of(heldNot, classUnjudged, false, 0)},
+			log:      failedLog(fails, heldPassed),
+			outcomes: map[string][]string{"e2e/a " + fails: {rerunFails, rerunFails, rerunFails}, "e2e/a " + heldPassed: {rerunFails, rerunCancels}},
+			want:     []verdictTest{of(fails, classOwn, false, 3), of(heldPassed, classUnjudged, true, 2)},
 			counts:   verdictCounts{Own: 1, Unjudged: 1},
-			says:     []string{"OWN e2e/a " + heldPassed + ": it passed on none of 2 runs again, and the map of " + short(firstCommit) + " holds it as passed\n"},
+			says: []string{
+				"OWN e2e/a " + fails + " (not picked): it passed on none of 3 runs again, and the map of " + short(firstCommit) + " does not hold it: new, or never recorded\n",
+				"UNJUDGED e2e/a " + heldPassed + ": of 3 runs of it again 1 came to an end, and it passed on none, and the map of " + short(firstCommit) + " holds it as passed\n",
+			},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -691,8 +719,8 @@ func TestAStoppedVerdictKeepsTheAnswersItHad(t *testing.T) {
 
 // What ends the command without a word, a kill or the end of its machine,
 // leaves the file as it was while a test ran again: it holds the answers
-// had by then, one of an earlier run of that test among them, and each
-// other test as not judged, from the first run on.
+// had by then, and each other test as not judged, from the first run on. A
+// test that failed the first of its two runs again has no answer yet.
 func TestTheVerdictHoldsTheAnswersSoFarWhileATestRunsAgain(t *testing.T) {
 	t.Parallel()
 	j := newGateJob(t, "", gatePlan(), failedLog(heldFailed, heldPassed, heldNot), map[string][]string{
@@ -717,7 +745,7 @@ func TestTheVerdictHoldsTheAnswersSoFarWhileATestRunsAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verdict: %v", err)
 	}
-	want := []string{"inherited unjudged unjudged", "flake unjudged unjudged", "flake own unjudged", "flake flake unjudged", "flake flake own"}
+	want := []string{"inherited unjudged unjudged", "flake unjudged unjudged", "flake unjudged unjudged", "flake flake unjudged", "flake flake unjudged"}
 	if !slices.Equal(during, want) {
 		t.Errorf("while each test ran again the file held %q, want %q", during, want)
 	}
@@ -738,11 +766,12 @@ func TestAStoppedVerdictThatIsWholeIsNoFailure(t *testing.T) {
 }
 
 // A run again that was cut is no answer of the test: go test's own time
-// limit ended its package, which names no failed test then, or a signal
-// ended go test before the command knew that it is stopped. The test runs
-// again as often as it may, and is judged by the runs that ended; one
-// without any is not judged. What failed by itself failed: a test whose
-// output holds the limit of another, and one whose process died.
+// limit or the system ended its process, which names no failed test then, a
+// signal ended go test before the command knew that it is stopped, or the
+// test never began. The test still runs again as often as it may, for a run
+// that passes makes it a flake; without one it is not judged, whatever its
+// other runs say. What failed by itself failed: a test whose output holds
+// the limit of another, and one whose process died.
 func TestARunAgainThatWasCutIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -752,9 +781,15 @@ func TestARunAgainThatWasCutIsNoAnswer(t *testing.T) {
 	}{
 		{"go test's limit cuts each run", []string{rerunTimesOut, rerunTimesOut}, classUnjudged, "no run of it again came to its end"},
 		{"a signal ends each run", []string{rerunIsKilled, rerunIsKilled}, classUnjudged, "no run of it again came to its end"},
+		{"the limit cuts each run in the middle of a line", []string{rerunTimesOutMidLine, rerunTimesOutMidLine}, classUnjudged, "no run of it again came to its end"},
+		{"go test ends each run's process after the limit", []string{rerunOutlivesLimit, rerunOutlivesLimit}, classUnjudged, "no run of it again came to its end"},
+		{"the system kills each run's process", []string{rerunIsOutOfMemory, rerunIsOutOfMemory}, classUnjudged, "no run of it again came to its end"},
+		{"its package does not build", []string{rerunDoesNotBuild, rerunDoesNotBuild}, classUnjudged, "no run of it again came to its end"},
+		{"its package's set-up fails", []string{rerunSetUpFails, rerunSetUpFails}, classUnjudged, "no run of it again came to its end"},
+		{"the go command does not start", []string{rerunHasNoGo, rerunHasNoGo}, classUnjudged, "no run of it again came to its end"},
 		{"it passes after a run that was cut", []string{rerunTimesOut, rerunPasses}, classFlake, "it passed on run 2 of 2 again"},
-		{"it fails after a run that was cut", []string{rerunTimesOut, rerunFails}, classOwn, "it passed on none of 2 runs again"},
-		{"it fails before a run that was cut", []string{rerunFails, rerunIsKilled}, classOwn, "it passed on none of 2 runs again"},
+		{"it fails after a run that was cut", []string{rerunTimesOut, rerunFails}, classUnjudged, "of 2 runs of it again 1 came to an end, and it passed on none"},
+		{"it fails before a run that was cut", []string{rerunFails, rerunIsKilled}, classUnjudged, "of 2 runs of it again 1 came to an end, and it passed on none"},
 		{"it fails and prints the limit of a test it ran", []string{rerunFailsPrintingLimit, rerunFailsPrintingLimit}, classOwn, "it passed on none of 2 runs again"},
 		{"its process dies by itself", []string{rerunDies, rerunDies}, classOwn, "it passed on none of 2 runs again"},
 	} {
