@@ -1535,7 +1535,8 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 }
 
 // testFile: a changed test file of the module. Where only test functions
-// changed, those tests run. Anything else in the file (a helper, TestMain,
+// changed, those tests run, and those that start one of them in a child
+// process (startsTests). Anything else in the file (a helper, TestMain,
 // a declaration, an import that came or went, the package clause, a
 // directive) reaches the tests that name a changed declaration, directly or
 // through the package's other test-file declarations, where the package's
@@ -1590,7 +1591,7 @@ func (s *selection) testFileCode(c Change) bool {
 	if change.Empty() && !head {
 		return false
 	}
-	onlyTests := !head && !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0
+	onlyTests := !head && !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0 && !s.startsTests(dir)
 	var changed []string
 	for _, fn := range append(append([]string(nil), change.Funcs...), change.Added...) {
 		switch {
@@ -1616,6 +1617,15 @@ func (s *selection) testFileCode(c Change) bool {
 		reached = s.pickTest(dir, name, "its test function changed in "+c.Path) || reached
 	}
 	return reached
+}
+
+// startsTests reports whether a test file of the package in dir holds the
+// flag by which a test may start another one, in a child process: what
+// changed in a test's own function reaches the one that starts it then.
+func (s *selection) startsTests(dir string) bool {
+	return slices.ContainsFunc(s.in.Source.TestFiles(dir), func(file string) bool {
+		return bytes.Contains(s.in.Source.New(file), []byte(startFlag))
+	})
 }
 
 // takesName reports whether an import that came to a changed test file takes
