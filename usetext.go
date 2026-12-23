@@ -5,7 +5,6 @@ package testimpact
 
 import (
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"maps"
 	"path"
@@ -97,11 +96,11 @@ type textFile struct {
 // workspace's packages (those the config has a directory of), its units and
 // what each names. structs says, for a test file, which names are struct types
 // of the test files (structTypes); nil for any other file.
-func (ix *textIndex) readText(dir string, src []byte, structs func(name string) bool) *textFile {
+func (ix *textIndex) readText(dir string, parsed parsedFile, structs func(name string) bool) *textFile {
 	f := &textFile{dir: dir, imports: map[string]string{}, funcs: map[string]*textUnit{}, decls: map[string]*textUnit{}, types: map[string]*textUnit{}, aliases: map[string]string{}}
-	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
-	if err != nil || file == nil {
-		f.whole = &textUnit{file: f, literals: []string{string(src)}}
+	file := parsed.file
+	if file == nil {
+		f.whole = &textUnit{file: f, literals: []string{string(parsed.src)}}
 		return f
 	}
 	f.pkg = file.Name.Name
@@ -337,15 +336,16 @@ func (n *textNames) add(other *textNames) {
 }
 
 // goFiles returns the test files of a package directory, or its other Go
-// files, by path.
-func (ix *textIndex) goFiles(dir string, tests bool) map[string][]byte {
-	files := map[string][]byte{}
-	for _, file := range ix.src.GoFilesOf(dir) {
+// files, parsed, in the order of their paths.
+func (ix *textIndex) goFiles(dir string, tests bool) []parsedFile {
+	var files []parsedFile
+	for _, file := range slices.Sorted(slices.Values(ix.src.GoFilesOf(dir))) {
 		if strings.HasSuffix(file, "_test.go") != tests {
 			continue
 		}
 		if src := ix.src.Read(file); src != nil {
-			files[file] = src
+			f, _ := parseForEmbeds(file, src)
+			files = append(files, f)
 		}
 	}
 	return files
@@ -359,10 +359,9 @@ func (ix *textIndex) read(dir string) map[string][]*textUnit {
 	}
 	decls := map[string][]*textUnit{}
 	ix.decls[dir] = decls
-	files := ix.goFiles(dir, false)
-	for _, file := range slices.Sorted(maps.Keys(files)) {
-		f := ix.readText(dir, files[file], nil)
-		ix.files[file] = f
+	for _, file := range ix.goFiles(dir, false) {
+		f := ix.readText(dir, file, nil)
+		ix.files[file.path] = f
 		for name, unit := range f.decls {
 			decls[name] = append(decls[name], unit)
 		}
@@ -378,20 +377,23 @@ func (ix *textIndex) testsOf(dir string) *testText {
 	t := &testText{dir: dir, named: map[string][]*textUnit{}, funcs: map[string][]*textUnit{}, byType: map[string][]*textMethod{}, byName: map[string][]*textMethod{}}
 	ix.tests[dir] = t
 	tests, others := ix.goFiles(dir, true), ix.goFiles(dir, false)
-	code := slices.Collect(maps.Values(others))
-	structs := structTypes(slices.Collect(maps.Values(tests)))
+	sources := func(files []parsedFile) (all [][]byte) {
+		for _, f := range files {
+			all = append(all, f.src)
+		}
+		return all
+	}
+	structs := structTypes(sources(tests))
 	own, _ := ownTypes(tests, others, nil)
-	for _, files := range []map[string][]byte{tests, others} {
-		for file, src := range files {
-			if linkedAside(file, src) != "" {
-				own = nil
-			}
+	for _, f := range slices.Concat(tests, others) {
+		if linkedAside(f) != "" {
+			own = nil
 		}
 	}
 	var files []*textFile
 	aliases := map[string][]string{}
-	for _, file := range slices.Sorted(maps.Keys(tests)) {
-		f := ix.readText(dir, tests[file], func(name string) bool { return structs[name] })
+	for _, file := range tests {
+		f := ix.readText(dir, file, func(name string) bool { return structs[name] })
 		files = append(files, f)
 		if f.whole != nil {
 			t.whole = append(t.whole, f.whole)
@@ -402,15 +404,16 @@ func (ix *textIndex) testsOf(dir string) *testText {
 		}
 	}
 	coded := map[string]bool{}
-	for _, src := range code {
-		for name := range declaredTypes(src) {
+	for _, f := range others {
+		_, declared := typesOf(f.file)
+		for name := range declared {
 			coded[name] = true
 		}
 	}
-	// typesOf returns the names of the type that a method declared on name is
+	// receivers returns the names of the type that a method declared on name is
 	// one of (textMethod.types): an alias may stand for one type in one build
 	// and for another in the next, or be a type of the package's code there.
-	typesOf := func(pkg, name string) []string {
+	receivers := func(pkg, name string) []string {
 		var types []string
 		for queue := []string{name}; len(queue) > 0; queue = queue[1:] {
 			name := queue[0]
@@ -425,7 +428,7 @@ func (ix *textIndex) testsOf(dir string) *testText {
 		}
 		return types
 	}
-	implied, parsed := interfaceMethods(code)
+	implied, parsed := interfaceMethods(sources(others))
 	for _, f := range files {
 		t.made, t.blank = append(t.made, f.made...), append(t.blank, f.blank...)
 		for _, units := range []map[string]*textUnit{f.decls, f.types} {
@@ -443,7 +446,7 @@ func (ix *textIndex) testsOf(dir string) *testText {
 				t.funcs[name] = append(t.funcs[name], unit)
 				continue
 			}
-			m := &textMethod{unit: unit, name: method, types: typesOf(f.pkg, receiver), called: ast.IsExported(method) || implied[method] || !parsed}
+			m := &textMethod{unit: unit, name: method, types: receivers(f.pkg, receiver), called: ast.IsExported(method) || implied[method] || !parsed}
 			t.methods = append(t.methods, m)
 			for _, typ := range m.types {
 				t.byType[typ] = append(t.byType[typ], m)
