@@ -418,10 +418,12 @@ type Test struct {
 	Read []string `json:"read,omitempty"`
 	// ReadBeside are those of Read that the test was only ever seen to
 	// open while it ran beside other tests: opened by it or by one of
-	// them. The others it opened itself, alone. The selection reads Read;
-	// this only keeps an SQL file the test was merely handed from standing
-	// for the names of the test's own statements (usetext.go, nameUse),
-	// and a recording sizes a test by what it opened itself. Sorted.
+	// them. The others it opened itself, alone. A later recording that
+	// shows one to be another test's takes it back (takenBack). The
+	// selection reads Read; this only keeps an SQL file the test was merely
+	// handed from standing for the names of the test's own statements
+	// (usetext.go, nameUse), and a recording sizes a test by what it opened
+	// itself. Sorted.
 	ReadBeside []string `json:"readBeside,omitempty"`
 	// Lost are the package directories of functions an earlier recording
 	// showed the test executed and that the tree no longer has under that
@@ -1045,7 +1047,8 @@ func joinPackage(a, b Package) Package {
 // functions every time it runs (a background pass fires or does not, a pool
 // is reset or is not), and a function it executes only sometimes is one a
 // change to which reaches it. What a test has ever been seen to do only
-// grows, but for the functions the tree no longer has. The blocks a test
+// grows, but for the functions the tree no longer has and the files a
+// recording shows to be another test's (takenBack). The blocks a test
 // executed of a function grow the same way while the function's layout is
 // the one its record was made on, and the blocks its two recordings do not
 // share are marked as executed only sometimes (FuncBlocks.Sometimes); a
@@ -1185,6 +1188,23 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		}
 		return keys, sets, lost
 	}
+	// opened are the files and directories that some test of each package
+	// was seen to open in this recording; none where the recording lacks a
+	// pass of the tests that the map before holds and the config declares:
+	// what a test opens in that pass was not looked for.
+	opened := map[string]map[string]bool{}
+	if !slices.ContainsFunc(cfg.Variants, func(v Variant) bool {
+		return slices.Contains(previous.Variants, v.Name) && !slices.Contains(fresh.Variants, v.Name)
+	}) {
+		for _, t := range fresh.Tests {
+			if opened[t.Package] == nil {
+				opened[t.Package] = map[string]bool{}
+			}
+			for _, file := range t.Read {
+				opened[t.Package][file] = true
+			}
+		}
+	}
 	seedWay := seedWayOf(previous, cfg.Database.LegacySeed)
 	var tests []Recorded
 	recorded := map[string]bool{}
@@ -1237,10 +1257,10 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 				}
 			}
 			// What the test opened itself, alone, in either recording is
-			// its own from now on; what it was only seen to open beside
-			// other tests stays marked so (Test.ReadBeside). Nothing it was
-			// ever seen to open, or may have opened, leaves Read.
-			before := ownReads(cfg, previous, was.Read)
+			// its own from now on, and never leaves Read; what it was only
+			// seen to open beside other tests stays marked so
+			// (Test.ReadBeside), but for what this recording takes back.
+			before := without(ownReads(cfg, previous, was.Read), takenBack(t, was, opened[t.Package]))
 			own := append(without(rec.Read, rec.ReadBeside), without(before, was.ReadBeside)...)
 			rec.ReadBeside = without(append(append([]string(nil), rec.ReadBeside...), was.ReadBeside...), own)
 			rec.Read = append(append([]string(nil), rec.Read...), before...)
@@ -1326,6 +1346,29 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	}
 	m.Catalogs = joinKindCatalogs(kinds)
 	return m, nil
+}
+
+// takenBack returns the files and directories that leave a test recorded
+// again. The map before holds them only as opened while the test ran beside
+// others (was.ReadBeside): they are its own or another test's of its package,
+// for the recorder runs only tests of one package beside each other. This
+// recording (t) ran the test to its end, with no notice of an open lost, and
+// saw some test of the package open them (opened): they are that test's. One
+// that was opened while the test ran again stays, for t holds it.
+//
+// One that no test of the package opened this time stays too. Some test
+// opens it in one run and not in another, as a test that starts the go
+// command does by what go's caches hold, and it may be any of those that ran
+// beside each other when it was opened. What is lost is a file that a test
+// opens only in some runs, that it was never seen to open alone, and that
+// another test of its package opened in a run in which it did not: a change
+// to the file still reaches that other test, and this one again once a
+// recording sees the file opened while it runs.
+func takenBack(t, was Test, opened map[string]bool) []string {
+	if !t.Passed || t.Skipped || t.ReadsLost {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(was.ReadBeside), func(file string) bool { return !opened[file] })
 }
 
 // ForgetSometimes drops the marks of the functions keys names (each

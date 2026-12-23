@@ -362,6 +362,7 @@ Notes:
   JavaScript, TypeScript or browser tests are not recorded; they come in through `import`, as coverage profiles of the Go program they ran against.
 - The kernel's notice of an open names no process. While tests run side by side, a file one of them opens is credited to every test running then, and the reason says `ran beside other tests`: such a test may run for a file it never read.
   A test that failed or saw many files beside others is recorded again alone.
+  The next recording takes such a file back from a test that ran to its end without it, where another test of its package opened it: a file that a test opens only in some runs can leave its record so, until a recording sees it opened again.
 - A child process of the test's own binary that ends before the test does is recorded with the test.
   Functions that other programs execute, or a child process killed or still running when the test ends, are not recorded; the files they open are.
 - A test is judged by what it did when recorded: a path it takes only in some runs counts once a recording has seen it.

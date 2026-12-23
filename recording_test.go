@@ -178,8 +178,10 @@ func TestAFileOpenedBesideOtherTestsSelectsTheTest(t *testing.T) {
 
 // The shards of a recording fold into a map that keeps each test's cost
 // and what it opened beside others; and the map of a landing keeps, of a
-// test recorded again, everything either recording saw it open, its own
-// opens for good: a file it opened alone once is its own from then on.
+// test recorded again, what either recording saw it open, its own opens
+// for good: a file it opened alone once is its own from then on. A file it
+// was only handed leaves it where this recording shows it to be another
+// test's (TestAFileAnotherTestWasSeenToOpenIsTakenBack).
 func TestMergeAndCarryKeepCostsAndWhatWasOpenedBesideOthers(t *testing.T) {
 	t.Parallel()
 	previous := sideBySide()
@@ -207,12 +209,14 @@ func TestMergeAndCarryKeepCostsAndWhatWasOpenedBesideOthers(t *testing.T) {
 		t.Fatalf("Carry: %v", err)
 	}
 	wide := testNamed(t, m, "TestWide")
-	if want := []string{"e2e/x/testdata/", "e2e/x/testdata/own.json", "schemas/a.json", "schemas/c.json"}; !slices.Equal(wide.Read, want) {
-		t.Errorf("carried TestWide opened %q, want %q: what either recording saw", wide.Read, want)
+	// schemas/a.json was TestNear's, which opened it while TestWide did not
+	// run; the directory no test opened this time, so it may be TestWide's.
+	if want := []string{"e2e/x/testdata/", "e2e/x/testdata/own.json", "schemas/c.json"}; !slices.Equal(wide.Read, want) {
+		t.Errorf("carried TestWide opened %q, want %q: what either recording saw, but for the file that was TestNear's", wide.Read, want)
 	}
 	// own.json it opened itself before: seen beside others now, it stays
 	// its own.
-	if want := []string{"e2e/x/testdata/", "schemas/a.json", "schemas/c.json"}; !slices.Equal(wide.ReadBeside, want) {
+	if want := []string{"e2e/x/testdata/", "schemas/c.json"}; !slices.Equal(wide.ReadBeside, want) {
 		t.Errorf("carried TestWide's opens beside others = %q, want %q", wide.ReadBeside, want)
 	}
 	if wide.PeakKiB != 307200 || wide.CPUMillis != 500 || wide.Beside != 1 || wide.Millis != 1000 {
@@ -227,6 +231,140 @@ func TestMergeAndCarryKeepCostsAndWhatWasOpenedBesideOthers(t *testing.T) {
 	}
 	if got, want := m.Costs(tests)["e2e/x TestWide"], (testimpact.Cost{Millis: 1000, PeakKiB: 307200, CPUMillis: 500, Reads: 1}); got != want {
 		t.Errorf("the carried map's cost of TestWide = %+v, want %+v", got, want)
+	}
+}
+
+// A file a test was only seen to open beside other tests (Test.ReadBeside)
+// is taken back by a recording that ran the test to its end without it and
+// saw another test of the package open it. Whatever that recording does not
+// show stays: the map before is then all that is known.
+func TestAFileAnotherTestWasSeenToOpenIsTakenBack(t *testing.T) {
+	t.Parallel()
+	const handed = "schemas/a.json"
+	// before is the map before: TestWide was handed the file, or opened it
+	// itself, while TestNear, which always opens it, ran beside it.
+	before := func(own bool) *testimpact.Map {
+		wide := testimpact.Test{Package: "e2e/x", Name: "TestWide", Passed: true, Beside: 1, Read: []string{handed}, ReadBeside: []string{handed}}
+		if own {
+			wide.ReadBeside = nil
+		}
+		return testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+			{Test: wide},
+			{Test: testimpact.Test{Package: "e2e/x", Name: "TestNear", Passed: true, Beside: 1, Read: []string{handed}, ReadBeside: []string{handed}}},
+		}, nil)
+	}
+	// ran is TestWide as this recording saw it, near a test that opened the
+	// file while it did not run.
+	ran := testimpact.Test{Package: "e2e/x", Name: "TestWide", Passed: true, Beside: 1, Read: []string{"schemas/c.json"}, ReadBeside: []string{"schemas/c.json"}}
+	near := testimpact.Test{Package: "e2e/x", Name: "TestNear", Passed: true, Beside: 1, Read: []string{handed}, ReadBeside: []string{handed}}
+	with := func(test testimpact.Test, change func(*testimpact.Test)) testimpact.Test {
+		change(&test)
+		return test
+	}
+	proxied := func(cfg *testimpact.Config) {
+		cfg.Variants = []testimpact.Variant{{Name: "proxy", Tags: []string{"viaproxy"}}}
+	}
+	cases := []struct {
+		name     string
+		own      bool
+		recorded []testimpact.Test
+		config   func(*testimpact.Config)
+		// held are the variants the map before holds, now those this
+		// recording does.
+		held, now []string
+		want      []string
+		marked    bool
+	}{
+		{name: "another test opened it beside others", recorded: []testimpact.Test{ran, near}},
+		{name: "another test opened it alone", recorded: []testimpact.Test{ran, with(near, func(n *testimpact.Test) { n.Beside, n.ReadBeside = 0, nil })}},
+		{name: "the other test failed", recorded: []testimpact.Test{ran, with(near, func(n *testimpact.Test) { n.Passed = false })}},
+		{
+			name:     "every pass the map before holds was recorded",
+			recorded: []testimpact.Test{ran, near}, config: proxied, held: []string{"proxy"}, now: []string{"proxy"},
+		},
+		{
+			name:     "a pass neither the map before nor this recording holds",
+			recorded: []testimpact.Test{ran, near}, config: proxied,
+		},
+		{
+			name:     "a pass the config no longer declares was not recorded",
+			recorded: []testimpact.Test{ran, near}, held: []string{"proxy"},
+		},
+		{
+			name:     "no test of the package opened it this time",
+			recorded: []testimpact.Test{ran, with(near, func(n *testimpact.Test) { n.Read, n.ReadBeside = nil, nil })},
+			want:     []string{handed}, marked: true,
+		},
+		{
+			name:     "a test of another package opened it",
+			recorded: []testimpact.Test{ran, with(near, func(n *testimpact.Test) { n.Package = "e2e/y" })},
+			want:     []string{handed}, marked: true,
+		},
+		{
+			name:     "it was opened while the test ran again",
+			recorded: []testimpact.Test{with(ran, func(r *testimpact.Test) { r.Read, r.ReadBeside = []string{handed}, []string{handed} }), near},
+			want:     []string{handed}, marked: true,
+		},
+		{
+			name: "the test opened it itself once",
+			own:  true, recorded: []testimpact.Test{ran, near},
+			want: []string{handed},
+		},
+		{
+			name:     "the test failed",
+			recorded: []testimpact.Test{with(ran, func(r *testimpact.Test) { r.Passed = false }), near},
+			want:     []string{handed}, marked: true,
+		},
+		{
+			name:     "the test skipped itself",
+			recorded: []testimpact.Test{with(ran, func(r *testimpact.Test) { r.Skipped = true }), near},
+			want:     []string{handed}, marked: true,
+		},
+		{
+			name:     "opens of the test were lost",
+			recorded: []testimpact.Test{with(ran, func(r *testimpact.Test) { r.ReadsLost = true }), near},
+			want:     []string{handed}, marked: true,
+		},
+		{
+			name:     "the test was not recorded",
+			recorded: []testimpact.Test{near},
+			want:     []string{handed}, marked: true,
+		},
+		{
+			name:     "a pass the map before holds was not recorded",
+			recorded: []testimpact.Test{ran, near}, config: proxied, held: []string{"proxy"},
+			want: []string{handed}, marked: true,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := fixtureConfig(t)
+			if c.config != nil {
+				c.config(cfg)
+			}
+			var recorded []testimpact.Recorded
+			for _, test := range c.recorded {
+				recorded = append(recorded, testimpact.Recorded{Test: test})
+			}
+			previous, fresh := before(c.own), testimpact.Build("c1", "e2e", nil, recorded, nil)
+			previous.Variants, fresh.Variants = c.held, c.now
+			tests := map[string][]string{"e2e/x": {"TestWide", "TestNear"}, "e2e/y": {"TestNear"}}
+			m, err := testimpact.Carry(cfg, previous, fresh, false, tests, func(string) bool { return false }, nil)
+			if err != nil {
+				t.Fatalf("Carry: %v", err)
+			}
+			wide := testNamed(t, m, "TestWide")
+			among := func(files []string) []string {
+				return slices.DeleteFunc(slices.Clone(files), func(file string) bool { return file != handed })
+			}
+			if got := among(wide.Read); !slices.Equal(got, c.want) {
+				t.Errorf("TestWide opened %q, %q of it named %s, want %q", wide.Read, got, handed, c.want)
+			}
+			if got := len(among(wide.ReadBeside)) > 0; got != c.marked {
+				t.Errorf("TestWide's opens beside others = %q: %s marked %v, want %v", wide.ReadBeside, handed, got, c.marked)
+			}
+		})
 	}
 }
 
