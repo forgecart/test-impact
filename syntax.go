@@ -19,7 +19,8 @@ import (
 // A tree of syntax takes many times the memory of its text, so only the files
 // of the last packages asked for are kept: once the files of the current
 // round hold roundBytes of text, those of the round before go, but for the
-// ones asked for again.
+// ones asked for again. A file with more text than that is not kept: what is
+// kept never holds more text than two rounds do, whatever the files are.
 //
 // A nil *syntaxes keeps nothing, and parses each file anew.
 type syntaxes struct {
@@ -40,7 +41,7 @@ type parsedGo struct {
 // out. The file is shared by all who parse the same text: nobody may change
 // it.
 func (p *syntaxes) parse(src []byte) (*ast.File, error) {
-	if p == nil {
+	if p == nil || len(src) > roundBytes {
 		return parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
 	}
 	if read, ok := p.round[string(src)]; ok {

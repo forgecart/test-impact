@@ -56,6 +56,20 @@ func TestATextIsParsedOnceForAllWhoAsk(t *testing.T) {
 	if again, _ := parse(source(1)); again == first {
 		t.Error("a text that nobody asked for is still kept behind the files of several rounds")
 	}
+	// Only a file that fits in a round is kept.
+	for _, c := range []struct {
+		size int
+		kept bool
+	}{{testimpact.RoundBytes, true}, {testimpact.RoundBytes + 1, false}} {
+		text := append(source(4), bytes.Repeat([]byte("\n"), c.size-len(source(4)))...)
+		one, err := parse(text)
+		if err != nil {
+			t.Fatalf("parse a file of %d bytes: %v", c.size, err)
+		}
+		if again, _ := parse(text); (again == one) != c.kept {
+			t.Errorf("a file of %d bytes is kept: %v, want %v", c.size, again == one, c.kept)
+		}
+	}
 }
 
 // What the go command says of a file for one system it says for each, but for
