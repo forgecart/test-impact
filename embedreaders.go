@@ -371,7 +371,7 @@ func (s *selection) embedPackageProblem(dir string, files []parsedFile) string {
 // proof: a //go:embed pattern, a //go:build line, a //go:linkname, a
 // //go:generate and every other //go: directive, a //line directive, and
 // each comment of a file that imports "C", whose preamble is C code, or that
-// holds one go vet may refuse. So is a file that carries the mark of
+// go vet refuses for one. So is a file that carries the mark of
 // generated code in either version ("// Code generated ... DO NOT EDIT."):
 // its generator may write it anew before the tests are built, and then the
 // text the repository holds says nothing of the functions the map was
