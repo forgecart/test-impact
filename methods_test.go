@@ -4,7 +4,10 @@
 package testimpact_test
 
 import (
+	"go/build"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -820,6 +823,7 @@ func TestMethodsAreReadFromTheCodeOutside(t *testing.T) {
 		{name: "one whose variable another file declares", path: "example.org/x", files: []string{"package x\n\nimport \"example.org/trace\"\n\nvar _ = trace.On\n\nfunc F() any { return typ.Method(0) }\n", "package x\n\nvar typ = typeOf(1)\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
 		{name: "one that no compiler takes", path: "example.org/x", files: []string{"package x\n\nfunc F(d Descriptor) {\n\ta := 1, d.Methods()\n\td.MethodByName()\n}\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
 		{name: "reflect", path: "reflect", files: []string{lists}},
+		{name: "what every binary stands on", path: "internal/reflectlite", files: []string{lists}},
 		{name: "the templates", path: "text/template", files: []string{lists}},
 		{name: "a printer of descriptors", path: "google.golang.org/protobuf/internal/descfmt", files: []string{lists}},
 		{name: "code that knows no type of the repository", path: "example.org/x", files: []string{knows}},
@@ -854,6 +858,50 @@ func TestMethodsAreReadFromTheCodeOutside(t *testing.T) {
 	}
 	if err := r.Add("example.org/x", [][]byte{[]byte("package x\n\nfunc (\n")}, nil, false); err == nil || !strings.Contains(err.Error(), "example.org/x") {
 		t.Errorf("a file that does not parse: %v, want an error that names its package", err)
+	}
+}
+
+// What nearly every test binary links lists no methods. A package of it that
+// were taken for one that does would make each test one that may see every
+// method, and the rule would save nothing.
+func TestWhatEveryBinaryLinksListsNoMethods(t *testing.T) {
+	t.Parallel()
+	var r testimpact.MethodReader
+	read := map[string]bool{"C": true, "unsafe": true}
+	for queue := []string{"testing", "encoding/json", "net/http/httptest", "text/template"}; len(queue) > 0; queue = queue[1:] {
+		importPath := queue[0]
+		if host, _, _ := strings.Cut(importPath, "/"); strings.Contains(host, ".") {
+			importPath = "vendor/" + importPath
+		}
+		if read[importPath] {
+			continue
+		}
+		read[importPath] = true
+		pkg, err := build.Import(importPath, filepath.Join(build.Default.GOROOT, "src"), 0)
+		if err != nil {
+			t.Fatalf("the package %s of Go's library: %v", importPath, err)
+		}
+		queue = append(queue, pkg.Imports...)
+		var files [][]byte
+		for _, name := range pkg.GoFiles {
+			src, err := os.ReadFile(filepath.Join(pkg.Dir, name))
+			if err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			files = append(files, src)
+		}
+		if err := r.Add(importPath, files, nil, false); err != nil {
+			t.Fatalf("read %s: %v", importPath, err)
+		}
+	}
+	got := r.Methods()
+	if len(got.Listers) > 0 {
+		t.Errorf("%q list methods, want none of the %d packages", got.Listers, len(read)-2)
+	}
+	for _, name := range []string{"Is", "MarshalJSON", "ServeHTTP", "String", "Unwrap"} {
+		if !slices.Contains(got.Names, name) {
+			t.Errorf("none asks for %s", name)
+		}
 	}
 }
 

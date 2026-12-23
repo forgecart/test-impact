@@ -208,11 +208,13 @@ func (r *MethodReader) Methods() *Methods {
 }
 
 // noLister are the packages that hold what finds a type's methods and list
-// none of a type of the workspace of their own accord: reflect, which does it
-// for the code that calls it, where that code is what is judged; the
-// templates, for the names in their texts; and a printer of protobuf
-// descriptors, whose services have methods too.
-var noLister = map[string]bool{"reflect": true, templatePackage: true, "google.golang.org/protobuf/internal/descfmt": true}
+// none of a type of the workspace of their own accord: reflect and what it
+// and every binary stands on, which do it for the code that calls them, where
+// that code is what is judged; the templates, for the names in their texts;
+// and a printer of protobuf descriptors, whose services have methods too.
+var noLister = map[string]bool{
+	"reflect": true, "internal/reflectlite": true, templatePackage: true, "google.golang.org/protobuf/internal/descfmt": true,
+}
 
 // templatePackage is the package that renders every template of the
 // standard library, those of html/template too, which stands on it.
