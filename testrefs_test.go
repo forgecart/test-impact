@@ -308,6 +308,17 @@ func TestAChangedTestFileThatCannotBeToldApartReachesThePackage(t *testing.T) {
 			"a //go: directive of it changed",
 		},
 		{
+			"an embed directive of it moved to another variable",
+			withImport(shopTest, "\t_ \"embed\"") + "\n//go:embed shop.go\nvar source string\n\nvar other string\n",
+			withImport(shopTest, "\t_ \"embed\"") + "\nvar source string\n\n//go:embed shop.go\nvar other string\n", nil,
+			"a //go: directive of it changed",
+		},
+		{
+			"an old build constraint of it came",
+			shopTest, "// +build integration\n\n" + shopTest, nil,
+			"a build constraint of it, or a comment that names one, changed",
+		},
+		{
 			"its package clause changed",
 			shopTest, strings.Replace(shopTest, "package shop", "package shop_test", 1), nil,
 			"its package clause changed",

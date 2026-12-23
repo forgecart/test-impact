@@ -42,19 +42,19 @@ import (
 //
 // Every test of the package runs, as before, where that cannot be told
 // (testRefs.why and changedTestDecls name the cause): a version of it, or
-// another test file of the package, does not parse; its package clause or
-// a //go: directive changed; a dot import came or went; an import went
-// whose path leaves the test binary (no other file of the package imports
-// it, and the testing package does not link it), or that the file's package
-// waits for no more (testLeft); one came that the file's package did not
-// wait for, and what it links anew may run something as the test binary
-// starts, or its packages may start in another order (testImport); one came
-// that may take a name another went with; a new declaration takes
-// a predeclared name; init or TestMain changed; a changed variable's
-// initialiser calls or receives, which runs as every test's process
-// starts; a changed method belongs to a type the package's non-test code
-// declares, which that code may call through an interface; what runs as
-// the process starts (TestMain, an init function, an initialiser that
+// another test file of the package, does not parse; its package clause, a
+// //go: directive or a build constraint changed; a dot import came or went;
+// an import went whose path leaves the test binary (no other file of the
+// package imports it, and the testing package does not link it), or that
+// the file's package waits for no more (testLeft); one came that the file's
+// package did not wait for, and what it links anew may run something as the
+// test binary starts, or its packages may start in another order
+// (testImport); one came that may take a name another went with; a new
+// declaration takes a predeclared name; init or TestMain changed; a changed
+// variable's initialiser calls or receives, which runs as every test's
+// process starts; a changed method belongs to a type the package's non-test
+// code declares, which that code may call through an interface; what runs
+// as the process starts (TestMain, an init function, an initialiser that
 // calls or receives) names a changed declaration, directly or through
 // others; a file of the package has a //go:linkname directive or imports
 // "C".
@@ -335,8 +335,11 @@ func changedTestDecls(c testChange) ([]changedDecl, string) {
 	if before.pkg != after.pkg {
 		return nil, "its package clause changed"
 	}
-	if !slices.Equal(before.directives, after.directives) {
+	if !sameDirectives(before, after) {
 		return nil, "a //go: directive of it changed"
+	}
+	if !sameConstraints(before, after) {
+		return nil, "a build constraint of it, or a comment that names one, changed"
 	}
 	if why := importsChange(c); why != "" {
 		return nil, why
@@ -707,8 +710,9 @@ func (r *testRefs) how(reach testReach, at int, file string) string {
 // thing of that name, which the search by name finds too; and what may
 // reach past its names (an init function, TestMain, an initialiser that
 // calls or receives, a method of a type the non-test code declares, an
-// import that may act as the test binary starts, a //go: directive, a
-// predeclared name) reaches every test of the package, as for any change.
+// import that may act as the test binary starts, a //go: directive, a build
+// constraint, a predeclared name) reaches every test of the package, as for
+// any change.
 func (s *selection) testFileDecls(c Change, dir string) (reached bool, why string) {
 	old, updated := s.in.Source.Old(c.Path), s.in.Source.New(c.Path)
 	var status string

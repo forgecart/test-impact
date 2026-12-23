@@ -184,6 +184,7 @@ func TestWhatLandedBeforeTheBaseInAFileTheChangeTouchesIsNoPartOfTheChange(t *te
 		run     = "executed " + file + " shell.Run, which changed"
 	)
 	landed := edit(at, landRun...)
+	noinline := edit(at, "func Other", "//go:noinline\nfunc Other")
 	cases := []struct {
 		name string
 		// base and head are the files as the change's base and the tree
@@ -231,6 +232,40 @@ func TestWhatLandedBeforeTheBaseInAFileTheChangeTouchesIsNoPartOfTheChange(t *te
 			change: []testimpact.Change{{Path: file, Status: 'M'}},
 			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage"},
 			note:   file + " changed before the change's base too: what the change left as the base has it (import \"os\", shell.Run) landed there, and only marks the records older than their code",
+		},
+		{
+			name:   "a //go: directive only the landing brought",
+			base:   map[string]string{file: noinline},
+			head:   map[string]string{file: edit(noinline, ownMessage...)},
+			since:  []testimpact.Change{{Path: file, Status: 'M'}},
+			change: []testimpact.Change{{Path: file, Status: 'M'}},
+			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage"},
+			note:   file + " changed before the change's base too: what the change left as the base has it (its //go: directives) landed there, and only marks the records older than their code",
+		},
+		{
+			name:   "a //go: directive the landing brought and the change moved to another function",
+			base:   map[string]string{file: noinline},
+			head:   map[string]string{file: edit(noinline, "//go:noinline\n", "", "func Message", "//go:noinline\nfunc Message")},
+			since:  []testimpact.Change{{Path: file, Status: 'M'}},
+			change: []testimpact.Change{{Path: file, Status: 'M'}},
+			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage", "e2e/flows TestOther", "e2e/flows TestRun"},
+		},
+		{
+			name:   "an old build constraint only the landing brought",
+			base:   map[string]string{file: "// +build linux\n\n" + at},
+			head:   map[string]string{file: "// +build linux\n\n" + edit(at, ownMessage...)},
+			since:  []testimpact.Change{{Path: file, Status: 'M'}},
+			change: []testimpact.Change{{Path: file, Status: 'M'}},
+			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage"},
+			note:   file + " changed before the change's base too: what the change left as the base has it (its build constraints) landed there, and only marks the records older than their code",
+		},
+		{
+			name:   "an old build constraint the landing brought and the change changed",
+			base:   map[string]string{file: "// +build linux\n\n" + at},
+			head:   map[string]string{file: "// +build !windows\n\n" + at},
+			since:  []testimpact.Change{{Path: file, Status: 'M'}},
+			change: []testimpact.Change{{Path: file, Status: 'M'}},
+			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage", "e2e/flows TestOther", "e2e/flows TestRun"},
 		},
 		{
 			name:    "a function both the landing and the change changed",

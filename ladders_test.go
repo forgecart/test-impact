@@ -420,6 +420,18 @@ func TestStartupAtProbePicksTheCheapestTestOfEachBinary(t *testing.T) {
 			"its binary links the package libs/i, and a //go: directive of libs/i/v.go changed",
 		},
 		{
+			knob{name: "an old build constraint", in: registryKnobInput(t, registryKnobMap(t), map[string][2]string{
+				"libs/i/v.go": {"package i\n\nconst V = 1\n", "// +build linux\n\npackage i\n\nconst V = 1\n"}, e: {"{}", "{\"e\": 1}"},
+			})},
+			"its binary links the package libs/i, and a build constraint of libs/i/v.go, or a comment that names one, changed",
+		},
+		{
+			knob{name: "an old build constraint of a file with an init function", dropped: []string{"e2e/a TestD"}, controls: []string{"e2e/a TestA", "e2e/b TestE"}, in: registryKnobInput(t, registryKnobMap(t), map[string][2]string{
+				"libs/i/w.go": {"// +build linux\n\n" + registering("", "", pass), "// +build !windows\n\n" + registering("", "", pass)}, e: {"{}", "{\"e\": 1}"},
+			})},
+			"its binary links the package libs/i, and a build constraint of libs/i/w.go, or a comment that names one, changed",
+		},
+		{
 			knob{name: "a live initialiser that names a changed declaration", in: registryKnobInput(t, withImports(t), map[string][2]string{
 				"libs/i/v.go": {usesName, usesName},
 				"libs/x/x.go": {"package x\n\nconst Name = \"x\"\n\nconst Interval = 60\n\nfunc New() {}\n", "package x\n\nconst Name = \"y\"\n\nconst Interval = 60\n\nfunc New() {}\n"},
