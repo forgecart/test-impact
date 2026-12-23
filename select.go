@@ -109,11 +109,11 @@ type Rule struct {
 	moduleFile bool
 }
 
-// takes reports whether a changed file falls under the rule. A test file the
+// Takes reports whether a changed file falls under the rule. A test file the
 // go command builds into its package's test binary (packageTestFile) falls
 // under no rule of the selector's own code (Selector), and a file that Except
 // names under no rule that names it.
-func (r Rule) takes(file string) bool {
+func (r Rule) Takes(file string) bool {
 	return (!r.Selector || !packageTestFile(file)) && matches(r.Pattern, file) && !r.excepts(file)
 }
 

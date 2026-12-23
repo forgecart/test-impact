@@ -140,6 +140,26 @@ func (v *validator) gateOnly(key string, r fullRunKeys) bool {
 	return r.GateOnly
 }
 
+// marksTheRecording refuses a mark gateOnly that says of the recording's own
+// workflow that the gate alone reads it: a marked rule takes the file, and
+// none without the mark does. It runs after the github section, which names
+// the workflow.
+func (v *validator) marksTheRecording(cfg *testimpact.Config) {
+	workflow, marked := cfg.GitHub.MapWorkflow, -1
+	for i, rule := range cfg.FullRun {
+		switch {
+		case !rule.Takes(workflow):
+		case !rule.GateOnly:
+			return
+		case marked < 0:
+			marked = i
+		}
+	}
+	if marked >= 0 {
+		v.refuse(fmt.Sprintf("fullRun[%d].gateOnly", marked), "is true on %s, which takes the recording's own workflow (github.mapWorkflow, %s): the recording reads it", cfg.FullRun[marked].Pattern, workflow)
+	}
+}
+
 // patterns checks a list of patterns.
 func (v *validator) patterns(key string, list []text, kind patternKind) []string {
 	for i, p := range list {
@@ -354,6 +374,7 @@ func (v *validator) config(f *fileKeys) testimpact.Config {
 		cfg.Nx = v.nx(f.Nx)
 	}
 	v.gitHub(f, &cfg)
+	v.marksTheRecording(&cfg)
 	if f.Names.Gate != "" {
 		cfg.Names.Gate = v.nonEmpty("names.gate", f.Names.Gate)
 	}

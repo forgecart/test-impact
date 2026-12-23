@@ -228,6 +228,8 @@ func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
 		{"gateOnly on the workspace file", "version: 1\nfullRun: [{path: go.work, why: x, gateOnly: true}]\n", "fullRun[0].gateOnly is true on go.work,"},
 		{"gateOnly on the modules' files", "version: 1\nfullRun: [{path: \"**/go.mod\", why: x, gateOnly: true}]\n", "fullRun[0].gateOnly is true on **/go.mod,"},
 		{"gateOnly on the config", "version: 1\nfullRun: [{path: .testimpact.yaml, why: x, gateOnly: true}]\n", "fullRun[0].gateOnly is true on .testimpact.yaml,"},
+		{"gateOnly on the recording's workflow", "version: 1\nfullRun: [{path: ci/gate.yml, why: x, gateOnly: true}, {path: ci/map.yml, why: x, gateOnly: true}]\ngithub: {mapWorkflow: ci/map.yml}\n", "fullRun[1].gateOnly is true on ci/map.yml, which takes the recording's own workflow (github.mapWorkflow, ci/map.yml)"},
+		{"gateOnly on a directory that holds the recording's workflow", "version: 1\nfullRun: [{path: ci/, why: x, gateOnly: true}, {path: ci/map.yml, why: x, gateOnly: true}]\ngithub: {mapWorkflow: ci/map.yml}\n", "fullRun[0].gateOnly is true on ci/, which takes the recording's own workflow"},
 		{"no why in tooling", "version: 1\ntooling: [{path: a, package: a}]\n", "tooling[0].why"},
 		{"keyed files without paths", "version: 1\nkeyedEmbeds: [{why: x}]\n", "keyedEmbeds[0].paths is empty"},
 		{"no why in keyed files", "version: 1\nkeyedEmbeds: [{paths: [a/]}]\n", "keyedEmbeds[0].why"},
@@ -273,6 +275,21 @@ func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
 		_, err := config.Parse([]byte(c.file), "x.yaml")
 		if !fail.Has(err, entry.CodeUsage) || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v, want %s saying %q", c.name, err, entry.CodeUsage, c.says)
+		}
+	}
+}
+
+// A directory of the gate's may hold the recording's workflow where the mark
+// gateOnly does not count for it: the rule excepts the file, or a rule without
+// the mark takes it too.
+func TestAMarkedDirectoryMayHoldTheRecordingsWorkflow(t *testing.T) {
+	t.Parallel()
+	for _, rules := range []string{
+		"{path: ci/, why: x, gateOnly: true, except: [map.yml]}",
+		"{path: ci/, why: x, gateOnly: true}, {path: ci/map.yml, why: x, recordingOnly: true}",
+	} {
+		if _, err := config.Parse([]byte("version: 1\nfullRun: ["+rules+"]\ngithub: {mapWorkflow: ci/map.yml}\n"), "x.yaml"); err != nil {
+			t.Errorf("%s: %v, want it taken", rules, err)
 		}
 	}
 }

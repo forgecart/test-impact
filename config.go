@@ -693,7 +693,7 @@ func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase, butOnce bool
 		if butOnce && rule.Once {
 			continue
 		}
-		if rule.takes(file) {
+		if rule.Takes(file) {
 			return rule, true
 		}
 	}
@@ -706,7 +706,7 @@ func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase, butOnce bool
 func (c *Config) gateAlone(file string, butModuleFiles bool) bool {
 	alone := false
 	for _, rule := range c.fullRules() {
-		if butModuleFiles && rule.moduleFile || !rule.takes(file) {
+		if butModuleFiles && rule.moduleFile || !rule.Takes(file) {
 			continue
 		}
 		if !rule.GateOnly {
