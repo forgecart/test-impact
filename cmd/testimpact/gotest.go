@@ -299,7 +299,7 @@ func (p *packageState) judge(due []string, gone string) (done map[string]ranTest
 		for _, name := range open {
 			say(name, ranAbsent, "go test ended its package well and ran no such test")
 		}
-	case p.failedBuild || !started:
+	case !started:
 		why := "the process of its package ended before its first test"
 		if p.failedBuild {
 			why = "its package does not build, or go vet refuses it"

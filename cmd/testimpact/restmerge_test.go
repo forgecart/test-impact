@@ -744,6 +744,14 @@ func TestWhatThePlainRunsSaidIsCarriedOn(t *testing.T) {
 	if f, g := recordOf(t, m, "TestF"), recordOf(t, m, "TestG"); f.PlainMillis != 9000 || g.PlainMillis != 8000 {
 		t.Errorf("the plain runs of TestF and TestG took %d and %d ms by the map, want 9000 and 8000: one was recorded, and the other skipped itself", f.PlainMillis, g.PlainMillis)
 	}
+	// A recording of every test (plan -every) starts afresh: every test ran
+	// at its commit.
+	_, r.plan = r.clone.plan("-map", r.previous, "-every", "-shards", "2")
+	g := testimpact.Build(secondCommit, "e2e", nil, []testimpact.Recorded{{Test: testimpact.Test{Package: "e2e/a", Name: "TestG", Passed: true}, Funcs: []string{"libs/p/p.go#G"}}}, nil)
+	g.CoverVersion = testimpact.CoverVersion
+	if m, _, _, err := r.merge(r.shards[0], r.writeMap("g", g)); err != nil || m.RanCommit != "" || allRanAt(&git{ctx: t.Context(), root: r.root, programs: r.clone}, m) != secondCommit {
+		t.Errorf("a recording of every test: %v, every test last ran at %q, want the recording's commit", err, m.RanCommit)
+	}
 	r.before.FullCommit = secondCommit
 	r.previous = r.writeMap("before", r.before)
 	_, r.plan = r.clone.plan("-map", r.previous)
