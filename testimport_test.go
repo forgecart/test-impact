@@ -625,6 +625,12 @@ func TestATestFilesNewImportIsQuietOnlyWhereThePackagesStartInTheirOrder(t *test
 			map[string]string{"libs/app/app.go": "package app\n\nimport _ \"" + shop + "\"\n\nfunc init() { println() }\n", "e2e/shop/more_test.go": outside(app)}, kitOnly(plain), []string{external, app}, "",
 		},
 		{
+			"a package between them that waited for the importer until the change",
+			map[string]string{"libs/app/app.go": starting("app"), "libs/app/shop.go": "package app\n\nimport _ \"" + shop + "\"\n", "e2e/shop/more_test.go": outside(app)},
+			map[string]string{"libs/kit/kit.go": plain, "libs/app/shop.go": "package app\n"}, []string{external, app},
+			order + app + " sorts between e2e/shop and libs/kit in the linker's order, and neither e2e/shop is known to wait for it nor it for e2e/shop",
+		},
+		{
 			"packages that sort before the importer, and after what it imports",
 			map[string]string{"apps/a/a.go": starting("a"), "libs/zoo/z.go": starting("zoo"), "e2e/shop/more_test.go": outside(shop, mp+"apps/a", zoo)}, kitOnly(plain), []string{external, mp + "apps/a", zoo, "net/http"}, "",
 		},
@@ -1438,26 +1444,127 @@ func TestAnImportThatCameToTwoTestFilesOfAPackageIsNewToIt(t *testing.T) {
 	}
 }
 
-// What a test file's package waited for is a claim of the binary that the map
-// recorded: an import that a landing gave to a package below it since says
-// nothing of that.
-func TestAnImportThatLandedSinceTheMapAnswersForNoneOfATestFile(t *testing.T) {
+// The map says what a test binary linked at its own commit. The change comes to
+// the binary of its base, which a landing since may have made another one: the
+// import of a test file is held against what that is known to link, and to wait
+// for.
+func TestATestFilesNewImportIsHeldAgainstTheBinaryOfTheChangesBase(t *testing.T) {
 	t.Parallel()
-	const store = "libs/store/store.go"
-	old := shopTree()
-	old["libs/kit/kit.go"] = "package kit\n\nfunc init() { println() }\n"
-	old["e2e/shop/more_test.go"] = "package shop_test\n\nimport _ \"" + kit + "\"\n"
-	old["e2e/shop/kit_test.go"] = "package shop\n"
-	updated := maps.Clone(old)
-	updated[store] = edit(t, old[store], "package store\n", "package store\n\nimport _ \""+kit+"\"\n")
-	updated["e2e/shop/kit_test.go"] = "package shop\n\nimport _ \"" + kit + "\"\n"
-	in := shopInput(t, append(slices.Clone(shopLinked), mp+"e2e/shop_test", kit), old, updated)
-	landed := func(c testimpact.Change) bool { return c.Path == store }
-	in.Since = slices.DeleteFunc(slices.Clone(in.Changes), func(c testimpact.Change) bool { return !landed(c) })
-	in.Changes = slices.DeleteFunc(in.Changes, landed)
-	got, reasons, _ := shopPicks(t, in)
-	if why := "the packages may start in another order: e2e/shop is not known to have waited for it"; !slices.Equal(got, everyShopTest) || !strings.HasSuffix(reasons["TestOne"], why) {
-		t.Errorf("picked %q (%q), want every test of e2e/shop for a reason that ends with %q", got, reasons, why)
+	const (
+		own, more = "e2e/shop/shop.go", "e2e/shop/more_test.go"
+		// These two are of the external test package.
+		out, outMore = "e2e/shop/out_test.go", "e2e/shop/out_more_test.go"
+		acts         = "package kit\n\nconst K = 1\n\nfunc init() { println() }\n"
+		quiet        = "package kit\n\nconst K = 1\n"
+		since        = "the map does not say what the test binary of e2e/shop links since a landing after the map's commit changed the import of "
+	)
+	with := func(text string, paths ...string) string {
+		for _, p := range paths {
+			clause, rest, _ := strings.Cut(text, "\n")
+			text = clause + "\n\nimport _ \"" + p + "\"\n" + rest
+		}
+		return text
+	}
+	shop := shopTree()[own]
+	type files = map[string]string
+	cases := []struct {
+		name string
+		// kit is the text of libs/kit; mapped are the files the map's commit
+		// has beside shopTree's, landed those a landing wrote since ("" for
+		// one it removed), and test the test file the change makes import it.
+		kit            string
+		mapped, landed files
+		test           string
+		// links are what the binary linked beside shopLinked at the map's
+		// commit; why is what the reason of every test says, "" where none is
+		// picked.
+		links []string
+		why   string
+	}{
+		{"a landing took it from the binary", acts, files{own: with(shop, kit)}, files{own: shop}, more, []string{kit}, since + kit + " in " + own},
+		{"a landing took it from a package below", acts, files{"libs/low/low.go": with("package low\n", kit), own: with(shop, mp+"libs/low")}, files{"libs/low/low.go": "package low\n"}, more, []string{kit, mp + "libs/low"}, since + kit + " in libs/low/low.go"},
+		{"a landing removed the file that imported it", acts, files{"e2e/shop/kit.go": with("package shop\n", kit)}, files{"e2e/shop/kit.go": ""}, more, []string{kit}, since + kit + " in e2e/shop/kit.go"},
+		{"a landing left it to the external test package", acts, files{own: with(shop, kit), out: with("package shop_test\n", kit)}, files{own: shop}, more, []string{kit, mp + "e2e/shop_test"}, since + kit + " in " + own},
+		{"a landing took it from one of two files", acts, files{own: with(shop, kit), "e2e/shop/kit.go": with("package shop\n", kit)}, files{own: shop}, more, []string{kit}, ""},
+		{"a landing gave it to a package below", acts, files{out: with("package shop_test\n", kit)}, files{"libs/store/store.go": with(shopTree()["libs/store/store.go"], kit)}, more, []string{kit, mp + "e2e/shop_test"}, ""},
+		{"a landing brought another package", quiet, files{out: "package shop_test\n"}, files{out: with("package shop_test\n", mp+"libs/late")}, more, []string{mp + "e2e/shop_test"}, since + mp + "libs/late in " + out},
+		{"a landing brought another package to the file the change edits", quiet, files{more: "package shop\n"}, files{more: with("package shop\n", mp+"libs/late")}, more, nil, since + mp + "libs/late in " + more},
+		{"a landing changed the versions of modules", quiet, files{"libs/go.mod": "module example.com/repo/libs\n"}, files{"libs/go.mod": "module example.com/repo/libs\n\ngo 1.27\n"}, more, nil, "since a landing after the map's commit changed libs/go.mod"},
+		{"a landing had a file import what the binary links", quiet, nil, files{own: with(shop, "regexp", mp+"libs/store")}, more, nil, ""},
+		{"a landing took an import that the package still waits for", quiet, files{own: with(shop, "os")}, files{own: shop}, more, nil, ""},
+		{"a landing changed what other binaries link", quiet, files{"libs/far/far.go": with("package far\n", mp+"libs/store")}, files{"libs/far/far.go": with("package far\n", mp+"libs/late"), "libs/store/store_test.go": with("package store\n", mp+"libs/late")}, more, nil, ""},
+		{"a landing brought the external test package", acts, files{own: with(shop, kit)}, files{out: "package shop_test\n"}, outMore, []string{kit}, "the packages may start in another order: e2e/shop_test is not known to have waited for it"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			old := shopTree()
+			old["libs/kit/kit.go"], old["libs/late/late.go"] = c.kit, "package late\n\nfunc init() { println() }\n"
+			maps.Copy(old, c.mapped)
+			base := maps.Clone(old)
+			maps.Copy(base, c.landed)
+			maps.DeleteFunc(base, func(_, text string) bool { return text == "" })
+			updated := maps.Clone(base)
+			text := cmp.Or(base[c.test], "package shop\n")
+			if c.test == outMore {
+				text = "package shop_test\n"
+			}
+			updated[c.test] = with(text, kit)
+			linked := append(slices.Clone(shopLinked), c.links...)
+			in := shopInput(t, linked, base, updated)
+			in.Since = shopInput(t, linked, old, base).Changes
+			in.Source = baseSource{source: source{old: old, updated: updated}, base: base}
+			got, reasons, _ := shopPicks(t, in)
+			if c.why == "" {
+				if len(got) > 0 {
+					t.Errorf("picked %q (%q), want none", got, reasons)
+				}
+				return
+			}
+			if !slices.Equal(got, everyShopTest) || !strings.Contains(reasons["TestOne"], c.why) {
+				t.Errorf("picked %q (%q), want every test of e2e/shop for a reason that holds %q", got, reasons["TestOne"], c.why)
+			}
+		})
+	}
+}
+
+// Code that did not change names another package where an import that came has
+// the package clause of one that went, whatever the paths end in.
+func TestAnImportThatTakesThePackageClauseOfAnotherReachesThePackage(t *testing.T) {
+	t.Parallel()
+	const alpha, beta = mp + "libs/alpha", mp + "libs/beta"
+	words := func(clause string) string { return "package " + clause + "\n\nfunc Word() string { return \"w\" }\n" }
+	names := func(path string) string {
+		return edit(t, gaining(t, shopTest, `"`+path+`"`), "func TestFive(t *testing.T) {}", "func TestFive(t *testing.T) { _ = words.Word() }")
+	}
+	for name, c := range map[string]struct {
+		came map[string]string
+		gone bool
+		want []string
+	}{
+		"the same clause":                          {map[string]string{"libs/beta/b.go": words("words")}, false, everyShopTest},
+		"another clause":                           {map[string]string{"libs/beta/b.go": words("beta")}, false, nil},
+		"files that do not agree on the clause":    {map[string]string{"libs/beta/b.go": words("words"), "libs/beta/gen.go": "//go:build ignore\n\npackage main\n"}, false, everyShopTest},
+		"the package that went is gone altogether": {map[string]string{"libs/beta/b.go": words("words")}, true, everyShopTest},
+	} {
+		old := shopTree()
+		old["libs/alpha/a.go"], old["e2e/shop/shop_test.go"] = words("words"), names(alpha)
+		updated := maps.Clone(old)
+		maps.Copy(updated, c.came)
+		updated["e2e/shop/shop_test.go"] = names(beta)
+		if c.gone {
+			delete(updated, "libs/alpha/a.go")
+		} else {
+			old["e2e/shop/more_test.go"] = "package shop\n\nimport _ \"" + alpha + "\"\n"
+			updated["e2e/shop/more_test.go"] = old["e2e/shop/more_test.go"]
+		}
+		got, reasons, _ := shopPicks(t, shopInput(t, append(slices.Clone(shopLinked), alpha), old, updated))
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: picked %q (%q), want %q", name, got, reasons, c.want)
+		}
+		if part := "the import of " + beta + " came and that of " + alpha + " went, and the one may take the other's name"; c.want != nil && !c.gone && !strings.Contains(reasons["TestOne"], part) {
+			t.Errorf("%s: the reason of TestOne = %q, want one that holds %q", name, reasons["TestOne"], part)
+		}
 	}
 }
 

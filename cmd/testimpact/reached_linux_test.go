@@ -440,6 +440,63 @@ func TestAnImportThatMovesAPackageInTheStartOrderPicksTheTestsItBreaks(t *testin
 		[]string{"libs/cart TestInside", "libs/cart TestOutside", "libs/desk TestFirst", "libs/desk TestOutside", "libs/fair TestInside", "libs/fair TestOutside", "libs/hall TestInside", "libs/hall TestName", "libs/lane TestInside", "libs/page TestOutside"})
 }
 
+// A test file's import that comes to another binary than the one recorded, for
+// a landing came between: one took a package from the binary, which the import
+// brings back with what it registers, and one brought a package that starts
+// between the one under test and what that waits for now. And an import that
+// takes the package clause of another: the test that names it did not change.
+func TestATestFilesImportAfterALandingPicksTheTestsItBreaks(t *testing.T) {
+	t.Parallel()
+	const lib = fixturePrefix + "libs/"
+	// source is a file of the package clause given, with its imports.
+	source := func(clause, body string, paths ...string) string {
+		text := "package " + clause + "\n\nimport (\n"
+		for _, path := range paths {
+			text += "\t" + path + "\n"
+		}
+		return text + ")\n" + body
+	}
+	blank := func(name string) string { return "_ \"" + lib + name + "\"" }
+	const reg, testkit = `"` + lib + `reg"`, `"testing"`
+	word := func(name string) string {
+		return source("fair", "\nfunc TestWord(t *testing.T) {\n\tif words.Word() != Word {\n\t\tt.Fatal(words.Word())\n\t}\n}\n", testkit, `"`+lib+name+`"`)
+	}
+	const once = "\nfunc TestOnce(t *testing.T) {\n\tif names := reg.Names(); len(names) != 1 {\n\t\tt.Fatal(names)\n\t}\n}\n"
+	const more = "\nfunc TestMore(t *testing.T) {}\n"
+	const out = "\nfunc TestOut(t *testing.T) { _ = desk.Seen() }\n"
+	files := reachedModule("")
+	maps.Copy(files, map[string]string{
+		"libs/kit/kit.go":         source("kit", "\nfunc init() { reg.Add(\"kit\") }\n", reg),
+		"libs/cart/cart.go":       source("cart", "", blank("kit")),
+		"libs/cart/cart_test.go":  source("cart", once, testkit, reg),
+		"libs/cart/more_test.go":  source("cart", more, testkit),
+		"libs/late/late.go":       source("late", "\nfunc init() { reg.Add(\"late\") }\n\nfunc Kit(testing.TB) {}\n", testkit, reg),
+		"libs/zest/zest.go":       source("zest", "\nfunc Kit(testing.TB) {}\n", testkit),
+		"libs/desk/desk.go":       source("desk", "\nvar seen int\n\nfunc init() { seen = len(reg.Names()) }\n\nfunc Seen() int { return seen }\n", reg),
+		"libs/desk/desk_test.go":  source("desk", "\nfunc TestSeen(t *testing.T) {\n\tif Seen() != 0 {\n\t\tt.Fatal(Seen())\n\t}\n}\n", testkit),
+		"libs/desk/help_test.go":  "package desk\n",
+		"libs/desk/out_test.go":   source("desk_test", out, testkit, `"`+lib+`desk"`),
+		"libs/alpha/words.go":     "package words\n\nfunc Word() string { return \"alpha\" }\n",
+		"libs/beta/words.go":      "package words\n\nfunc Word() string { return \"beta\" }\n",
+		"libs/fair/fair.go":       "package fair\n\nconst Word = \"alpha\"\n",
+		"libs/fair/fair_test.go":  word("alpha"),
+		"libs/fair/other_test.go": source("fair", more, testkit, blank("alpha")),
+	})
+	w := newRealWorkspace(t, files)
+	recorded := w.record()
+	landed := w.commit(map[string]string{
+		"libs/cart/cart.go":     source("cart", "\nfunc init() { reg.Add(\"kit\") }\n", reg),
+		"libs/desk/out_test.go": source("desk_test", out, testkit, `"`+lib+`desk"`, blank("late")),
+	})
+	w.holds("imports of test files after a landing", map[string]string{
+		"libs/cart/more_test.go": source("cart", more, testkit, blank("kit")),
+		"libs/desk/help_test.go": source("desk", "", blank("zest")),
+		"libs/fair/fair_test.go": word("beta"),
+	}, w.results(), recorded, landed,
+		[]string{"libs/cart TestOnce", "libs/desk TestSeen", "libs/fair TestWord"},
+		[]string{"libs/cart TestMore", "libs/cart TestOnce", "libs/desk TestOut", "libs/desk TestSeen", "libs/fair TestMore", "libs/fair TestWord"})
+}
+
 // Two landings, one after the other. The first brings a package that does
 // nothing at start into test binaries, and its plan leaves their tests out:
 // the next map carries their records. The second has that package act as a

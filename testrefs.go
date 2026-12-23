@@ -318,6 +318,10 @@ type testChange struct {
 	// says that the binary linked the package before.
 	came func(importPath string) (why string, linked bool)
 	left func(importPath string) string
+	// clause returns the name in the package clause of a package of the
+	// workspace, "" where its files do not say; ok is false for any other
+	// package.
+	clause func(importPath string) (name string, ok bool)
 }
 
 // changedTestDecls returns the top-level declarations of a test file that
@@ -461,7 +465,7 @@ func importsChange(c testChange) string {
 			}
 		}
 		for _, gone := range went {
-			if gone.path != spec.path && spec.mayShare(gone) {
+			if gone.path != spec.path && c.mayShare(spec, gone) {
 				return "the import of " + spec.path + " came and that of " + gone.path + " went, and the one may take the other's name"
 			}
 		}
@@ -530,7 +534,7 @@ func importsPath(specs []importSpec, importPath string) bool {
 
 // names returns the names an import may give its package in the file;
 // nil when it gives none or cannot be told (any name).
-func (i importSpec) names() (names []string, known bool) {
+func (c testChange) names(i importSpec) (names []string, known bool) {
 	switch i.name {
 	case "_":
 		return nil, true
@@ -538,10 +542,13 @@ func (i importSpec) names() (names []string, known bool) {
 	default:
 		return []string{i.name}, true
 	}
-	// Without a name, the package's clause decides, which only the
-	// imported package says: its path's last element is the usual name,
-	// the one before a major version, and a name without the dots and
+	// Without a name, the package's clause decides. A package of the
+	// workspace says it; of any other its path's last element is the usual
+	// name, the one before a major version, and a name without the dots and
 	// dashes it may carry.
+	if clause, ok := c.clause(i.path); ok {
+		return []string{clause}, clause != ""
+	}
 	last := path.Base(i.path)
 	if len(last) > 1 && last[0] == 'v' && strings.Trim(last[1:], "0123456789") == "" {
 		last = path.Base(path.Dir(i.path))
@@ -553,9 +560,9 @@ func (i importSpec) names() (names []string, known bool) {
 }
 
 // mayShare reports whether two imports may give their packages one name.
-func (i importSpec) mayShare(other importSpec) bool {
-	mine, known := i.names()
-	theirs, knownToo := other.names()
+func (c testChange) mayShare(i, other importSpec) bool {
+	mine, known := c.names(i)
+	theirs, knownToo := c.names(other)
 	if !known || !knownToo {
 		return i.name != "_" && other.name != "_"
 	}
@@ -751,6 +758,10 @@ func (s *selection) testFileDecls(c Change, dir string) (reached bool, why strin
 		return judged.why, judged.linked
 	}
 	change.left = func(importPath string) string { return s.testLeft(dir, importPath, external) }
+	change.clause = func(importPath string) (string, bool) {
+		inner, ok := s.in.Config.PackageDir(importPath)
+		return s.clauseOf(inner, false), ok
+	}
 	judged, why := judgeTestFile(s.testRefsOf(dir), change)
 	if why != "" {
 		return false, status + why

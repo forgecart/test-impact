@@ -93,7 +93,8 @@ func ReachOfTestFile(files map[string]string, file, old string) (map[string]stri
 		}
 		return "no map says what it links anew", false
 	}
-	judged, why := judgeTestFile(readTestRefs(tests, others), testChange{file: file, old: []byte(old), updated: all[file], files: all, came: came, left: func(string) string { return "" }})
+	change := testChange{file: file, old: []byte(old), updated: all[file], files: all, came: came, left: func(string) string { return "" }, clause: func(string) (string, bool) { return "", false }}
+	judged, why := judgeTestFile(readTestRefs(tests, others), change)
 	maps.DeleteFunc(judged.reasons, func(name, _ string) bool { return !isTestName(name) })
 	return judged.reasons, why
 }
