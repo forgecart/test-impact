@@ -145,7 +145,7 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
 - **`nx.json`, the root `package.json`, and the package manager's lock and workspace files** (`pnpm-lock.yaml`, `pnpm-workspace.yaml` with pnpm).
   They decide how every task runs and which Nx and plugin versions run it.
   No recording can see that, so list them in `fullRun`.
-  A change to any of them then makes the plan `full`, with the reason `<file> changed: <why>`.
+  A change to any of them then makes the plan `full`, with the reason `<file> changed: <why>`, but for comments and inputs of `nx.json` that only grew (below).
 - **A project file** (`project.json`), when the config's `nx` section names it in `nx.projectFile`.
   Its place decides:
   - the root's project file: every test of every module runs;
@@ -165,6 +165,26 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
 - **The project file of a project whose targets every Go test target runs first**, such as a shared code generation project.
   Its targets change generated code that no recording has seen.
   List that file in `fullRun` as well.
+  Then the `inputs` of each of its targets count, those of `test` and `lint` too, unless they only grew.
+- **Comments, and inputs that only grew**, in `nx.json` or in a project file that `fullRun` lists, make nothing run by themselves (a project file of the module, or above or inside it, is judged as such too).
+  With more inputs Nx takes an older result less often, and a target that runs, runs as before.
+  With fewer it may take an old result for code that changed.
+  So every list has to hold all that it held: each set of `namedInputs`, and the `inputs` of each target and of each entry of `targetDefaults`.
+  A list is read as each project has it: a name stands for what its set holds, and a project's own set goes over the one of that name in `nx.json`.
+  So the name of a set may take the place of the files it holds.
+  More is a pattern of files, a variable, a command that another list holds already, and a pattern with `!` fewer.
+  The plan stays `full` for everything else:
+  - any other key: an option, `dependsOn`, `outputs`, `cache`, a plugin, or `inputs` where a target had none;
+  - a set that came, went or has another name, for a plugin may ask for it;
+  - one more pattern with `!`, and the first pattern in a list that has only such ones, for these alone take every other file;
+  - a command that no list held, and any other kind of input that came or went, such as `^name` or `externalDependencies`;
+  - a list that is not read: sets that name each other, an object that names a set or files (`{"input": ...}`, `{"fileset": ...}`), a file that does not parse;
+  - what a landing since the map's commit gave a list, and the change takes back.
+
+  Such a change picks the tests that opened the file, and those whose code changed since the map's commit, at every level of `stale`.
+  Two things stay unseen.
+  The lists that a plugin or a `package.json` gives a project are not read.
+  And where Nx's cache outlives the job, a generator that lacked an input may have answered with old code: once it has the input it runs, and what it leaves may differ though nothing else changed.
 - **`go.work` and `go.work.sum`** always run every test, and so does `.testimpact.yaml` itself.
   A changed `go.mod` or `go.sum` is judged by the module versions it resolves to.
   When those cannot be worked out, every test runs.

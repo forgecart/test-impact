@@ -179,6 +179,10 @@ So does code that a landing changed between the map's commit and the change's ba
 Where the code stands does not count: a comment or a blank line that comes or goes moves the code below it, and no rule picks a test that asserts a line number of that code (`runtime.Caller`, a stack trace, the `file:line` of a log).
 A test file is left out because an example's `// Output:` comment is what the test asserts; a new or a removed file under a rule still runs every test.
 
+With the [`nx`](#nx) section, no `fullRun` rule takes a change of `nx.json` or of a project file that is in comments (keys that start with `//`) and in inputs that only grew ([which those are](nx.md#changes-to-nxs-own-files)).
+Nx then takes an older result less often, and a target that runs, runs as before.
+Such a file picks the tests that opened it.
+
 ```yaml
 fullRun:
   - path: Makefile
@@ -799,6 +803,7 @@ The section is absent by default: a project file is then an ordinary file, and `
 
 - `projectFile`: the base name of a project's file, usually `project.json`.
   A changed project file runs every test of the planned module when it is the root's, the module's own, one of a directory the module lies under, or one inside the module, unless only its comments (keys that start with `//`) or the `inputs` of a `test` or `lint` target that leaves no files ([Nx](nx.md#changes-to-nxs-own-files)) changed.
+  One that `fullRun` lists runs every test of every module, unless the change is in its comments and in inputs that only grew.
 - `jobInputs`: files that every Go job reads beside the code, such as Nx's named inputs. For `prune`, a change to one keeps every job.
   The `.proto` files code is generated from are judged by who builds with that code, once the config names what that takes ([`generated`](#generated)). List them here until it does, and when a Go job reads them otherwise, such as a linter that opens them.
   Do list what that code is generated with, here or under `fullRun`: the generator's configuration outside `generated.proto.root`, the versions of its plugins, a second root of `.proto` files.

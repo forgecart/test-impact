@@ -40,8 +40,9 @@
 // than the code they now run, and such a test is picked for that only
 // where a file of the change says what no record can answer: a migration,
 // a fixture or the roles, which reach a test by what its record says it
-// used of its database, a project file of the module whose targets run as
-// before (SameRuns), which reaches one by what its record says it opened,
+// used of its database, a file of the task runner that would run every test
+// did its targets not run as before (SameRuns, onlyGrew), which reaches one
+// by what its record says it opened,
 // or a file in or under a package that came between
 // M and B, which the map does not know and of which M holds no Go file but
 // test files (a file of the change in such a package is reached through
@@ -216,7 +217,9 @@
 // they run as it was (SameRuns), as a new input of its target test does.
 // Where no test opened such a file, it does not reach the tests of the
 // package it stands in either, as another file does; one in testdata does.
-// A project file the config lists under fullRun runs every test everywhere.
+// A project file the config lists under fullRun runs every test everywhere,
+// as nx.json there does, but where the change is in comments and in inputs
+// that only grew (onlyGrew).
 //
 // The recording after a landing records the tests the landing reaches, by
 // the same selection, function by function and never block by block, and

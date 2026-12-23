@@ -43,6 +43,9 @@ var Spans = spans
 // "<package> <name>".
 var SelectReached = selectReached
 
+// OnlyGrew is onlyGrew of a changed file of the task runner.
+func OnlyGrew(in Input, c Change) bool { return (&selection{in: in}).onlyGrew(c) }
+
 // Widened and Narrowed are widened and narrowed: the place on a ladder a
 // level moves to, for a ladder longer than any rule has yet.
 var (

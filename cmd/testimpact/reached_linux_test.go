@@ -132,11 +132,10 @@ func (w *realWorkspace) record() string {
 	return file
 }
 
-// picks plans what differs between the commit base and the last one, as a
-// gate does, and returns the tests it picks, each "<package> <test>", sorted.
-// Where base is "" it plans as a recording does: what differs since the map's
-// commit.
-func (w *realWorkspace) picks(recorded, base string) []string {
+// plan plans what differs between the commit base and the last one, as a
+// gate does. Where base is "" it plans as a recording does: what differs since
+// the map's commit.
+func (w *realWorkspace) plan(recorded, base string) testimpact.Plan {
 	w.t.Helper()
 	file := filepath.Join(w.dir, "plan.json")
 	args := []string{"-config", filepath.Join(w.root, reachedConfig), "-module", reachedLibs, "-map", recorded, "-head", "HEAD", "-out", file}
@@ -152,6 +151,14 @@ func (w *realWorkspace) picks(recorded, base string) []string {
 	if err := json.Unmarshal(data, &plan); err != nil {
 		w.t.Fatalf("read the plan: %v", err)
 	}
+	return plan
+}
+
+// picks returns the tests that such a plan picks, each "<package> <test>",
+// sorted.
+func (w *realWorkspace) picks(recorded, base string) []string {
+	w.t.Helper()
+	plan := w.plan(recorded, base)
 	if plan.Mode == testimpact.ModeFull {
 		w.t.Fatalf("the plan runs every test: %q", plan.Full)
 	}
@@ -183,11 +190,12 @@ func (w *realWorkspace) land(change map[string]string, recorded string) (next st
 }
 
 // results runs every test of the module as go test does and returns how
-// each ended, "pass" or "fail", by "<package> <test>".
+// each ended, "pass" or "fail", by "<package> <test>". None is taken from the
+// go command's cache, which asks for no file outside the module.
 func (w *realWorkspace) results() map[string]string {
 	w.t.Helper()
 	// go test fails where a test does; what it says of each is read.
-	out, runErr := w.world.programs.output(w.t.Context(), filepath.Join(w.root, reachedLibs), false, "go", "test", "-json", "./...")
+	out, runErr := w.world.programs.output(w.t.Context(), filepath.Join(w.root, reachedLibs), false, "go", "test", "-count=1", "-json", "./...")
 	ended := map[string]string{}
 	for dec := json.NewDecoder(bytes.NewReader(out)); ; {
 		var event struct{ Action, Package, Test string }

@@ -562,6 +562,9 @@ type selection struct {
 	// stale pass follows the members to the tests whose record is old.
 	gone []goneMembers
 	only map[int]*Pick
+	// asBefore are the changed files of the task runner that run no test by
+	// themselves, for the targets run as before (onlyGrew, sameRuns).
+	asBefore map[string]bool
 }
 
 // goneMembers are the members of types that went from the package pkg in
@@ -766,7 +769,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 	plan.Module, plan.MapCommit = in.Map.Module, in.Map.Commit
 	s := &selection{
 		in: in, ix: newIndex(in.Map, cfg), head: map[string]bool{}, picks: map[int]*Pick{}, place: map[string]int{}, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{}, start: newStartState(),
-		codeReached: map[int]bool{}, dropped: map[int]bool{}, twice: map[string]bool{}, landings: map[string]*landing{}, protos: &protoSources{},
+		codeReached: map[int]bool{}, dropped: map[int]bool{}, twice: map[string]bool{}, landings: map[string]*landing{}, protos: &protoSources{}, asBefore: map[string]bool{},
 	}
 	if in.protos != nil {
 		s.protos = in.protos
@@ -845,17 +848,20 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			continue
 		}
 		if rule, ok := cfg.fullRuleBut(c.Path, false, in.Blocks); ok && !s.commentsOnly(c) {
-			plan.Full = append(plan.Full, c.Path+" changed: "+rule.Why)
-			continue
+			if s.asBefore[c.Path] = s.onlyGrew(c); !s.asBefore[c.Path] {
+				plan.Full = append(plan.Full, c.Path+" changed: "+rule.Why)
+				continue
+			}
 		}
 		if why := cfg.ProjectOf(c.Path, in.Map.Module); why != "" {
-			if !s.sameRuns(c) {
+			if s.asBefore[c.Path] = s.sameRuns(c); !s.asBefore[c.Path] {
 				plan.Full = append(plan.Full, c.Path+" changed: "+why)
 				continue
 			}
-			s.notes = append(s.notes, c.Path+" changed, but not how its targets run (the inputs of test or lint, or a comment alone): it runs no test by itself")
 		}
-		if s.unlisted(c.Path) {
+		if s.asBefore[c.Path] {
+			s.notes = append(s.notes, c.Path+" changed, but not how its targets run (the inputs of test or lint, inputs that only grew, or a comment alone): it runs no test by itself")
+		} else if s.unlisted(c.Path) {
 			plan.Full = append(plan.Full, c.Path+" changed: no rule of the config says what it reaches (otherFiles: full)")
 			continue
 		}
@@ -946,8 +952,8 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // change's base. Such a test is picked for that only where a file
 // of the change says what no record can answer: a migration, a fixture or
 // the roles (dbKind), which reach a test by what its record says it used of
-// its database (but at the level stale=came), a project file of the module
-// whose targets run as before (sameRuns), which reaches a test by what its
+// its database (but at the level stale=came), a file of the task runner
+// whose targets run as before (asBefore), which reaches a test by what its
 // record says it opened, or a file in or under a package that came after
 // the map's commit, which no record knows: one the
 // map does not know and of which the repository held no Go file but test
@@ -1098,10 +1104,10 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 			// package: an older record says nothing of what the test uses
 			// now.
 			said = "used of its database"
-		case s.in.Config.ProjectOf(c.Path, s.in.Map.Module) != "" && s.sameRuns(c):
-			// A project file of the module that runs no test by itself, for
-			// its targets run as before, reaches the tests that opened it,
-			// and an older record does not say what the test opens now. At
+		case s.asBefore[c.Path]:
+			// A file of the task runner that runs no test by itself, for the
+			// targets run as before, reaches the tests that opened it, and
+			// an older record does not say what the test opens now. At
 			// stale=came too: any other change of the file runs every test.
 			said = "opened"
 		}
@@ -1478,9 +1484,10 @@ func (s *selection) change(c Change, plan *Plan) bool {
 			break
 		}
 	}
-	// A project file gets here only where its targets run as before
-	// (sameRuns). Outside testdata it is the task runner's and no test data:
-	// it reaches the tests that opened it alone.
+	// A project file of the module, or under a rule of every test, gets here
+	// only where its targets run as before (asBefore). Outside testdata it is
+	// the task runner's and no test data: it reaches the tests that opened it
+	// alone.
 	projectFile := s.in.Config.IsProjectFile(c.Path) && !inTestdata(c.Path)
 	if !strings.HasSuffix(c.Path, ".go") && inModule && !reached && !s.in.Map.Imported && !moduleFile(c.Path) && !projectFile {
 		// A file under a test package that no recorded test opened: test
