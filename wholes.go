@@ -113,7 +113,8 @@ type compiling struct {
 // compile picks one test of each package that may compile no more
 // (fieldsChange), once every rule of the change has picked: where one runs
 // anyway, none is added. A level that leaves out what the widest one picks in
-// the package gets one of these, for a narrower level adds no test.
+// the package gets one of these, for a narrower level adds no test. So the
+// stale pass is not waited for: what it picks hangs on the level.
 func (s *selection) compile() {
 	reached, runs := map[string]int{}, map[string]bool{}
 	for at, t := range s.in.Map.Tests {
