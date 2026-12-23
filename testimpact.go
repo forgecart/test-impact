@@ -146,7 +146,10 @@
 //     removed, an exported or escaping variable, an init function or an
 //     initialiser that reads it, reflection, a test file that names it or
 //     embeds the file, code of the package that changed since the map's
-//     commit, a map without the package's functions). Of a JSON file the
+//     commit, a map without the package's functions). One that only test
+//     files of the package embed reaches the package's own tests that name
+//     the variable, directly or through other declarations of its test files
+//     (testEmbedReach has every fallback to all of them). Of a JSON file the
 //     config lists as keyed (KeyedEmbeds), a key that came, went or
 //     changed its value reaches only the readers' tests that may have
 //     asked for it: those of the embedding package, those that executed a

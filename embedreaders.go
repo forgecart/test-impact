@@ -4,6 +4,7 @@
 package testimpact
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -32,13 +33,15 @@ import (
 // that executed the reader, which the recording saw execute it. A function
 // literal of a package-level variable is the file's VarsFunc.
 //
-// A file that only a //go:embed directive of a test file of the package
-// takes reaches the tests of the package alone (testEmbed): the go command
-// builds a test file into the test binary of its own directory and into no
-// other, the package's test files (package p) and those of its external
-// test package (package p_test) into the same one, which no other package
-// imports. A test of another package never links the variable, whichever
-// functions of the package it executed.
+// A file that only //go:embed directives of the package's test files take
+// reaches the package's own tests alone (testEmbedsOf): the go command builds
+// a test file into the test binary of its own directory and into no other,
+// the package's test files (package p) and those of its external test package
+// (package p_test) into the same one, which no other package imports. A test
+// of another package never links the variable, whichever functions of the
+// package it executed. Of the package's own tests it reaches those that name
+// the variable, directly or through other declarations of the test files
+// (testEmbedReach): only code that names it hands on what it holds.
 //
 // Every test that executed the package is picked, as before, where that
 // cannot be shown (embedReaders): for a file added or removed (a pattern
@@ -82,11 +85,17 @@ type embedSource struct {
 	unread     bool
 }
 
-// testEmbed is a //go:embed directive of a test file of a package; name
-// is "" where no single variable follows it.
+// testEmbed is a //go:embed directive of a test file of a package; pkg is the
+// name in the file's package clause, and name is "" where no single variable
+// follows the directive.
 type testEmbed struct {
-	file, name string
-	patterns   []string
+	file, pkg, name string
+	patterns        []string
+	// reach are the declarations of the package's test files that come to
+	// the variable by the names they hold; problem says why the tests that
+	// can read it cannot be told (testEmbedReach).
+	reach   testReach
+	problem string
 }
 
 // embedVar is one //go:embed variable of a package.
@@ -116,12 +125,8 @@ type parsedFile struct {
 // be shown (embedSource), those that executed the package (wide, the
 // rule's reason as it always was).
 func (s *selection) pickEmbedded(dir string, c Change, wide string) bool {
-	if e, ok := s.testEmbed(dir, c); ok {
-		of := "the //go:embed directive of " + e.file
-		if e.name != "" {
-			of = e.name + " of " + e.file
-		}
-		return s.pickPackage(dir, "a test of "+dir+", whose test binary alone links "+of+", whose patterns take "+c.Path+", which changed")
+	if embeds := s.testEmbedsOf(dir, c); len(embeds) > 0 {
+		return s.pickTestEmbedded(dir, c, embeds)
 	}
 	vars, why := s.embedReaders(dir, c)
 	if why != "" || len(vars) == 0 {
@@ -197,26 +202,26 @@ func (s *selection) pickReaders(keyed *keyReach, funcs []int, why string) bool {
 	return picked
 }
 
-// testEmbed returns the //go:embed directive of a test file of the package
-// in dir that takes the changed file, where no directive of the package's
-// other Go files takes it, as the tree under test has them and as the map's
-// commit had the ones that changed (a variable of the package that took the
-// file before the change may hold it in the binaries the map recorded). Not
-// for an imported map, whose tests ran against a program whose making
-// Go's rules do not tell, nor where a Go file of the package does not
-// parse: the rule then stands as it always was.
-func (s *selection) testEmbed(dir string, c Change) (testEmbed, bool) {
+// testEmbedsOf returns the //go:embed directives of the test files of the
+// package in dir that take the changed file, none where a directive of the
+// package's other Go files takes it too, as the tree under test has them and
+// as the map's commit had the ones that changed (a variable of the package
+// that took the file before the change may hold it in the binaries the map
+// recorded). None either for an imported map, whose tests ran against a
+// program whose making Go's rules do not tell, nor where a Go file of the
+// package does not parse: the rule then stands as it always was.
+func (s *selection) testEmbedsOf(dir string, c Change) []testEmbed {
 	if s.in.Map.Imported {
-		return testEmbed{}, false
+		return nil
 	}
 	src := s.embedSourceOf(dir)
 	if src.unread {
-		return testEmbed{}, false
+		return nil
 	}
 	rel := strings.TrimPrefix(c.Path, dir+"/")
 	takes := func(p string) bool { return patternTakes(p, rel) }
 	if slices.ContainsFunc(src.goPatterns, takes) {
-		return testEmbed{}, false
+		return nil
 	}
 	for _, changed := range s.in.Changes {
 		if path.Dir(changed.Path) != dir || !strings.HasSuffix(changed.Path, ".go") || strings.HasSuffix(changed.Path, "_test.go") || changed.Status == 'A' {
@@ -224,20 +229,145 @@ func (s *selection) testEmbed(dir string, c Change) (testEmbed, bool) {
 		}
 		f, ok := parseForEmbeds(changed.Path, s.in.Source.Old(changed.Path))
 		if !ok {
-			return testEmbed{}, false
+			return nil
 		}
 		for _, d := range embedDirectives(f.file) {
 			if slices.ContainsFunc(d.patterns, takes) {
-				return testEmbed{}, false
+				return nil
 			}
 		}
 	}
+	var embeds []testEmbed
 	for _, e := range src.testEmbeds {
 		if slices.ContainsFunc(e.patterns, takes) {
-			return e, true
+			embeds = append(embeds, e)
 		}
 	}
-	return testEmbed{}, false
+	return embeds
+}
+
+// pickTestEmbedded picks, for a changed file that only the directives embeds
+// of the package's test files take, the tests that can read one of their
+// variables, or every test of the package where those cannot be told.
+func (s *selection) pickTestEmbedded(dir string, c Change, embeds []testEmbed) bool {
+	takes := ", whose patterns take " + c.Path
+	for _, e := range embeds {
+		if e.problem == "" {
+			continue
+		}
+		of := "the //go:embed directive of " + e.file
+		if e.name != "" {
+			of = e.name + " of " + e.file
+		}
+		return s.pickPackage(dir, "a test of "+dir+", whose test binary alone links "+of+takes+", which changed (every test of the package stands for it: "+e.problem+")")
+	}
+	reached := false
+	refs := s.testRefsOf(dir)
+	for _, e := range embeds {
+		for at, d := range refs.decls {
+			if _, ok := e.reach.next[at]; ok {
+				reached = s.pickTest(dir, d.key, refs.how(e.reach, at, e.file+takes)) || reached
+			}
+		}
+	}
+	return reached
+}
+
+// testEmbedReach returns the declarations of the test files of the package in
+// dir that come to the variable of the directive e of one of them, by a search
+// by name that errs wide (testRefs.reach). A test sees what the variable holds
+// only where it names the variable, or a declaration that does or leads to
+// one: a recording runs each test in a process of its own, where no other test
+// can have handed it on. files are the package's Go files that are no test
+// files, and tests those that are.
+//
+// why says that the tests that can read the variable cannot be told so, and
+// every test of the package stands for them:
+//
+//   - the package's files cannot be read by name (testRefs.why), or a test
+//     file is generated code, or its package is (Config.Generated): the
+//     generator may write it anew before the tests are built;
+//   - the directive stands before no variable of its own, or before a blank
+//     one;
+//   - the variable is exported, or a Go file of the package that is no test
+//     file names it: what only the test binary holds may name it too, and
+//     compiles there;
+//   - what comes to it runs as every test's process starts (TestMain, an init
+//     function, an initialiser that calls, receives or may fail), or is a
+//     method of a type of the package's other code, which may call it through
+//     an interface;
+//   - a test file holds the flag test.run: a test may start another one in a
+//     child process, and name it in a pattern;
+//   - no test comes to it. A file that came or went may break the pattern, and
+//     with it the build of the test binary: any test of the package shows
+//     that, but one has to run.
+func (s *selection) testEmbedReach(dir string, files, tests []parsedFile, e testEmbed) (reach testReach, why string) {
+	refs := s.testRefsOf(dir)
+	switch {
+	case refs.why != "":
+		return reach, refs.why
+	case e.name == "" || e.name == "_":
+		return reach, "no variable of its own follows the directive"
+	case ast.IsExported(e.name):
+		return reach, e.name + " is exported, and another package of the test binary may read it"
+	case s.in.Config.GeneratedDir(dir):
+		return reach, "the config lists " + dir + " as generated code"
+	}
+	for _, f := range files {
+		// Unresolved are the names that the file declares nowhere.
+		if f.file.Name.Name == e.pkg && slices.ContainsFunc(f.file.Unresolved, func(id *ast.Ident) bool { return id.Name == e.name }) {
+			return reach, f.path + ", which is no test file, names " + e.name
+		}
+	}
+	clause := map[string]string{}
+	for _, f := range tests {
+		clause[f.path] = f.file.Name.Name
+		if ast.IsGenerated(f.file) {
+			return reach, f.path + " is generated code"
+		}
+		if bytes.Contains(s.in.Source.New(f.path), []byte("test.run")) {
+			return reach, f.path + " holds the flag test.run, by which a test may start another"
+		}
+	}
+	reach = refs.reach([]changedDecl{{key: "the //go:embed variable " + e.name, triggers: []string{e.name}}})
+	tested, all := false, slices.Concat(files, tests)
+	for at, d := range refs.decls {
+		if _, ok := reach.next[at]; !ok {
+			continue
+		}
+		receiver, _, method := strings.Cut(d.key, ".")
+		switch {
+		case d.start || d.fails:
+			return reach, d.key + " of " + d.file + " comes to it, which runs as every test's process starts"
+		case method && !testsDefine(all, clause[d.file], receiver):
+			return reach, d.key + " of " + d.file + " comes to it, a method of a type of the package's other code, which may call it through an interface"
+		}
+		tested = tested || slices.Contains(s.in.Tests[dir], d.key)
+	}
+	if !tested {
+		return reach, "no test of the package names it"
+	}
+	return reach, ""
+}
+
+// testsDefine reports whether test files alone, and no other of the files of a
+// package directory, define the type name in the package whose clause says
+// pkg: the package itself, or its external test package. An alias may stand
+// for a type of other code.
+func testsDefine(files []parsedFile, pkg, name string) bool {
+	defined := false
+	for _, f := range files {
+		object := f.file.Scope.Lookup(name)
+		if object == nil || f.file.Name.Name != pkg {
+			continue
+		}
+		spec, ok := object.Decl.(*ast.TypeSpec)
+		if !ok || spec.Assign.IsValid() || !strings.HasSuffix(f.path, "_test.go") {
+			return false
+		}
+		defined = true
+	}
+	return defined
 }
 
 // embedReaders returns the //go:embed variables of the package in dir that
@@ -317,7 +447,9 @@ func (s *selection) readEmbedSource(dir string) *embedSource {
 	}
 	for _, f := range tests {
 		for _, d := range embedDirectives(f.file) {
-			src.testEmbeds = append(src.testEmbeds, testEmbed{file: f.path, name: d.name, patterns: d.patterns})
+			e := testEmbed{file: f.path, pkg: f.file.Name.Name, name: d.name, patterns: d.patterns}
+			e.reach, e.problem = s.testEmbedReach(dir, files, tests, e)
+			src.testEmbeds = append(src.testEmbeds, e)
 		}
 	}
 	for _, f := range files {
@@ -404,12 +536,12 @@ func generatedMark(body []byte) bool {
 	return err != nil || ast.IsGenerated(file)
 }
 
-// parseForEmbeds parses a Go file with its comments.
+// parseForEmbeds parses a Go file with its comments, and resolves its names.
 func parseForEmbeds(name string, body []byte) (parsedFile, bool) {
 	if body == nil {
 		return parsedFile{}, false
 	}
-	file, err := parser.ParseFile(token.NewFileSet(), "", body, parser.SkipObjectResolution|parser.ParseComments)
+	file, err := parser.ParseFile(token.NewFileSet(), "", body, parser.ParseComments)
 	if err != nil {
 		return parsedFile{}, false
 	}

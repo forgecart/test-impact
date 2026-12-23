@@ -578,3 +578,102 @@ func TestWhatALandingBringsIntoABinaryReachesItsTestsWithTheNext(t *testing.T) {
 		w.git("reset", "-q", "--hard", base)
 	}
 }
+
+// A file that only test files embed, and every way in which a test comes to
+// what the variable holds: by its name, through a helper, a variable that
+// holds it, a method of a type of the test files, or an exported helper that
+// the external test package names, with a dot import too; as the test binary
+// starts, through an interface that the package's own code calls, from a Go
+// file that only builds with the tests, and in a child process that another
+// test starts. A package may embed its own sources, and one that lost what
+// its pattern takes builds no test at all.
+func TestAFileATestFileEmbedsPicksTheTestsItBreaks(t *testing.T) {
+	t.Parallel()
+	const lib = fixturePrefix + "libs/"
+	// source is a test file of the package clause given, with its imports.
+	source := func(clause, body string, paths ...string) string {
+		text := "package " + clause + "\n\nimport (\n"
+		for _, path := range append(paths, `"testing"`) {
+			text += "\t" + path + "\n"
+		}
+		return text + ")\n" + body
+	}
+	const embed, golden = `_ "embed"`, "\n//go:embed golden.txt\nvar golden string\n"
+	// wants is a test that wants what the file held when it was recorded.
+	wants := func(test, got string) string {
+		return "\nfunc " + test + "(t *testing.T) {\n\tif got := " + got + "; got != \"one\\n\" {\n\t\tt.Fatal(got)\n\t}\n}\n"
+	}
+	const apart = "\nfunc TestApart(t *testing.T) {}\n"
+	files := reachedModule("")
+	for _, name := range []string{"kit", "till", "shown", "plain", "child"} {
+		files["libs/"+name+"/golden.txt"] = "one\n"
+	}
+	maps.Copy(files, map[string]string{
+		"libs/kit/kit.go": "package kit\n\ntype note struct{ golden string }\n\nfunc (n note) String() string { return n.golden }\n",
+		"libs/kit/kit_test.go": source("kit", golden+"\nvar copied = golden\n\ntype suite struct{}\n\nfunc (suite) text() string { return golden }\n\nfunc read() string { return golden }\n"+
+			wants("TestDirect", "golden")+wants("TestHelped", "read()")+wants("TestCopied", "copied")+wants("TestSuite", "new(suite).text()")+apart, embed),
+		"libs/kit/export_test.go": "package kit\n\nfunc Golden() string { return read() }\n",
+		"libs/kit/dot_test.go":    source("kit_test", wants("TestDot", "Golden()"), `. "`+lib+`kit"`),
+		"libs/kit/out_test.go":    source("kit_test", wants("TestOut", "kit.Golden()")+"\nfunc TestNone(t *testing.T) {}\n", `"`+lib+`kit"`),
+
+		"libs/till/till.go":      "package till\n",
+		"libs/till/till_test.go": source("till", golden+"\nvar size int\n\nfunc TestMain(m *testing.M) {\n\tsize = len(golden)\n\tm.Run()\n}\n\nfunc TestSize(t *testing.T) {\n\tif size != 4 {\n\t\tt.Fatal(size)\n\t}\n}\n"+apart+"\nfunc TestText(t *testing.T) { _ = golden }\n", embed),
+
+		"libs/shown/shown.go":      "package shown\n\nimport \"fmt\"\n\ntype Label struct{}\n\nfunc Print() string { return fmt.Sprint(Label{}) }\n",
+		"libs/shown/label_test.go": source("shown", golden+"\nfunc (Label) String() string { return golden }\n"+wants("TestPrint", "Print()")+apart+"\nfunc TestText(t *testing.T) { _ = golden }\n", embed),
+
+		"libs/plain/plain.go":      "package plain\n\nfunc Text() string { return golden }\n",
+		"libs/plain/plain_test.go": source("plain", golden+wants("TestPlain", "Text()")+apart+"\nfunc TestText(t *testing.T) { _ = golden }\n", embed),
+
+		"libs/child/child.go": "package child\n",
+		"libs/child/child_test.go": source("child", golden+`
+func TestHelper(t *testing.T) {
+	if os.Getenv("CHILD") == "" {
+		return
+	}
+	if golden != "one\n" {
+		t.Fatal(golden)
+	}
+}
+
+func TestParent(t *testing.T) {
+	c := exec.Command(os.Args[0], "-test.run=^TestHelper$")
+	c.Env = append(os.Environ(), "CHILD=1")
+	if err := c.Run(); err != nil {
+		t.Fatal(err)
+	}
+}
+`+apart, embed, `"os"`, `"os/exec"`),
+
+		"libs/own/own.go":      "package own\n\nfunc One() int { return 1 }\n",
+		"libs/own/own_test.go": source("own", "\n//go:embed *.go\nvar sources embed.FS\n\nfunc TestNoPanic(t *testing.T) {\n\tfiles, _ := sources.ReadDir(\".\")\n\tfor _, file := range files {\n\t\tif body, _ := sources.ReadFile(file.Name()); strings.Contains(string(body), \"pan\"+\"ic(\") {\n\t\t\tt.Error(file.Name())\n\t\t}\n\t}\n}\n"+apart, `"embed"`, `"strings"`),
+
+		"libs/gone/data/only.txt": "one\n",
+		"libs/gone/gone.go":       "package gone\n",
+		"libs/gone/gone_test.go":  source("gone", "\n//go:embed data\nvar data embed.FS\n\nfunc TestData(t *testing.T) { _ = data }\n"+apart, `"embed"`),
+	})
+	w := newRealWorkspace(t, files)
+	base := w.git("rev-parse", "HEAD")
+	recorded := w.record()
+	before := w.results()
+	// of names tests of the package libs/<name>.
+	of := func(name string, tests ...string) []string {
+		for at, test := range tests {
+			tests[at] = "libs/" + name + " " + test
+		}
+		return tests
+	}
+	all := func(tests ...[]string) []string { return slices.Sorted(slices.Values(slices.Concat(tests...))) }
+	readers := of("kit", "TestCopied", "TestDirect", "TestDot", "TestHelped", "TestOut", "TestSuite")
+	w.holds("the files changed, and a package's own source", map[string]string{
+		"libs/kit/golden.txt": "two!!\n", "libs/till/golden.txt": "two!!\n", "libs/shown/golden.txt": "two!!\n", "libs/plain/golden.txt": "two!!\n", "libs/child/golden.txt": "two!!\n",
+		"libs/own/own.go": "package own\n\nfunc One() int { return 1 }\n\nfunc Two() int { panic(2) }\n",
+	}, before, recorded, base,
+		all(readers, of("till", "TestSize"), of("shown", "TestPrint"), of("plain", "TestPlain"), of("child", "TestParent"), of("own", "TestNoPanic")),
+		all(readers, of("till", "TestApart", "TestSize", "TestText"), of("shown", "TestApart", "TestPrint", "TestText"), of("plain", "TestApart", "TestPlain", "TestText"),
+			of("child", "TestApart", "TestHelper", "TestParent"), of("own", "TestNoPanic")))
+	// Of libs/gone, which does not build now, go test names no test.
+	w.holds("a package's own source came, and the only file of a pattern went", map[string]string{
+		"libs/own/two.go": "package own\n\nfunc Two() int { panic(2) }\n", "libs/gone/data/only.txt": "",
+	}, before, recorded, base, of("own", "TestNoPanic"), all(of("own", "TestNoPanic"), of("gone", "TestData")))
+}

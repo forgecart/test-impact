@@ -320,8 +320,19 @@ quiet:
 ### Embedded files
 
 A changed file that a package's `//go:embed` pattern takes picks the tests that executed the package.
-Where only a `//go:embed` directive of a test file of the package takes it, and no directive of the package's other Go files does (in the tree under test, nor in the map's commit for one of them that changed), it picks the tests of the package alone, with the reason `a test of <package>, whose test binary alone links <variable> of <file>, ...`: the go command builds a test file into the test binary of its own directory only, the files of the package and of its external test package (`package p_test`) into the same one, so a test of another package never links the variable, whatever it executed of the package.
+Where only `//go:embed` directives of the package's test files take it, and no directive of its other Go files does (in the tree under test, nor in the map's commit for one of them that changed), it picks tests of the package alone: the go command builds a test file into the test binary of its own directory only, the files of the package and of its external test package (`package p_test`) into the same one, so a test of another package never links the variable, whatever it executed of the package.
+Of the package's tests it picks those that name the variable, directly or through other declarations of the test files, with the reason `references <helper>, which references the //go:embed variable <variable> of <file>, ...`.
 That holds for a file added or removed as well; it does not for an imported map, or where a Go file of the package does not parse, which leave the rule as below.
+Every test of the package is picked instead, with a reason that ends `(every test of the package stands for it: <why>)`, when:
+
+- the directive stands before no variable of its own, before a blank one or before an exported one, or a Go file of the package that is no test file names the variable;
+- `TestMain`, an `init` function of a test file, or the initialiser of a variable that calls, receives or may fail comes to the variable: each runs when every test starts;
+- a method that a test file gives to a type of the package's other code comes to it: that code may call it through an interface;
+- a test file holds `test.run`, the flag by which a test starts another one in a child process;
+- a test file carries the mark of generated code, or [`generated.dirs`](#generated) lists the package;
+- a Go file of the package holds a `//go:linkname` directive or imports `"C"`;
+- no test of the package names the variable.
+
 Where the pattern stands before an unexported variable, the package's own source can say which functions read it, and the file picks only the tests that executed one of them:
 a function that names the variable (one that returns it or hands it to another function among them), a function that names a package-level variable initialised from it without a call (`var sources = []fs.FS{files}`), and a function literal of such a variable.
 A function that the variable is handed to, or that calls a reader, needs no name of its own: the recording saw the reader run in the same test.
