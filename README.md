@@ -370,6 +370,8 @@ Notes:
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.
 - A pass with other build tags or environment variables is seen only where the config declares it as a variant.
 - Generated code must be in place before `record`. `record` refuses `-race` and coverage flags in `GOFLAGS`, since it sets the coverage of the test binaries itself.
+- A test that lists what a `.proto` file declares, such as every call of a service, is picked for a new declaration where a lookup in the file's descriptor comes or changes with it ([which tests, and which not](docs/config.md#generated)).
+  Without one, only the tests that executed the generated code, or whose test files name the descriptor, are.
 - The database rules are shaped for PostgreSQL, and need a test kit that writes use lines ([docs/kit.md](docs/kit.md)).
 - `fetch`, `selections` and `prlevels` speak to GitHub's REST API and read GitHub Actions artifacts only.
   `backstop` and `levels` judge a landing by its merge-queue run (`merge_group`): without a GitHub merge queue, their failures are not judged and no level narrows.
