@@ -250,7 +250,9 @@ A landing since then that changed a `go.mod`, a `go.sum`, `go.work` or `go.work.
 That goes for the pin of a tool too, for the tool may generate code that the repository does not hold.
 A marked one does not count, except where the tests are built with its module: `go.work` uses it, or a `replace` takes it in, as above.
 For this, testimpact reads `go.work` and the `go.mod` files alone.
-So do not mark the `go.mod` of a module that the tests are built with in another way, or a test may be left out: because `GOWORK` names another workspace file, or because `GOWORK=off` goes with `-modfile=<dir>/go.mod`.
+The tests may be built with a module in another way: because `GOWORK` names another workspace file, or because `GOWORK=off` goes with `-modfile=<dir>/go.mod`.
+Where the `go.mod` of such a module is marked, a test may be left out.
+So do not mark it, nor one from which your CI takes the Go release.
 
 **The config's own file** is not marked, and a change to it runs every test in every run.
 To mark it, list it by its own path; a directory or a `**/` pattern that covers it does not count:

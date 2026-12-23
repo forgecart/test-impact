@@ -582,20 +582,20 @@ func (s *selection) landedLinks(dir string, external bool, linked map[string]boo
 }
 
 // decidesLinks reports whether a landing that changed a file, which is no Go
-// file, may have changed which packages a test binary links: go.work and its
-// sums, and the go.mod and go.sum of any module. The go command reads those of
-// no module but the ones the tests are built with. But another may pin a tool
-// that generates code, which the binaries link and the repository does not
-// hold: nothing shows what a new version of it writes, nor into which package.
+// file, may have changed which packages a test binary links. go.work and its
+// sums may, and so may the go.mod and go.sum of any module. The go command
+// reads those of the modules alone that the tests are built with. But another
+// module may pin a tool that generates code, which the binaries link and the
+// repository does not hold: nothing shows what a new version of it writes, nor
+// into which package.
 //
-// So only a module counts for nothing of which the config says that its files
-// decide merely how the tests run (onlyOnce), as the version of the selector
-// does, and that the tests are not built with (workspace.Decides), neither at
-// the map's commit nor in the tree under test. Where a landing between the two
-// changed which modules they are built with, it changed a file that counts, and
-// where the change under test did, every test runs. Source.New may follow a
-// symbolic link to such a module; Source.Old does not, and then every module
-// counts.
+// One does not count of which the config says that it decides merely how the
+// tests run (onlyOnce), such as the pin of the selector, unless the tests are
+// built with its module (workspace.Decides), at the map's commit or in the tree
+// under test. Where a landing between the two changed which modules those are,
+// it changed a file that counts, and where the change under test did, every
+// test runs. Source.New may follow a symbolic link to such a module; Source.Old
+// does not, and then every module counts.
 func (s *selection) decidesLinks(file string) bool {
 	if base := path.Base(file); base == "go.work" || base == "go.work.sum" {
 		return true
