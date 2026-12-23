@@ -43,6 +43,12 @@ fullRun:
 nx: {projectFile: project.json}
 `
 
+// marksToo adds a rule to a config that marks a path once: its own file, for
+// one that marks itself.
+func marksToo(rules, path string) string {
+	return strings.Replace(rules, "fullRun:\n", "fullRun:\n  - {path: "+path+", why: \"the selector's config\", once: true}\n", 1)
+}
+
 // provenFiles are the files of the trunk's first commit, the map's: the
 // module libs with two tests, one of which executes libs/a/a.go, and the
 // module apps/p without tests.
@@ -239,11 +245,7 @@ func TestAProvenFileRunsEveryTestOnce(t *testing.T) {
 	}
 	on := func(pairs ...string) step { return step{files: files(pairs...)} }
 	head := func(pairs ...string) *step { return &step{files: files(pairs...)} }
-	// self marks the rule of the config's own file too.
-	self := func(rules, file string) string {
-		return strings.Replace(rules, "fullRun:\n", "fullRun:\n  - {path: "+file+", why: \"the selector's config\", once: true}\n", 1)
-	}
-	marked := self(provenRules, provenConfig)
+	marked := marksToo(provenRules, provenConfig)
 	unmarked := strings.Replace(provenRules, "own code\", once: true", "own code\"", 1)
 	unruled := strings.Replace(provenRules, "  - {path: tools/gate/, why: \"the gate's own code\", once: true}\n", "", 1)
 	cases := []struct {
@@ -371,12 +373,12 @@ func TestAProvenFileRunsEveryTestOnce(t *testing.T) {
 			unused: gone(provenConfig), full: []string{runsEvery(provenConfig, decides)},
 		},
 		{
-			name: "a config of another name, marked by itself", first: files("ci/selector.yaml", self(provenRules, "ci/selector.yaml")), own: on("ci/selector.yaml", self(provenRules, "ci/selector.yaml")+"quiet: [docs/]\n"),
+			name: "a config of another name, marked by itself", first: files("ci/selector.yaml", marksToo(provenRules, "ci/selector.yaml")), own: on("ci/selector.yaml", marksToo(provenRules, "ci/selector.yaml")+"quiet: [docs/]\n"),
 			config: "ci/selector.yaml", noted: []string{"ci/selector.yaml"},
 		},
 		{
 			// The directory is no word on the config's own file.
-			name: "a config of another name, in a directory marked once", first: files("ci/selector.yaml", self(provenRules, "ci/")), own: on("ci/selector.yaml", self(provenRules, "ci/")+"quiet: [docs/]\n"),
+			name: "a config of another name, in a directory marked once", first: files("ci/selector.yaml", marksToo(provenRules, "ci/")), own: on("ci/selector.yaml", marksToo(provenRules, "ci/")+"quiet: [docs/]\n"),
 			config: "ci/selector.yaml", unused: none, full: []string{runsEvery("ci/selector.yaml", decides)},
 		},
 		{
@@ -903,7 +905,7 @@ func TestPruneLeavesOutAJobThatOnlyProvenFilesReach(t *testing.T) {
 	}
 	both := []string{"p", "libs"}
 	pin := strings.Replace(provenFiles[provenPin], "v1.0.0", "v1.1.0", 1)
-	marked := strings.Replace(provenRules, "fullRun:\n", "fullRun:\n  - {path: "+provenConfig+", why: \"the selector's config\", once: true}\n", 1)
+	marked := marksToo(provenRules, provenConfig)
 	inputs := map[string]string{provenConfig: strings.Replace(provenRules, "project.json}", "project.json, jobInputs: [{path: tools/pins/, why: \"the lint runs it\"}, {path: .github/workflows/, why: \"the lint reads it\"}]}", 1)}
 	for _, c := range []struct {
 		name  string

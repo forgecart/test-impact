@@ -41,6 +41,17 @@ func onceConfig() *testimpact.Config {
 	return cfg
 }
 
+// configAt is onceConfig as the config that file is, and marks the paths once
+// besides: its own, for one that marks itself.
+func configAt(file string, paths ...string) *testimpact.Config {
+	cfg := onceConfig()
+	cfg.File = file
+	for _, path := range paths {
+		cfg.FullRun = append(cfg.FullRun, testimpact.Rule{Pattern: path, Why: "the selector's config", Once: true})
+	}
+	return cfg
+}
+
 // A rule of every test marked once says nothing of a file that an earlier
 // run of every test answers for. The file is then judged as any file is, and
 // every other rule holds.
@@ -51,15 +62,6 @@ func TestAFileARunOfEveryTestAnswersForRunsNoTestByARuleMarkedOnce(t *testing.T)
 		pin      = "tools/pins/lint/go.mod"
 		steps    = "tools/steps/steps.go"
 	)
-	// configAt is a config that is file, and marks the paths once besides.
-	configAt := func(file string, paths ...string) *testimpact.Config {
-		cfg := onceConfig()
-		cfg.File = file
-		for _, path := range paths {
-			cfg.FullRun = append(cfg.FullRun, testimpact.Rule{Pattern: path, Why: "the selector's config", Once: true})
-		}
-		return cfg
-	}
 	const (
 		selector = "ci/selector.yaml"
 		decides  = " changed: the selector's config decides every rule"
@@ -233,12 +235,8 @@ func TestAFileARunOfEveryTestAnswersForRunsNoTestByARuleMarkedOnce(t *testing.T)
 // it in the plan of a change, and each such rule is marked once.
 func TestAFileIsSparedWhereEachRuleThatTakesItIsMarkedOnce(t *testing.T) {
 	t.Parallel()
-	cfg := onceConfig()
-	cfg.File = testimpact.DefaultConfigFile
-	cfg.FullRun = append(cfg.FullRun,
-		testimpact.Rule{Pattern: "tools/record.sh", Why: "it records the map", RecordingOnly: true},
-		testimpact.Rule{Pattern: testimpact.DefaultConfigFile, Why: "the selector's config", Once: true},
-	)
+	cfg := configAt(testimpact.DefaultConfigFile, testimpact.DefaultConfigFile)
+	cfg.FullRun = append(cfg.FullRun, testimpact.Rule{Pattern: "tools/record.sh", Why: "it records the map", RecordingOnly: true})
 	for file, want := range map[string]bool{
 		".github/workflows/ci.yml":     true,
 		".github/workflows/record.yml": true, // the second rule is the recording's alone
