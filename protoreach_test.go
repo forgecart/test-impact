@@ -104,6 +104,8 @@ func TestCodeThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 		{"it sets a field to it", response, seeing("to.of = method.Output()"), "it is led to (Output)"},
 		{"it hands the method on", response, seeing("defer to.ask(method.Output)"), "hands on what leads to it (Output)"},
 		{"a program's output", response, seeing(`out, _ := exec.Command("git", "log").Output(); fmt.Sprint(out)`), ""},
+		{"a test's output", response, strings.Replace(strings.Replace(seeing("to.write(tb.Output())"), "to page)", "to page, tb testing.TB)", 1), "\t\"fmt\"\n", "\t\"fmt\"\n\t\"testing\"\n", 1), ""},
+		{"one of two rpcs", response, strings.Replace(seeing("cmp.Or(method, method).Output().Fields()"), "\t\"fmt\"\n", "\t\"cmp\"\n\t\"fmt\"\n", 1), "it is led to (Output)"},
 		{"a field of that name", response, seeing("_ = to.Output.text"), ""},
 
 		// Another function it hands that to.
@@ -180,6 +182,11 @@ func TestCodeThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 		{"it renders a template", shelf, seeing("to.Execute(nil, names.All)"), "renders a template (Execute)"},
 		{"it runs the go command", shelf, seeing(`exec.Command("go", "vet", "./...")`), "runs the go command"},
 		{"it reads a generated file", shelf, seeing(`read("gen/desk/v1/desk.pb.go")`), "holds the name .pb in a text"},
+		{"it reads a directory of generated code", shelf, seeing(`read("gen/desk")`), "holds the name gen/desk in a text"},
+		{"it reads one, beside a comment with a pattern", shelf, "// Package see is one of libs/*.\n" + seeing(`read("gen/desk")`), "holds the name gen/desk in a text"},
+		{"it reads Go packages", shelf, strings.Replace(seeing(`docs.Import(string(name), "", 0)`), "example.com/other/docs", "go/build", 1), ""},
+		{"it reads Go packages by their import's name", shelf, strings.Replace(seeing(`docs.Import(string(name), "", 0)`), `"example.com/other/docs"`, `docs "go/build"`, 1), "reads Go packages by go/build"},
+		{"it serves the descriptors, below a comment that has a line as code has", shelf, "/*\nPackage see sees\ntype by type.\n*/\n" + seeing("grpcreflect.NewStaticReflector(string(name))"), "hands descriptors to connectrpc.com/grpcreflect"},
 
 		// Its names.
 		{"it holds the message's name in a sentence", shelf, seeing(`fmt.Sprint("a Shelf of books")`), ""},
@@ -351,27 +358,25 @@ func TestARecordThatMayHoldWhatChangedKeepsItsTest(t *testing.T) {
 func TestCodeThatLandedAndCanMeetWhatChangedKeepsEveryTest(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name, landed string
-		why          string
+		name, desk, landed string
+		why                string
 	}{
-		{"it lists the messages", seeing("file.Messages().Get(0)"), "asks more than its name of what it is led to (Messages)"},
-		{"it names the type of what changed", seeing("fmt.Sprint(deskv1.PlaceResponse{})"), "names PlaceResponse, which changed or holds what did"},
-		{"it names the type of what holds it", seeing("fmt.Sprint(deskv1.PlaceRequest{})"), ""},
-		{"it calls an rpc that returns it", seeing("client.Place(ctx, nil)"), "names Place, an rpc that takes or returns what changed"},
-		{"it does nothing of the kind", seeing("fmt.Sprint(1)"), ""},
-		{"it does not parse", "package see\n\nfunc See() { file.Messages()\n", seeFile + ", which landed since the map's commit, does not parse"},
+		{"it lists the messages", response, seeing("file.Messages().Get(0)"), "asks more than its name of what it is led to (Messages)"},
+		{"it names the type of what changed", response, seeing("fmt.Sprint(deskv1.PlaceResponse{})"), "names PlaceResponse, which changed or holds what did"},
+		{"it names the type of what holds it", card, seeing("fmt.Sprint(deskv1.Order{})"), "names Order, which changed or holds what did"},
+		{"it names the type of an enum", renumbered, seeing("var way deskv1.Way; fmt.Sprint(way)"), "names Way, which changed or holds what did"},
+		{"it names a value that has another number", renumbered, seeing("fmt.Sprint(deskv1.Way_WAY_SEA)"), "names Way_WAY_SEA of the generated code, which may stand for something else now"},
+		{"it names one that has the same", renumbered, seeing("fmt.Sprint(deskv1.Way_WAY_UNSPECIFIED)"), ""},
+		{"it names the type of another message", response, seeing("fmt.Sprint(deskv1.PlaceRequest{})"), ""},
+		{"it calls an rpc that returns it", response, seeing("client.Place(ctx, nil)"), "names Place, an rpc that takes or returns what changed"},
+		{"it does nothing of the kind", response, seeing("fmt.Sprint(1)"), ""},
+		{"it does not parse", response, "package see\n\nfunc See() { file.Messages()\n", seeFile + ", which landed since the map's commit, does not parse"},
 	} {
-		got, reasons, _ := deskCase{desk: response, landed: map[string]fileEdit{seeFile: {"package see\n\nfunc See() {}\n", c.landed}}}.plan(t)
+		got, reasons, _ := deskCase{desk: c.desk, landed: map[string]fileEdit{seeFile: {"package see\n\nfunc See() {}\n", c.landed}}}.plan(t)
 		picked := slices.Contains(got, "TestIdle")
 		if picked != (c.why != "") || !strings.Contains(reasons["e2e/a TestIdle"], c.why) {
 			t.Errorf("%s: TestIdle is picked = %v for %q, want %q", c.name, picked, reasons["e2e/a TestIdle"], c.why)
 		}
-	}
-	// What holds the changed message is asked for as well: here an order holds
-	// a card.
-	got, reasons, _ := deskCase{desk: card, landed: map[string]fileEdit{seeFile: {"package see\n\nfunc See() {}\n", seeing("fmt.Sprint(deskv1.Order{})")}}}.plan(t)
-	if !slices.Contains(got, "TestIdle") || !strings.Contains(reasons["e2e/a TestIdle"], "names Order, which changed or holds what did") {
-		t.Errorf("a landing that names what holds the changed message: picked %q (reasons %q)", got, reasons)
 	}
 }
 

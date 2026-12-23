@@ -226,6 +226,12 @@ func (c *Comparison) compare(within []string, old, updated []Statement) (ordered
 				c.rpcs(path, s, now)
 			}
 		}
+		// An option of a message may hold for all that is declared within it.
+		if was[at].Kind == "message" && !slices.EqualFunc(options(before), options(after), Statement.equal) {
+			for _, d := range declaredIn(path, slices.Concat(s.Body, now.Body)) {
+				c.Changed[d.Name()] = true
+			}
+		}
 	}
 	for at, d := range is {
 		if _, both := was[at]; !both {
@@ -255,6 +261,11 @@ func (s Statement) own() []Statement {
 		declared, _ := inner.declares()
 		return kind == "message" && declared != ""
 	})
+}
+
+// options are the options among some statements.
+func options(statements []Statement) []Statement {
+	return slices.DeleteFunc(slices.Clone(statements), func(s Statement) bool { return s.Tokens[0] != "option" })
 }
 
 // whole notes a declaration that came or went, and all that stands in it.

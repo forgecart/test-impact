@@ -498,8 +498,8 @@ func TestCodeOfOtherGeneratorsIsToldByTheNamesInIt(t *testing.T) {
 func TestACommentReachesTheTestsThatReadGeneratedCodeAsAText(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name, opened, executed string
-		want                   bool
+		name, opened, executed, see string
+		want                        bool
 	}{
 		{name: "nothing"},
 		{name: "a generated file", opened: deskGen + "/desk.pb.go", want: true},
@@ -507,8 +507,13 @@ func TestACommentReachesTheTestsThatReadGeneratedCodeAsAText(t *testing.T) {
 		{name: "a test's data", opened: "e2e/a/testdata/out.txt"},
 		{name: "code of another generator", executed: "gen/docs/docs.go#Page.Text", want: true},
 		{name: "code of typed queries", executed: "gen/queries/db.go#New"},
+		{name: "what another generator wrote beside the messages", see: "fmt.Sprint(deskv1.ShelfNotes)", want: true},
+		{name: "a value of an enum", see: "fmt.Sprint(deskv1.Way_WAY_SEA)"},
 	} {
-		got, reasons, _ := deskCase{desk: deskEdit("// Place places one.", "// Place."), change: func(in *testimpact.Input) {
+		if c.see != "" {
+			c.executed = seeFile + "#See"
+		}
+		got, reasons, _ := deskCase{desk: deskEdit("// Place places one.", "// Place."), more: map[string]string{seeFile: seeing(c.see)}, change: func(in *testimpact.Input) {
 			at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestIdle" })
 			if c.opened != "" {
 				in.Map.Tests[at].Read = []string{c.opened}
@@ -518,6 +523,8 @@ func TestACommentReachesTheTestsThatReadGeneratedCodeAsAText(t *testing.T) {
 				in.Map.Tests[at].Executed = append(in.Map.Tests[at].Executed, len(in.Map.Funcs)-2)
 			}
 		}}.plan(t)
+		// The function See is executed by two others too.
+		got = slices.DeleteFunc(got, func(name string) bool { return c.see != "" && (name == "TestApart" || name == "TestSees") })
 		if want := map[bool][]string{true: {"TestIdle"}}[c.want]; !slices.Equal(got, want) {
 			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, want, reasons)
 		}
@@ -534,10 +541,10 @@ func TestOneTestShowsWhatOnlyTheCompilerTells(t *testing.T) {
 	speedier := deskEdit("SPEED_UNSPECIFIED = 0;", "SPEED_UNSPECIFIED = 0;\n  SPEED_FAST = 1;")
 	const built, used = "it is built with the code generated from " + deskFile + ", which changed, and no other test that is runs", "its package may use what " + deskFile + ", which changed, declares no more or in another way, and no other test of it runs"
 	for _, c := range []struct {
-		name, desk string
-		sometimes  bool
-		levels     testimpact.Levels
-		want       map[string]string
+		name, desk      string
+		sometimes, none bool
+		levels          testimpact.Levels
+		want            map[string]string
 	}{
 		{name: "a comment", desk: deskEdit("// Place places one.", "// Place.")},
 		{name: "a value that came, whose code none executed", desk: speedier, want: map[string]string{"TestQuick": built}},
@@ -546,6 +553,7 @@ func TestOneTestShowsWhatOnlyTheCompilerTells(t *testing.T) {
 		{name: "a field that went, whose code one executed", desk: went, want: map[string]string{"TestQuick": used, "e2e/b TestShelf": "", "e2e/c TestRest": used}},
 		{name: "an rpc that came", desk: deskEdit("  // Place places one.\n", "  rpc Track(CancelRequest) returns (CancelResponse);\n"), want: map[string]string{"TestQuick": used, "e2e/b TestRest": used, "e2e/c TestRest": used}},
 		{name: "an rpc's option", desk: deskEdit("option deprecated = true;", "option deprecated = false;"), want: map[string]string{"TestQuick": built}},
+		{name: "a value that is another, of a file whose code none executed", desk: deskEdit("SPEED_UNSPECIFIED = 0;", "SPEED_NONE = 0;"), none: true},
 		{name: "a level takes one that the widest picks", desk: went, sometimes: true, levels: testimpact.Levels{Sometimes: "function"}, want: map[string]string{"TestRest": used, "e2e/b TestShelf": "", "e2e/c TestRest": used}},
 	} {
 		got, reasons, _ := deskCase{desk: c.desk, levels: c.levels, change: func(in *testimpact.Input) {
@@ -560,6 +568,11 @@ func TestOneTestShowsWhatOnlyTheCompilerTells(t *testing.T) {
 			}, packages)
 			if c.sometimes {
 				in.Map.Sometimes = []int{slices.Index(in.Map.Funcs, shelf)}
+			}
+			for at := range in.Map.Tests {
+				if c.none {
+					in.Map.Tests[at].Executed = nil
+				}
 			}
 		}}.plan(t)
 		want := slices.Sorted(maps.Keys(c.want))

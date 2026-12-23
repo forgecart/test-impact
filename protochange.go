@@ -31,7 +31,9 @@ import (
 //     that holds them, without a call of the enum's own code;
 //   - of the other tests that executed code generated from it, those that can
 //     meet what changed without executing its code (protoreach.go);
-//   - the tests that read its descriptor by its variable (descriptorReaders).
+//   - the tests that read its descriptor by its variable (descriptorReaders);
+//   - where none of a binary runs that may not be built any more, one test
+//     that shows whether it is (compileProtos).
 //
 // The other tests cannot tell the two versions apart. What a generator writes
 // for one message into the code of another of the same file is the raw
@@ -39,11 +41,9 @@ import (
 // starts, and the places in its lists: what asks for either is found by the
 // second rule. A message that crosses to a process no recording follows is
 // written or read in the recorded one by the message's own code: the wire
-// changes for no test that did not execute it. A function that went by another
-// name is one of those that no declaration of the file explains, which count
-// as changed. And Go code that names what went, or what is of another type
-// now, no longer builds: it changed with the file, and its tests are picked by
-// that.
+// changes for no test that did not execute it. And a function that went by
+// another name is one of those that no declaration of the file explains, which
+// count as changed (protogo.go).
 //
 // Every test that executed code generated from the file runs, as before, where
 // that cannot be shown (protoChange.whole says why):
@@ -120,8 +120,8 @@ type descriptorTests struct {
 // the tests that executed the code generated for what changed in it, those
 // that can meet that otherwise, and those that read its descriptor. Where its
 // go_package names no directory of the workspace, nothing says which code it
-// makes, and every test runs. judged is false where no recorded test executed
-// code generated from it, so that no record says who uses it.
+// makes, and every test runs. judged is false where the map holds no code
+// generated from it, so that nothing says who uses it.
 func (s *selection) protoFile(c Change, plan *Plan) (reached, judged bool) {
 	src := s.in.Source.New(c.Path)
 	if src == nil {
@@ -168,8 +168,8 @@ func (s *selection) protoFile(c Change, plan *Plan) (reached, judged bool) {
 	}
 	reached = s.pickMeeting(of, every, what) || reached
 	reached = s.descriptorReaders(of) || reached
-	if len(every) > 0 {
-		s.compiles = append(s.compiles, protoCompile{of, every})
+	if ran := s.packagesThatRan(every); len(ran) > 0 {
+		s.compiles = append(s.compiles, protoCompile{of, ran})
 	}
 	return reached, judged
 }
@@ -238,13 +238,18 @@ func (s *selection) readProtoChange(of *protoChange) (whole string) {
 	if of.change.Whole != "" {
 		return of.change.Whole
 	}
-	if of.same = of.change.Same(); of.same || s.sinceBase {
+	of.files[of.file], of.holds[of.dir] = versions, of.pkg
+	if of.same = of.change.Same(); s.sinceBase {
+		return ""
+	}
+	if of.same {
+		// The others are read for what the code generated from them is called.
+		s.readImporters(of, is, versions[1:])
 		return ""
 	}
 	if s.in.Map.Imported {
 		return "the map is imported, and its tests run code no recording follows"
 	}
-	of.files[of.file] = versions
 	for _, f := range versions {
 		for _, d := range f.Declared() {
 			if of.change.Changed[d.Name()] && d.Kind != "service" {
@@ -367,7 +372,7 @@ func (s *selection) generatedFor(of *protoChange, file string) (whole string) {
 		return file + ", which holds what changed, names no go_package of the workspace"
 	case !ok:
 		return ""
-	case holds, file == of.file:
+	case holds:
 		of.holds[dir] = pkg
 	}
 	of.dirs[file] = dir
@@ -396,8 +401,9 @@ func (s *selection) generatedFor(of *protoChange, file string) (whole string) {
 // that executed code generated from it and read what was generated as a text:
 // those that opened a file that neither tree holds, where a build may have
 // written it, and those that executed code of another generator, which may
-// write a comment into a text of its code. every are the functions generated
-// from the file.
+// write a comment into a text of its code. Whoever uses a constant or a
+// variable that no known generator writes (dataUses) may read one there too.
+// every are the functions generated from the file.
 func (s *selection) textReaders(of *protoChange, every []int) bool {
 	p, reached := s.protoSources(), false
 	executed := map[int]bool{}
@@ -420,6 +426,9 @@ func (s *selection) textReaders(of *protoChange, every []int) bool {
 				break
 			}
 		}
+	}
+	for _, uses := range s.dataUses(of) {
+		reached = s.users(uses.dir, uses.pkg, uses.names, nil, of.file) || reached
 	}
 	return reached
 }
@@ -537,10 +546,24 @@ func (s *selection) readDescriptor(of *protoChange, dir string, names map[string
 }
 
 // protoCompile is a changed proto file whose generated code has to compile
-// again: every are the recorded functions of it.
+// again, and the packages of which some test executed code of it.
 type protoCompile struct {
-	of    *protoChange
-	every []int
+	of  *protoChange
+	ran map[string]bool
+}
+
+// packagesThatRan returns the packages of which a test of the tree executed one
+// of some functions.
+func (s *selection) packagesThatRan(funcs []int) map[string]bool {
+	ran := map[string]bool{}
+	for _, f := range funcs {
+		for _, at := range s.ix.byFunc[f] {
+			if s.held[at] {
+				ran[s.in.Map.Tests[at].Package] = true
+			}
+		}
+	}
+	return ran
 }
 
 // compileProtos picks tests for what only the compiler tells of the changed
@@ -558,13 +581,8 @@ func (s *selection) compileProtos() {
 		why := "it is built with the code generated from " + c.of.file + ", which changed, and no other test that is runs"
 		if c.of.change.Lost {
 			why = "its package may use what " + c.of.file + ", which changed, declares no more or in another way, and no other test of it runs"
-			for _, f := range c.every {
-				for _, at := range s.ix.byFunc[f] {
-					shows[s.in.Map.Tests[at].Package] = nil
-				}
-			}
 			for at, t := range s.in.Map.Tests {
-				if _, ok := shows[t.Package]; ok {
+				if c.ran[t.Package] {
 					shows[t.Package] = append(shows[t.Package], at)
 				}
 			}

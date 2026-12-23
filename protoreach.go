@@ -41,8 +41,10 @@ import (
 //     protobuf's first module for Go (oldProtobuf) and with the registry that
 //     makes messages of every type of a file (NewTypes);
 //   - its name in a text, to ask one of these for it;
-//   - its Go type, the constants of an enum's values and the maps of their
-//     names, in code that reads them as they are.
+//   - its Go type, or that of a message that holds it, in code that names one
+//     and may read its fields by reflection, and the constants and variables
+//     that are generated for it, or that nobody knows the meaning of
+//     (dataUses).
 //
 // A program that asks every rpc for what it returns, to compare its name with
 // that of a message it has, meets nothing of the message: so a descriptor that
@@ -95,7 +97,7 @@ type routes struct {
 	visible map[string]map[string]bool
 	// was are the files that differ from the map's commit, funcs the functions
 	// of a package that a descriptor was handed to, named what is known of
-	// their parameters, and methods the names of the methods of a package.
+	// their parameters, and methods the names of the methods in a file.
 	was     map[string]bool
 	funcs   map[string]map[string]*routeFunc
 	named   map[string]bool
@@ -103,13 +105,14 @@ type routes struct {
 }
 
 // mark says where a word counts (routes.near): wherever it stands, behind a
-// dot, in quotes as the import path or the argument it is, or where a package
-// of the workspace has a descriptor of that name.
+// dot, behind one where its value is called or handed on, in quotes, or where a
+// package of the workspace has a descriptor of that name.
 type mark uint8
 
 const (
 	markWord mark = 1 << iota
-	markCalled
+	markSelected
+	markAsked
 	markQuoted
 	markHeld
 )
@@ -367,12 +370,13 @@ func (r *routes) gatherMarks(n newcomers) {
 	for _, names := range []map[string]bool{r.changed, mapKeys(n.idents)} {
 		add(markWord, sortedKeys(names)...)
 	}
-	add(markCalled, "Execute", "ExecuteTemplate", "NewTypes")
-	for _, names := range append(slices.Collect(maps.Values(r.types)), r.interfaces, r.ways, n.lists, generatedFiles, descriptorGetters) {
-		add(markCalled, sortedKeys(names)...)
+	for _, names := range append(slices.Collect(maps.Values(r.types)), r.interfaces, n.lists, generatedFiles, descriptorGetters) {
+		add(markSelected, sortedKeys(names)...)
 	}
-	// The go command, and the packages that read packages.
-	add(markQuoted, "go", "build", "importer", "packages")
+	add(markAsked, "Execute", "ExecuteTemplate", "NewTypes")
+	add(markAsked, sortedKeys(r.ways)...)
+	// The go command.
+	add(markQuoted, "go")
 	for _, of := range []map[string]map[string]bool{n.code.kept, n.code.members} {
 		for _, names := range of {
 			add(markHeld, sortedKeys(names)...)
@@ -386,8 +390,8 @@ func (r *routes) gatherMarks(n newcomers) {
 }
 
 // landed is what code that landed since the map's commit is asked for: it may
-// use what changed, which no record says, so the names of its Go types and of
-// the rpcs that take or return it count there too.
+// use what changed, which no record says, so the names it has in Go and those
+// of the rpcs that take or return it count there too.
 func (r *routes) landed(n newcomers) newcomers {
 	more := *r
 	n.routes, n.idents = &more, maps.Clone(n.idents)
@@ -401,6 +405,11 @@ func (r *routes) landed(n newcomers) newcomers {
 			n.idents[goTypeName([]string{name})] = "names " + name + ", an rpc that takes or returns what changed"
 		}
 	}
+	for _, uses := range r.uses {
+		for _, name := range uses.names {
+			n.idents[name] = "names " + name + " of the generated code, which may stand for something else now"
+		}
+	}
 	more.gatherMarks(n)
 	return n
 }
@@ -409,7 +418,7 @@ func (r *routes) landed(n newcomers) newcomers {
 // may hold what can meet a change, by its words alone, as newcomers.near does.
 func (r *routes) near(n newcomers, dir string, src []byte) bool {
 	// Code of a generated package names its types bare.
-	if r.types[dir] != nil || mentionsAny(src, r.places...) && mentionsAny(src[importsEnd(src):], r.places...) || importsReader(src) {
+	if end := importsEnd(src); r.types[dir] != nil || importsReader(src[:end]) || mentionsAny(src[end:], r.places...) {
 		return true
 	}
 	kept, visible := n.code.kept[dir], r.visibleIn(n.code, dir)
@@ -428,11 +437,11 @@ func (r *routes) near(n newcomers, dir string, src []byte) bool {
 		}
 		dotted, as := start > 0 && src[start-1] == '.', r.marks[string(word)]
 		switch {
-		case as&markWord != 0, as&markCalled != 0 && dotted, len(word) > 5 && namesDescriptor(string(word)):
+		case as&markWord != 0, as&markSelected != 0 && dotted, len(word) > 5 && namesDescriptor(string(word)):
 			return true
-		case as&markQuoted != 0 && start > 0 && at < len(src) && src[at] == '"' && (src[start-1] == '"' || src[start-1] == '/'):
+		case as&markQuoted != 0 && start > 0 && at < len(src) && src[at] == '"' && src[start-1] == '"':
 			return true
-		case as&markHeld != 0 && (kept[string(word)] || dotted && visible[string(word)]) && handsOn(src[at:]):
+		case (as&markAsked != 0 && dotted || as&markHeld != 0 && (kept[string(word)] || dotted && visible[string(word)])) && handsOn(src[at:]):
 			return true
 		case escaped && r.marks[string(word[1:])]&markWord != 0:
 			// The letter behind a "\" may be the sign's.
@@ -460,12 +469,17 @@ func handsOn(rest []byte) bool {
 	return len(rest) == 0 || strings.IndexByte("\n,;:()[]{}/", rest[0]) >= 0 || bytes.HasPrefix(rest, []byte("..")) || bytes.HasPrefix(rest, []byte(".("))
 }
 
-// importsReader reports whether a line of a Go file that may be an import
-// names a package whose work is to read descriptors, but for those whose
+// importsReader reports whether the imports of a Go file name a package whose
+// work is to read Go packages (goReaders), or descriptors, but for those whose
 // lists are known by name (descriptorPackages).
-func importsReader(src []byte) bool {
+func importsReader(imports []byte) bool {
+	for reader := range goReaders {
+		if bytes.Contains(imports, []byte(strconv.Quote(reader))) {
+			return true
+		}
+	}
 	for _, part := range append([]string{oldProtobuf}, descriptorPackages...) {
-		for rest := src; ; {
+		for rest := imports; ; {
 			at := bytes.Index(rest, []byte(part))
 			if at < 0 {
 				break
@@ -489,13 +503,21 @@ const oldProtobuf = "github.com/golang/protobuf/"
 var knownReflection = map[string]bool{"reflect": true, protoreflectPath: true, protoregistryPath: true}
 
 // importsEnd returns where the imports of a Go file end: at the first line
-// that starts another declaration. The text of a declaration has none.
+// that starts another declaration, in no comment. The text of a declaration has
+// none.
 func importsEnd(src []byte) int {
 	for at := 0; at < len(src); {
 		line, _, _ := bytes.Cut(src[at:], []byte("\n"))
 		for _, start := range []string{"func", "var", "const", "type"} {
 			if bytes.HasPrefix(line, []byte(start)) {
 				return at
+			}
+		}
+		code, _, _ := bytes.Cut(line, []byte("//"))
+		if open := bytes.LastIndex(code, []byte("/*")); open >= 0 {
+			if closed := bytes.Index(src[at+open:], []byte("*/")); closed > len(line)-open {
+				at += open + closed
+				continue
 			}
 		}
 		at += len(line) + 1
@@ -539,15 +561,19 @@ func quietStd(importPath string) bool {
 		!slices.Contains([]string{"fmt", "log", "log/slog", "reflect", "expvar"}, importPath)
 }
 
+// handsBack are the packages of the standard library that return values of the
+// types they are handed.
+var handsBack = map[string]bool{"cmp": true, "iter": true, "maps": true, "slices": true, "sync": true, "sync/atomic": true, "unique": true}
+
 // owns reports whether a method called on a value whose type the text does not
 // show is taken for one of the workspace's, which is asked itself: one of the
 // file's package or of a package it imports, or else one of any package that
 // takes a descriptor. One that takes any value does not say in its text that it
 // is handed a descriptor, and is not taken for it.
 func (r *routes) owns(d descriptorImports, name string) bool {
-	typed, found := r.methodsOf(d.dir, true)[name]
+	typed, found := r.methodOf(d.dir, name, true)
 	for _, dir := range d.packages {
-		if of, ok := r.methodsOf(dir, false)[name]; ok {
+		if of, ok := r.methodOf(dir, name, false); ok {
 			typed, found = of && (typed || !found), true
 		}
 	}
@@ -557,50 +583,64 @@ func (r *routes) owns(d descriptorImports, name string) bool {
 	return d.code.takers[name]
 }
 
-// methodsOf returns the names of the methods that the types of a package have,
-// its interfaces' among them, and of the fields that hold a function, each with
-// whether all of that name say what they take. tests asks its test files too,
-// and "" is no package of the workspace.
-func (r *routes) methodsOf(dir string, tests bool) map[string]bool {
-	key := dir
-	if tests {
-		key += " tests"
-	}
-	if names, ok := r.methods[key]; ok || dir == "" {
-		return names
-	}
-	names := map[string]bool{}
-	r.methods[key] = names
-	note := func(method string, of *ast.FuncType, generic map[string]bool) {
-		typed, had := names[method]
-		names[method] = (typed || !had) && !takesAny(of, generic)
+// methodOf reports whether a type of a package has a method of that name, or a
+// field of it that holds a function, its interfaces among them, and whether
+// each says what it takes. tests asks the package's test files too, and "" is
+// no package of the workspace.
+func (r *routes) methodOf(dir, name string, tests bool) (typed, found bool) {
+	if dir == "" {
+		return false, false
 	}
 	files := r.in.Source.GoFiles(dir)
 	if tests {
 		files = append(files, r.in.Source.TestFiles(dir)...)
 	}
-	for _, name := range files {
-		file, err := parser.ParseFile(token.NewFileSet(), "", r.source(name), parser.SkipObjectResolution)
-		if err != nil {
-			continue
+	for _, file := range files {
+		if of, ok := r.methodsIn(file, name)[name]; ok {
+			typed, found = of && (typed || !found), true
 		}
-		ast.Inspect(file, func(node ast.Node) bool {
-			switch x := node.(type) {
-			case *ast.FuncDecl:
-				if x.Recv != nil && len(x.Recv.List) == 1 {
-					note(x.Name.Name, x.Type, identsIn(x.Recv.List[0].Type))
-				}
-				return false
-			case *ast.Field:
-				if of, ok := x.Type.(*ast.FuncType); ok {
-					for _, name := range x.Names {
-						note(name.Name, of, nil)
-					}
+	}
+	return typed, found
+}
+
+// methodsIn returns the names of the methods and of the fields that hold a
+// function in a Go file, each with whether all of that name say what they take;
+// nil for one that does not hold the name asked for.
+func (r *routes) methodsIn(file, name string) map[string]bool {
+	names, read := r.methods[file]
+	if read {
+		return names
+	}
+	src := r.source(file)
+	if !bytes.Contains(src, []byte(name)) {
+		return nil
+	}
+	names = map[string]bool{}
+	r.methods[file] = names
+	note := func(method string, of *ast.FuncType, generic map[string]bool) {
+		typed, had := names[method]
+		names[method] = (typed || !had) && !takesAny(of, generic)
+	}
+	parsed, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+	if err != nil {
+		return names
+	}
+	ast.Inspect(parsed, func(node ast.Node) bool {
+		switch x := node.(type) {
+		case *ast.FuncDecl:
+			if x.Recv != nil && len(x.Recv.List) == 1 {
+				note(x.Name.Name, x.Type, identsIn(x.Recv.List[0].Type))
+			}
+			return false
+		case *ast.Field:
+			if of, ok := x.Type.(*ast.FuncType); ok {
+				for _, name := range x.Names {
+					note(name.Name, of, nil)
 				}
 			}
-			return true
-		})
-	}
+		}
+		return true
+	})
 	return names
 }
 

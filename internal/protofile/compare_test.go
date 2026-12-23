@@ -48,7 +48,7 @@ func TestWhatDiffersBetweenTwoVersionsIsNamed(t *testing.T) {
 		{"a field of a oneof", edit("string code = 3;", "bytes code = 3;"), "PlaceRequest, lost, members price code"},
 		{"a oneof that went", edit("oneof price { money.v1.Money money = 2; string code = 3; }", ""), "PlaceRequest, lost, members price money code"},
 		{"a reserved number", edit("reserved 9;", "reserved 9, 10;"), "PlaceRequest"},
-		{"an option of a message", edit("reserved 9;", "reserved 9; option deprecated = true;"), "PlaceRequest"},
+		{"an option of a message, which may hold for what stands in it", edit("reserved 9;", "reserved 9; option deprecated = true;"), "PlaceRequest PlaceRequest.Line PlaceRequest.Way"},
 		{"two fields that changed places", edit("string sku = 1;\n  bool has_stock = 7;", "bool has_stock = 7;\n  string sku = 1;"), "PlaceRequest"},
 
 		// What stands in a message is a declaration of its own.

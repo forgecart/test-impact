@@ -570,7 +570,8 @@ type descriptorImports struct {
 	dir  string
 	// routes are those the file is asked for (newcomers.routes), and std the
 	// names of the packages of the standard library that show nothing of what
-	// they are handed (quietStd), where it is.
+	// they are handed (quietStd), where it is, each with whether what it
+	// returns is of a type of its own.
 	routes *routes
 	std    map[string]bool
 }
@@ -645,12 +646,12 @@ func (n newcomers) importsOf(dir string, file *ast.File) descriptorImports {
 		switch {
 		case goReaders[importPath], n.routes != nil && strings.HasPrefix(importPath, oldProtobuf), !slices.Contains([]string{"reflect", protoreflectPath, protoregistryPath}, importPath) && slices.ContainsFunc(descriptorPackages, func(part string) bool { return strings.Contains(importPath, part) }):
 			kind = out.readers
-		case protobuf, listNothing[versionless(importPath)]:
-			continue
 		case n.routes != nil && quietStd(importPath):
 			for _, name := range names {
-				out.std[name] = true
+				out.std[name] = !handsBack[importPath]
 			}
+			continue
+		case protobuf, listNothing[versionless(importPath)]:
 			continue
 		}
 		for _, name := range names {
