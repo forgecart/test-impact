@@ -76,6 +76,8 @@ type clone struct {
 	// brokenDiff is the range git diff gives no answer to, as diffs names
 	// it.
 	brokenDiff string
+	// uncounted makes git give no count of the trunk's commits (rev-list).
+	uncounted bool
 	// jobless are the modules without a job in the matrix, and targets those
 	// whose one job is of a target of its own; remap changes the map of each
 	// module before prune reads it (jobsKept).
@@ -308,6 +310,9 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 	case strings.HasPrefix(line, "git log --first-parent "):
 		return []byte(c.log), nil
 	case len(args) == 4 && args[0] == "rev-list" && args[1] == "--count" && args[2] == "--first-parent":
+		if c.uncounted {
+			return nil, refused
+		}
 		if count, ok := c.count(args[3]); ok {
 			return fmt.Appendf(nil, "%d\n", count), nil
 		}
