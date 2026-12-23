@@ -48,10 +48,10 @@ func (s countedSource) TestFiles(dir string) []string {
 
 // readingFixture is a change behind many landings: libs/l0 to libs/l19 landed
 // since the map's commit, each a body and a constant that a package beside it
-// names; the change edits libs/a, whose constant twenty packages name,
-// libs/b, which a landing changed too, a helper of e2e/b's test file, a test
-// function of e2e/c's, and a key of an embedded file, which libs/w names and,
-// since the landing, libs/b.
+// names; the change edits libs/a, whose constant twenty packages name, libs/b,
+// which a landing changed too, libs/c with a file that only its test file
+// embeds, a helper of e2e/b's test file, a test function of e2e/c's, and a key
+// of an embedded file, which libs/w names and, since the landing, libs/b.
 func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 	t.Helper()
 	old, base, updated := map[string]string{}, map[string]string{}, map[string]string{}
@@ -85,6 +85,11 @@ func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 	const later = "\nfunc Later() string { return \"app.late\" }\n"
 	put("libs/b/b.go", both(1, 1), both(2, 1)+later, both(2, 2)+later)
 	in.Since = append(in.Since, testimpact.Change{Path: "libs/b/b.go", Status: 'M'})
+	put("libs/c/c.go", "package c\n\nconst C = 1\n", "package c\n\nconst C = 1\n", "package c\n\nconst C = 2\n")
+	put("libs/c/c.txt", "one\n", "one\n", "two\n")
+	const embeds = "package c\n\nimport _ \"embed\"\n\n//go:embed c.txt\nvar text string\n"
+	put("libs/c/c_test.go", embeds, embeds, embeds)
+	packages["libs/c"] = testimpact.Package{Patterns: []string{"c.txt"}}
 	helper := "package b\n\nfunc help() int { return %d }\n\nfunc TestHelps(t *testing.T) { help() }\n\nfunc TestAlone(t *testing.T) {}\n"
 	put("e2e/b/b_test.go", fmt.Sprintf(helper, 1), fmt.Sprintf(helper, 1), fmt.Sprintf(helper, 2))
 	own := "package c\n\nfunc TestOwn(t *testing.T) { _ = %d }\n\nfunc TestOther(t *testing.T) {}\n"
@@ -93,7 +98,10 @@ func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 	put("libs/text/text.go", text, text, text)
 	put("libs/w/w.go", late, late, late)
 	put("libs/text/data/app.json", `{"app.late": "Late."}`, `{"app.late": "Late."}`, `{"app.late": "Too late."}`)
-	for _, file := range []string{"libs/a/a.go", "libs/b/b.go", "e2e/b/b_test.go", "e2e/c/c_test.go", "libs/text/data/app.json"} {
+	for _, file := range []string{
+		"libs/a/a.go", "libs/b/b.go", "libs/c/c.go", "libs/c/c.txt",
+		"e2e/b/b_test.go", "e2e/c/c_test.go", "libs/text/data/app.json",
+	} {
 		in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: 'M'})
 	}
 	funcs = append(funcs, "libs/a/a.go#A", "libs/b/b.go#First", "libs/b/b.go#Second")

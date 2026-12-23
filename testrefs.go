@@ -4,13 +4,13 @@
 package testimpact
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"path"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -114,8 +114,9 @@ type testDecl struct {
 // under test declare and name.
 type testRefs struct {
 	decls []testDecl
-	// byName are the declarations by each of their names.
-	byName map[string][]int
+	// byName are the declarations by each of their names, and byRef those by
+	// each name their text holds (naming), nil until it is asked for.
+	byName, byRef map[string][]int
 	// own holds true for each type, "<pkg>.<name>", that the test files
 	// define and no other code can have defined, and aliases for each name
 	// that is an alias in one of the two trees (ownTypes).
@@ -135,21 +136,14 @@ func (s *selection) testRefsOf(dir string) *testRefs {
 	if s.testDecls == nil {
 		s.testDecls = map[string]*testRefs{}
 	}
-	files := map[string][]byte{}
-	for _, file := range s.in.Source.TestFiles(dir) {
-		files[file] = s.in.Source.New(file)
-	}
-	others := map[string][]byte{}
-	for _, file := range s.in.Source.GoFiles(dir) {
-		others[file] = s.in.Source.New(file)
-	}
+	others, tests := s.parsedFiles(dir)
 	was := map[string][]byte{}
 	for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
 		if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") {
 			was[c.Path] = s.in.Source.Old(c.Path)
 		}
 	}
-	refs := readTestRefs(files, others, was, s.resolver(dir, false))
+	refs := readTestRefs(tests, others, was, s.resolver(dir, false))
 	s.testDecls[dir] = refs
 	return refs
 }
@@ -158,36 +152,33 @@ func (s *selection) testRefsOf(dir string) *testRefs {
 // package's other Go files for a //go:linkname directive or cgo. was are the
 // files of both kinds that differ, as the map's commit has them. known knows
 // the package, test files included; nil knows nothing of it.
-func readTestRefs(tests, others, was map[string][]byte, known *typeResolver) *testRefs {
+func readTestRefs(tests, others []parsedFile, was map[string][]byte, known *typeResolver) *testRefs {
 	refs := newTestRefs()
-	for _, name := range sortedFiles(others) {
-		if why := linkedAside(name, others[name]); why != "" {
+	for _, f := range others {
+		if why := linkedAside(f); why != "" {
 			refs.why = why
 			return refs
 		}
 	}
 	refs.own, refs.aliases = ownTypes(tests, others, was, known.files())
-	for _, name := range sortedFiles(tests) {
-		src := tests[name]
-		if src == nil {
+	for _, f := range tests {
+		if f.src == nil {
 			continue
 		}
-		fset := token.NewFileSet()
-		file, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution|parser.ParseComments)
-		if err != nil {
-			refs.why = "the test file " + name + " of the package does not parse"
+		if f.file == nil {
+			refs.why = "the test file " + f.path + " of the package does not parse"
 			return refs
 		}
-		if why := linkedAsideIn(name, file); why != "" {
+		if why := linkedAside(f); why != "" {
 			refs.why = why
 			return refs
 		}
-		scope := newInitScope(file.Imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
-		for _, decl := range file.Decls {
-			refs.add(name, decl, scope)
+		scope := newInitScope(f.file.Imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
+		for _, decl := range f.file.Decls {
+			refs.add(f.path, decl, scope)
 		}
-		for at := len(refs.decls) - 1; at >= 0 && refs.decls[at].file == name; at-- {
-			refs.decls[at].pkg = file.Name.Name
+		for at := len(refs.decls) - 1; at >= 0 && refs.decls[at].file == f.path; at-- {
+			refs.decls[at].pkg = f.file.Name.Name
 		}
 	}
 	refs.index()
@@ -220,10 +211,10 @@ func (r *testRefs) index() {
 // type need not name the alias. So is a name that was an alias at the map's
 // commit: that code had its methods then, and may have lost them. was are the
 // files of both kinds that differ, as the map's commit has them.
-func ownTypes(tests, others, was map[string][]byte, syntax *syntaxes) (own, aliases map[string]bool) {
+func ownTypes(tests, others []parsedFile, was map[string][]byte, syntax *syntaxes) (own, aliases map[string]bool) {
 	own, aliases = map[string]bool{}, map[string]bool{}
-	for _, src := range tests {
-		pkg, types := packageTypes(src, syntax)
+	for _, f := range tests {
+		pkg, types := typesOf(f.file)
 		for name, defined := range types {
 			own[pkg+"."+name] = true
 			if !defined {
@@ -239,8 +230,8 @@ func ownTypes(tests, others, was map[string][]byte, syntax *syntaxes) (own, alia
 			}
 		}
 	}
-	for _, src := range others {
-		pkg, types := packageTypes(src, syntax)
+	for _, f := range others {
+		pkg, types := typesOf(f.file)
 		if types == nil {
 			return nil, aliases
 		}
@@ -267,29 +258,23 @@ func (r *testRefs) uses(name string, d testDecl) bool {
 // follow: a //go:linkname directive, which may bind a name to any symbol,
 // or an import of "C"; "" when it holds neither. A file that does not parse
 // holds one where its text has one.
-func linkedAside(name string, src []byte) string {
-	file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution|parser.ParseComments)
-	if err != nil {
-		if strings.Contains(string(src), "//go:linkname") {
-			return name + " of the package has a //go:linkname directive"
+func linkedAside(f parsedFile) string {
+	if f.file == nil {
+		if bytes.Contains(f.src, []byte("//go:linkname")) {
+			return f.path + " of the package has a //go:linkname directive"
 		}
 		return ""
 	}
-	return linkedAsideIn(name, file)
-}
-
-// linkedAsideIn is linkedAside for a file parsed with its comments.
-func linkedAsideIn(name string, file *ast.File) string {
-	for _, group := range file.Comments {
+	for _, group := range f.file.Comments {
 		for _, comment := range group.List {
 			if strings.HasPrefix(comment.Text, "//go:linkname ") {
-				return name + " of the package has a //go:linkname directive"
+				return f.path + " of the package has a //go:linkname directive"
 			}
 		}
 	}
-	for _, spec := range file.Imports {
+	for _, spec := range f.file.Imports {
 		if spec.Path.Value == `"C"` {
-			return name + " of the package uses cgo"
+			return f.path + " of the package uses cgo"
 		}
 	}
 	return ""
@@ -764,6 +749,21 @@ func nameSet(values ...string) map[string]bool {
 	return set
 }
 
+// naming returns the declarations whose text holds the name, by their places,
+// in order. Every declaration's names are read once for all of them: a search
+// costs what it reaches, however many declarations there are.
+func (r *testRefs) naming(name string) []int {
+	if r.byRef == nil {
+		r.byRef = map[string][]int{}
+		for at, d := range r.decls {
+			for name := range d.refs {
+				r.byRef[name] = append(r.byRef[name], at)
+			}
+		}
+	}
+	return r.byRef[name]
+}
+
 // testReach is, for each declaration of the package's test files that
 // reaches a changed one, how: the next declaration on the way (-1 where it
 // names the changed one itself) and the changed one.
@@ -776,43 +776,38 @@ type testReach struct {
 // through others, by a search back from those that name one.
 func (r *testRefs) reach(changed []changedDecl) testReach {
 	out := testReach{next: map[int]int{}, changed: map[int]changedDecl{}}
-	// users are the declarations that name each declaration.
-	users := make([][]int, len(r.decls))
-	for at, d := range r.decls {
-		for name := range d.refs {
-			for _, used := range r.byName[name] {
-				if used != at && r.uses(name, r.decls[used]) {
-					users[used] = append(users[used], at)
+	var queue []int
+	for _, c := range changed {
+		for _, name := range c.triggers {
+			for _, at := range r.naming(name) {
+				if d := r.decls[at]; d.key == c.key && d.pkg != c.pkg+"_test" {
+					// The changed declaration itself: what names it is
+					// found by its name below. One of the same name in the
+					// external test package is another, which may name it;
+					// the package's own can name none of that package.
+					continue
+				}
+				if _, seen := out.next[at]; !seen {
+					out.next[at], out.changed[at] = -1, c
+					queue = append(queue, at)
 				}
 			}
 		}
 	}
-	var queue []int
-	for at, d := range r.decls {
-		for _, c := range changed {
-			if d.key == c.key && d.pkg != c.pkg+"_test" {
-				// The changed declaration itself: what names it is
-				// found by its name below. One of the same name in the
-				// external test package is another, which may name it;
-				// the package's own can name none of that package.
-				continue
-			}
-			if slices.ContainsFunc(c.triggers, func(name string) bool { return d.refs[name] }) {
-				out.next[at], out.changed[at] = -1, c
-				queue = append(queue, at)
-				break
-			}
-		}
-	}
+	slices.Sort(queue)
 	for len(queue) > 0 {
 		at := queue[0]
 		queue = queue[1:]
-		for _, user := range users[at] {
-			if _, seen := out.next[user]; seen {
+		for _, name := range r.decls[at].names {
+			if !r.uses(name, r.decls[at]) {
 				continue
 			}
-			out.next[user], out.changed[user] = at, out.changed[at]
-			queue = append(queue, user)
+			for _, user := range r.naming(name) {
+				if _, seen := out.next[user]; !seen {
+					out.next[user], out.changed[user] = at, out.changed[at]
+					queue = append(queue, user)
+				}
+			}
 		}
 	}
 	return out
@@ -1101,6 +1096,14 @@ func packageTypes(src []byte, syntax *syntaxes) (pkg string, names map[string]bo
 	if err != nil {
 		return "", nil
 	}
+	return typesOf(file)
+}
+
+// typesOf is packageTypes for a file as parsed, nil where it does not parse.
+func typesOf(file *ast.File) (pkg string, names map[string]bool) {
+	if file == nil {
+		return "", nil
+	}
 	names = map[string]bool{}
 	for _, decl := range file.Decls {
 		if d, ok := decl.(*ast.GenDecl); ok && d.Tok == token.TYPE {
@@ -1126,14 +1129,4 @@ func carriesMethods(alias *ast.TypeSpec) bool {
 	}
 	_, named := of.(*ast.Ident)
 	return named && alias.TypeParams == nil
-}
-
-// sortedFiles returns the paths of files read, in order.
-func sortedFiles(files map[string][]byte) []string {
-	names := make([]string, 0, len(files))
-	for name := range files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
