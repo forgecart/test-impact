@@ -105,17 +105,23 @@ func (r *reach) generatedBy(file string) string {
 // Whatever could leave one of them out of sight keeps every job: a version
 // of the file that cannot be read or names no package of the workspace, and
 // a config or another proto file that leaves unknown which files import it
-// (generated.problem). So does a file whose code no module of the workspace
-// holds: were every job left out, none would show that the code can still be
-// generated. And a file beside the proto files that is neither one nor Go
-// code keeps every job: it may be the generator's own, a buf.yaml say, or a
-// go.mod that pins its plugins.
-func (r *reach) protoReach(file, dir string, built map[string]bool) string {
+// (generated.problem). So does a file whose code no job of the matrix builds
+// with, its module without a job of its own, say: a file that breaks the
+// generation breaks every job, and were all of them left out, none would
+// show it. And a file beside the proto files keeps every job where it may be
+// the generator's own: a buf.yaml say, a go.mod that pins its plugins, or the
+// Go file that runs it (runsGenerator), but no other Go file.
+func (r *reach) protoReach(file, dir string) string {
 	if !r.cfg.ProtoSource(file) {
-		if !strings.HasPrefix(file, r.cfg.Generated.Proto.Root+"/") || strings.HasSuffix(file, ".go") || slices.Contains(strings.Split(path.Dir(file), "/"), "testdata") {
+		switch {
+		case !strings.HasPrefix(file, r.cfg.Generated.Proto.Root+"/") || slices.Contains(strings.Split(path.Dir(file), "/"), "testdata"):
 			return ""
+		case !strings.HasSuffix(file, ".go"):
+			return "it lies beside the proto files code is generated from, and the generator may read it"
+		case r.runsGenerator(file):
+			return "it lies beside the proto files code is generated from, and may run the generator: it has a //go:generate line, is of package main or does not parse"
 		}
-		return "it lies beside the proto files code is generated from, and the generator may read it"
+		return ""
 	}
 	if r.gen.problem != "" {
 		return "code is generated from it, and which cannot be told: " + r.gen.problem
@@ -134,18 +140,49 @@ func (r *reach) protoReach(file, dir string, built map[string]bool) string {
 		}
 		made = append(made, pkg)
 	}
-	held := false
-	for _, pkg := range made {
-		module := r.moduleOf(pkg)
-		if built[pkg] || module == dir {
-			return "the code of " + pkg + ", which the module builds with, is generated from it"
-		}
-		held = held || module != ""
+	if pkg := r.firstBuilt(dir, made); pkg != "" {
+		return "the code of " + pkg + ", which the module builds with, is generated from it"
 	}
-	if !held {
-		return "no module of the workspace holds the code generated from it, so no other job would show that it can still be generated"
+	if !slices.ContainsFunc(r.jobs, func(job string) bool { return r.firstBuilt(job, made) != "" }) {
+		return "no job of the matrix builds with the code generated from it, so none would show that it can still be generated"
 	}
 	return ""
+}
+
+// firstBuilt returns the first of the packages made that the module at dir
+// holds or builds with, "" for none.
+func (r *reach) firstBuilt(dir string, made []string) string {
+	built := r.builds(dir).built
+	for _, pkg := range made {
+		if built[pkg] || r.moduleOf(pkg) == dir {
+			return pkg
+		}
+	}
+	return ""
+}
+
+// runsGenerator reports whether a Go file beside the proto files may be what
+// runs the generator, before the change or after it: one with a //go:generate
+// line, a program, or one that does not parse. Any other Go file is code, of
+// the package it lies in.
+func (r *reach) runsGenerator(file string) bool {
+	for _, body := range [][]byte{r.src.Old(file), r.src.New(file)} {
+		if body == nil {
+			continue
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), "", body, parser.PackageClauseOnly)
+		if err != nil || parsed.Name.Name == "main" {
+			return true
+		}
+		for line := range bytes.Lines(body) {
+			// As the go command reads it: at the start of a line, whatever
+			// stands around it.
+			if bytes.HasPrefix(line, []byte("//go:generate")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // madeElsewhere says why the job of the module at dir stays when a proto
@@ -156,25 +193,24 @@ func (r *reach) protoReach(file, dir string, built map[string]bool) string {
 // another directory (buf's managed mode). Such code lies alone in its
 // package or beside hand-written files, and the tree holds none of it.
 //
-// tree are the packages the tree says the module builds with, built those
-// and the ones it was built with when it was recorded. A package a rule
-// answers for is known. One the tree asks for and does not hold is not. Any
-// other is known where the maps show it hand-written (handWritten), unless
-// the config says that generated code lies there (generated.dirs). And of a
-// module without a map nothing names a generated package of its own that no
-// package imports. Before the maps are at hand (strict unset) the job is
-// only a candidate, and nothing is asked that a map may answer.
-func (r *reach) madeElsewhere(dir string, tree, built map[string]bool, strict bool) string {
+// A package a rule answers for is known. One the tree asks for and does not
+// hold is not. Any other is known where the maps show it hand-written
+// (handWritten), unless the config says that generated code lies there
+// (generated.dirs). And of a module without a map nothing names a generated
+// package of its own that no package imports. Before the maps are at hand
+// (strict unset) the job is only a candidate, and nothing is asked that a map
+// may answer.
+func (r *reach) madeElsewhere(dir string, strict bool) string {
 	if _, mapped := r.recorded[dir]; strict && !mapped {
 		return "no map of the module is at hand, which would name the generated packages it holds"
 	}
-	for _, pkg := range slices.Sorted(maps.Keys(built)) {
+	builds := r.builds(dir)
+	for _, pkg := range slices.Sorted(maps.Keys(builds.built)) {
 		if _, answered := r.gen.importsOf(pkg); answered {
 			continue
 		}
-		_, there := r.imports[pkg]
 		switch {
-		case tree[pkg] && !there:
+		case builds.tree[pkg] && !r.there(pkg):
 			return "the module builds with " + pkg + ", which is not there when the matrix is made and may be generated from it: no rule of generated code answers for that package (gen.go)"
 		case r.cfg.GeneratedDir(pkg):
 			return "the module builds with " + pkg + ", which may be generated from it: the config's generated.dirs names its directory, and no rule of generated code answers for it (gen.go)"
@@ -191,9 +227,9 @@ func (r *reach) madeElsewhere(dir string, tree, built map[string]bool, strict bo
 type recording struct {
 	// packages are those packages.
 	packages map[string]bool
-	// linked are the ones a test binary links: the map holds every function
-	// of these, executed or not.
-	linked map[string]bool
+	// linked are the ones a test binary links, shown the ones of which the
+	// map holds every function, executed or not (shownBy).
+	linked, shown map[string]bool
 	// held is what the repository held at the map's commit: its files, and
 	// the directories of its Go files. generated are the directories of the
 	// functions of the map whose file it did not hold.
@@ -201,20 +237,111 @@ type recording struct {
 }
 
 // handWritten reports whether the maps show that the repository held all the
-// code of pkg, a package the module at dir builds with. A map that links it
-// shows its functions, and in no map one lies in a file the repository did
-// not hold. A package of the module itself that no test links is let pass,
-// for no map shows its code: generated code in it is for the config to name
+// code of pkg, a package the module at dir builds with: one of them shows its
+// functions, and in none one lies in a file the repository did not hold. A
+// package of the module itself that no test binary links is let pass, for no
+// map can show its code: generated code in it is for the config to name
 // (generated.dirs, generated.proto.importsEvery).
 func (r *reach) handWritten(pkg, dir string) bool {
-	shown := r.moduleOf(pkg) == dir && r.recorded[dir].held[pkg]
+	linked, shown := false, false
 	for _, was := range r.recorded {
 		if was.generated[pkg] {
 			return false
 		}
-		shown = shown || was.linked[pkg] && was.held[pkg]
+		linked = linked || was.linked[pkg]
+		shown = shown || was.shown[pkg] && was.held[pkg]
+	}
+	return shown || !linked && r.moduleOf(pkg) == dir && r.recorded[dir].held[pkg]
+}
+
+// shownBy returns the packages of which the map m holds every function, by
+// directory: those a test binary linked as it ran for the recording, the ones
+// without functions among them. generated are the packages with a function in
+// a file the repository did not hold; changed those with a Go file that
+// changed since the last recording of every test, nil where that is not known.
+//
+// After a recording of every test (Map.FullCommit) they are what the binaries
+// link that have a test in the map. The recording after a landing runs the
+// tests the landing reaches, and no other binary. What the map says of the
+// links is of its commit all the same: it names a package that a binary came
+// to link in code no test executes, and not the code generated into it. That
+// the map holds a function of such a package shows nothing either, for it
+// takes in the functions of every file that changed (carry). So a map of a
+// part shows a package where
+//
+//   - its own test binary ran, or a test executed a function of it;
+//   - a package imports it that is itself shown, did not change since the last
+//     recording of every test and is not generated: whichever binary showed
+//     the one linked the other. This answers for a package without functions,
+//     of constants say, of which no map holds anything.
+//
+// Where it is not known what changed, the first alone answers.
+func (r *reach) shownBy(m *testimpact.Map, generated, changed map[string]bool) map[string]bool {
+	// ran are the packages whose test binary ran. A test whose binary did not
+	// build, say, failed and executed nothing.
+	shown, ran := map[string]bool{}, map[string]bool{}
+	executed := make([]bool, len(m.Funcs))
+	for _, t := range m.Tests {
+		if t.Passed || len(t.Executed) > 0 {
+			shown[t.Package], ran[t.Package] = true, true
+		}
+		for _, at := range t.Executed {
+			executed[at] = true
+		}
+	}
+	if m.FullCommit == m.Commit {
+		for tested := range ran {
+			for _, at := range m.Linked[tested] {
+				if pkg, ok := r.cfg.PackageDir(m.Paths[at]); ok {
+					shown[pkg] = true
+				}
+			}
+		}
+		return shown
+	}
+	for at, key := range m.Funcs {
+		if file, _, _ := strings.Cut(key, "#"); executed[at] {
+			shown[path.Dir(file)] = true
+		}
+	}
+	if changed == nil {
+		return shown
+	}
+	for next := slices.Collect(maps.Keys(shown)); len(next) > 0; next = next[1:] {
+		pkg := next[0]
+		if changed[pkg] || generated[pkg] {
+			continue
+		}
+		for _, imported := range m.Packages[pkg].Imports {
+			// The map counts what the tests of a package import among its
+			// imports, and only its own binary links those.
+			if !shown[imported] && (ran[pkg] || contains(r.imports[pkg], imported)) {
+				shown[imported] = true
+				next = append(next, imported)
+			}
+		}
 	}
 	return shown
+}
+
+// changedSince returns the directories of the Go files that differ between
+// two commits; nil where git does not say, for the clone may not hold the
+// older one.
+func (r *reach) changedSince(old, commit string) map[string]bool {
+	if !isCommitID(old) {
+		return nil
+	}
+	changes, err := r.git.changes(old, commit)
+	if err != nil {
+		return nil
+	}
+	changed := map[string]bool{}
+	for _, c := range changes {
+		if strings.HasSuffix(c.Path, ".go") {
+			changed[path.Dir(c.Path)] = true
+		}
+	}
+	return changed
 }
 
 // readRecordings reads what the modules' maps, in the directory dir, say of
@@ -223,8 +350,9 @@ func (r *reach) readRecordings(dir string) {
 	r.recorded = map[string]recording{}
 	// The maps of one recording are of one commit, whose files are asked
 	// for once. Where git does not list them, no package is shown to be
-	// hand-written.
-	at := map[string]map[string]bool{}
+	// hand-written. since holds what changed up to that commit, asked for
+	// once for each commit that every test was last recorded at.
+	at, since := map[string]map[string]bool{}, map[string]map[string]bool{}
 	for _, module := range r.modules {
 		m, _ := readMap(filepath.Join(dir, testimpact.Slug(module)+".json.gz"))
 		if m == nil || m.Module != module {
@@ -253,6 +381,11 @@ func (r *reach) readRecordings(dir string) {
 				was.linked[pkg] = true
 			}
 		}
+		span := m.FullCommit + " " + m.Commit
+		if _, asked := since[span]; !asked && m.FullCommit != m.Commit {
+			since[span] = r.changedSince(m.FullCommit, m.Commit)
+		}
+		was.shown = r.shownBy(m, was.generated, since[span])
 		for pkg := range m.Packages {
 			// A map names the external test package of a package of its
 			// module "<directory>_test". Nothing builds with that one, and
@@ -328,12 +461,18 @@ type reach struct {
 	tests   map[string][]string
 	// gen is what the generated packages are made of.
 	gen generated
+	// missing are the packages the listed ones import that go list does not
+	// name and no rule answers for (there).
+	missing map[string]bool
 	// recorded is what the map of each module says of the time it was
 	// recorded, by the module's directory; none before the maps are at
 	// hand.
 	recorded map[string]recording
-	// modules are the directories of the workspace's modules.
-	modules []string
+	// modules are the directories of the workspace's modules, jobs those of
+	// the jobs of the matrix that this judges, and with what each module
+	// builds with, once asked for (builds).
+	modules, jobs []string
+	with          map[string]buildsWith
 	// problem says why nothing can be told: every job stays.
 	problem string
 }
@@ -350,9 +489,10 @@ type listedPackage struct {
 
 // newReach reads the change between base and head, the packages of the
 // workspace as the working tree has them, and the modules' maps in the
-// directory maps, "" before they are at hand.
-func newReach(cfg *testimpact.Config, g *git, root, base, head, maps string) *reach {
-	r := &reach{cfg: cfg, git: g, src: &trees{git: g, root: root, base: base, head: head, cfg: cfg}, imports: map[string][]string{}, tests: map[string][]string{}}
+// directory maps, "" before they are at hand. jobs are the directories of the
+// jobs to judge.
+func newReach(cfg *testimpact.Config, g *git, root, base, head, maps string, jobs []string) *reach {
+	r := &reach{cfg: cfg, git: g, src: &trees{git: g, root: root, base: base, head: head, cfg: cfg}, imports: map[string][]string{}, tests: map[string][]string{}, missing: map[string]bool{}, jobs: jobs, with: map[string]buildsWith{}}
 	var err error
 	if r.changes, err = g.changes(base, head); err != nil {
 		r.problem = "git did not say what changed"
@@ -445,23 +585,22 @@ func (r *reach) addConstrained(files []string) {
 			}
 		}
 	}
-	// missing are the packages the listed ones import and go list does not
-	// name. Their code is generated, and a file behind a build constraint
-	// beside it, its generator say, does not make such a package one that
-	// is there; with a rule for the package, what the file imports counts.
-	missing := map[string]bool{}
+	// The code of a package that a listed one imports and go list does not
+	// name is generated, or lies behind a build constraint. What such a file
+	// imports counts, and does not make the package one that is there: the
+	// file may be the generator of the rest.
 	for _, lists := range []map[string][]string{r.imports, r.tests} {
 		for _, imported := range lists {
 			for _, dir := range imported {
 				_, listed := r.imports[dir]
 				_, answered := r.gen.importsOf(dir)
-				missing[dir] = !listed && !answered
+				r.missing[dir] = !listed && !answered
 			}
 		}
 	}
 	for _, file := range every {
 		dir := path.Dir(file)
-		if _, listed := r.imports[dir]; listed || missing[dir] || !strings.HasSuffix(file, ".go") || !inWorkspace(dir) {
+		if _, listed := r.imports[dir]; listed || !strings.HasSuffix(file, ".go") || !inWorkspace(dir) {
 			continue
 		}
 		if !slices.ContainsFunc(strings.Split(file, "/"), func(part string) bool {
@@ -525,6 +664,53 @@ func (r *reach) addGenerated() {
 		}
 		r.imports[dir] = known
 	}
+}
+
+// there reports whether the tree says what a package imports: go list names
+// it, a rule answers for it, or it lies behind a build constraint whole and no
+// package go list names imports it.
+func (r *reach) there(pkg string) bool {
+	_, known := r.imports[pkg]
+	return known && !r.missing[pkg]
+}
+
+// buildsWith are the packages a module builds with, by directory: tree its
+// own, and what they and its tests import, directly or through others, as the
+// tree says; built those and the ones it was built with when it was recorded,
+// the generated packages with what they import among them; imported what is not
+// merely its own: a package of built that another one imports, or the map
+// names.
+type buildsWith struct {
+	tree, built, imported map[string]bool
+}
+
+// builds returns what the module at dir builds with.
+func (r *reach) builds(dir string) buildsWith {
+	if with, ok := r.with[dir]; ok {
+		return with
+	}
+	built, imported := map[string]bool{}, map[string]bool{}
+	var walk func(pkgs []string)
+	walk = func(pkgs []string) {
+		for _, pkg := range pkgs {
+			imported[pkg] = true
+			if !built[pkg] {
+				built[pkg] = true
+				walk(r.imports[pkg])
+			}
+		}
+	}
+	for pkg := range r.imports {
+		if r.moduleOf(pkg) == dir {
+			built[pkg] = true
+			walk(r.imports[pkg])
+			walk(r.tests[pkg])
+		}
+	}
+	tree := maps.Clone(built)
+	walk(slices.Collect(maps.Keys(r.recorded[dir].packages)))
+	r.with[dir] = buildsWith{tree: tree, built: built, imported: imported}
+	return r.with[dir]
 }
 
 // moduleOf returns the workspace module a directory belongs to: the
@@ -591,40 +777,15 @@ func (r *reach) unreached(dir string, strict bool) (packages int, stays string) 
 			}
 		}
 	}
-	// The packages the module builds with: its own, and what they import.
-	built := map[string]bool{}
-	var walk func(pkg string)
-	walk = func(pkg string) {
-		if built[pkg] {
-			return
-		}
-		built[pkg] = true
-		for _, imported := range r.imports[pkg] {
-			walk(imported)
-		}
-	}
-	for pkg := range r.imports {
-		if r.moduleOf(pkg) == dir {
-			walk(pkg)
-			for _, imported := range r.tests[pkg] {
-				walk(imported)
-			}
-		}
-	}
-	if len(built) == 0 {
+	with := r.builds(dir)
+	built := with.built
+	if len(with.tree) == 0 {
 		return 0, "no package of it was listed"
 	}
-	// What the map says the module was built with when recorded: the
-	// generated packages are in it, with what they import.
-	recorded := r.recorded[dir].packages
-	for pkg := range built {
-		if _, there := r.imports[pkg]; strict && !there && !recorded[pkg] {
+	for pkg := range with.imported {
+		if strict && !r.there(pkg) && !r.recorded[dir].packages[pkg] {
 			return 0, "it imports " + pkg + ", which is not there when the matrix is made, no rule of generated code answers for (gen.go), and not in the module's map: what that package imports is not known"
 		}
-	}
-	tree := maps.Clone(built)
-	for pkg := range recorded {
-		walk(pkg)
 	}
 	if r.build != nil {
 		switch {
@@ -648,7 +809,7 @@ func (r *reach) unreached(dir string, strict bool) (packages int, stays string) 
 		if gen := r.generatedBy(c.Path); gen != "" && built[gen] {
 			return 0, c.Path + " changed: the typed queries of " + gen + ", which the module builds with, are generated from it"
 		}
-		if why := r.protoReach(c.Path, dir, built); why != "" {
+		if why := r.protoReach(c.Path, dir); why != "" {
 			return 0, c.Path + " changed: " + why
 		}
 		if r.cfg.ProtoSource(c.Path) {
@@ -666,7 +827,7 @@ func (r *reach) unreached(dir string, strict bool) (packages int, stays string) 
 		}
 	}
 	if source != "" {
-		if why := r.madeElsewhere(dir, tree, built, strict); why != "" {
+		if why := r.madeElsewhere(dir, strict); why != "" {
 			return 0, source + " changed: " + why
 		}
 	}

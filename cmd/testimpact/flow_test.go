@@ -69,6 +69,14 @@ type clone struct {
 	// follows its flags.
 	whole      bool
 	brokenTree string
+	// brokenDiff is the range git diff gives no answer to, as diffs names
+	// it.
+	brokenDiff string
+	// jobless are the modules without a job in the matrix, and targets those
+	// whose one job is of a target of its own; remap changes the map of each
+	// module before prune reads it (jobsKept).
+	jobless, targets []string
+	remap            func(m *testimpact.Map)
 	// listed is what go list answers; binary what the test binary does,
 	// by test.
 	listed string
@@ -264,6 +272,9 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 		}
 		return nil, refused
 	case strings.HasPrefix(line, "git diff --name-status --no-renames -z "):
+		if c.brokenDiff != "" && c.brokenDiff == strings.Join(args[4:], " ") {
+			return nil, refused
+		}
 		if answer, ok := c.diffs[strings.TrimPrefix(line, "git diff --name-status --no-renames -z ")]; ok {
 			return []byte(answer), nil
 		}
