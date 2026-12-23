@@ -594,9 +594,11 @@ type restPrograms struct {
 	dirs  []string
 	// broken is what go says on its error output before it fails without an
 	// event, and fails what it says there before it fails though each package
-	// ended well; stop is called when go test starts.
+	// ended well; mute is a package it says no word of; stop is called when go
+	// test starts.
 	broken string
 	fails  string
+	mute   string
 	stop   func()
 	clock  *clock.Fake
 }
@@ -632,6 +634,9 @@ func (r *restPrograms) stream(ctx context.Context, dir string, stdout, stderr io
 			continue
 		}
 		pkg := strings.TrimSuffix("libs/"+rel, "/")
+		if pkg == r.mute {
+			continue
+		}
 		path := r.cfg.ModulePrefix + pkg
 		end := "pass"
 		for _, test := range goTestRuns(args, r.held[pkg]) {
@@ -874,6 +879,16 @@ func TestAFailureThatNamesNothingLeavesNoTestPassed(t *testing.T) {
 	}
 	if ends := endsOf(ran); !maps.Equal(ends, map[string]string{"libs/a TestA": ranNone, "libs/b TestB": ranNone}) {
 		t.Errorf("the tests ended as %v, want none with a result", ends)
+	}
+	// It says no word of one package: that is what it failed for, and the
+	// other package's word counts.
+	w.programs.mute = "libs/b"
+	ran, _, err = w.run(t.Context())
+	if !fail.Has(err, codeFailed) || !strings.Contains(err.Error(), "1 of 2 tests have no result: go test ended without a word of its package: go: writing the cache") {
+		t.Errorf("run -rest: %v, want it to fail for the package without a word", err)
+	}
+	if ends := endsOf(ran); !maps.Equal(ends, map[string]string{"libs/a TestA": ranPassed, "libs/b TestB": ranNone}) {
+		t.Errorf("the tests ended as %v, want TestB alone without a result", ends)
 	}
 }
 
