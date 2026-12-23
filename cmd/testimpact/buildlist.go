@@ -58,8 +58,8 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 		uses[path.Clean(filepath.ToSlash(use.Path))] = true
 	}
 	// A module the workspace file does not use is built on its own, but where a
-	// replace takes it into the workspace: an earlier run of every test may
-	// answer for all its files decide (-proven).
+	// replace takes it into the workspace: another run of the change may answer
+	// for all its files decide (Config.Spared).
 	changed = slices.DeleteFunc(changed, func(c testimpact.Change) bool {
 		dir := path.Dir(c.Path)
 		return !uses[dir] && src.cfg.Spared(src.proven, c.Path) && !takenIn(work, src, dir)
