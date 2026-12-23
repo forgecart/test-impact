@@ -78,9 +78,9 @@ type Config struct {
 	// Registries are the registries whose writers an init function may call
 	// and still be seen by the readers' tests alone.
 	Registries []Registry
-	// KeyedEmbeds are the embedded files whose keys the code names: a
-	// changed value reaches the tests that may have asked for its key
-	// (keyed.go).
+	// KeyedEmbeds are the embedded files whose keys the code names: a key
+	// that came, went or changed its value reaches the tests that may have
+	// asked for it (keyed.go).
 	KeyedEmbeds []KeyedEmbed
 	// OtherFiles says what a changed file outside the planned module that
 	// no rule of the config lists reaches; Quiet are the patterns of files
@@ -120,8 +120,9 @@ type Config struct {
 	// outside the root or there is none: a change to it runs every test.
 	File string
 	// variant is the variant the config was taken for (ForVariant); ""
-	// for the plain pass.
+	// for the plain pass. plain are then the plain pass's Build.Tags.
 	variant string
+	plain   []string
 }
 
 // OtherFiles is what a changed file reaches that no rule of the config
@@ -200,6 +201,7 @@ func (c *Config) ForVariant(name string) (*Config, bool) {
 		return nil, false
 	}
 	out := *c
+	out.plain = c.Build.Tags
 	out.Build.Tags = slices.Clone(c.Build.Tags)
 	for _, tag := range v.Tags {
 		if !slices.Contains(out.Build.Tags, tag) {
@@ -874,6 +876,20 @@ func (c *Config) builds(file string, src []byte, tags []string) bool {
 	ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
 	match, err := ctx.MatchFile(path.Dir(file), path.Base(file))
 	return err != nil || match
+}
+
+// everyPass reports whether the passes of the tests, the plain one and each
+// variant's, build a Go file alike: all of them, or none.
+func (c *Config) everyPass(file string, src []byte) bool {
+	plain := c.Build.Tags
+	if c.variant != "" {
+		// Build.Tags hold that variant's too.
+		plain = c.plain
+	}
+	held := c.builds(file, src, plain)
+	return !slices.ContainsFunc(c.Variants, func(v Variant) bool {
+		return c.builds(file, src, slices.Concat(plain, v.Tags)) != held
+	})
 }
 
 // AllConstraints reports whether every test file counts, whatever its
