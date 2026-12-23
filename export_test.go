@@ -70,10 +70,12 @@ func DiffFromBase(old, base, updated []byte) (change GoChange, landed []string) 
 }
 
 // ReachOfTestFile is the reading of a package's test files (testrefs.go) on
-// its own. files are the package's Go files, test files among them, as the
-// tree under test has them; file, one of them, was old at the map's commit.
-// It returns the test functions the change reaches, each with why, or why
-// it cannot tell.
+// its own. files are the package's Go files, test files among them, as both
+// trees have them, but for file, one of them, which was old at the map's
+// commit. No map says what the test binary links: an import that came is
+// quiet where every test binary links it or another file has it, and one
+// that went where the binary still links it. It returns the test functions
+// the change reaches, each with why, or why it cannot tell.
 func ReachOfTestFile(files map[string]string, file, old string) (map[string]string, string) {
 	tests, others, all := map[string][]byte{}, map[string][]byte{}, map[string][]byte{}
 	for name, body := range files {
@@ -84,7 +86,15 @@ func ReachOfTestFile(files map[string]string, file, old string) (map[string]stri
 			others[name] = []byte(body)
 		}
 	}
-	judged, why := judgeTestFile(readTestRefs(tests, others), file, []byte(old), all[file], all)
+	elsewhere := importedElsewhere(file, all)
+	came := func(importPath string) (string, bool) {
+		if testBinaryStd[importPath] || elsewhere[importPath] {
+			return "", true
+		}
+		return "no map says what it links anew", false
+	}
+	change := testChange{file: file, old: []byte(old), updated: all[file], files: all, came: came, left: func(string) string { return "" }, clause: func(string) (string, bool) { return "", false }}
+	judged, why := judgeTestFile(readTestRefs(tests, others), change)
 	maps.DeleteFunc(judged.reasons, func(name, _ string) bool { return !isTestName(name) })
 	return judged.reasons, why
 }
