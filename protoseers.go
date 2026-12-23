@@ -992,7 +992,7 @@ func (r *testRefs) runners(how map[string]string) (runners map[int]string, why s
 			continue
 		}
 		name := d.names[len(d.names)-1]
-		if len(d.names) > 1 && !r.types[name] {
+		if len(d.names) > 1 && !r.own[d.pkg+"."+name] {
 			return nil, "a test file of its package can see it, and " + d.key + " is a method of a type of its other code"
 		}
 		for _, at := range naming[name] {

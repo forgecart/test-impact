@@ -557,6 +557,18 @@ type selection struct {
 	twice     map[string]bool
 	landings  map[string]*landing
 	sinceBase bool
+	// gone are the members that went with their type (GoChange.Gone), and
+	// only, where it is not nil, the tests that alone may be picked: the
+	// stale pass follows the members to the tests whose record is old.
+	gone []goneMembers
+	only map[int]*Pick
+}
+
+// goneMembers are the members of types that went from the package pkg in
+// dir with a changed file.
+type goneMembers struct {
+	dir, pkg, file string
+	members        []string
 }
 
 // landing is a Go file of the change that a landing changed too, between
@@ -952,6 +964,10 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // landing: a recording of every test after every push to the trunk, held
 // against what the gate selected (testimpact backstop -selections), names a
 // failed test the selection left out.
+//
+// The members of a type that went with the change (GoChange.Gone) are
+// followed by name to these tests, and to no other: whether one can have
+// held a value of the type, an old record does not say.
 func (s *selection) stale(changes []Change, plan *Plan) {
 	touched := map[string]bool{}
 	for _, c := range changes {
@@ -1131,6 +1147,14 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 			relay(func(at int) bool { return left[at] })
 		}
 	}
+	// Which code can have held a value of a type that went, and calls
+	// another type's method now, a record says that is no older than that
+	// code (GoChange.Gone). A test with an old one is reached by the name.
+	s.only = old.picks
+	for _, g := range s.gone {
+		reached[g.file] = s.users(g.dir, g.pkg, nil, g.members, g.file) || reached[g.file]
+	}
+	s.only = nil
 	unreached := plan.Unreached[:0]
 	for _, file := range plan.Unreached {
 		if !reached[file] {
@@ -1224,7 +1248,7 @@ func packageTestFile(file string) bool {
 // pick (withhold) it selects nothing and reports false, and the test still
 // counts as reached by code.
 func (s *selection) pick(at int, reason string) bool {
-	if !s.head[s.in.Map.Tests[at].ID()] {
+	if !s.head[s.in.Map.Tests[at].ID()] || s.only != nil && s.only[at] == nil {
 		return false
 	}
 	if !s.inDB {
@@ -1511,7 +1535,8 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 }
 
 // testFile: a changed test file of the module. Where only test functions
-// changed, those tests run. Anything else in the file (a helper, TestMain,
+// changed, those tests run, and those that start one of them in a child
+// process (startsTests). Anything else in the file (a helper, TestMain,
 // a declaration, an import that came or went, the package clause, a
 // directive) reaches the tests that name a changed declaration, directly or
 // through the package's other test-file declarations, where the package's
@@ -1566,7 +1591,7 @@ func (s *selection) testFileCode(c Change) bool {
 	if change.Empty() && !head {
 		return false
 	}
-	onlyTests := !head && !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0
+	onlyTests := !head && !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0 && !s.startsTests(dir)
 	var changed []string
 	for _, fn := range append(append([]string(nil), change.Funcs...), change.Added...) {
 		switch {
@@ -1592,6 +1617,15 @@ func (s *selection) testFileCode(c Change) bool {
 		reached = s.pickTest(dir, name, "its test function changed in "+c.Path) || reached
 	}
 	return reached
+}
+
+// startsTests reports whether a test file of the package in dir holds the
+// flag by which a test may start another one, in a child process: what
+// changed in a test's own function reaches the one that starts it then.
+func (s *selection) startsTests(dir string) bool {
+	return slices.ContainsFunc(s.in.Source.TestFiles(dir), func(file string) bool {
+		return bytes.Contains(s.in.Source.New(file), []byte(startFlag))
+	})
 }
 
 // takesName reports whether an import that came to a changed test file takes
@@ -1837,6 +1871,9 @@ func (s *selection) goFile(c Change) bool {
 	}
 	if len(change.Names)+len(change.Members) > 0 {
 		reached = s.users(dir, change.Package, change.Names, change.Members, c.Path) || reached
+	}
+	if len(change.Gone) > 0 {
+		s.gone = append(s.gone, goneMembers{dir: dir, pkg: change.Package, file: c.Path, members: change.Gone})
 	}
 	return reached
 }
@@ -2138,6 +2175,7 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 			return ok && s.structIn(inner, old)(name)
 		},
 		interfaces: s.interfacesIn(dir, old),
+		went:       s.wentFrom(dir),
 		constants: func(name string) bool {
 			return s.pureIn(dir, old).constants[name]
 		},
@@ -2288,6 +2326,25 @@ func (s *selection) readInterfaces(dir string, old bool, read func(string) []byt
 		return nil
 	}
 	return names
+}
+
+// wentFrom answers whether a type went from the package in dir: a file that
+// changed since the map's commit, no test file, defined it there, and no
+// file of the tree under test, test files among them, declares its name. A
+// type that moved to another file of the package did not go, and none did
+// from a package that does not read whole (readInterfaces).
+func (s *selection) wentFrom(dir string) func(string) bool {
+	return func(name string) bool {
+		if s.interfacesIn(dir, false)("") || s.declaredIn(dir, false)(name) {
+			return false
+		}
+		for _, c := range append(slices.Clone(s.in.Changes), s.in.Since...) {
+			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !strings.HasSuffix(c.Path, "_test.go") && declaredTypes(s.in.Source.Old(c.Path))[name] {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // declaredIn answers whether the package in dir declares a name at package

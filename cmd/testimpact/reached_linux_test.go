@@ -579,6 +579,57 @@ func TestWhatALandingBringsIntoABinaryReachesItsTestsWithTheNext(t *testing.T) {
 	}
 }
 
+// A test that another one starts in a child process fails there alone, and
+// passes by itself: the pattern it is started by is written out, made by a
+// helper of another file, or made of the names of a table. A helper that
+// compares the running test's name with those of others starts none.
+func TestATestThatAnotherStartsPicksItToo(t *testing.T) {
+	t.Parallel()
+	source := func(body string, paths ...string) string {
+		text := "package at\n\nimport (\n"
+		for _, path := range append(paths, `"testing"`) {
+			text += "\t" + path + "\n"
+		}
+		return text + ")\n" + body + "\nfunc TestApart(t *testing.T) {}\n"
+	}
+	// started is a test that does its work in a child process alone.
+	const started = "\nfunc TestStarted(t *testing.T) {\n\tif os.Getenv(\"CHILD\") != \"\" && 1+1 != 2 {\n\t\tt.Fatal()\n\t}\n}\n"
+	const child = "\nfunc child(t *testing.T, pattern string) {\n\tc := exec.Command(os.Args[0], pattern)\n\tc.Env = append(os.Environ(), \"CHILD=1\")\n\tif err := c.Run(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n"
+	const patient = "\nfunc patience(t *testing.T) int {\n\tswitch t.Name() {\n\tcase \"TestSlow\", \"TestSlower\":\n\t\treturn 2\n\t}\n\treturn 1\n}\n\nfunc TestSlow(t *testing.T) {\n\tif patience(t) != 2 {\n\t\tt.Fatal()\n\t}\n}\n\n" +
+		"func TestSlower(t *testing.T) { _ = patience(t) }\n\nfunc TestQuick(t *testing.T) { _ = patience(t) }\n"
+	files := reachedModule("")
+	maps.Copy(files, map[string]string{
+		"libs/written/at_test.go":   source(started+child+"\nfunc TestParent(t *testing.T) { child(t, \"-test.run=^TestStarted$\") }\n", `"os"`, `"os/exec"`),
+		"libs/helped/at_test.go":    source(started+"\nfunc TestParent(t *testing.T) { childOf(t, \"TestStarted\") }\n", `"os"`),
+		"libs/helped/child_test.go": strings.Replace(source(child+"\nfunc childOf(t *testing.T, name string) { child(t, \"-test.run=^\"+name+\"$\") }\n", `"os"`, `"os/exec"`), "TestApart", "TestBeside", 1),
+		"libs/listed/at_test.go":    source(started+child+"\nvar children = []string{\"TestStarted\"}\n\nfunc TestParent(t *testing.T) {\n\tfor _, name := range children {\n\t\tchild(t, \"-test.run=\"+name)\n\t}\n}\n", `"os"`, `"os/exec"`),
+		"libs/compared/at_test.go":  source(patient),
+		"libs/written/written.go":   "package at\n",
+		"libs/helped/helped.go":     "package at\n",
+		"libs/listed/listed.go":     "package at\n",
+		"libs/compared/compared.go": "package at\n",
+	})
+	w := newRealWorkspace(t, files)
+	base := w.git("rev-parse", "HEAD")
+	recorded := w.record()
+	broken := map[string]string{}
+	for _, name := range []string{"written", "helped", "listed"} {
+		file := "libs/" + name + "/at_test.go"
+		broken[file] = strings.Replace(files[file], "1+1 != 2", "1+1 != 3", 1)
+	}
+	parents := []string{"libs/helped TestParent", "libs/listed TestParent", "libs/written TestParent"}
+	both := []string{"libs/helped TestParent", "libs/helped TestStarted", "libs/listed TestParent", "libs/listed TestStarted", "libs/written TestParent", "libs/written TestStarted"}
+	before := w.results()
+	w.holds("the tests that others start changed alone", broken, before, recorded, base, parents, both)
+	for file, text := range broken {
+		broken[file] = text + "\nfunc unused() {}\n"
+	}
+	w.holds("and the file has a new helper", broken, before, recorded, base, parents, both)
+	w.holds("a test that a helper compares the running test's name with", map[string]string{
+		"libs/compared/at_test.go": strings.Replace(files["libs/compared/at_test.go"], "if patience(t) != 2 {", "if patience(t) != wanted() {", 1) + "\nfunc wanted() int { return 3 }\n",
+	}, before, recorded, base, []string{"libs/compared TestSlow"}, []string{"libs/compared TestSlow"})
+}
+
 // A file that only test files embed, and every way in which a test comes to
 // what the variable holds: by its name, through a helper, a variable that
 // holds it, a method of a type of the test files, or an exported helper that
