@@ -154,15 +154,13 @@ func WritersOf(src []byte, names ...string) map[string][]string {
 // so for each further name that it asks for after the first. sinceBase says
 // that it judges the landings since the map's commit.
 func LookedForAtOnce(in Input, sinceBase bool, names ...string) (scans [][]string) {
-	s := &selection{in: in, sinceBase: sinceBase, twice: map[string]bool{}}
-	for _, c := range in.Changes {
-		s.twice[c.Path] = slices.ContainsFunc(in.Since, func(landed Change) bool { return landed.Path == c.Path })
-	}
+	s := newReading(in).selection(in)
+	s.sinceBase = sinceBase
 	before := map[string]bool{}
 	for _, name := range names {
 		s.writersOf(name)
 		var looked []string
-		for _, name := range slices.Sorted(maps.Keys(s.stood.writers)) {
+		for _, name := range slices.Sorted(maps.Keys(s.standing().writers)) {
 			if !before[name] {
 				before[name], looked = true, append(looked, name)
 			}

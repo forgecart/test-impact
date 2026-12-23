@@ -29,6 +29,9 @@ type standing struct {
 	// changed are the files of the change, and landed those that landed since
 	// the map's commit.
 	changed, landed map[string]bool
+	// whys say of each exported method that a type gained why it is a change
+	// of the type (methodGain).
+	whys map[string]string
 	// gains are the methods that these files seem to give to types.
 	gains []gain
 	// files are the Go files (readStanding), once read, and why says why they
@@ -48,12 +51,13 @@ type standing struct {
 	openers map[int]bool
 	named   map[string][]string
 	// The rest is what the functions say that fill it: askedOutside,
-	// gainerOf, kinOf, lookedUp and listers.
+	// gainerOf, kinOf, lookedUp, listers and testedThere.
 	outside  *outsideAsks
 	gainers  map[string]*gainer
 	kin      map[string]*kin
 	lookedUp map[string]string
 	listers  map[int]bool
+	tested   map[string]bool
 }
 
 // gain is a method that a file seems to have gained, of a type of the
@@ -66,22 +70,24 @@ type writer struct {
 	how manner
 }
 
-// standing returns what the selection knows of the code that was there. No
-// file is read for it.
+// standing returns what the selections of the plan know of the code that was
+// there. No file is read for it.
 func (s *selection) standing() *standing {
-	if s.stood == nil {
-		s.stood = &standing{
-			changed: map[string]bool{}, landed: map[string]bool{},
-			writers: map[string][]writer{}, naming: map[string][]int{}, gainers: map[string]*gainer{}, kin: map[string]*kin{},
+	st := s.read.stood[s.sinceBase]
+	if st == nil {
+		st = &standing{
+			changed: map[string]bool{}, landed: map[string]bool{}, whys: map[string]string{},
+			writers: map[string][]writer{}, naming: map[string][]int{}, gainers: map[string]*gainer{}, kin: map[string]*kin{}, tested: map[string]bool{},
 		}
 		for _, c := range s.in.Changes {
-			s.stood.changed[c.Path] = true
+			st.changed[c.Path] = true
 		}
 		for _, c := range s.in.Since {
-			s.stood.landed[c.Path] = true
+			st.landed[c.Path] = true
 		}
+		s.read.stood[s.sinceBase] = st
 	}
-	return s.stood
+	return st
 }
 
 // standingFile is a Go file of the workspace as code that was there before

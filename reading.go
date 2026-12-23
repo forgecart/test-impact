@@ -58,6 +58,10 @@ type reading struct {
 	// since is what the files since the map's commit reach (readSince), nil
 	// until a selection asked.
 	since *sinceRead
+	// stood is the code that was there before the change, as the exported
+	// methods that types gain ask it (standing), and by true the code that was
+	// there at the map's commit, as those of a landing do (sinceBase).
+	stood map[bool]*standing
 }
 
 // newReading reads what every selection of in starts from: the map's index,
@@ -72,6 +76,7 @@ func newReading(in Input) *reading {
 		clauses: map[string]string{}, pure: map[string]pureDecls{}, embedded: map[string]*embedSource{}, testDecls: map[string]*testRefs{},
 		builders: map[string]*builderReach{}, values: map[string]map[string]bool{},
 		changes: map[changeKey]kept[changeRead]{}, users: map[usersKey]kept[[]fileUses]{}, landings: map[string]kept[landingRead]{},
+		stood: map[bool]*standing{},
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {

@@ -731,17 +731,15 @@ func (r *typeResolver) onlyGained(method string, pointer bool) bool {
 // gained is a change of the type; "" where it is none. pointer tells a
 // method of the type's pointer.
 func (s *selection) methodGain(dir, receiver, method string, pointer bool) string {
+	st := s.standing()
 	key := fmt.Sprint(dir, " ", receiver, ".", method, " ", pointer)
-	why, known := s.gains[key]
+	why, known := st.whys[key]
 	if !known {
 		why = s.readGain(dir, receiver, method, pointer)
-		if s.gains == nil {
-			s.gains = map[string]string{}
-		}
-		s.gains[key] = why
-		if _, linked := s.in.Map.Packages[dir]; linked && why != "" && s.in.Map.asked() != nil {
-			s.notes = append(s.notes, "the type "+receiver+" of "+dir+" gained the method "+method+", which is a change of the type: "+why)
-		}
+		st.whys[key] = why
+	}
+	if _, linked := s.in.Map.Packages[dir]; linked && why != "" && s.in.Map.asked() != nil {
+		s.note("the type " + receiver + " of " + dir + " gained the method " + method + ", which is a change of the type: " + why)
 	}
 	return why
 }
@@ -1192,7 +1190,7 @@ func (s *selection) gained(dir, pkg string, methods []string, origin string) boo
 	for _, method := range methods {
 		receiver, name, _ := strings.Cut(method, ".")
 		types, names = append(types, receiver), append(names, name)
-		s.notes = append(s.notes, origin+" adds the method "+method+": no code that was there can ask for it by its name, so what names the type is picked for it only where a test may list the type's methods")
+		s.note(origin + " adds the method " + method + ": no code that was there can ask for it by its name, so what names the type is picked for it only where a test may list the type's methods")
 	}
 	reached := false
 	if readers := s.methodReaders(names); readers != nil {
@@ -1214,10 +1212,16 @@ func (s *selection) gained(dir, pkg string, methods []string, origin string) boo
 // testedThere reports whether a test file of the package in dir declares a
 // test of the build whose tests count (Config.Built).
 func (s *selection) testedThere(dir string) bool {
-	return slices.ContainsFunc(s.in.Source.TestFiles(dir), func(file string) bool {
-		src := s.in.Source.New(file)
-		return s.in.Config.Built(file, src) && len(TestsOf(src)) > 0
-	})
+	st := s.standing()
+	tested, asked := st.tested[dir]
+	if !asked {
+		tested = slices.ContainsFunc(s.in.Source.TestFiles(dir), func(file string) bool {
+			src := s.in.Source.New(file)
+			return s.in.Config.Built(file, src) && len(TestsOf(src)) > 0
+		})
+		st.tested[dir] = tested
+	}
+	return tested
 }
 
 // testsIn returns the recorded tests of the package in dir.
@@ -1246,7 +1250,8 @@ type readerSet struct {
 func (s *selection) readable(dir string) bool {
 	links, asked := s.within.links[dir]
 	if !asked {
-		links = slices.ContainsFunc(s.ix.linkers[dir], func(at int) bool { return s.within.tests[at] || s.stood.openers[at] })
+		openers := s.standing().openers
+		links = slices.ContainsFunc(s.ix.linkers[dir], func(at int) bool { return s.within.tests[at] || openers[at] })
 		s.within.links[dir] = links
 	}
 	return links

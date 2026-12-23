@@ -523,13 +523,7 @@ type selection struct {
 	declared   map[string]map[string]bool
 	clauses    map[string]string
 	interfaces map[string]map[string]bool
-	// gains says of each exported method a type gained why it is a change of
-	// the type, by "<package> <type>.<method>" (methodGain); stood is the
-	// code that was there before the change, read for the first of them
-	// (standing). within holds, while it is not nil, every pick to its tests
-	// (gained).
-	gains  map[string]string
-	stood  *standing
+	// within holds, while it is not nil, every pick to its tests (gained).
 	within *readerSet
 	// pure are the constants and the convertible types each package
 	// declares, by the same keys (pureIn).

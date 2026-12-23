@@ -506,17 +506,6 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 	}
 }
 
-// askedSource counts how often a file of the tree under test is read.
-type askedSource struct {
-	source
-	asked map[string]int
-}
-
-func (s askedSource) New(file string) []byte {
-	s.asked[file]++
-	return s.source.New(file)
-}
-
 // A test may open every file of a repository. Whether what it opened is a
 // template that names the method is read only of a test that the change
 // reaches, and once for all the types that gain one.
@@ -555,14 +544,14 @@ func TestWhatATestOpenedIsReadOnceAChangeReachesTheTest(t *testing.T) {
 				updated["libs/h/zone.go"] += "\nfunc (Zone) " + c.zone + "() {}\n"
 				changes = append(changes, testimpact.Change{Path: "libs/h/zone.go", Status: 'M'})
 			}
-			from := askedSource{source{old: tree, updated: updated}, map[string]int{}}
+			from := countedSource{source: source{old: tree, updated: updated}, asked: map[string]int{}}
 			// With levels, selectPlan selects once.
 			plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests, Source: from, Changes: changes, Levels: widestByName})
 			if got := slices.Sorted(maps.Keys(pickedIDs(plan))); !slices.Equal(got, c.want) {
 				t.Errorf("picked %q, want %q; notes %q", got, c.want, plan.Notes)
 			}
-			if from.asked[page] != c.page || from.asked[every] != c.every {
-				t.Errorf("the files that the tests opened were read %d and %d times, want %d and %d", from.asked[page], from.asked[every], c.page, c.every)
+			if ofPage, ofEvery := from.asked["new "+page], from.asked["new "+every]; ofPage != c.page || ofEvery != c.every {
+				t.Errorf("the files that the tests opened were read %d and %d times, want %d and %d", ofPage, ofEvery, c.page, c.every)
 			}
 		})
 	}
