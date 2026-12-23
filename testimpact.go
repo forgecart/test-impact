@@ -72,7 +72,9 @@
 //   - it executed a function that names a declaration the change edits or
 //     removes: a constant, a variable, a type (its fields, their order, its
 //     methods, a method it gains), a field or a method by its name alone in
-//     any package that can be handed a value of the type. A constant, a
+//     any package that can be handed a value of the type (a selector on an
+//     import reads neither, and one that went with its type is looked for
+//     only where the test's record is older than its code). A constant, a
 //     variable or a type whose own declaration names one changed with it,
 //     and so on to the end. The search goes by name, in test files too: a
 //     test function that names one is its test, anything else of a test

@@ -649,6 +649,17 @@ func TestTheStandInIsTheCheapestTestNoOtherRulePicks(t *testing.T) {
 			wantStandIns: []string{seedStandIn},
 		},
 		{
+			// The members of the type are followed to the tests with old
+			// records alone, and the stand-in, which is none, still runs.
+			name:         "such a landing, and a type that goes with its method",
+			edit:         cheapRunsNew,
+			change:       map[string]string{migration: renameHolds},
+			edits:        map[string][2]string{"libs/x/x.go": {"package x\n\ntype T struct{}\n\nfunc (T) Size() int { return 1 }\n", "package x\n"}},
+			since:        map[string][2]string{helpers: newKit},
+			want:         with(narrow, seedStandIn),
+			wantStandIns: []string{seedStandIn},
+		},
+		{
 			// The embedded migrations' reader runs by a rule of migrations,
 			// but its own code read them, before its Seed as well.
 			name: "the cheapest read the embedded migrations itself",
