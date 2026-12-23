@@ -57,16 +57,11 @@ type afterMerge struct {
 	Reasons map[string]string `json:"reasons,omitempty"`
 }
 
-// wholeRecording turns the plan of a recording into one of every test and
-// returns what it was: the picks' reasons, and the commit the module's
-// tests were all last recorded on.
-func wholeRecording(g *git, m *testimpact.Map, result *testimpact.Plan) afterMerge {
-	whole := afterMerge{Since: m.Commit}
-	if isCommitID(m.FullCommit) && m.FullCommit != m.Commit && g.isAncestor(m.FullCommit, m.Commit) {
-		// The map before was carried on from a recording of a part: the
-		// tests it did not reach last ran at the whole one before it.
-		whole.Since = m.FullCommit
-	}
+// wholeRecording turns the plan of a recording into one of every test, for
+// the reason given, and returns what it was: the picks' reasons, and the
+// commit the module's tests all last ran on (allRanAt).
+func wholeRecording(g *git, m *testimpact.Map, result *testimpact.Plan, why string) afterMerge {
+	whole := afterMerge{Since: allRanAt(g, m)}
 	if result.Mode == testimpact.ModeFull {
 		return whole
 	}
@@ -75,7 +70,7 @@ func wholeRecording(g *git, m *testimpact.Map, result *testimpact.Plan) afterMer
 		whole.Reasons[pick.Package+" "+pick.Name] = pick.Reason
 	}
 	result.Stead()
-	result.Full = []string{everyTest}
+	result.Full = []string{why}
 	return whole
 }
 
@@ -650,6 +645,9 @@ type heldAgainst struct {
 	landings []landing
 	cut      bool
 	verdicts []verdict
+	// ran says of a run whose rest ran plainly what of it was recorded and
+	// what ran (plan -rest); "" for a recording of every test.
+	ran string
 	// seeds are how the recording's failed tests failed in Seed
 	// (recordedTests.SeedFailures).
 	seeds map[string]string
@@ -674,6 +672,9 @@ func holdAgainst(file string, whole *recordingPlan, done recordedTests, gate str
 		return nil, "the selections are of " + short(read.Head) + ", the recording of " + short(done.Commit)
 	}
 	held := &heldAgainst{module: whole.Module, since: whole.Since, gate: gate, cut: contains(read.Cut, whole.Module), seeds: done.SeedFailures}
+	if done.Rest != nil {
+		held.ran = done.Rest.ranText(len(done.Recorded))
+	}
 	after, known := read.After[whole.Module]
 	if known && after <= len(read.Landings) {
 		held.landings = read.Landings[len(read.Landings)-after:]
@@ -689,6 +690,11 @@ func holdAgainst(file string, whole *recordingPlan, done recordedTests, gate str
 			v.class, v.why = classSelected, "nothing landed since every test of the module was last recorded: a flake, or a test that was red before"
 		default:
 			held.judge(&v, whole)
+		}
+		if done.Rest != nil {
+			if how, plainly := done.Rest.Failed[id]; plainly {
+				v.why = strings.TrimSpace(v.why + " " + how.text(id))
+			}
 		}
 		held.verdicts = append(held.verdicts, v)
 	}
@@ -723,12 +729,12 @@ func (h *heldAgainst) judge(v *verdict, whole *recordingPlan) {
 		break
 	}
 	v.class = classMiss
-	switch reason, picked := whole.Reasons[v.test]; {
+	switch reason, picked := whole.reasonOf(v.test); {
 	case picked:
 		v.why = fmt.Sprintf("The plan of every file since the map's commit %s picks it (%s): the plan from the change's base is what left it out.", short(whole.MapCommit), reason)
 	case whole.Instead != nil && contains(whole.Instead.Picks, v.test):
 		v.why = fmt.Sprintf("The plan of every file since the map's commit %s picks it: the plan from the change's base is what left it out.", short(whole.MapCommit))
-	case whole.Instead != nil:
+	case whole.Instead != nil, whole.Rest != nil && whole.Mode != testimpact.ModeFull:
 		v.why = fmt.Sprintf("The plan of every file since the map's commit %s does not pick it either: no rule of the selection links those changes to this test.", short(whole.MapCommit))
 	}
 	// A stand-in for Seed answers for a test only in the run it ran in: the
@@ -813,10 +819,14 @@ func (h *heldAgainst) print(text, mark *strings.Builder) {
 	for _, v := range h.verdicts {
 		count[v.class]++
 	}
-	_, _ = fmt.Fprintf(text, "testimpact: %s: backstop: every test was recorded after the merge; every test was last recorded together at %s, %s; held against what the %s's merge-queue runs selected: %d MISS, %d failed though selected, %d not judged%s\n",
-		h.module, orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged], onlyCount(count[classRecordedOnly]))
-	_, _ = fmt.Fprintf(mark, "Every test was recorded after the merge. Every test was last recorded together at `%s`; %s. Held against what the %s's merge-queue runs selected before the merge: **MISS: %d** (a test that failed and that the newest pull requests' runs had left out), failed though selected: %d, not judged: %d%s.\n\n",
-		orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged], onlyCount(count[classRecordedOnly]))
+	ran, last := "every test was recorded after the merge", "every test was last recorded together"
+	if h.ran != "" {
+		ran, last = h.ran, "every test last ran together"
+	}
+	_, _ = fmt.Fprintf(text, "testimpact: %s: backstop: %s; %s at %s, %s; held against what the %s's merge-queue runs selected: %d MISS, %d failed though selected, %d not judged%s\n",
+		h.module, ran, last, orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged], onlyCount(count[classRecordedOnly]))
+	_, _ = fmt.Fprintf(mark, "%s. %s at `%s`; %s. Held against what the %s's merge-queue runs selected before the merge: **MISS: %d** (a test that failed and that the newest pull requests' runs had left out), failed though selected: %d, not judged: %d%s.\n\n",
+		upperFirst(ran), upperFirst(last), orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged], onlyCount(count[classRecordedOnly]))
 	for _, v := range h.verdicts {
 		class := classTag(h.classes, v.test)
 		switch v.class {
