@@ -192,19 +192,24 @@ func TestAMemberIsFollowedToWhateverMayReadIt(t *testing.T) {
 		{"a local type that has it, in a method expression", head + "func Read() int { type jobs struct{ queue.Slow }; return jobs.Jobs(jobs{}) }\n", nil},
 		{"a local constant that has it", head + "type count int\n\nfunc (count) Jobs() int { return 1 }\n\nfunc Read() int { const jobs = count(1); return jobs.Jobs() }\n", nil},
 		{
-			"a variable of the package that has the path's name of an import whose package has another",
+			"a variable of generated code no commit holds, that has the path's name of an import whose package has another",
 			"package desk\n\nimport \"example.com/repo/libs/crew/jobs\"\n\nfunc Read() int { crew.Start(); return jobs.Jobs() }\n",
-			map[string]string{"libs/crew/jobs/crew.go": "package crew\n\nfunc Start() {}\n", "libs/desk/own.go": "package desk\n\nimport \"example.com/repo/libs/queue\"\n\nvar jobs queue.Lister = queue.Slow{}\n"},
+			map[string]string{"libs/crew/jobs/crew.go": "package crew\n\nfunc Start() {}\n"},
 		},
 		{
-			"a variable a dot import brings, that has the path's name of an import whose package has another",
-			"package desk\n\nimport (\n\t\"example.com/repo/libs/crew/Jobber\"\n\t. \"example.com/repo/libs/queue\"\n)\n\nfunc Read() int { crew.Start(); return Jobber.Jobs() }\n",
-			map[string]string{"libs/crew/Jobber/crew.go": "package crew\n\nfunc Start() {}\n", "libs/queue/jobber.go": "package queue\n\nvar Jobber Lister = Slow{}\n"},
+			"a variable of the package that has the path's name of another module's package, which has another",
+			"package desk\n\nimport \"example.org/crew/jobs\"\n\nfunc Read() int { crew.Start(); return jobs.Jobs() }\n",
+			map[string]string{"libs/desk/own.go": "package desk\n\nimport \"example.com/repo/libs/queue\"\n\nvar jobs queue.Lister = queue.Slow{}\n"},
+		},
+		{
+			"a variable a dot import brings, that has the path's name of another module's package, which has another",
+			"package desk\n\nimport (\n\t\"example.org/crew/Jobber\"\n\n\t. \"example.com/repo/libs/queue\"\n)\n\nfunc Read() int { crew.Start(); return Jobber.Jobs() }\n",
+			map[string]string{"libs/queue/jobber.go": "package queue\n\nvar Jobber Lister = Slow{}\n"},
 		},
 		{
 			"a name a file that does not parse may declare",
-			"package desk\n\nimport \"example.com/repo/libs/crew/jobs\"\n\nfunc Read() int { crew.Start(); return jobs.Jobs() }\n",
-			map[string]string{"libs/crew/jobs/crew.go": "package crew\n\nfunc Start() {}\n", "libs/desk/own.go": "package desk\n\nvar jobs = {\n"},
+			"package desk\n\nimport \"example.org/crew/jobs\"\n\nfunc Read() int { crew.Start(); return jobs.Jobs() }\n",
+			map[string]string{"libs/desk/own.go": "package desk\n\nvar jobs = {\n"},
 		},
 	}
 	for _, c := range cases {

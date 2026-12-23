@@ -66,9 +66,10 @@ func findUses(src []byte, importPath, pkg string, same bool, names, members map[
 	// names that package's declaration, never one of the file's own package
 	// (the language declares no name in both the file block and the
 	// package block). An import whose package clause is not the last
-	// element of its path is not known by that name here. given are those
-	// of them the file writes itself, and assumed the names an import
-	// without one may have (importNames).
+	// element of its path is not known by that name here. given are the
+	// names that are certain: the file writes it, or the import is a
+	// package of the workspace whose clause is known. assumed are those an
+	// import may have where neither is so (importNames).
 	imported, given, assumed := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, spec := range file.Imports {
 		at, err := strconv.Unquote(spec.Path.Value)
@@ -76,8 +77,12 @@ func findUses(src []byte, importPath, pkg string, same bool, names, members map[
 		case err != nil:
 		case spec.Name == nil:
 			imported[path.Base(at)] = true
-			for _, name := range importNames("", at, known) {
-				assumed[name] = true
+			if known != nil && known.clause != nil && known.clause(at) != "" {
+				given[known.clause(at)] = true
+			} else {
+				for _, name := range importNames("", at, known) {
+					assumed[name] = true
+				}
 			}
 		case spec.Name.Name != "." && spec.Name.Name != "_":
 			imported[spec.Name.Name], given[spec.Name.Name] = true, true
@@ -99,9 +104,9 @@ func findUses(src []byte, importPath, pkg string, same bool, names, members map[
 	}
 	scope := newInitScope(file.Imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
 	// isImport reports whether the name a selector within decl stands on can
-	// only be an import's: one the file writes itself, or one an import may
-	// have where nothing else can be meant (packageName), and in either
-	// case one decl does not declare again.
+	// only be an import's: a certain one (given), or one an import may have
+	// where nothing else can be meant (packageName), and in either case one
+	// decl does not declare again.
 	isImport := func(name string, decl ast.Node) bool {
 		return (given[name] || assumed[name] && scope.packageName(name)) && !hides(decl, name)
 	}
