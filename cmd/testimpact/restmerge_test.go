@@ -296,6 +296,32 @@ func TestRecordOfAShardOfTheRestAloneRecordsNothing(t *testing.T) {
 	}
 }
 
+// The picks are dealt over the shards that record, not over all of the plan's:
+// the first of two shards, the only one that records, records both.
+func TestTheShardsThatRecordDealThePicksOverThemselves(t *testing.T) {
+	t.Parallel()
+	binary := map[string]testRun{}
+	for _, name := range []string{"TestA", "TestB", "TestLeft"} {
+		binary[name] = testRun{profile: profileOf("A"), prints: "PASS\n"}
+	}
+	r := onePackage(t, binary, []string{"TestA", "TestB", "TestLeft"}, nil)
+	plan := filepath.Join(t.TempDir(), "plan.json")
+	if err := os.WriteFile(plan, must(json.Marshal(recordingPlan{
+		Plan: testimpact.Plan{Module: "e2e", Mode: testimpact.ModePicked, Shards: []int{0, 1}, Picks: []testimpact.Pick{{Package: "e2e/host", Name: "TestA", Millis: 500}, {Package: "e2e/host", Name: "TestB", Millis: 400}}},
+		Rest: &restPlan{Recorded: 1, Tests: 1, Shards: []restShard{{}, {Tests: map[string][]string{"e2e/host": {"TestLeft"}}}}},
+	})), 0o600); err != nil {
+		t.Fatalf("write the plan: %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "shard.json.gz")
+	var stdout bytes.Buffer
+	if err := r.do(&stdout, "record", "-root", r.root, "-module", "e2e", "-plan", plan, "-shard", "0/2", "-out", out); err != nil {
+		t.Fatalf("record -shard 0/2: %v\n%s", err, stdout.String())
+	}
+	if got, want := slices.Sorted(maps.Keys(recordedBy(t, out))), []string{"TestA", "TestB"}; !slices.Equal(got, want) {
+		t.Errorf("the one shard that records recorded %q, want %q: no other shard does", got, want)
+	}
+}
+
 // matrix weighs a shard by what it records and what it runs plainly, and a
 // module that records nothing is no carried one where its tests run.
 func TestMatrixPacksThePlainRunsWithTheRecording(t *testing.T) {
@@ -448,6 +474,7 @@ func TestMergeFoldsThePlainRunsIntoTheMap(t *testing.T) {
 		{name: "a job that died", passed: true, unjudged: "no result of shard 1 of 2 is there: its job died, never started or did not run testimpact run -rest"},
 		{name: "a file that says nothing of it", ends: []ranTest{}, passed: true, unjudged: "no result of shard 1 of 2 is there: its job died, never started or did not run testimpact run -rest"},
 		{name: "of two results the worse counts", ends: []ranTest{{ID: testG, Ended: ranFailed}, {ID: testG, Ended: ranPassed}}, failed: true, pick: "it failed when it last ran, after its recording"},
+		{name: "a run that was stopped is worse than one that passed", ends: []ranTest{{ID: testG, Ended: ranPassed}, {ID: testG, Ended: ranNone, Why: "the run was stopped before it ran"}}, passed: true, unjudged: "the run was stopped before it ran"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

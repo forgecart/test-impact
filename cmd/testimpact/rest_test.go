@@ -525,6 +525,12 @@ func TestATestEndsAsGoTestSaysOrAsItsPackageEnded(t *testing.T) {
 			events: []string{"run A", "fail A", "run A", "pass A", "fail"},
 			want:   map[string]string{"A": ranFailed},
 		},
+		{
+			name:   "and one that passed and ends the process when it runs again failed",
+			events: []string{"run A", "pass A", "run A", "fail"},
+			want:   map[string]string{"A": ranFailed},
+			why:    "running when the process of its package ended",
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
