@@ -91,6 +91,8 @@ type testState struct {
 	ended            bool
 	failed, skipped  bool
 	elapsed          float64
+	// waited is set once it waited so.
+	waited bool
 }
 
 // packageState is what the events said of one package.
@@ -106,6 +108,12 @@ type packageState struct {
 	failedBuild bool
 	// timedOut is set where the package passed its -timeout.
 	timedOut bool
+	// failed is the last test that failed, and outlived is set once the
+	// process went on after it: where that test ended the process, no other
+	// starts, and, unless it had waited for the others itself, none that
+	// waits goes on.
+	failed   *testState
+	outlived bool
 }
 
 func (p *packageState) test(name string) *testState {
@@ -213,15 +221,20 @@ func (s *testStream) event(line []byte) {
 	switch e.Action {
 	case "run":
 		t.started, t.running, t.ended = true, true, false
+		p.outlived = true
 	case "pause":
-		t.running = false
+		t.running, t.waited = false, true
 	case "cont":
 		t.running = true
+		if p.failed != nil && !p.failed.waited {
+			p.outlived = true
+		}
 	case "pass", "skip", "fail":
 		t.running, t.ended = false, true
 		t.elapsed += e.Elapsed
 		if e.Action == "fail" {
 			t.failed = true
+			p.failed, p.outlived = t, false
 		} else if !t.failed {
 			t.text = lastText{}
 		}
@@ -254,8 +267,9 @@ func (p *packageState) withSeen(due []string) []string {
 //     each failed. None of them can pass as the tree stands.
 //   - The process ended before its last test did (a panic, os.Exit, the
 //     time limit): what was running then failed, and what had not had its
-//     turn runs again. Where another test failed in the same process, that
-//     one may have ended it, and those that were running run again too.
+//     turn runs again. Where another test failed in the same process, and
+//     nothing shows that the process went on after it (outlived), that one
+//     may have ended it, and those that were running run again too.
 //   - The package failed though each of its tests ended and none failed:
 //     TestMain failed it, or what runs after the tests. Any of them may be
 //     what it failed for, so each failed.
@@ -276,11 +290,10 @@ func (p *packageState) judge(due []string, gone string) (done map[string]ranTest
 		return done, nil
 	}
 	// What the package's tests, those not due among them, say of its end.
-	started, failed := false, false
+	started := false
 	var running []string
 	for name, t := range p.tests {
 		started = started || t.started
-		failed = failed || t.failed
 		if t.running {
 			running = append(running, name)
 		}
@@ -308,14 +321,14 @@ func (p *packageState) judge(due []string, gone string) (done map[string]ranTest
 			withPackage(name, why)
 		}
 	case len(open) == 0 && len(running) == 0:
-		if !failed {
+		if p.failed == nil {
 			for _, name := range due {
 				if done[name].Ended != ranSkipped {
 					withPackage(name, "its package failed though none of its tests did (TestMain, or what runs after the tests): it may be any of them")
 				}
 			}
 		}
-	case failed && !p.timedOut:
+	case p.failed != nil && !p.timedOut && (!p.outlived || len(running) == 0):
 		again = open
 	default:
 		why := "it was running when the process of its package ended"

@@ -451,6 +451,28 @@ func TestATestEndsAsGoTestSaysOrAsItsPackageEnded(t *testing.T) {
 			why:    "running when the process of its package ended",
 		},
 		{
+			name:   "so does one that started after another had failed: that one did not end the process",
+			events: []string{"run A", "fail A", "run B", "output B bye", "fail"},
+			want:   map[string]string{"A": ranFailed, "B": ranFailed, "C": "again"},
+			why:    "running when the process of its package ended",
+		},
+		{
+			name:   "and one that waited while it failed, and went on",
+			events: []string{"run B", "pause B", "run C", "pause C", "run A", "fail A", "cont B", "fail"},
+			want:   map[string]string{"A": ranFailed, "B": ranFailed, "C": "again"},
+			why:    "running when the process of its package ended",
+		},
+		{
+			name:   "but one that waited too may end the process while another goes on",
+			events: []string{"run A", "pause A", "run B", "pause B", "run C", "pause C", "cont A", "cont B", "output B panic: no", "fail B", "cont C", "fail"},
+			want:   map[string]string{"A": "again", "B": ranFailed, "C": "again"},
+		},
+		{
+			name:   "a test the binary does not hold did not fail because another one did",
+			events: []string{"run A", "fail A", "run B", "pass B", "fail"},
+			want:   map[string]string{"A": ranFailed, "B": ranPassed, "Other": "again"},
+		},
+		{
 			name:   "one that is stopped by the time limit failed, though another did before it",
 			events: []string{"run A", "fail A", "run B", "output B panic: test timed out after 10m0s", "fail"},
 			want:   map[string]string{"A": ranFailed, "B": ranFailed, "C": "again"},

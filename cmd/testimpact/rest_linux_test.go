@@ -57,6 +57,16 @@ func TestRunRestJudgesWhatRealGoTestDoes(t *testing.T) {
 		"vet":    {text: test("fmt", "func TestA(t *testing.T) { fmt.Printf(\"%d\\n\", \"s\") }"), ends: map[string]string{"TestA": ranFailed}, why: "go vet refuses it"},
 		"panics": {text: test("", none, "func TestB(t *testing.T) { panic(\"boom\") }", "func TestC(t *testing.T) {}"), ends: map[string]string{"TestA": ranPassed, "TestB": ranFailed, "TestC": ranPassed}},
 		"leaves": {text: test("os", none, "func TestB(t *testing.T) { os.Exit(0) }", "func TestC(t *testing.T) { os.Exit(3) }", "func TestD(t *testing.T) {}"), ends: map[string]string{"TestA": ranPassed, "TestB": ranFailed, "TestC": ranFailed, "TestD": ranPassed}, why: "it was running when the process of its package ended"},
+		// Ends the process for what one that failed before it left behind: alone
+		// it passes. "waits" does so only once the others have run.
+		"behind": {
+			text: test("os", "var left bool", "func TestLeaves(t *testing.T) {\n\tleft = true\n\tt.Error(\"it leaves something\")\n}", "func TestTrips(t *testing.T) {\n\tif left {\n\t\tos.Exit(3)\n\t}\n}", "func TestZ(t *testing.T) {}"),
+			ends: map[string]string{"TestLeaves": ranFailed, "TestTrips": ranFailed, "TestZ": ranPassed}, why: "it was running when the process of its package ended",
+		},
+		"waits": {
+			text: test("os", "var left bool", "func TestTrips(t *testing.T) {\n\tt.Parallel()\n\tif left {\n\t\tos.Exit(3)\n\t}\n}", "func TestLeaves(t *testing.T) {\n\tleft = true\n\tt.Error(\"it leaves something\")\n}"),
+			ends: map[string]string{"TestLeaves": ranFailed, "TestTrips": ranFailed}, why: "it was running when the process of its package ended",
+		},
 		"started": {
 			text: test("time", none, "func TestP(t *testing.T) {\n\tt.Parallel()\n\tgo func() { panic(\"beside the test\") }()\n\ttime.Sleep(time.Minute)\n}", "func TestLast(t *testing.T) {}"),
 			ends: map[string]string{"TestA": ranPassed, "TestP": ranFailed, "TestLast": ranPassed}, why: "it was running when the process of its package ended",
