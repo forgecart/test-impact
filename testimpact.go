@@ -72,7 +72,9 @@
 //   - it executed a function that names a declaration the change edits or
 //     removes: a constant, a variable, a type (its fields, their order, its
 //     methods, a method it gains), a field or a method by its name alone in
-//     any package that can be handed a value of the type. A constant, a
+//     any package that can be handed a value of the type (a selector on an
+//     import reads neither, and one that went with its type is looked for
+//     only where the test's record is older than its code). A constant, a
 //     variable or a type whose own declaration names one changed with it,
 //     and so on to the end. The search goes by name, in test files too: a
 //     test function that names one is its test, anything else of a test
@@ -175,9 +177,11 @@
 //     that the rule of init functions above picks for its start is none).
 //     Of the others only those run that used what Seed's writes reach
 //     (dbuse.go has every fallback);
-//   - its own test function changed; it names, directly or through other
-//     declarations of its package's test files, a declaration of a test
-//     file of its package that changed outside the test functions
+//   - its own test function changed, or that of a test whose name it hands
+//     on in a package whose test files start a test in a child process
+//     (startsTests); it names, directly or through other declarations of its
+//     package's test files, a declaration of a test file of its package that
+//     changed outside the test functions
 //     (testrefs.go has the rule, and every fallback to all of the
 //     package's tests: a file that came or went, TestMain, an init function
 //     or an initialiser that runs at start, an import that leaves the
@@ -532,6 +536,11 @@ type Cost struct {
 	// beside it.
 	Alone  bool `json:"alone,omitempty"`
 	Failed bool `json:"failed,omitempty"`
+	// Blank is set for a test whose record names no function it executed:
+	// nothing in it shows that the test's process left a coverage profile,
+	// which the first test of a binary is chosen for (cmd/testimpact,
+	// pool.first).
+	Blank bool `json:"blank,omitempty"`
 }
 
 // Wall is what the test took of its recording's time, in milliseconds: its
@@ -557,6 +566,7 @@ func (m *Map) Costs(tests map[string][]string) map[string]Cost {
 		costs[t.ID()] = Cost{
 			Millis: t.Millis, PeakKiB: t.PeakKiB, CPUMillis: t.CPUMillis, Share: t.Share,
 			Reads: max(len(t.Read)-len(t.ReadBeside), 0), Alone: t.Alone, Failed: !t.Passed || t.ReadsLost,
+			Blank: len(t.Executed) == 0,
 		}
 	}
 	return costs

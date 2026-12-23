@@ -330,7 +330,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	fullSpread := flags.Duration("full-spread", 0, "for a recording: take up to this off -full-after, by the module's name, so that the modules' recordings of every test do not all fall due at once")
 	every := flags.Bool("every", false, "for a recording: record every test whatever the rules pick, and keep what they picked, each with its reason, for the recording to be held against (the run after a merge)")
 	minAge := flags.Duration("min-age", 0, "for a recording: when the map was recorded less than this ago and the plan is not of every test, say so in the plan (\"young\"); testimpact matrix records nothing when every module's plan says so")
-	shards := flags.Int("shards", 0, "for a recording: write into the plan the shards to record it in, at most this many")
+	shards := flags.Int("shards", 0, "for a recording: write into the plan the shards to record it in: as many as its tests fill at 300 s each, by the time the map says their last recording took (10 s for a test it holds no time of), and at most this many")
 	shardsOut := flags.String("shards-out", "", "with -shards: append \"shards=<JSON list>\" and \"count=<n>\" to this file (a job's outputs)")
 	testsFile := flags.String("tests", "", "the tests of the tree under test, as JSON {\"<package>\": [\"<name>\", ...]}, for tests that are no Go tests (testimpact import); default: the Go tests of the module's test files")
 	out := flags.String("out", "", "write the plan to this file as JSON")
@@ -496,8 +496,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 			// (record).
 			result.Costs = m.Costs(in.Tests)
 		}
-		result.Shards = recordingShards(result, *shards)
-		result.ShardLoads = testimpact.ShardLoads(m, toRecord(result, in.Tests), len(result.Shards))
+		result.Shards, result.ShardLoads = recordingShards(result, m, toRecord(result, in.Tests), *shards)
 	}
 	if *variant != "" {
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: the plan is of the variant %s: go test -tags=%s\n", result.Module, *variant, strings.Join(cfg.Build.Tags, ","))
@@ -696,58 +695,104 @@ func phase(module string, spread time.Duration) time.Duration {
 }
 
 // shardSeconds is what one shard of a recording is given, in seconds of
-// tests as recorded: a recording runs each test in a process of its own
-// with coverage, several times that on a CI machine.
+// tests as recorded (recordingShards). What a shard costs beside its tests,
+// the listing of the module's packages and the writing of its map, is paid
+// once for each, and a package cut over two of them is built in both: a
+// recording is dealt over no more shards than its tests fill.
 const shardSeconds = 300
 
-// unrecordedSeconds is what a test the map does not hold counts for.
+// unrecordedSeconds is what a test counts for that no recording has a time
+// of: one the map does not hold, and every test without a map. Nothing is
+// known of such a test, and a module recorded for the first time is dealt
+// over several shards rather than left in one that may be long.
 const unrecordedSeconds = 10
 
-// recordingSeconds is what a recording of the plan is taken to cost, in
-// seconds of tests as recorded: a plan of every test counts the seconds the
-// map before holds, and at least what its tests count for without one.
-// Where the plan says what each test cost (Plan.Costs), a test that was
-// recorded beside others counts for its share of the time they took
-// together (Cost.Wall), not for its own time, which was longer for the
-// tests beside it: a recording that ran its tests side by side is over
-// sooner, and needs fewer shards.
-func recordingSeconds(p testimpact.Plan) int64 {
+// processMillis is what a recording takes for each test beside the time the
+// map holds of it, in which its process's start and end are: the reading of
+// its coverage profile and the choice of the next test. Measured over the
+// recordings of a large workspace, as what they took longer than the map
+// says their tests did together (Cost.Wall): one or two hundredths of the
+// tests' time, and more only where each profile lists the code of a whole
+// server.
+const processMillis = 20
+
+// recordingMillis is what a recording of the plan is taken to cost, in
+// milliseconds of tests as recorded: each test counts for what the map says
+// its own recording took, and for its process, and one no recording has a
+// time of for unrecordedSeconds. Where the plan says what each test cost
+// (Plan.Costs), a test that was recorded beside others counts for its share
+// of the time they took together (Cost.Wall), not for its own time, which
+// was longer for the tests beside it: a recording that ran its tests side by
+// side is over sooner, and needs fewer shards.
+//
+// A plan of every test that does not say what each test cost counts what
+// the map holds of all of them together, or unrecordedSeconds for each where
+// that is more: which of them the map holds no time of is not known.
+func recordingMillis(p testimpact.Plan) int64 {
+	const unrecorded = unrecordedSeconds * 1000
 	if p.Mode == testimpact.ModeFull {
-		millis := p.Millis
-		if len(p.Costs) > 0 {
-			millis = 0
-			for _, cost := range p.Costs {
-				millis += cost.Wall()
+		if len(p.Costs) == 0 {
+			return max(p.Millis, int64(p.Tests)*unrecorded)
+		}
+		millis := int64(max(p.Tests-len(p.Costs), 0)) * unrecorded
+		for _, cost := range p.Costs {
+			if took := cost.Wall(); took > 0 {
+				millis += took + processMillis
+			} else {
+				millis += unrecorded
 			}
 		}
-		return max(millis/1000, int64(p.Tests)*unrecordedSeconds)
+		return millis
 	}
-	millis, unrecorded := p.PickedMillis, int64(0)
+	millis := p.PickedMillis
 	for _, pick := range p.Picks {
 		if pick.Millis == 0 {
-			unrecorded += unrecordedSeconds
+			millis += unrecorded
 			continue
 		}
+		millis += processMillis
 		if cost, known := p.Costs[pick.Package+" "+pick.Name]; known && cost.Wall() > 0 && cost.Wall() < pick.Millis {
 			millis -= pick.Millis - cost.Wall()
 		}
 	}
-	return max(millis, 0)/1000 + unrecorded
+	return max(millis, 0)
 }
 
-// recordingShards numbers the shards a recording of the plan is dealt
-// over: as many as its tests fill, at most most, and none for a plan with
-// no test to record: nothing is installed, generated or started for it.
-func recordingShards(p testimpact.Plan, most int) []int {
-	if p.Mode == testimpact.ModeEmpty || (p.Mode == testimpact.ModeFull && p.Tests == 0) {
-		return []int{}
+// recordingShards numbers the shards a recording of the plan is dealt over
+// and says what each holds (testimpact.ShardLoads): as many as its tests
+// fill at shardSeconds each, but at most most, and no more than there are
+// tests; none for a plan with no test to record: nothing is installed,
+// generated or started for it. m is the map the plan was made from, nil
+// without one, and tests are the tests to record (toRecord).
+//
+// A package that fits into a shard is dealt whole, so a shard may hold more
+// than its even part of the recording. Where that is more than shardSeconds,
+// the recording is dealt over one shard more, until none holds more but one
+// of a single test, or there are most.
+func recordingShards(p testimpact.Plan, m *testimpact.Map, tests map[string][]string, most int) ([]int, []testimpact.ShardLoad) {
+	held := 0
+	for _, names := range tests {
+		held += len(names)
 	}
-	count := int(min(max((recordingSeconds(p)+shardSeconds-1)/shardSeconds, 1), int64(most)))
+	most = min(most, held)
+	if most == 0 {
+		return []int{}, []testimpact.ShardLoad{}
+	}
+	const given = shardSeconds * 1000
+	over := func(load testimpact.ShardLoad) bool {
+		return load.Tests > 1 && load.Millis+int64(load.Tests)*processMillis > given
+	}
+	count := int(min(max((recordingMillis(p)+given-1)/given, 1), int64(most)))
+	loads := testimpact.ShardLoads(m, tests, count)
+	for count < most && slices.ContainsFunc(loads, over) {
+		count++
+		loads = testimpact.ShardLoads(m, tests, count)
+	}
 	numbers := make([]int, count)
 	for i := range numbers {
 		numbers[i] = i
 	}
-	return numbers
+	return numbers, loads
 }
 
 // toRecord are the tests a recording of the plan records, by package
@@ -775,7 +820,7 @@ func shardWeights(p testimpact.Plan, mean int64) []testimpact.ShardLoad {
 	weights := make([]testimpact.ShardLoad, len(p.Shards))
 	if len(p.ShardLoads) != len(p.Shards) {
 		for i := range weights {
-			weights[i].Millis = recordingSeconds(p) * 1000 / int64(len(p.Shards))
+			weights[i].Millis = recordingMillis(p) / int64(len(p.Shards))
 		}
 		return weights
 	}
