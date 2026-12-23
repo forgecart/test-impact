@@ -202,13 +202,14 @@ func TestASharedReadingIsNotedByEachSelection(t *testing.T) {
 
 // The selections of a plan are told what one of them read of a changed test
 // file (once). Two files of one package are two questions: what one says is no
-// answer for the other. So are the two listings of one file that git makes
-// where the index lacks it and the map's commit and the working tree have it: it
-// is gone, and it is new.
+// answer for the other. So are two packages, and the two listings of one file
+// that git makes where the index lacks it and the map's commit and the working
+// tree have it: it is gone, and it is new.
 func TestEachListingOfAChangedTestFileIsJudgedByItself(t *testing.T) {
 	t.Parallel()
 	const (
 		one, two = "e2e/p/one_test.go", "e2e/p/two_test.go"
+		other    = "e2e/q/q_test.go"
 		head     = "package p\n\nimport \"testing\"\n\n"
 		testOne  = head + "func TestOne(t *testing.T) {}\n"
 		testTwo  = head + "func TestTwo(t *testing.T) {}\n"
@@ -216,8 +217,10 @@ func TestEachListingOfAChangedTestFileIsJudgedByItself(t *testing.T) {
 		second   = head + "func second() int { return 1 }\n\nfunc TestTwo(t *testing.T) { second() }\n"
 		shown    = "package p\n\nimport \"fmt\"\n\n// Example%s prints.\nfunc Example%[1]s() {\n\tfmt.Println(1)\n\t// Output: 1\n}\n"
 		limits   = head + "func TestTwo(t *testing.T) { t.Log(limits.Max) }\n"
+		starts   = "package q\n\nfunc TestLate(t *testing.T) {}\n\nfunc TestStarts(t *testing.T) { _ = exec.Command(os.Args[0], \"-test.run=^TestLate$\").Run() }\n"
 	)
-	tests := []string{"ExampleOne", "ExampleTwo", "TestOne", "TestRest", "TestTwo"}
+	every := []string{"ExampleOne", "ExampleTwo", "TestOne", "TestRest", "TestTwo"}
+	tests := map[string][]string{"e2e/p": every, "e2e/q": {"TestLate", "TestStarts"}}
 	tree := map[string]string{
 		"e2e/p/p.go":         "package p\n\ntype Kind int\n\nfunc Own() Kind { return 1 }\n",
 		"e2e/p/rest_test.go": head + "func TestRest(t *testing.T) { t.Log(Own()) }\n",
@@ -226,6 +229,7 @@ func TestEachListingOfAChangedTestFileIsJudgedByItself(t *testing.T) {
 		"e2e/p/doc_test.go":  fmt.Sprintf(shown, "One") + strings.TrimPrefix(fmt.Sprintf(shown, "Two"), "package p\n\nimport \"fmt\"\n"),
 		one:                  testOne,
 		two:                  testTwo,
+		other:                starts,
 	}
 	body := func(text, of string) string {
 		return edit(t, text, of+"(t *testing.T) {", of+"(t *testing.T) { t.Log();")
@@ -249,12 +253,17 @@ func TestEachListingOfAChangedTestFileIsJudgedByItself(t *testing.T) {
 			"an import went from the second with what named it, and a test function of the first changed",
 			map[string]string{two: edit(t, testTwo, "import \"testing\"", "import (\n\t\"testing\"\n\n\t\"example.com/repo/libs/side\"\n)", "{}", "{ side.Run() }")},
 			map[string]string{one: body(testOne, "TestOne")},
-			nil, tests,
+			nil, every,
 		},
 		{
 			"a test function changed in each",
 			nil, map[string]string{one: body(testOne, "TestOne"), two: body(testTwo, "TestTwo")},
 			nil, []string{"TestOne", "TestTwo"},
+		},
+		{
+			"a test function changed in each of two packages, and a test of the second starts it in a process of its own",
+			nil, map[string]string{one: body(testOne, "TestOne"), other: body(starts, "TestLate")},
+			nil, []string{"TestOne", "TestLate", "TestStarts"},
 		},
 		{
 			"a helper changed in each",
@@ -266,14 +275,14 @@ func TestEachListingOfAChangedTestFileIsJudgedByItself(t *testing.T) {
 			"an import that takes a name of the package came to the second, and a helper of the first changed",
 			map[string]string{one: first, two: limits, "e2e/p/x.go": "package p\n\nvar limits = struct{ Max int }{4}\n"},
 			map[string]string{one: edit(t, first, "return 1", "return 2"), two: edit(t, limits, "import \"testing\"", "import (\n\t\"testing\"\n\n\t\"example.com/repo/libs/limits\"\n)")},
-			nil, tests,
+			nil, every,
 		},
 		{
 			// Of the file that is gone the tests that name it run, and of the
 			// new one every test: the package's code has values of the type.
 			"the second is gone and is new, with a method of a type of the package's own code",
 			nil, map[string]string{two: testTwo + "\nfunc (Kind) String() string { return \"a kind\" }\n"},
-			[]testimpact.Change{{Path: two, Status: 'D'}, {Path: two, Status: 'A'}}, tests,
+			[]testimpact.Change{{Path: two, Status: 'D'}, {Path: two, Status: 'A'}}, every,
 		},
 		{
 			// A test function that went did not change, though the file of
@@ -288,13 +297,15 @@ func TestEachListingOfAChangedTestFileIsJudgedByItself(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			var recorded []testimpact.Recorded
-			for _, name := range tests {
-				recorded = append(recorded, passedTest("e2e/p", name, 10, nil))
+			for _, pkg := range []string{"e2e/p", "e2e/q"} {
+				for _, name := range tests[pkg] {
+					recorded = append(recorded, passedTest(pkg, name, 10, nil))
+				}
 			}
 			m := testimpact.Build("c0", "e2e", nil, recorded, nil)
-			m.SetLinked(map[string][]string{"e2e/p": {mp + "e2e/p", mp + "libs/limits", mp + "libs/side"}})
+			m.SetLinked(map[string][]string{"e2e/p": {mp + "e2e/p", mp + "libs/limits", mp + "libs/side"}, "e2e/q": {mp + "e2e/q"}})
 			old, updated := treeWith(tree, c.old), treeWith(tree, c.updated)
-			in := testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: map[string][]string{"e2e/p": tests}, Source: source{old: old, updated: updated}, Changes: c.listed}
+			in := testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests, Source: source{old: old, updated: updated}, Changes: c.listed}
 			if c.listed == nil {
 				in.Changes = changesBetween(old, updated)
 			}
