@@ -158,8 +158,8 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "a cheaper test of another package links it", with: func(m *testimpact.Map) {
 			m.Tests[slices.IndexFunc(m.Tests, func(t testimpact.Test) bool { return t.Name == "TestNone" })].Millis = 0
 		}, want: compiled},
-		{name: "the change gives the type a field too, in a file after", both: beside(handler("", serve), beside(map[string]string{"libs/h/type.go": "package h\n\ntype Handler struct{ n int }\n"}, list("func List(v any) int { return reflect.TypeOf(v).NumMethod() }"))),
-			changed: map[string]string{"libs/h/type.go": "package h\n\ntype Handler struct{ n, m int }\n"}, want: every},
+		{name: "the change gives a field of the type another type too, in a file after", both: beside(handler("", serve), beside(map[string]string{"libs/h/type.go": "package h\n\ntype Handler struct{ n int }\n"}, list("func List(v any) int { return reflect.TypeOf(v).NumMethod() }"))),
+			changed: map[string]string{"libs/h/type.go": "package h\n\ntype Handler struct{ n int64 }\n"}, want: every},
 
 		// An interface, or a lookup by reflection, that has its name.
 		{name: "an interface type of its package has a method of its name", both: map[string]string{"libs/h/port.go": "package h\n\ntype halver interface{ Half() int }\n"}, want: users},
