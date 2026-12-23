@@ -22,11 +22,11 @@ fullRun:
   - {path: libs/pkg/fail/, why: "the selector's command is built on it", selector: true}
   - {path: libs/pkg/secret/, why: "the selector's command is built on it", selector: true}
   - {path: libs/pkg/clock/, why: "the selector's command is built on it", selector: true}
-  - {path: tools/ci.sh, why: "it decides which tests the gate runs and how"}
+  - {path: tools/ci.sh, why: "it decides which tests the gate runs and how", once: true}
   - {path: tools/steps/, why: "it decides which steps of the gate run"}
   - {path: tools/cmd/steps/, why: "it decides which steps of the gate run"}
   - {path: tools/jscache.sh, why: "it sets up the workspace the gate's tasks run in"}
-  - {path: .github/workflows/ci.yml, why: "the job that runs the tests"}
+  - {path: .github/workflows/ci.yml, why: "the job that runs the tests", once: true}
   # The recording runs after a push to the trunk alone; the gate neither runs it
   # nor reads it.
   - {path: .github/workflows/record.yml, why: "the job that records the map", recordingOnly: true}

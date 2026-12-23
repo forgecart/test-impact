@@ -92,6 +92,11 @@ type Rule struct {
 	// file's name in any directory under the rule's; one with a / matches
 	// the file's path under the rule's directory.
 	Except []string
+	// Once marks a path that decides merely how the tests run: one green
+	// run of every test with its content is enough. The rule says nothing of
+	// a file that such a run answers for, an earlier commit's or one to come
+	// before the change lands (Input.Proven).
+	Once bool
 	// moduleFile marks the built-in rules of a module's go.mod and go.sum,
 	// which Input.BuildList answers for where it is worked out.
 	moduleFile bool
@@ -237,7 +242,9 @@ type Plan struct {
 	// (dbuse.go), for a function judged by its blocks how many of the
 	// tests that executed it the change reaches (blocks.go), and for a Go
 	// file a landing changed too before the change's base, what of it
-	// landed there and is no part of the change (landedOf).
+	// landed there and is no part of the change (landedOf). And, for a file
+	// another run of the change answers for, that it does, or why that run
+	// is not used (Proven.Notes).
 	Notes []string `json:"notes,omitempty"`
 	// Changed is the number of changed files.
 	Changed int `json:"changed"`
@@ -386,6 +393,9 @@ type Input struct {
 	// Seed's stand-in is chosen, and the records old are judged, as at the
 	// widest levels (withhold); stale=came may still leave them out.
 	Levels Levels
+	// Proven is another run of the change, an earlier commit's or one to
+	// come, and the files it answers for; nil for none. A recording has none.
+	Proven *Proven
 	// protos and wholes are what an earlier selection from the same trees read
 	// (Plan.protos, Plan.wholes); nil where there is none.
 	protos *protoSources
@@ -756,7 +766,7 @@ func Select(in Input) Plan {
 // (codeReached, staleReached), by "<package> <name>": the tests no stand-in
 // for Seed may be.
 func selectReached(in Input) (Plan, map[string]bool) {
-	plan := Plan{Module: in.Module, Changed: len(in.Changes)}
+	plan := Plan{Module: in.Module, Changed: len(in.Changes), Notes: in.Proven.Notes()}
 	for _, names := range in.Tests {
 		plan.Tests += len(names)
 	}
@@ -838,7 +848,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			// path that runs every test (a pinned tool's, built on its
 			// own outside the workspace) is not narrowed by the
 			// workspace's versions, here or by any later rule.
-			if rule, ok := cfg.fullRuleBut(c.Path, true, in.Blocks); ok {
+			if rule, ok := s.everyTest(c, true); ok {
 				plan.Full = append(plan.Full, c.Path+" changed: "+rule.Why)
 				continue
 			}
@@ -852,7 +862,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			}
 			continue
 		}
-		if rule, ok := cfg.fullRuleBut(c.Path, false, in.Blocks); ok && !s.commentsOnly(c) {
+		if rule, ok := s.everyTest(c, false); ok {
 			plan.Full = append(plan.Full, c.Path+" changed: "+rule.Why)
 			continue
 		}
@@ -1384,7 +1394,8 @@ func (s *selection) pickPackage(dir, reason string) bool {
 // is no quiet file, no file of typed queries or of their generator
 // (sqlcListed), no proto file code is generated from (ProtoSource), no
 // project file, no file of the database in a map that holds a catalog to
-// judge it by, and no file a package embeds.
+// judge it by, no file a package embeds, and none that a rule marked Once
+// lists and another run of the change answers for (Config.Spared).
 // The callers read the tools and the rules of every test before. A script
 // a test opens may still decide how every test runs, so a reader does not
 // answer for it.
@@ -1394,6 +1405,9 @@ func (s *selection) unlisted(file string) bool {
 		return false
 	}
 	if anyMatches(cfg.Quiet, file) || cfg.queryFile(file) || cfg.ProtoSource(file) || cfg.IsProjectFile(file) {
+		return false
+	}
+	if cfg.Spared(s.in.Proven, file) {
 		return false
 	}
 	if _, ok := cfg.sqlcConfig(file); ok || s.sqlcListed(file) {
@@ -1543,7 +1557,8 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 }
 
 // testFile: a changed test file of the module. Where only test functions
-// changed, those tests run. Anything else in the file (a helper, TestMain,
+// changed, those tests run, and those that start one of them in a child
+// process (startsTests). Anything else in the file (a helper, TestMain,
 // a declaration, an import that came or went, the package clause, a
 // directive) reaches the tests that name a changed declaration, directly or
 // through the package's other test-file declarations, where the package's
@@ -1598,7 +1613,7 @@ func (s *selection) testFileCode(c Change) bool {
 	if change.Empty() && !head {
 		return false
 	}
-	onlyTests := !head && !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0
+	onlyTests := !head && !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0 && !s.startsTests(dir)
 	var changed []string
 	for _, fn := range append(append([]string(nil), change.Funcs...), change.Added...) {
 		switch {
@@ -1624,6 +1639,15 @@ func (s *selection) testFileCode(c Change) bool {
 		reached = s.pickTest(dir, name, "its test function changed in "+c.Path) || reached
 	}
 	return reached
+}
+
+// startsTests reports whether a test file of the package in dir holds the
+// flag by which a test may start another one, in a child process: what
+// changed in a test's own function reaches the one that starts it then.
+func (s *selection) startsTests(dir string) bool {
+	return slices.ContainsFunc(s.in.Source.TestFiles(dir), func(file string) bool {
+		return bytes.Contains(s.in.Source.New(file), []byte(startFlag))
+	})
 }
 
 // takesName reports whether an import that came to a changed test file takes
@@ -2334,18 +2358,25 @@ func (s *selection) readInterfaces(dir string, old bool, read func(string) []byt
 // changed since the map's commit, no test file, defined it there, and no
 // file of the tree under test, test files among them, declares its name. A
 // type that moved to another file of the package did not go, and none did
-// from a package that does not read whole (readInterfaces).
+// from a package that does not read whole (readInterfaces). Nor did a name
+// that such a file, one of another build, had as an alias: the type it stood
+// for may stay.
 func (s *selection) wentFrom(dir string) func(string) bool {
 	return func(name string) bool {
 		if s.interfacesIn(dir, false)("") || s.declaredIn(dir, false)(name) {
 			return false
 		}
+		went := false
 		for _, c := range append(slices.Clone(s.in.Changes), s.in.Since...) {
-			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !strings.HasSuffix(c.Path, "_test.go") && declaredTypes(s.in.Source.Old(c.Path))[name] {
-				return true
+			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !strings.HasSuffix(c.Path, "_test.go") {
+				defined, declared := declaredTypes(s.in.Source.Old(c.Path))[name]
+				if declared && !defined {
+					return false
+				}
+				went = went || defined
 			}
 		}
-		return false
+		return went
 	}
 }
 
@@ -2599,6 +2630,12 @@ func (p Plan) Print(w io.Writer) {
 		line("testimpact: %s: ALL %d tests run", p.Module, p.Tests)
 		for _, why := range p.Full {
 			line("  %s", why)
+		}
+		for _, note := range p.Notes {
+			// The others say how picks came to be, and there are none.
+			if ofAnotherRun(note) {
+				line("testimpact: %s", note)
+			}
 		}
 		p.printLevels(line)
 		return
