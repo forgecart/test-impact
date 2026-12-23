@@ -114,6 +114,7 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 |---|---|
 | a function's body | the tests that executed the function; with `-base`, where the map holds blocks, only those that executed a block the change touches |
 | a constant, variable, type, field or method | the tests that executed code naming it, followed through declarations that name it in turn |
+| a struct type that only gained fields, or lost some | of these tests, those that executed code which may read a value of the type whole, whatever its fields are (one that `fmt`, `encoding/json` or other code from outside gets, or that is compared as an interface), and the cheapest test of each package, for a literal without keys may compile no more; all of them, where the tree does not hold generated code that may have such a value |
 | a package-level initialiser or an `init` function | every test whose binary links the package: it runs at start |
 | an import swapped for another package under the same name, or one that takes the name of a declaration that went | the same as a change to every function and declaration of the file, those that kept their text included |
 | a `//go:` directive or a build constraint, or what it acts on (a `//go:embed` that moved to another variable) | every test whose binary links the package |

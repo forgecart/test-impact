@@ -288,9 +288,11 @@ type Plan struct {
 	// widest levels would have picked (OnLevels); nil otherwise, and in
 	// mode off.
 	Levels *PlanLevels `json:"levels,omitempty"`
-	// protos is what the selection read of the proto files, for the plans of
-	// the same trees at other levels (judgeLevels).
+	// protos is what the selection read of the proto files, and wholes of the
+	// types of the source, for the plans of the same trees at other levels
+	// (judgeLevels).
 	protos *protoSources
+	wholes *typeReader
 }
 
 // DropAttribution leaves out of the plan every reason of a pick but its
@@ -384,9 +386,10 @@ type Input struct {
 	// Seed's stand-in is chosen, and the records old are judged, as at the
 	// widest levels (withhold); stale=came may still leave them out.
 	Levels Levels
-	// protos is what an earlier selection from the same trees read of the
-	// proto files (Plan.protos); nil where there is none.
+	// protos and wholes are what an earlier selection from the same trees read
+	// (Plan.protos, Plan.wholes); nil where there is none.
 	protos *protoSources
+	wholes *typeReader
 }
 
 // BuildList is the workspace's resolved module versions at the map's
@@ -496,6 +499,9 @@ type selection struct {
 	// (protoSeers).
 	protos *protoSources
 	left   func(file string) bool
+	// wholes reads the types of the source, for the code that may read a
+	// value whole (wholes.go); shared with the selection of stale.
+	wholes *typeReader
 	// start is what the startup rules read of the trees (startup.go),
 	// shared with the selection of stale.
 	start *startState
@@ -557,18 +563,20 @@ type selection struct {
 	twice     map[string]bool
 	landings  map[string]*landing
 	sinceBase bool
-	// gone are the members that went with their type (GoChange.Gone), and
-	// only, where it is not nil, the tests that alone may be picked: the
-	// stale pass follows the members to the tests whose record is old.
-	gone []goneMembers
-	only map[int]*Pick
+	// recent are the names that are followed only to the tests whose record
+	// is old, by the stale pass, and only, where it is not nil, the tests that
+	// alone may be picked.
+	recent []recentNames
+	only   map[int]*Pick
 }
 
-// goneMembers are the members of types that went from the package pkg in
-// dir with a changed file.
-type goneMembers struct {
+// recentNames are the members of types that went from the package pkg in dir
+// with a changed file (GoChange.Gone), and the types of it that gained or
+// lost fields (GoChange.Fields). What a record no older than its code answers
+// of them, an old one may not.
+type recentNames struct {
 	dir, pkg, file string
-	members        []string
+	types, members []string
 }
 
 // landing is a Go file of the change that a landing changed too, between
@@ -766,12 +774,12 @@ func selectReached(in Input) (Plan, map[string]bool) {
 	plan.Module, plan.MapCommit = in.Map.Module, in.Map.Commit
 	s := &selection{
 		in: in, ix: newIndex(in.Map, cfg), head: map[string]bool{}, picks: map[int]*Pick{}, place: map[string]int{}, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{}, start: newStartState(),
-		codeReached: map[int]bool{}, dropped: map[int]bool{}, twice: map[string]bool{}, landings: map[string]*landing{}, protos: &protoSources{},
+		codeReached: map[int]bool{}, dropped: map[int]bool{}, twice: map[string]bool{}, landings: map[string]*landing{}, protos: &protoSources{}, wholes: &typeReader{},
 	}
 	if in.protos != nil {
-		s.protos = in.protos
+		s.protos, s.wholes = in.protos, in.wholes
 	}
-	plan.protos = s.protos
+	plan.protos, plan.wholes = s.protos, s.wholes
 	if _, ok := in.Source.(BaseSource); ok {
 		since := map[string]bool{}
 		for _, c := range in.Since {
@@ -975,7 +983,7 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	}
 	old := &selection{
 		in: s.in, ix: s.ix, head: s.head, picks: map[int]*Pick{}, place: s.place, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{}, start: s.start,
-		codeReached: map[int]bool{}, dropped: map[int]bool{}, twice: s.twice, landings: s.landings, protos: s.protos, sinceBase: true,
+		codeReached: map[int]bool{}, dropped: map[int]bool{}, twice: s.twice, landings: s.landings, protos: s.protos, wholes: s.wholes, sinceBase: true,
 	}
 	// A record is older than its code by the function, as before: which
 	// tests the landings since the map reach is not narrowed by blocks, nor
@@ -1151,8 +1159,8 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	// another type's method now, a record says that is no older than that
 	// code (GoChange.Gone). A test with an old one is reached by the name.
 	s.only = old.picks
-	for _, g := range s.gone {
-		reached[g.file] = s.users(g.dir, g.pkg, nil, g.members, g.file) || reached[g.file]
+	for _, r := range s.recent {
+		reached[r.file] = s.users(r.dir, r.pkg, r.types, r.members, r.file) || reached[r.file]
 	}
 	s.only = nil
 	unreached := plan.Unreached[:0]
@@ -1859,11 +1867,15 @@ func (s *selection) goFile(c Change) bool {
 			reached = s.pick(at, s.ix.opened(at, dir+"/")+", whose file "+c.Path+" imports "+strings.Join(change.Imports, ", ")+", which it did not") || reached
 		}
 	}
-	if len(change.Names)+len(change.Members) > 0 {
-		reached = s.users(dir, change.Package, change.Names, change.Members, c.Path) || reached
+	names := slices.DeleteFunc(slices.Clone(change.Names), func(name string) bool { return change.Fields[name] != nil })
+	if len(names)+len(change.Members) > 0 {
+		reached = s.users(dir, change.Package, names, change.Members, c.Path) || reached
+	}
+	if len(change.Fields) > 0 {
+		reached = s.fieldsChange(dir, change.Package, change.Fields, c.Path) || reached
 	}
 	if len(change.Gone) > 0 {
-		s.gone = append(s.gone, goneMembers{dir: dir, pkg: change.Package, file: c.Path, members: change.Gone})
+		s.recent = append(s.recent, recentNames{dir: dir, pkg: change.Package, file: c.Path, members: change.Gone})
 	}
 	return reached
 }

@@ -291,7 +291,7 @@ func TestAMethodThatWentFromATypeThatMayStayIsFollowed(t *testing.T) {
 		{"a type that embeds another stays, and lost a field", desk, func(old, updated map[string]string) {
 			old["libs/queue/fast.go"] = "package queue\n\ntype Fast struct {\n\tSpare\n\tJobs *Slow\n}\n\ntype Spare struct{}\n"
 			updated["libs/queue/fast.go"] = "package queue\n\ntype Fast struct{ Spare }\n\ntype Spare struct{}\n"
-		}, "uses Fast, Jobs"},
+		}, "uses Jobs"},
 		{"the type moved to another file", desk, func(_, updated map[string]string) {
 			delete(updated, "libs/queue/fast.go")
 			updated["libs/queue/moved.go"] = fastWithout
