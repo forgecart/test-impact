@@ -62,9 +62,12 @@ type GoChange struct {
 	// pure in both. Probe is true when a pure one may still fail when the
 	// process starts. A Live change whose initialisers are pure reaches,
 	// at start, one test of each binary that links the package (Probe) or
-	// none.
-	Impure string
-	Probe  bool
+	// none. FromProto is true when a proto file showed a pure one to be so,
+	// for generated code the tree does not hold: the tests that can see
+	// what the proto files gained are reached too (protoinit.go).
+	Impure    string
+	Probe     bool
+	FromProto bool
 	// LiveStrict is true when one of Vars has, in either version, an
 	// initialiser that may run code or fail by the stricter judgement of
 	// inertStrict. Only a rule that narrows reads it (registryOnly): the
@@ -111,14 +114,16 @@ type goFile struct {
 	// types by name; vars marks the variables, live those whose
 	// initialiser calls or receives (inert), strict those whose initialiser
 	// may run code or fail (inertStrict). impure says, of a live one, why
-	// its initialiser is not pure, "" when it is, and probe marks a pure one
-	// that may still fail (pureInit).
+	// its initialiser is not pure, "" when it is, probe marks a pure one
+	// that may still fail (pureInit), and proto one that a proto file
+	// showed to be pure (protoVar).
 	decls  map[string]string
 	vars   map[string]bool
 	live   map[string]bool
 	strict map[string]bool
 	impure map[string]string
 	probe  map[string]bool
+	proto  map[string]bool
 	// imports are the import specs, "name path"; directives the //go:
 	// comment lines.
 	imports    []string
@@ -166,7 +171,7 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 	out := &goFile{
 		pkg: file.Name.Name, funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{},
 		decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{},
-		impure: map[string]string{}, probe: map[string]bool{}, idents: map[string]bool{},
+		impure: map[string]string{}, probe: map[string]bool{}, proto: map[string]bool{}, idents: map[string]bool{},
 	}
 	for _, group := range file.Comments {
 		for _, comment := range group.List {
@@ -238,7 +243,9 @@ func readGenDecl(out *goFile, d *ast.GenDecl, text func(ast.Node) string, scope 
 					out.live[key] = !inert(s, scope.conversions)
 					out.strict[key] = !inertStrict(s, scope)
 					if out.live[key] {
+						answered := scope.types.answered()
 						out.impure[key], out.probe[key] = pureInit(s, scope)
+						out.proto[key] = scope.types.answered() > answered
 					}
 				}
 				continue
@@ -334,6 +341,10 @@ type typeResolver struct {
 	// that only one of its files declares, as a variable (pureVar).
 	vars         func(name string) (pureVar, bool)
 	importedVars func(importPath, name string) (pureVar, bool)
+	// protos counts the variables a proto file answered for, where proto
+	// files are asked for generated code that is not in the tree
+	// (resolverWithProtos); nil where they are not.
+	protos *protoAnswers
 }
 
 // structTypes is the resolver's struct types of the package; nil for a nil
@@ -668,7 +679,7 @@ func DiffGo(old, updated []byte) GoChange {
 // touched is compared from the map's commit, as any is: what a landing did
 // to it too counts with the change's own.
 func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile) GoChange {
-	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}, impure: map[string]string{}, probe: map[string]bool{}}
+	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}, impure: map[string]string{}, probe: map[string]bool{}, proto: map[string]bool{}}
 	before, after := empty, empty
 	if old != nil {
 		file, ok := readGo(old, oldTypes)
@@ -1038,6 +1049,7 @@ func (p *pureJudge) judge(key, version string, file *goFile) {
 		return
 	}
 	p.change.Probe = p.change.Probe || file.probe[key]
+	p.change.FromProto = p.change.FromProto || file.proto[key]
 }
 
 // first returns, of the variables in name order, why the first one's

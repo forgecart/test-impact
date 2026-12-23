@@ -116,6 +116,7 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | a constant, variable, type, field or method | the tests that executed code naming it, followed through declarations that name it in turn |
 | a package-level initialiser or an `init` function | every test whose binary links the package: it runs at start |
 | a pure initialiser, such as a `regexp.MustCompile` of a constant or a lookup of a service or method by its constant name in a generated protobuf descriptor | the tests that read its variable, and the cheapest test of each binary that links the package, where the call may still panic |
+| such a lookup where the tree does not hold the generated code, for the build makes it | the same, and the tests that can see what the `.proto` files gained, where all they did is gain declarations; else every test whose binary links the package |
 | a test function | that test |
 | a test file outside its test functions (a helper, a variable) | the tests that name what changed, directly or through other declarations of the test files; else every test of the package |
 | a file a test opened at run time | the tests that opened it (where tests were recorded side by side, every test running then is counted, see [Limitations](#limitations)); a file outside the planned module needs `otherFiles: reached` or a `quiet` entry, else every test runs |

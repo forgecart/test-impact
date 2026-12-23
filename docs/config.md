@@ -479,6 +479,19 @@ When its `go_package` names no directory of the workspace, nothing says which co
 A `.proto` file under a `testdata` directory is a fixture, which the go command leaves out, and so is, with `proto.root` set, a `.proto` file outside the root: no code is generated from either, whatever its `go_package` says.
 It is judged like any other file: it picks the tests that opened it, and with `otherFiles: full` a fixture outside the planned module runs every test unless `quiet` lists it.
 
+A package-level variable that looks a service, a method or a message up in a file's descriptor by its constant name (`examplev1.File_example_proto.Services().ByName("Greeter")`) acts on nothing when a process starts, and picks no more than the tests that read it and, where the lookup may fail, the cheapest test of each binary that links its package.
+Where the build makes the generated code and the tree does not hold it, the `.proto` file answers for that code, as long as every `.proto` file that changed since the map's commit only gained messages, enums, services, rpcs and fields.
+The lookup then picks the cheapest test of each binary, and also the tests that can see what the `.proto` files gained: those that executed a function, or whose test files hold one, that
+
+- lists or counts what a descriptor, the registry of them or a Go type holds, or hands a descriptor to a library that does;
+- has a name that came in a text;
+- names a message that gained a field, or the client or handler interface of a service that gained an rpc;
+
+and, for a message that gained a field, those that executed code generated from a `.proto` file that imports its file.
+
+It picks every test whose binary links the package, as an initialiser that may do anything does, where a `.proto` file changed in another way (a value of an enum, an import, an option, a field with options, a declaration that went, moved or changed), came, went or cannot be read, where what came has a name the files used before, where a `buf.*` file, a `go.mod` or `go.sum`, or a file under `proto.root` that is no `.proto` file changed, and where code that can see what came landed after the map's commit.
+The plan's notes say which.
+
 `generated.sqlc` describes typed queries made by sqlc. It names sqlc's own config files, or gives a fixed layout, or both:
 
 | key | type | refused |
