@@ -43,6 +43,21 @@ var Spans = spans
 // "<package> <name>".
 var SelectReached = selectReached
 
+// SelectAfter is Select with what the selection of plan read (reading.go), as
+// the plan of another level of the same input takes it (judgeLevels).
+func SelectAfter(plan Plan, in Input) Plan {
+	in.read = plan.read
+	return Select(in)
+}
+
+// SinceRead is the selection of the files since the map's commit that the
+// selections of a plan share (readSince), for a test to see it is made once.
+func SinceRead(plan Plan) any { return plan.read.since }
+
+// Executors returns the places of the tests of m that executed a function of
+// the package in dir (index.testsOf).
+func Executors(cfg *Config, m *Map, dir string) []int { return newIndex(m, cfg).testsOf(dir) }
+
 // Widened and Narrowed are widened and narrowed: the place on a ladder a
 // level moves to, for a ladder longer than any rule has yet.
 var (
