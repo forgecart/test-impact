@@ -176,11 +176,8 @@ func restCalls(parts []restPart, known func(dir string) []string) []restCall {
 				if size(run) > patternMost {
 					return false
 				}
-				// Two cuts of one package are two processes of it.
-				if slices.ContainsFunc(c.parts, func(p restPart) bool { return p.dir == cut.dir }) {
-					return false
-				}
-				// Exactly the tests due of each package, of those known.
+				// Exactly the tests due of each package, of those known: two
+				// cuts of one package are two processes of it.
 				for _, p := range append(slices.Clone(c.parts), cut) {
 					for _, name := range known(p.dir) {
 						if slices.Contains(run, name) && !slices.Contains(p.due, name) {
@@ -510,9 +507,10 @@ func runRest(ctx context.Context, w world, cfg *testimpact.Config, f restFlags, 
 	return nil
 }
 
-// checkRest refuses a plan whose rest names what is no test of the module:
-// the plan is a file, and where go test runs and on what is checked against
-// the workspace, not taken from it.
+// checkRest refuses a plan that names what is no test of its module: the plan
+// is a file, and where go test runs and on what is checked against the
+// workspace, not taken from it. The picks count too: a -skip pattern names
+// them.
 func (p *recordingPlan) checkRest(root string) error {
 	modules, err := workspace.Uses(root)
 	if err != nil {
@@ -521,15 +519,26 @@ func (p *recordingPlan) checkRest(root string) error {
 	if !contains(modules, p.Module) {
 		return fail.Newf(entry.CodeUsage, "the plan's module %q is no module of go.work", p.Module)
 	}
+	check := func(dir string, names ...string) error {
+		if dir != p.Module && !strings.HasPrefix(dir, p.Module+"/") || strings.Contains(dir, "..") {
+			return fail.Newf(entry.CodeUsage, "the plan names the package %q, which is not under its module %s", dir, p.Module)
+		}
+		for _, name := range names {
+			if !testimpact.IsTestName(name) || strings.ContainsFunc(name, func(c rune) bool { return c != '_' && !unicode.IsLetter(c) && !unicode.IsDigit(c) }) {
+				return fail.Newf(entry.CodeUsage, "the plan names the test %q of %s: no test function has such a name", name, dir)
+			}
+		}
+		return nil
+	}
+	for _, pick := range p.Picks {
+		if err := check(pick.Package, pick.Name); err != nil {
+			return err
+		}
+	}
 	for _, s := range p.Rest.Shards {
 		for dir, names := range s.Tests {
-			if dir != p.Module && !strings.HasPrefix(dir, p.Module+"/") || strings.Contains(dir, "..") {
-				return fail.Newf(entry.CodeUsage, "the plan's rest names the package %q, which is not under its module %s", dir, p.Module)
-			}
-			for _, name := range names {
-				if !testimpact.IsTestName(name) || strings.ContainsFunc(name, func(c rune) bool { return c != '_' && !unicode.IsLetter(c) && !unicode.IsDigit(c) }) {
-					return fail.Newf(entry.CodeUsage, "the plan's rest names the test %q of %s: no test function has such a name", name, dir)
-				}
+			if err := check(dir, names...); err != nil {
+				return err
 			}
 		}
 	}

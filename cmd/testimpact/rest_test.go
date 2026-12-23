@@ -178,6 +178,14 @@ func TestTheRestFillsUpTheShardsThatRecord(t *testing.T) {
 	if numbers, _, rest := dealRest(full, m, tests, 12); rest.Tests != 0 || rest.Recorded != len(numbers) || len(rest.Shards) != len(numbers) {
 		t.Errorf("a plan of every test leaves %d to run plainly in %d shards, %d of which record; want none", rest.Tests, len(numbers), rest.Recorded)
 	}
+	// One plain test that does not fit beside what a shard records has a
+	// shard of its own.
+	tight, tests := timed(map[string]float64{"m/a TestOne": 290, "m/b TestTwo": 290, "m/c TestThree": 60})
+	two := testimpact.Plan{Module: "m", Mode: testimpact.ModePicked, Tests: 3, PickedMillis: 580_000, Costs: tight.Costs(tests), Picks: []testimpact.Pick{{Package: "m/a", Name: "TestOne", Millis: 290_000}, {Package: "m/b", Name: "TestTwo", Millis: 290_000}}}
+	if numbers, _, rest := dealRest(two, tight, tests, 12); len(numbers) != 3 || rest.Recorded != 2 || rest.Shards[2].count() != 1 {
+		t.Errorf("two shards of 290 s and a plain test of 15 s: %d shards, %d of which record; want a third for the test", len(numbers), rest.Recorded)
+	}
+	m, tests = timed(seconds)
 	// Picks without a time count ten seconds each, as where they are dealt
 	// alone: thirty new tests fill a shard, and the rest goes to another.
 	fresh := testimpact.Plan{Module: "m", Mode: testimpact.ModePicked, Tests: 66, Costs: m.Costs(tests)}
@@ -631,6 +639,9 @@ func (r *restPrograms) stream(ctx context.Context, dir string, stdout, stderr io
 	return failed
 }
 
+// restConfig is the config file of a restWorld.
+const restConfig = ".testimpact.yaml"
+
 // restWorld is a workspace of the module libs with a plan and the programs
 // that run its rest.
 type restWorld struct {
@@ -648,7 +659,7 @@ func newRestWorld(t *testing.T, picks map[string][]string, shards ...map[string]
 	root := t.TempDir()
 	files := map[string]string{
 		"go.work": "go 1.27\n\nuse ./libs\n", "libs/go.mod": "module " + fixturePrefix + "libs\n\ngo 1.27\n",
-		reachedConfig: "version: 1\nmodule:\n  prefix: " + fixturePrefix + "\nvariants:\n  - name: proxy\n    tags: [viaproxy]\n    env: [PROXY_URL]\nbuild: {constraints: all, tags: [plain]}\n",
+		restConfig: "version: 1\nmodule:\n  prefix: " + fixturePrefix + "\nvariants:\n  - name: proxy\n    tags: [viaproxy]\n    env: [PROXY_URL]\nbuild: {constraints: all, tags: [plain]}\n",
 	}
 	for name, body := range files {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
@@ -677,7 +688,7 @@ func newRestWorld(t *testing.T, picks map[string][]string, shards ...map[string]
 		slices.Sort(held[dir])
 	}
 	w := &restWorld{t: t, root: root, plan: filepath.Join(root, "plan.json"), out: filepath.Join(t.TempDir(), "ran.json.gz"), env: map[string]string{}}
-	w.programs = &restPrograms{head: secondCommit, cfg: loadConfig(t, filepath.Join(root, reachedConfig)), held: held, ends: map[string]string{}, die: map[string]bool{}, says: map[string]string{}}
+	w.programs = &restPrograms{head: secondCommit, cfg: loadConfig(t, filepath.Join(root, restConfig)), held: held, ends: map[string]string{}, die: map[string]bool{}, says: map[string]string{}}
 	data, err := json.Marshal(p)
 	if err != nil {
 		t.Fatalf("write the plan: %v", err)
@@ -692,7 +703,7 @@ func (w *restWorld) run(ctx context.Context, args ...string) (*ranFile, string, 
 	w.t.Helper()
 	w.programs.clock = clock.NewFake(theDay)
 	var printed bytes.Buffer
-	err := command(ctx, append([]string{"run", "-rest", "-root", w.root, "-config", filepath.Join(w.root, reachedConfig), "-plan", w.plan, "-out", w.out}, args...),
+	err := command(ctx, append([]string{"run", "-rest", "-root", w.root, "-config", filepath.Join(w.root, restConfig), "-plan", w.plan, "-out", w.out}, args...),
 		world{getenv: func(name string) string { return w.env[name] }, programs: w.programs, clock: w.programs.clock}, &printed, &printed)
 	data, readErr := os.ReadFile(w.out)
 	if readErr != nil {
@@ -947,6 +958,7 @@ func TestRunRestRefusesWhatSaysNoRest(t *testing.T) {
 		{name: "a module that is none", plan: `{"module": "elsewhere", "mode": "empty", "rest": {"shards": [{}]}}`, words: `"elsewhere" is no module of go.work`},
 		{name: "a package outside the module", plan: `{"module": "libs", "mode": "empty", "rest": {"shards": [{"tests": {"libsother": ["TestA"]}}]}}`, words: "is not under its module"},
 		{name: "a package above it", plan: `{"module": "libs", "mode": "empty", "rest": {"shards": [{"tests": {"libs/../x": ["TestA"]}}]}}`, words: "is not under its module"},
+		{name: "a pick that is none", plan: `{"module": "libs", "mode": "picked", "picks": [{"Package": "libs/a", "Name": ".*"}], "rest": {"shards": [{"tests": {"libs/a": ["TestA"]}}]}}`, words: "no test function has such a name"},
 		{name: "a name that is no test's", plan: `{"module": "libs", "mode": "empty", "rest": {"shards": [{"tests": {"libs/a": ["TestA)|(.*"]}}]}}`, words: "no test function has such a name"},
 	} {
 		plan := written

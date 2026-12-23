@@ -7,7 +7,7 @@ There are three shapes. They differ in the flag of `plan`:
 
 | shape | the plan | recorded | the other tests | what it is for |
 |---|---|---|---|---|
-| record every test | `plan -every` | every test | none is left | the simplest net; a recording takes several times what `go test` takes |
+| record every test | `plan -every` | every test | none | the simplest net; a recording takes several times what `go test` takes |
 | record what the landing reaches, run the rest | `plan -rest` | what the landing reaches | run with `go test` | the same net for less: every test still runs after every merge |
 | record what the landing reaches | `plan` | what the landing reaches | do not run | the cheapest map; no net between two recordings of every test |
 
@@ -16,7 +16,7 @@ This page is about the second shape.
 ## How it works
 
 1. **`plan -rest`** picks as a recording does: every test whose record may no longer say what it does. The picks are recorded. Every other test of the module is *the rest*, and the plan says which shard runs it.
-   `-shards <n>` deals both over the same shards: at most `n`, each of 300 s at most. The first ones record, and the rest fills these up and takes the others.
+   `-shards <n>` deals both over the same shards: at most `n`, and as many as both fill at 300 s each. The first ones record, and the rest fills these up and takes the others.
    A test counts with what its last plain run took. Until it ran plainly once, a quarter of its recorded time is taken.
 2. **`record -plan <plan> -shard k/n`** records the shard's picks, as before. A shard past those that record writes an empty map, and builds nothing.
 3. **`run -rest -plan <plan> -shard k/n -out <file>`** runs the shard's part of the rest: `go test -count=1`, one process a package, with the config's build tags and your `GOFLAGS`. There is no coverage and no trace.
@@ -99,7 +99,8 @@ testimpact run -rest -plan "$plan" -variant proxy -packages "$packages" -out "sh
 `-packages` takes the whole rest of each package named, whichever shard it is dealt to.
 A test failed when it failed in one pass, and `backstop` says in which.
 When neither file of a variant's pass is there, though the map before holds it, the pass is named as *not judged*.
-Run a variant's pass in one job for each module: when it is split, a lost half is not noticed.
+A pass over all packages can run over the plan's shards too: `-shard "$shard/$shards"` in the place of `-packages`. A shard of it that is lost is then named.
+Run a pass whose packages you name in one job for each module: nothing says which packages a lost job was to run.
 
 ## A complete workflow
 
@@ -283,6 +284,7 @@ Notes:
 - `-min-age` keeps its meaning: while every map is younger than that, nothing is recorded, and then the rest does not run either. Leave it out when every test must run after every merge.
 - Give the plain runs the environment that your gate gives its tests. A test that skips itself for want of a database is counted as skipped, and the log says how many are.
 - `GOFLAGS=-p=1` in the step runs one package at a time, for packages that share one database.
+- A package of the rest gets the ten minutes `go test` gives it, or five times what its tests are taken for where that is more. A `-timeout` in `GOFLAGS` wins.
 
 ## What it does not see
 

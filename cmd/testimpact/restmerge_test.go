@@ -163,6 +163,13 @@ func TestPlanRestAsksForARecordingOfEveryTestInTime(t *testing.T) {
 	if p := recordingOf(t, file); p.Mode != testimpact.ModeFull || p.Rest == nil || p.Rest.Tests != 0 || p.Since != "" || len(p.Shards) != 1 {
 		t.Errorf("without a map: %s, rest %+v, since %q, shards %v; want every test recorded, and no rest", p.Mode, p.Rest, p.Since, p.Shards)
 	}
+	// A map of an older layout is not carried any further either.
+	if why := recordedOtherwise(&testimpact.Map{CoverVersion: testimpact.CoverVersion, Format: testimpact.Format - 1}); !strings.Contains(why, fmt.Sprintf("the map is of format %d, and this version writes format %d", testimpact.Format-1, testimpact.Format)) {
+		t.Errorf("a map of an older format: %q, want it named as the reason", why)
+	}
+	if why := recordedOtherwise(&testimpact.Map{CoverVersion: testimpact.CoverVersion, Format: testimpact.Format}); why != "" {
+		t.Errorf("a map as this version writes it: %q, want no reason", why)
+	}
 	// The bound of landings holds for any recording that carries tests.
 	r, m = twoTests(t)
 	landed(r, 3)
@@ -522,6 +529,10 @@ func TestALostShardOfTheRecordingLeavesTheRunIncomplete(t *testing.T) {
 	if !strings.Contains(printed, "1 tests that were to be recorded were not (e2e/a TestF first)") {
 		t.Errorf("merge printed\n%s", printed)
 	}
+	// Its shard's map is there and does not hold it: the shard was stopped.
+	if m, done, _, err := r.merge(r.shards[1], r.shards[1], r.results("0/2", ""), r.results("1/2", "", passed)); err != nil || !slices.Equal(done.Rest.Lost, []string{"e2e/a TestF"}) || m.RanCommit != firstCommit {
+		t.Errorf("TestF in no map: %v, lost %q; want it", err, done.Rest.Lost)
+	}
 	// TestNew came with the landing, in a file no binary of the run holds:
 	// the second of the two shards that record has no test of it.
 	r = newRestRun(t, func(c *clone, _ *testimpact.Map) {
@@ -648,6 +659,41 @@ func TestThePassesOfThePlainRunsAreJoined(t *testing.T) {
 	}
 }
 
+// A variant's pass over the plan's shards of which one is lost: the shard is
+// named, and the run is no whole one. Where the pass names its packages,
+// nothing says that another was to run.
+func TestALostShardOfAVariantsPassIsNamed(t *testing.T) {
+	t.Parallel()
+	const variant = "proxy"
+	r := newRestRun(t, func(c *clone, _ *testimpact.Map) {
+		c.config = filepath.Join(c.t.TempDir(), "variant.yaml")
+		if err := os.WriteFile(c.config, append(mustRead(c.t, fixtureConfigFile(c.t)), "\nvariants:\n  - name: "+variant+"\n    tags: [viaproxy]\n"...), 0o600); err != nil {
+			c.t.Fatalf("write the config: %v", err)
+		}
+	})
+	passed := ranTest{ID: testG, Ended: ranPassed}
+	plain := append(slices.Clone(r.shards), r.results("0/2", ""), r.results("1/2", "", passed))
+	for _, c := range []struct {
+		name  string
+		files []string
+		lost  []string
+	}{
+		{"both shards", []string{r.results("0/2", variant), r.results("1/2", variant, passed)}, nil},
+		{"the second lost", []string{r.results("0/2", variant)}, []string{variant + " (shard 1 of 2)"}},
+		{"the first lost, which had nothing to run", []string{r.results("1/2", variant, passed)}, []string{variant + " (shard 0 of 2)"}},
+		{"by packages", []string{r.results("", variant, passed)}, nil},
+		{"none, and no map before holds the variant", nil, nil},
+	} {
+		m, done, printed, err := r.merge(append(slices.Clone(plain), c.files...)...)
+		if err != nil || !slices.Equal(done.Rest.LostPasses, c.lost) || (m.RanCommit == secondCommit) != (c.lost == nil) {
+			t.Errorf("%s: %v, lost %q, every test ran at %s; want lost %q", c.name, err, done.Rest.LostPasses, short(m.RanCommit), c.lost)
+		}
+		if c.lost != nil && !strings.Contains(printed, "nothing is there of the pass of "+c.lost[0]) {
+			t.Errorf("%s: merge printed\n%s", c.name, printed)
+		}
+	}
+}
+
 // Two runs after merges, the first of which lost a job: the second counts
 // the landings since the last run in which every test ran, and then the map
 // says the second one's commit.
@@ -680,6 +726,29 @@ func TestTheLandingsCountSinceEveryTestLastRan(t *testing.T) {
 		if got := allRanAt(g, &c.m); got != c.want {
 			t.Errorf("%s: since %s, want %s", c.name, short(got), short(c.want))
 		}
+	}
+}
+
+// What the map before says of the plain runs is carried on: how long a test
+// took that is recorded again, and, by a recording of a part whose plan has
+// no rest, which commit every test last ran on.
+func TestWhatThePlainRunsSaidIsCarriedOn(t *testing.T) {
+	t.Parallel()
+	r := newRestRun(t, func(_ *clone, m *testimpact.Map) {
+		m.Tests[0].PlainMillis, m.Tests[1].PlainMillis, m.RanCommit = 9000, 8000, firstCommit
+	})
+	m, _, _, err := r.merge(append(slices.Clone(r.shards), r.results("0/2", ""), r.results("1/2", "", ranTest{ID: testG, Ended: ranSkipped, Millis: 5}))...)
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	if f, g := recordOf(t, m, "TestF"), recordOf(t, m, "TestG"); f.PlainMillis != 9000 || g.PlainMillis != 8000 {
+		t.Errorf("the plain runs of TestF and TestG took %d and %d ms by the map, want 9000 and 8000: one was recorded, and the other skipped itself", f.PlainMillis, g.PlainMillis)
+	}
+	r.before.FullCommit = secondCommit
+	r.previous = r.writeMap("before", r.before)
+	_, r.plan = r.clone.plan("-map", r.previous)
+	if m, _, _, err := r.merge(r.shards[0]); err != nil || m.RanCommit != firstCommit {
+		t.Errorf("a recording of a part without a rest: %v, every test last ran at %s, want still %s", err, short(m.RanCommit), short(firstCommit))
 	}
 }
 

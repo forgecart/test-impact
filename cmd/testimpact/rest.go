@@ -179,7 +179,6 @@ func dealRest(p testimpact.Plan, m *testimpact.Map, tests map[string][]string, m
 		}
 		filled += held[i]
 	}
-	most = min(most, len(loads)+rest.Tests)
 	count := max(len(loads), int(min((filled+given-1)/given, int64(most))), 1)
 	for ; ; count++ {
 		all := append(slices.Clone(held), make([]int64, count-len(held))...)
@@ -319,8 +318,8 @@ type restDone struct {
 	// Lost are the tests that were to be recorded, that the map before holds
 	// and that no shard does: a shard was lost.
 	Lost []string `json:"lost,omitempty"`
-	// LostPasses are the variants the map before holds and of whose pass
-	// neither a shard nor a result is there.
+	// LostPasses are the variants of whose pass, or of a shard of it,
+	// nothing is there (lostOfPass).
 	LostPasses []string `json:"lostPasses,omitempty"`
 }
 
@@ -362,7 +361,7 @@ func (d *restDone) missing() string {
 		parts = append(parts, fmt.Sprintf("%d tests that were to be recorded were not (%s first)", n, d.Lost[0]))
 	}
 	if len(d.LostPasses) > 0 {
-		parts = append(parts, "nothing of the pass of "+strings.Join(d.LostPasses, ", ")+" is there")
+		parts = append(parts, "nothing is there of the pass of "+strings.Join(d.LostPasses, ", "))
 	}
 	return strings.Join(parts, ", ")
 }
@@ -411,22 +410,52 @@ func restOf(cfg *testimpact.Config, g *git, root string, m, before, fresh *testi
 	if err != nil {
 		return nil, err
 	}
-	recorded, passes := map[string]bool{}, map[string]int{}
+	recorded := map[string]bool{}
 	for _, t := range fresh.Tests {
 		recorded[t.ID()] = true
 	}
+	plain := 0
 	for _, shard := range shards {
-		passes[shard.Variant]++
+		if shard.Variant == "" {
+			plain++
+		}
 	}
-	lostMap := passes[""] < len(whole.Rest.Shards)
-	for _, file := range ran {
-		passes[file.Variant]++
-	}
-	var variants []string
+	var lostPasses []string
 	for _, v := range cfg.Variants {
-		variants = append(variants, v.Name)
+		lostPasses = append(lostPasses, lostOfPass(v.Name, before, len(whole.Rest.Shards), shards, ran)...)
 	}
-	return foldRest(m, before, whole, recorded, lostMap, tree, passes, variants, ran), nil
+	return foldRest(m, before, whole, recorded, plain < len(whole.Rest.Shards), lostPasses, tree, ran), nil
+}
+
+// lostOfPass names what is not there of a variant's pass, for a verdict's
+// line: the whole pass, where the map before holds the variant and neither a
+// shard nor a result of it is there, and, where its results are by shard,
+// each shard of the plan without one. Of a pass whose packages were named
+// (-packages) nothing says which others it was to run.
+func lostOfPass(variant string, before *testimpact.Map, of int, shards []*testimpact.Map, ran []*ranFile) []string {
+	there, byShard := false, map[string]bool{}
+	for _, shard := range shards {
+		there = there || shard.Variant == variant
+	}
+	for _, file := range ran {
+		if file.Variant != variant {
+			continue
+		}
+		there = true
+		if file.Shard != "" {
+			byShard[file.Shard] = true
+		}
+	}
+	if !there && before != nil && slices.Contains(before.Variants, variant) {
+		return []string{variant}
+	}
+	var lost []string
+	for shard := range of {
+		if len(byShard) > 0 && !byShard[fmt.Sprintf("%d/%d", shard, of)] {
+			lost = append(lost, fmt.Sprintf("%s (shard %d of %d)", variant, shard, of))
+		}
+	}
+	return lost
 }
 
 // foldRest holds the results of a run's plain runs (ran) against its plan
@@ -448,12 +477,11 @@ func restOf(cfg *testimpact.Config, g *git, root string, m, before, fresh *testi
 //     from there.
 //
 // recorded are the tests the shards' maps hold, and lostMap says that fewer
-// maps are there than the plan has shards. tree are the tests of the tree by
-// package, passes the number of the files, maps and results, of each pass,
-// and variants the variants the config names. before is nil without a map
-// before.
-func foldRest(m, before *testimpact.Map, whole *recordingPlan, recorded map[string]bool, lostMap bool, tree map[string][]string, passes map[string]int, variants []string, ran []*ranFile) *restDone {
-	done := &restDone{Failed: map[string]plainFailure{}, Unjudged: map[string][]string{}}
+// maps are there than the plan has shards; lostPasses is what is not there
+// of the variants' passes (lostOfPass). tree are the tests of the tree by
+// package. before is nil without a map before.
+func foldRest(m, before *testimpact.Map, whole *recordingPlan, recorded map[string]bool, lostMap bool, lostPasses []string, tree map[string][]string, ran []*ranFile) *restDone {
+	done := &restDone{Failed: map[string]plainFailure{}, Unjudged: map[string][]string{}, LostPasses: lostPasses}
 	// What each pass says of a test: the worst of what its files say.
 	said := map[string]map[string]ranTest{}
 	for _, file := range ran {
@@ -546,13 +574,6 @@ func foldRest(m, before *testimpact.Map, whole *recordingPlan, recorded map[stri
 				if _, ok := was[id]; ok || lostMap {
 					done.Lost = append(done.Lost, id)
 				}
-			}
-		}
-	}
-	if before != nil {
-		for _, variant := range before.Variants {
-			if slices.Contains(variants, variant) && passes[variant] == 0 {
-				done.LostPasses = append(done.LostPasses, variant)
 			}
 		}
 	}

@@ -207,7 +207,7 @@ func TestATestThatDidNotRunIsNotJudged(t *testing.T) {
 		"testimpact: e2e: not judged: 28 tests of the rest did not run (its job died): e2e/b Testx, ",
 		", " + ids[namedMost-1] + " and 8 more\n",
 		"testimpact: e2e: not judged in the pass of the variant proxy: neither a shard nor a result of it is there\n",
-		"after the merge 1 tests were recorded and 1 ran plainly, and not every test ran (29 tests of the rest have no result, nothing of the pass of proxy is there); every test last ran together at",
+		"after the merge 1 tests were recorded and 1 ran plainly, and not every test ran (29 tests of the rest have no result, nothing is there of the pass of proxy); every test last ran together at",
 	} {
 		if !strings.Contains(printed, line) {
 			t.Errorf("backstop printed\n%s\nwant %q", printed, line)
@@ -485,7 +485,7 @@ func TestLevelsCountsARunWhoseRestRanPlainly(t *testing.T) {
 	}{
 		{"a test without a result", &restDone{Unjudged: map[string][]string{"its job died": {"e2e/a TestO"}}}, "not every test ran: 1 tests of the rest have no result"},
 		{"a lost shard", &restDone{Lost: []string{"e2e/a TestF"}}, "not every test ran: 1 tests that were to be recorded were not (e2e/a TestF first)"},
-		{"a lost pass", &restDone{LostPasses: []string{"proxy"}}, "not every test ran: nothing of the pass of proxy is there"},
+		{"a lost pass", &restDone{LostPasses: []string{"proxy"}}, "not every test ran: nothing is there of the pass of proxy"},
 		{"nothing said", nil, "nothing says how the tests ended that ran plainly"},
 	} {
 		r = newFullRun(t, shadowNarrows)
