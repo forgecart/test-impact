@@ -4,6 +4,8 @@
 package testimpact_test
 
 import (
+	"cmp"
+	"fmt"
 	"maps"
 	"path"
 	"slices"
@@ -498,7 +500,7 @@ func kitTree(kit, clause string) map[string]string {
 		"libs/kit/kit.go":               kit,
 		"libs/kit/kit_internal_test.go": "package kit\n\nimport \"testing\"\n\nfunc TestInternal(t *testing.T) { Helper() }\n",
 		"libs/kit/kit_test.go":          "package kit_test\n\nimport \"testing\"\n\nfunc TestExternal(t *testing.T) {}\n",
-		"libs/kit/sources_test.go":      "package " + clause + "\n\nimport \"embed\"\n\n//go:embed *.go golden\nvar sources embed.FS\n",
+		"libs/kit/sources_test.go":      "package " + clause + "\n\nimport \"embed\"\n\n//go:embed *.go golden\nvar Sources embed.FS\n",
 		"libs/kit/golden/a.txt":         "one\n",
 		"libs/app/app.go":               "package app\n\nfunc Run() {}\n",
 		"libs/app/app_test.go":          "package app\n\nimport \"testing\"\n\nfunc TestUses(t *testing.T) {}\n\nfunc TestOther(t *testing.T) {}\n",
@@ -542,8 +544,8 @@ func selectKit(t *testing.T, old, updated map[string]string, changes ...testimpa
 // tests of the package alone, those of its external test package among
 // them: the go command builds both into the one test binary of the
 // directory, and no other binary links the variable. A test of a package
-// that imports it is not picked for having executed the package. No test of
-// this package names the variable, so that all of them stand for it.
+// that imports it is not picked for having executed the package. The variable
+// of this package is exported, so that all of its tests stand for it.
 func TestAFileATestFileEmbedsReachesTheTestsOfItsPackageAlone(t *testing.T) {
 	t.Parallel()
 	kitTests := []string{"libs/kit TestExternal", "libs/kit TestInternal"}
@@ -557,7 +559,7 @@ func TestAFileATestFileEmbedsReachesTheTestsOfItsPackageAlone(t *testing.T) {
 			if !slices.Equal(got, kitTests) {
 				t.Errorf("picked %q, want the tests of libs/kit alone, %q", got, kitTests)
 			}
-			want := "a test of libs/kit, whose test binary alone links sources of libs/kit/sources_test.go, whose patterns take libs/kit/golden/a.txt, which changed (every test of the package stands for it: no test of the package names it)"
+			want := "a test of libs/kit, whose test binary alone links Sources of libs/kit/sources_test.go, whose patterns take libs/kit/golden/a.txt, which changed (every test of the package stands for it: Sources is exported, and another package of the test binary may read it)"
 			if reasons["libs/kit TestInternal"] != want {
 				t.Errorf("the reasons of TestInternal = %q, want %q", reasons["libs/kit TestInternal"], want)
 			}
@@ -586,8 +588,8 @@ func TestAFileATestFileEmbedsReachesTheTestsOfItsPackageAlone(t *testing.T) {
 
 // Where a directive of a Go file of the package that is no test file takes
 // the file too, in the tree under test or as the map's commit had a file
-// that changed, the rule stands as it always was: every test that executed
-// the package.
+// that changed, or may have where that one does not parse, the rule stands as
+// it always was: every test that executed the package.
 func TestAFileTheEmbeddingPackageItselfTakesStillReachesItsImporters(t *testing.T) {
 	t.Parallel()
 	withGolden := "package kit\n\nimport \"embed\"\n\n//go:embed golden\nvar Golden embed.FS\n\nfunc Helper() int { return 1 }\n\nfunc Other() int { return 2 }\n"
@@ -599,6 +601,7 @@ func TestAFileTheEmbeddingPackageItselfTakesStillReachesItsImporters(t *testing.
 	}{
 		{"in the tree under test", withGolden, withGolden, nil},
 		{"as the map's commit had it", withGolden, withoutGolden, []testimpact.Change{{Path: "libs/kit/kit.go", Status: 'M'}}},
+		{"in a file that did not parse at the map's commit", withGolden + "\nfunc {\n", withoutGolden, []testimpact.Change{{Path: "libs/kit/kit.go", Status: 'M'}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -657,21 +660,31 @@ func TestThrough(t *testing.T) { check(t) }
 func TestApart(t *testing.T) { New() }
 `
 
-// selectSeen selects for a change to the file of libs/kit, which has the
-// status given, over a map in which every test of the files executed New. It
-// returns the picks, without the directory libs/, and every reason of each.
-func selectSeen(t *testing.T, cfg *testimpact.Config, files map[string]string, file string, status byte) ([]string, map[string]string) {
-	t.Helper()
+// seenInput asks for a change to the file of libs/kit, which has the status
+// given, over a map in which every test of the files but those idle executed
+// New. Of libs/kit TestQuick took the least time, and any test of another
+// package less.
+func seenInput(cfg *testimpact.Config, files map[string]string, file string, status byte, idle ...string) testimpact.Input {
 	old, updated, tests := maps.Clone(files), maps.Clone(files), map[string][]string{}
 	var recorded []testimpact.Recorded
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		if !strings.HasSuffix(name, "_test.go") {
+		if !strings.HasSuffix(name, "_test.go") || !cfg.Built(name, []byte(files[name])) {
 			continue
 		}
 		dir := path.Dir(name)
 		for _, test := range testimpact.TestsOf([]byte(files[name])) {
+			rec := testimpact.Recorded{Test: testimpact.Test{Package: dir, Name: test, Passed: true, Millis: 100}, Funcs: []string{"libs/kit/kit.go#New"}}
+			switch {
+			case dir != "libs/kit":
+				rec.Millis = 1
+			case test == "TestQuick":
+				rec.Millis = 10
+			}
+			if slices.Contains(idle, test) {
+				rec.Funcs = nil
+			}
 			tests[dir] = append(tests[dir], test)
-			recorded = append(recorded, testimpact.Recorded{Test: testimpact.Test{Package: dir, Name: test, Passed: true, Millis: 100}, Funcs: []string{"libs/kit/kit.go#New"}})
+			recorded = append(recorded, rec)
 		}
 	}
 	switch status {
@@ -682,7 +695,7 @@ func selectSeen(t *testing.T, cfg *testimpact.Config, files map[string]string, f
 	case 'D':
 		delete(updated, "libs/kit/"+file)
 	}
-	plan := selectPlan(t, testimpact.Input{
+	return testimpact.Input{
 		Config: cfg,
 		Map: testimpact.Build("c0", "libs", nil, recorded, map[string]testimpact.Package{
 			"libs/app": {Imports: []string{"libs/kit"}},
@@ -690,7 +703,14 @@ func selectSeen(t *testing.T, cfg *testimpact.Config, files map[string]string, f
 		}),
 		Tests: tests, Source: source{old: old, updated: updated},
 		Changes: []testimpact.Change{{Path: "libs/kit/" + file, Status: status}},
-	})
+	}
+}
+
+// selectSeen returns the picks of a selection, without the directory libs/, and
+// every reason of each.
+func selectSeen(t *testing.T, in testimpact.Input) ([]string, map[string]string) {
+	t.Helper()
+	plan := selectPlan(t, in)
 	if plan.Mode == testimpact.ModeFull {
 		t.Fatalf("the plan runs every test: %q", plan.Full)
 	}
@@ -745,21 +765,25 @@ func TestAFileATestFileEmbedsReachesTheTestsThatNameItsVariable(t *testing.T) {
 			readers + ", kit TestOut", "",
 		},
 		{
-			"a variable of the external test package, and another of that name in the package",
+			"a variable and a helper of the external test package, and others of those names in the package",
 			map[string]string{
 				"kit/kit_test.go": "package kit\n\nimport \"testing\"\n\nfunc TestApart(t *testing.T) { New() }\n",
-				"kit/out_test.go": "package kit_test\n\nimport (\n\t_ \"embed\"\n\t\"testing\"\n)\n\n//go:embed golden.txt\nvar text string\n\nfunc TestOut(t *testing.T) { _ = text }\n\nfunc TestNone(t *testing.T) {}\n",
-				"kit/other.go":    "package kit\n\nfunc Other() string { return text }\n",
-				"kit/text.go":     "package kit\n\nvar text = \"\"\n",
+				"kit/out_test.go": "package kit_test\n\nimport (\n\t_ \"embed\"\n\t\"testing\"\n)\n\n//go:embed golden.txt\nvar text string\n\nfunc load() string { return text }\n\nfunc TestOut(t *testing.T) { _ = load() }\n\nfunc TestNone(t *testing.T) {}\n",
+				"kit/other.go":    "package kit\n\nfunc Other() string { return text + load() }\n",
+				"kit/text.go":     "package kit\n\nvar text = \"\"\n\nfunc load() string { return \"\" }\n",
 			},
 			"kit TestOut",
-			"kit TestOut: references the //go:embed variable text of libs/kit/out_test.go" + takes,
+			"kit TestOut: references load, which references the //go:embed variable text of libs/kit/out_test.go" + takes,
 		},
 		{
 			"the readers of each variable that takes it",
 			map[string]string{"kit/more_test.go": "package kit\n\nimport (\n\t\"embed\"\n\t\"testing\"\n)\n\n//go:embed *.txt\nvar all embed.FS\n\nfunc TestAll(t *testing.T) { _ = all }\n\nfunc TestNone(t *testing.T) { New() }\n"},
 			"kit TestAll, " + readers,
 			"kit TestAll: references the //go:embed variable all of libs/kit/more_test.go" + takes,
+		},
+		{
+			"not those of a variable that takes another file",
+			map[string]string{"kit/more_test.go": "package kit\n\nimport (\n\t_ \"embed\"\n\t\"testing\"\n)\n\n//go:embed other.txt\nvar other string\n\nfunc TestOther(t *testing.T) { _ = other }\n"}, readers, "",
 		},
 		{
 			"through a variable that holds it, a function literal of one, and a method of a type of the test files",
@@ -779,12 +803,25 @@ func TestAFileATestFileEmbedsReachesTheTestsThatNameItsVariable(t *testing.T) {
 			"another thing of its name in a Go file of the package that is no test file",
 			map[string]string{"kit/other.go": "package kit\n\ntype note struct{ text string }\n\nfunc (n note) String() string {\n\ttext := n.text\n\treturn text\n}\n"}, readers, "",
 		},
+		{
+			"a field of its name in the literals of a Go file of the package that is no test file",
+			map[string]string{"kit/other.go": "package kit\n\ntype note struct{ text string }\n\n" +
+				"var notes = []any{note{text: \"a\"}, &note{text: \"b\"}, struct{ text string }{text: \"c\"}, []*note{{text: \"d\"}}, map[string][]note{\"e\": {{text: \"f\"}}}}\n"}, readers, "",
+		},
+		{
+			"a parameter of its name as a key of a map in a Go file of the package that is no test file",
+			map[string]string{"kit/other.go": "package kit\n\nfunc known(text string) map[string]bool { return map[string]bool{text: true} }\n"}, readers, "",
+		},
+		{
+			"the flag that starts a test in a comment, and as a field",
+			map[string]string{"kit/other.go": "package kit\n\n// Run it alone with -test.run=^TestApart$.\ntype test struct{ run string }\n\nfunc (test test) name() string { return test.run }\n"}, readers, "",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			for _, status := range "MAD" {
-				got, reasons := selectSeen(t, fixtureConfig(t), seenPackage(c.files), "golden.txt", byte(status))
+				got, reasons := selectSeen(t, seenInput(fixtureConfig(t), seenPackage(c.files), "golden.txt", byte(status)))
 				if want := slices.Sorted(strings.SplitSeq(c.want, ", ")); !slices.Equal(got, want) {
 					t.Errorf("the file has status %c: picked %q, want %q", status, got, want)
 				}
@@ -812,76 +849,121 @@ func TestAFileATestFileEmbedsWhoseReadersCannotBeToldReachesItsPackage(t *testin
 		name   string
 		config func(*testing.T) *testimpact.Config
 		files  map[string]string
-		why    string
+		// of is what the reasons say is linked, text of the test file where
+		// it is empty, and why their end.
+		of, why string
 	}{
 		{
 			"the test files cannot be read by name", fixtureConfig,
 			more("import _ \"unsafe\"\n\n//go:linkname now runtime.nanotime\nfunc now() int64"),
-			"libs/kit/more_test.go of the package has a //go:linkname directive",
+			"", "libs/kit/more_test.go of the package has a //go:linkname directive",
 		},
 		{
 			"no single variable follows the directive", fixtureConfig,
 			map[string]string{"kit/kit_test.go": strings.Replace(seenTest, "var text string", "var text, other string", 1)},
-			"no variable of its own follows the directive",
+			"the //go:embed directive of libs/kit/kit_test.go", "no variable of its own follows the directive",
 		},
 		{
 			"a blank variable", fixtureConfig,
 			map[string]string{"kit/kit_test.go": strings.Replace(seenTest, "var text string", "var _ string\n\nvar text string", 1)},
-			"no variable of its own follows the directive",
+			"_ of libs/kit/kit_test.go", "no variable of its own follows the directive",
 		},
 		{
 			"an exported variable", fixtureConfig,
 			map[string]string{"kit/kit_test.go": strings.ReplaceAll(seenTest, "text", "Text")},
-			"Text is exported, and another package of the test binary may read it",
+			"Text of libs/kit/kit_test.go", "Text is exported, and another package of the test binary may read it",
 		},
 		{
 			"an exported variable beside one whose readers are told", fixtureConfig,
 			more("import \"embed\"\n\n//go:embed *.txt\nvar All embed.FS"),
-			"All is exported, and another package of the test binary may read it",
+			"All of libs/kit/more_test.go", "All is exported, and another package of the test binary may read it",
 		},
 		{
 			"a Go file that is no test file names it", fixtureConfig,
 			map[string]string{"kit/other.go": "package kit\n\nfunc Text() string { return text }\n"},
-			"libs/kit/other.go, which is no test file, names text",
+			"", "libs/kit/other.go, which is no test file, names text",
 		},
 		{
 			"the config lists the package as generated code", generated, nil,
-			"the config lists libs/kit as generated code",
+			"", "the config lists libs/kit as generated code",
 		},
 		{
 			"a test file is generated code", fixtureConfig,
 			map[string]string{"kit/more_test.go": "// Code generated by mocks. DO NOT EDIT.\n\npackage kit\n"},
-			"libs/kit/more_test.go is generated code",
+			"", "libs/kit/more_test.go is generated code",
+		},
+		{
+			"a Go file that is no test file names a helper that does", fixtureConfig,
+			map[string]string{"kit/more_test.go": "package kit\n\nfunc read() string { return text }\n", "kit/other.go": "package kit\n\nfunc Text() string { return read() }\n"},
+			"", "libs/kit/other.go, which is no test file, names read, and read of libs/kit/more_test.go reads the variable",
+		},
+		{
+			"a Go file that is no test file names a type, a method of which does", fixtureConfig,
+			map[string]string{
+				"kit/more_test.go": "package kit\n\ntype note struct{}\n\nfunc (note) String() string { return text }\n",
+				"kit/other.go":     "package kit\n\nimport \"fmt\"\n\nfunc Text() string { return fmt.Sprint(note{}) }\n",
+			},
+			"", "libs/kit/other.go, which is no test file, names note, and note.String of libs/kit/more_test.go reads the variable",
+		},
+		{
+			"a Go file that is no test file names a variable that holds it", fixtureConfig,
+			map[string]string{"kit/more_test.go": "package kit\n\nvar held = []string{text}\n", "kit/other.go": "package kit\n\nfunc Text() string { return held[0] }\n"},
+			"", "libs/kit/other.go, which is no test file, names held, and held of libs/kit/more_test.go reads the variable",
+		},
+		{
+			"a Go file that is no test file names it as a key of a map", fixtureConfig,
+			map[string]string{"kit/other.go": "package kit\n\nvar known = map[string]bool{text: true}\n"},
+			"", "libs/kit/other.go, which is no test file, names text",
+		},
+		{
+			"a Go file that is no test file names it as a key of a map in a list", fixtureConfig,
+			map[string]string{"kit/other.go": "package kit\n\nvar known = []map[string]bool{{text: true}}\n"},
+			"", "libs/kit/other.go, which is no test file, names text",
+		},
+		{
+			"a Go file that is no test file names it as a key of a map type of its own", fixtureConfig,
+			map[string]string{"kit/other.go": "package kit\n\ntype set map[string]bool\n\nvar known = set{text: true}\n"},
+			"", "libs/kit/other.go, which is no test file, names text",
+		},
+		{
+			"a helper takes the name of a predeclared function, which a Go file that is no test file calls", fixtureConfig,
+			map[string]string{"kit/more_test.go": "package kit\n\nfunc min(string, string) string { return text }\n", "kit/other.go": "package kit\n\nfunc Least() string { return min(\"a\", \"b\") }\n"},
+			"", "libs/kit/other.go, which is no test file, names min, and min of libs/kit/more_test.go reads the variable",
+		},
+		{
+			"a Go file that is no test file may start a test", fixtureConfig,
+			map[string]string{"kit/again.go": "package kit\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n)\n\nfunc Again(match string) error { return exec.Command(os.Args[0], \"-test.run=\"+match).Run() }\n"},
+			"", "libs/kit/again.go holds the flag test.run, by which a test may start another",
 		},
 		{
 			"a test may start another", fixtureConfig,
 			more("import (\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestChild(t *testing.T) { _ = exec.Command(os.Args[0], \"-test.run=^TestDirect$\").Run() }"),
-			"libs/kit/more_test.go holds the flag test.run, by which a test may start another",
+			"", "libs/kit/more_test.go holds the flag test.run, by which a test may start another",
 		},
 		{
 			"TestMain comes to it", fixtureConfig,
 			more("import \"testing\"\n\nfunc size() int { return len(text) }\n\nfunc TestMain(m *testing.M) {\n\t_ = size()\n\tm.Run()\n}"),
-			"TestMain of libs/kit/more_test.go comes to it, which runs as every test's process starts",
+			"", "TestMain of libs/kit/more_test.go reads the variable, and runs as every test's process starts",
 		},
 		{
 			"an init function comes to it", fixtureConfig,
 			more("func init() { _ = text }"),
-			"init of libs/kit/more_test.go comes to it, which runs as every test's process starts",
+			"", "init of libs/kit/more_test.go reads the variable, and runs as every test's process starts",
 		},
 		{
 			"an initialiser that calls comes to it", fixtureConfig,
 			more("import \"strings\"\n\nvar lines = strings.Fields(text)"),
-			"lines of libs/kit/more_test.go comes to it, which runs as every test's process starts",
+			"", "lines of libs/kit/more_test.go reads the variable, and runs as every test's process starts",
 		},
 		{
 			"an initialiser that may fail comes to it", fixtureConfig,
 			more("var head = text[:2]"),
-			"head of libs/kit/more_test.go comes to it, which runs as every test's process starts",
+			"", "head of libs/kit/more_test.go reads the variable, and runs as every test's process starts",
 		},
 		{
 			"a method of a type of the package's other code comes to it", fixtureConfig,
 			more("func (k *Kit) String() string { return text }"),
-			"Kit.String of libs/kit/more_test.go comes to it, a method of a type of the package's other code, which may call it through an interface",
+			"", "Kit.String of libs/kit/more_test.go reads the variable, and is a method of Kit, which the package's non-test code declares and may call through an interface",
 		},
 		{
 			"a method of such a type, one of whose name the external test package defines", fixtureConfig,
@@ -889,7 +971,7 @@ func TestAFileATestFileEmbedsWhoseReadersCannotBeToldReachesItsPackage(t *testin
 				"kit/more_test.go": "package kit\n\nfunc (k *Kit) String() string { return text }\n",
 				"kit/out_test.go":  "package kit_test\n\ntype Kit struct{}\n",
 			},
-			"Kit.String of libs/kit/more_test.go comes to it, a method of a type of the package's other code, which may call it through an interface",
+			"", "Kit.String of libs/kit/more_test.go reads the variable, and is a method of Kit, which the package's non-test code declares and may call through an interface",
 		},
 		{
 			"a method of a type that no file of the package declares, one of whose name the external test package defines", fixtureConfig,
@@ -897,12 +979,12 @@ func TestAFileATestFileEmbedsWhoseReadersCannotBeToldReachesItsPackage(t *testin
 				"kit/more_test.go": "package kit\n\nfunc (Made) String() string { return text }\n",
 				"kit/out_test.go":  "package kit_test\n\ntype Made struct{}\n",
 			},
-			"Made.String of libs/kit/more_test.go comes to it, a method of a type of the package's other code, which may call it through an interface",
+			"", "Made.String of libs/kit/more_test.go reads the variable, and is a method of Made, which the package's non-test code declares and may call through an interface",
 		},
 		{
 			"a method of such a type, by an alias", fixtureConfig,
 			more("type same = Kit\n\nfunc (k *same) String() string { return text }"),
-			"same.String of libs/kit/more_test.go comes to it, a method of a type of the package's other code, which may call it through an interface",
+			"", "same.String of libs/kit/more_test.go reads the variable, and is a method of same, which is or was an alias, and may be called on any value of the type it stands for",
 		},
 		{
 			"a method of a type that another build has in the package's other code", fixtureConfig,
@@ -911,26 +993,240 @@ func TestAFileATestFileEmbedsWhoseReadersCannotBeToldReachesItsPackage(t *testin
 				"kit/box_test.go":  "//go:build !linux\n\npackage kit\n\ntype box struct{}\n",
 				"kit/more_test.go": "package kit\n\nfunc (box) String() string { return text }\n",
 			},
-			"box.String of libs/kit/more_test.go comes to it, a method of a type of the package's other code, which may call it through an interface",
+			"", "box.String of libs/kit/more_test.go reads the variable, and is a method of box, which the package's non-test code declares and may call through an interface",
 		},
 		{
-			"no test names it", fixtureConfig,
-			map[string]string{"kit/kit_test.go": strings.NewReplacer("_ = text", "", "check(t)", "").Replace(seenTest)},
-			"no test of the package names it",
+			"a method of a type that one build's test file defines, and another's makes an alias", fixtureConfig,
+			map[string]string{
+				"kit/box_test.go":   "//go:build linux\n\npackage kit\n\ntype box struct{}\n",
+				"kit/crate_test.go": "//go:build !linux\n\npackage kit\n\ntype box = Kit\n",
+				"kit/more_test.go":  "package kit\n\nfunc (box) String() string { return text }\n",
+			},
+			"", "box.String of libs/kit/more_test.go reads the variable, and is a method of box, which is or was an alias, and may be called on any value of the type it stands for",
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			got, reasons := selectSeen(t, c.config(t), seenPackage(c.files), "golden.txt", 'M')
+			got, reasons := selectSeen(t, seenInput(c.config(t), seenPackage(c.files), "golden.txt", 'M'))
+			want := "a test of libs/kit, whose test binary alone links " + cmp.Or(c.of, "text of libs/kit/kit_test.go") + ", whose patterns take libs/kit/golden.txt, which changed (every test of the package stands for it: " + c.why + ")"
 			for _, test := range []string{"kit TestApart", "kit TestDirect", "kit TestThrough"} {
-				if !slices.Contains(got, test) || !strings.Contains(reasons[test], "(every test of the package stands for it: "+c.why+")") {
-					t.Errorf("picked %q, %s for %q, want every test of the package, for %q", got, test, reasons[test], c.why)
+				if reasons[test] != want {
+					t.Errorf("picked %q, %s for %q, want every test of the package, for %q", got, test, reasons[test], want)
 				}
 			}
 			if slices.Contains(got, "app TestRun") {
 				t.Errorf("picked %q, want no test of another package", got)
 			}
 		})
+	}
+}
+
+// Where the package's own code embeds the file as well, it reaches the tests
+// that executed the package, and beside them those that read the variable of
+// the test file, which may run none of the package's code.
+func TestAFileThatThePackageAndATestFileEmbedReachesTheReadersOfBoth(t *testing.T) {
+	t.Parallel()
+	const executed = "executed the package libs/kit, one of whose //go:embed patterns takes libs/kit/golden.txt, which changed"
+	const names = "references the //go:embed variable text of libs/kit/kit_test.go, whose patterns take libs/kit/golden.txt, which changed"
+	own := map[string]string{"kit/own.go": "package kit\n\nimport _ \"embed\"\n\n//go:embed golden.txt\nvar own string\n\nfunc Own() string { return own }\n"}
+	exported := map[string]string{"kit/kit_test.go": strings.ReplaceAll(seenTest, "text", "Text")}
+	maps.Copy(exported, own)
+	cases := []struct {
+		name  string
+		files map[string]string
+		// idle are the tests that ran none of the package's code.
+		idle []string
+		// want are the picks, and direct the reasons of TestDirect.
+		want, direct string
+	}{
+		{"the tests that read it", own, []string{"TestDirect", "TestThrough"}, "app TestRun, kit TestApart, kit TestDirect, kit TestThrough", names},
+		{"no test ran the package's code", own, []string{"TestApart", "TestDirect", "TestRun", "TestThrough"}, "kit TestDirect, kit TestThrough", names},
+		{
+			"every test of the package, where those cannot be told", exported, []string{"TestApart", "TestDirect", "TestThrough"}, "app TestRun, kit TestApart, kit TestDirect, kit TestThrough",
+			"a test of libs/kit, whose test binary alone links Text of libs/kit/kit_test.go, whose patterns take libs/kit/golden.txt, which changed (every test of the package stands for it: Text is exported, and another package of the test binary may read it)",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			for _, status := range "MAD" {
+				got, reasons := selectSeen(t, seenInput(fixtureConfig(t), seenPackage(c.files), "golden.txt", byte(status), c.idle...))
+				if want := slices.Sorted(strings.SplitSeq(c.want, ", ")); !slices.Equal(got, want) {
+					t.Errorf("the file has status %c: picked %q, want %q", status, got, want)
+				}
+				if reasons["kit TestDirect"] != c.direct {
+					t.Errorf("the file has status %c: the reasons of TestDirect = %q, want %q", status, reasons["kit TestDirect"], c.direct)
+				}
+				if slices.Contains(got, "app TestRun") && reasons["app TestRun"] != executed {
+					t.Errorf("the file has status %c: the reasons of TestRun = %q, want %q", status, reasons["app TestRun"], executed)
+				}
+			}
+		})
+	}
+}
+
+// All that a file which no test reads can break is the build of the test
+// binary, which each of its tests shows: the cheapest runs, and none beside
+// the readers of another variable that takes the file.
+func TestAFileATestFileEmbedsThatNoTestReadsPicksTheCheapestTestOfItsPackage(t *testing.T) {
+	t.Parallel()
+	unread := strings.NewReplacer("_ = text", "", "check(t)", "").Replace(seenTest) + "\nfunc TestQuick(t *testing.T) {}\n"
+	with := func(file, body string) map[string]string {
+		return map[string]string{"kit/kit_test.go": unread, "kit/" + file: body}
+	}
+	const reason = "a test of libs/kit, whose test binary alone links text of libs/kit/kit_test.go, whose patterns take libs/kit/golden.txt, which changed: no test reads it, but it may break the build of the binary, in every test of it alike: the cheapest test of its binary"
+	cases := []struct {
+		name  string
+		files map[string]string
+		// want are the picks, and reason the reasons of TestQuick.
+		want, reason string
+	}{
+		{"only a helper that no test calls names it", with("kit_test.go", unread), "kit TestQuick", reason},
+		{"only a benchmark names it", with("bench_test.go", "package kit\n\nimport \"testing\"\n\nfunc BenchmarkText(b *testing.B) { _ = text }\n"), "kit TestQuick", reason},
+		{"only a test of another build names it", with("more_test.go", "//go:build another\n\npackage kit\n\nimport \"testing\"\n\nfunc TestMore(t *testing.T) { _ = text }\n"), "kit TestQuick", reason},
+		{"tests read another variable that takes the file", with("more_test.go", "package kit\n\nimport (\n\t\"embed\"\n\t\"testing\"\n)\n\n//go:embed *.txt\nvar all embed.FS\n\nfunc TestAll(t *testing.T) { _ = all }\n"), "kit TestAll", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			for _, status := range "MAD" {
+				got, reasons := selectSeen(t, seenInput(fixtureConfig(t), seenPackage(c.files), "golden.txt", byte(status)))
+				if !slices.Equal(got, []string{c.want}) || reasons["kit TestQuick"] != c.reason {
+					t.Errorf("the file has status %c: picked %q, TestQuick for %q, want %q, for %q", status, got, reasons["kit TestQuick"], c.want, c.reason)
+				}
+			}
+		})
+	}
+}
+
+// Where Go's rules do not tell what the tests ran against, as with an imported
+// map, or a Go file of the package does not parse, the rule stands as it always
+// was: the file reaches the tests that executed the package.
+func TestAFileATestFileEmbedsReachesTheUsersOfItsPackageWhereItsTestFilesDoNotTell(t *testing.T) {
+	t.Parallel()
+	imported := seenInput(fixtureConfig(t), seenPackage(nil), "golden.txt", 'M', "TestDirect")
+	imported.Map.Imported = true
+	for name, in := range map[string]testimpact.Input{
+		"an imported map":                          imported,
+		"a Go file that does not parse":            seenInput(fixtureConfig(t), seenPackage(map[string]string{"kit/other.go": "package kit\n\nfunc {\n"}), "golden.txt", 'M', "TestDirect"),
+		"a test file that does not parse, neither": seenInput(fixtureConfig(t), seenPackage(map[string]string{"kit/more_test.go": "package kit\n\nfunc {\n"}), "golden.txt", 'M', "TestDirect"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, reasons := selectSeen(t, in)
+			if want := []string{"app TestRun", "kit TestApart", "kit TestThrough"}; !slices.Equal(got, want) {
+				t.Errorf("picked %q, want %q", got, want)
+			}
+			if want := "executed the package libs/kit, one of whose //go:embed patterns takes libs/kit/golden.txt, which changed"; reasons["kit TestThrough"] != want {
+				t.Errorf("the reasons of TestThrough = %q, want %q", reasons["kit TestThrough"], want)
+			}
+		})
+	}
+}
+
+// A package whose tests the map does not hold runs them all, and the file that
+// one of its test files embeds has reached them.
+func TestAFileATestFileOfANewPackageEmbedsReachesItsTests(t *testing.T) {
+	t.Parallel()
+	files := seenPackage(map[string]string{"kit/kit_test.go": "package kit\n\nimport (\n\t\"embed\"\n\t\"testing\"\n)\n\n//go:embed *.go\nvar sources embed.FS\n\nfunc TestNew(t *testing.T) { New() }\n"})
+	old := maps.Clone(files)
+	old["libs/kit/kit.go"] = "// The kit.\n" + old["libs/kit/kit.go"]
+	plan := selectPlan(t, testimpact.Input{
+		Config: fixtureConfig(t),
+		Map: testimpact.Build("c0", "libs", nil, []testimpact.Recorded{{Test: testimpact.Test{Package: "libs/app", Name: "TestRun", Passed: true}}}, map[string]testimpact.Package{
+			"libs/app": {Imports: []string{"libs/kit"}},
+			"libs/kit": {Patterns: []string{"*.go"}},
+		}),
+		Tests:   map[string][]string{"libs/app": {"TestRun"}, "libs/kit": {"TestNew"}},
+		Source:  source{old: old, updated: files},
+		Changes: []testimpact.Change{{Path: "libs/kit/kit.go", Status: 'M'}},
+	})
+	if got, _ := picked(plan); !slices.Equal(got, []string{"TestNew"}) || len(plan.Unreached) > 0 {
+		t.Errorf("picked %q, and %q reach no test, want TestNew, and every file to reach one", got, plan.Unreached)
+	}
+}
+
+// A package of benchmarks alone has no test that the file could reach.
+func TestAFileThatAPackageOfBenchmarksEmbedsReachesNoTest(t *testing.T) {
+	t.Parallel()
+	files := seenPackage(map[string]string{"kit/kit_test.go": "package kit\n\nimport (\n\t_ \"embed\"\n\t\"testing\"\n)\n\n//go:embed golden.txt\nvar text string\n\nfunc BenchmarkText(b *testing.B) { _ = text }\n"})
+	plan := selectPlan(t, seenInput(fixtureConfig(t), files, "golden.txt", 'M'))
+	if got, _ := picked(plan); len(got) > 0 || !slices.Equal(plan.Unreached, []string{"libs/kit/golden.txt"}) {
+		t.Errorf("picked %q, and %q reach no test, want no test, and the file to reach none", got, plan.Unreached)
+	}
+}
+
+// readCounter counts how often a selection reads each file of the tree under
+// test.
+type readCounter struct {
+	source
+	reads map[string]int
+}
+
+func (c readCounter) New(file string) []byte {
+	c.reads[file]++
+	return c.source.New(file)
+}
+
+// The test files of a package may hold hundreds of //go:embed directives, and a
+// change may touch hundreds of files that one of them takes. A selection reads
+// each test file once, follows only the directives that take a changed file, and
+// each of these once. The test counts what the process allocates, so no other may
+// run beside it: it is not parallel.
+func TestTheDirectivesOfTestFilesAreFollowedOnceAndOnlyForTheFilesThatChanged(t *testing.T) {
+	const count = 400
+	// cost is what a selection allocates for so many changed files, in a package
+	// whose test file holds as many declarations as count says.
+	cost := func(changed int, decl func(at int) string) float64 {
+		body := "package kit\n\nimport (\n\t\"embed\"\n\t\"testing\"\n)\n"
+		for at := range count {
+			body += "\n" + decl(at) + "\n"
+		}
+		in := seenInput(fixtureConfig(t), seenPackage(map[string]string{"kit/kit_test.go": body}), "golden.txt", 'M')
+		for at := 1; at < changed; at++ {
+			in.Changes = append(in.Changes, testimpact.Change{Path: fmt.Sprintf("libs/kit/golden%d.txt", at), Status: 'M'})
+		}
+		// With its levels named, selectPlan selects once.
+		in.Levels = widestByName
+		counter := readCounter{in.Source.(source), map[string]int{}}
+		in.Source = counter
+		selectSeen(t, in)
+		if n := counter.reads["libs/kit/kit_test.go"]; n != 1 {
+			t.Errorf("a selection reads the test file %d times, want once", n)
+		}
+		return testing.AllocsPerRun(1, func() { selectSeen(t, in) })
+	}
+	// read declares a variable of its own below the directive, and a test of it.
+	read := func(at int, directive string) string {
+		return fmt.Sprintf("//%s\nvar text%d embed.FS\n\nfunc TestText%d(t *testing.T) { _ = text%d }", directive, at, at, at)
+	}
+	rest := func(directive func(at int) string) func(at int) string {
+		return func(at int) string {
+			if at == 0 {
+				return read(at, "go:embed golden*.txt")
+			}
+			return read(at, directive(at))
+		}
+	}
+	helpers := func(at int) string {
+		if at == 0 {
+			return read(at, "go:embed golden*.txt")
+		}
+		return fmt.Sprintf("func helper%d() embed.FS { return text0 }", at)
+	}
+	one := cost(1, rest(func(int) string { return " none" }))
+	for _, c := range []struct {
+		name string
+		// got is held against twice than.
+		got, than float64
+	}{
+		{"other directives take other files", cost(1, rest(func(at int) string { return fmt.Sprintf("go:embed other%d.txt", at) })), one},
+		{"other directives take the file too", cost(1, rest(func(int) string { return "go:embed golden.txt" })), one},
+		{"more files of one directive change", cost(40, helpers), cost(1, helpers)},
+	} {
+		if c.got > 2*c.than {
+			t.Errorf("%s: a selection makes %.0f allocations, want at most twice %.0f", c.name, c.got, c.than)
+		}
 	}
 }

@@ -972,12 +972,6 @@ func (r *testRefs) runners(how map[string]string) (runners map[int]string, why s
 	if r.why != "" {
 		return nil, r.why
 	}
-	naming := map[string][]int{}
-	for at, d := range r.decls {
-		for name := range d.refs {
-			naming[name] = append(naming[name], at)
-		}
-	}
 	runners = map[int]string{}
 	var queue []int
 	for at, d := range r.decls {
@@ -995,7 +989,7 @@ func (r *testRefs) runners(how map[string]string) (runners map[int]string, why s
 		if len(d.names) > 1 && !r.own[d.pkg+"."+name] {
 			return nil, "a test file of its package can see it, and " + d.key + " is a method of a type of its other code"
 		}
-		for _, at := range naming[name] {
+		for _, at := range r.naming(name) {
 			if _, had := runners[at]; !had {
 				runners[at] = "it references " + strings.TrimPrefix(runners[queue[0]], "it references ")
 				queue = append(queue, at)
