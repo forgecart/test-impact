@@ -115,11 +115,11 @@ func (st *sqlcState) reads(file string) (query, schema bool) {
 // commit hold, in the map's commit too. Elsewhere the two trees have the
 // same config.
 func (s *selection) typed() *sqlcState {
-	if s.sqlc != nil {
-		return s.sqlc
+	if s.read.sqlc != nil {
+		return s.read.sqlc
 	}
 	st := &sqlcState{entries: map[string][]sqlcEntry{}, broken: map[string]string{}}
-	s.sqlc = st
+	s.read.sqlc = st
 	if sqlc := s.in.Config.Generated.Sqlc; sqlc == nil || len(sqlc.ConfigFiles) == 0 {
 		return st
 	}

@@ -62,6 +62,33 @@ func MoveOwnOn(t Trust, ladders []Ladder, own, shared map[RuleID]string, outcome
 	return t.moveOwn(ladders, own, shared, outcome)
 }
 
+// SelectAfter is Select with what the selection of plan read (reading.go), as
+// the plan of another level of the same input takes it (judgeLevels).
+func SelectAfter(plan Plan, in Input) Plan {
+	in.read = plan.read
+	return Select(in)
+}
+
+// SinceRead is the selection of the files since the map's commit that the
+// selections of a plan share (readSince), for a test to see it is made once.
+func SinceRead(plan Plan) any { return plan.read.since }
+
+// KeptNotes lets two selections of one plan take a reading that makes a note
+// (keep), the second of them twice, and returns the notes of each and how
+// often it was read.
+func KeptNotes(note string) (first, second []string, reads int) {
+	table, r := map[string]kept[int]{}, &reading{}
+	by := []*selection{r.selection(Input{}), r.selection(Input{})}
+	for _, s := range append(by, by[1]) {
+		keep(s, table, "a file", func() int { reads++; s.note(note); return reads })
+	}
+	return by[0].notes, by[1].notes, reads
+}
+
+// Executors returns the places of the tests of m that executed a function of
+// the package in dir (index.testsOf).
+func Executors(cfg *Config, m *Map, dir string) []int { return newIndex(m, cfg).testsOf(dir) }
+
 // DiffFromBase is diffGo of a file a landing changed too, base being the
 // file as the change's base has it, and landedOnly of the same.
 func DiffFromBase(old, base, updated []byte) (change GoChange, landed []string) {
