@@ -1,0 +1,277 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package testimpact
+
+import (
+	"maps"
+	"path"
+	"slices"
+	"strings"
+)
+
+// reading is what the selections of one plan share: what one of them read of
+// the map, the config, the two trees and the files that differ, and worked
+// out from those alone. The levels of a plan are judged by one selection
+// each, which differ in Input.Levels and in nothing else (judgeLevels), and
+// every selection has a second one of the files since the map's commit
+// (readSince). They ask the same of the same files, and what they ask costs
+// far more than what they pick: the first that asks reads, and the others
+// take it from here.
+//
+// So nothing here may depend on a level, on what a selection picked, or on
+// which of them asked first. What does is the selection's own: its picks and
+// their reasons, its notes, and the names it followed already.
+type reading struct {
+	ix *index
+	// head are the tests of the tree under test, by ID; held says of each
+	// recorded test, by its place in the map, whether it is one of them, and
+	// place is the place of each that is, by ID.
+	head  map[string]bool
+	held  []bool
+	place map[string]int
+	// The rest is as the fields of selection say.
+	twice                         map[string]bool
+	start                         *startState
+	protos                        *protoSources
+	wholes                        *typeReader
+	dbs                           map[string]*dbState
+	bodies                        map[string][2]*bodies
+	structs, declared, interfaces map[string]map[string]bool
+	clauses                       map[string]string
+	pure                          map[string]pureDecls
+	embedded                      map[string]*embedSource
+	testDecls                     map[string]*testRefs
+	builders                      map[string]*builderReach
+	values                        map[string]map[string]bool
+	// sqlc is what the configs of sqlc say, nil until a change asks (typed),
+	// and landedIn the packages that may hold code of a landing that names a
+	// key of a keyed file, nil until one asks (landed).
+	sqlc     *sqlcState
+	landedIn []string
+	// changes are what each Go file of the changes differs in (changeOf),
+	// users what the files of a package name of a batch of changed names
+	// (usersIn), and landings what a landing left in a file that the change
+	// changed too (landedOf).
+	changes  map[changeKey]kept[changeRead]
+	users    map[usersKey]kept[[]fileUses]
+	landings map[string]kept[landingRead]
+	// since is what the files since the map's commit reach (readSince), nil
+	// until a selection asked.
+	since *sinceRead
+}
+
+// newReading reads what every selection of in starts from: the map's index,
+// the tests of the tree under test, and which files both a landing and the
+// change changed.
+func newReading(in Input) *reading {
+	r := &reading{
+		ix: newIndex(in.Map, in.Config), head: map[string]bool{}, held: make([]bool, len(in.Map.Tests)), place: map[string]int{}, twice: map[string]bool{},
+		start: newStartState(), protos: &protoSources{}, wholes: &typeReader{},
+		dbs: map[string]*dbState{}, bodies: map[string][2]*bodies{},
+		structs: map[string]map[string]bool{}, declared: map[string]map[string]bool{}, interfaces: map[string]map[string]bool{},
+		clauses: map[string]string{}, pure: map[string]pureDecls{}, embedded: map[string]*embedSource{}, testDecls: map[string]*testRefs{},
+		builders: map[string]*builderReach{}, values: map[string]map[string]bool{},
+		changes: map[changeKey]kept[changeRead]{}, users: map[usersKey]kept[[]fileUses]{}, landings: map[string]kept[landingRead]{},
+	}
+	for dir, names := range in.Tests {
+		for _, name := range names {
+			r.head[dir+" "+name] = true
+		}
+	}
+	for at, t := range in.Map.Tests {
+		if id := t.ID(); r.head[id] {
+			r.held[at], r.place[id] = true, at
+		}
+	}
+	if _, ok := in.Source.(BaseSource); ok {
+		since := map[string]bool{}
+		for _, c := range in.Since {
+			since[c.Path] = true
+		}
+		for _, c := range in.Changes {
+			if since[c.Path] {
+				r.twice[c.Path] = true
+			}
+		}
+	}
+	return r
+}
+
+// selection returns a new selection of in, which reads by r.
+func (r *reading) selection(in Input) *selection {
+	return &selection{
+		in: in, read: r,
+		ix: r.ix, head: r.head, held: r.held, place: r.place, twice: r.twice, start: r.start, protos: r.protos, wholes: r.wholes,
+		dbs: r.dbs, bodies: r.bodies, structs: r.structs, declared: r.declared, clauses: r.clauses, interfaces: r.interfaces, pure: r.pure,
+		embedded: r.embedded, testDecls: r.testDecls, builders: r.builders, values: r.values,
+		picks: map[int]*Pick{}, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{},
+		codeReached: map[int]bool{}, dropped: map[int]bool{}, landings: map[string]*landing{},
+	}
+}
+
+// withoutProtos returns r for a selection in which no proto file answers for
+// a descriptor and the Go files a build left are asked for nothing
+// (protoSeers): what a changed file and the users of a name say then is read
+// apart.
+func (r *reading) withoutProtos() *reading {
+	apart := *r
+	apart.protos = &protoSources{read: true}
+	apart.changes, apart.users = map[changeKey]kept[changeRead]{}, map[usersKey]kept[[]fileUses]{}
+	return &apart
+}
+
+// kept is a reading that the selections of a plan share (keep): what it
+// noted, and the files it asked landedOf of, in order, beside its value.
+type kept[V any] struct {
+	value        V
+	notes, asked []string
+}
+
+// keep returns what read says of key. The first selection of the plan that
+// asks reads, and the others are told the same, from table: nobody may change
+// what it returns. What read noted, and the landings it came by, each
+// selection notes for itself, as if it had read. read may pick nothing, and
+// may not ask for a level.
+func keep[K comparable, V any](s *selection, table map[K]kept[V], key K, read func() V) V {
+	found, ok := table[key]
+	if !ok {
+		noted, outer := len(s.notes), s.asked
+		s.asked = &found.asked
+		found.value = read()
+		s.asked = outer
+		found.notes = slices.Clone(s.notes[noted:])
+		table[key] = found
+	}
+	for _, note := range found.notes {
+		s.note(note)
+	}
+	for _, file := range found.asked {
+		s.landedOf(file)
+	}
+	return found.value
+}
+
+// note adds a note to those of the plan, once.
+func (s *selection) note(text string) {
+	if !slices.Contains(s.notes, text) {
+		s.notes = append(s.notes, text)
+	}
+}
+
+// changeKey names one reading of a changed Go file: with what the types of
+// its package and the proto files say of its initialisers, or without
+// (typed); and of what landed in it since the map's commit alone, for a file
+// the change changed too (landed).
+type changeKey struct {
+	file          string
+	typed, landed bool
+}
+
+// changeRead is what a changed Go file differs in, and what the proto files
+// answered while its initialisers were judged.
+type changeRead struct {
+	change GoChange
+	protos *protoAnswers
+}
+
+// changeOf returns what a changed Go file differs in (goChange). With typed
+// set the types of its package and the proto files are asked about its
+// initialisers, and protos says what the proto files answered.
+func (s *selection) changeOf(c Change, typed bool) (change GoChange, protos *protoAnswers) {
+	key := changeKey{file: c.Path, typed: typed, landed: s.landedOf(c.Path) != nil && s.sinceBase}
+	read := keep(s, s.read.changes, key, func() changeRead {
+		answered := &protoAnswers{}
+		if !typed {
+			return changeRead{change: s.goChange(c, nil, nil), protos: answered}
+		}
+		dir := path.Dir(c.Path)
+		return changeRead{change: s.goChange(c, s.resolverWithProtos(dir, true, answered), s.resolverWithProtos(dir, false, answered)), protos: answered}
+	})
+	return read.change, read.protos
+}
+
+// fileUses is what a Go file of the tree under test names of a batch of
+// changed names (findUses); ok is false for a file that does not parse, and
+// protos what the proto files answered for the initialisers that name one.
+type fileUses struct {
+	file   string
+	uses   Uses
+	ok     bool
+	protos *protoAnswers
+}
+
+// usersKey names what the files of the package user say of a batch of changed
+// names (batch.asks).
+type usersKey struct{ user, batch string }
+
+// asks names what a batch asks of a package: its own package, and the names
+// and members to look for.
+func (b batch) asks() string {
+	return strings.Join([]string{b.dir, b.pkg, strings.Join(sortedKeys(b.names), " "), strings.Join(sortedKeys(b.members), " ")}, "\n")
+}
+
+// usersIn returns the Go files of the package user, its test files among them
+// where the tree under test has tests of it, that hold one of the names or
+// members at all, each with what of it names one. names and members are those
+// of the batch b that user can read, and asks is b's (batch.asks).
+func (s *selection) usersIn(user string, b batch, asks string, names, members map[string]bool) []fileUses {
+	return keep(s, s.read.users, usersKey{user: user, batch: asks}, func() []fileUses {
+		files := s.in.Source.GoFiles(user)
+		if len(s.in.Tests[user]) > 0 {
+			files = append(files, s.in.Source.TestFiles(user)...)
+		}
+		var found []fileUses
+		for _, file := range files {
+			src := s.in.Source.New(file)
+			if src == nil || s.left != nil && s.left(file) || !mentions(src, names, members) {
+				continue
+			}
+			in := fileUses{file: file, protos: &protoAnswers{}}
+			in.uses, in.ok = findUses(src, s.in.Config.ImportPath(b.dir), b.pkg, user == b.dir, names, members, s.structIn(b.dir, false), s.resolverWithProtos(user, false, in.protos))
+			found = append(found, in)
+		}
+		return found
+	})
+}
+
+// landingRead is what a landing left in a file of the change (landedOf), and
+// what of the file is the landing's alone, for the selection's note.
+type landingRead struct {
+	landing *landing
+	left    []string
+}
+
+// sinceRead is what the files since the map's commit reach, by a selection of
+// their own (old), and the directories of the packages that came after the
+// map's commit (came). It is judged at every rule's widest level whatever the
+// levels of the plan, so it is one for all of them. It depends on the
+// selection it is made for in two things, which are the same at every level
+// too (withhold): the tests that one reached by code, of which none may stand
+// in for Seed, and the files of the change it judged apart from a landing.
+type sinceRead struct {
+	old     *selection
+	came    map[string]bool
+	reached map[int]bool
+	landed  map[string]bool
+}
+
+// readSince returns what the files since the map's commit reach (stale), and
+// selects it for the first selection of the plan alone (selectSince).
+func (s *selection) readSince(changes []Change) *sinceRead {
+	landed := map[string]bool{}
+	for file, l := range s.landings {
+		if l != nil {
+			landed[file] = true
+		}
+	}
+	if r := s.read.since; r != nil && maps.Equal(r.reached, s.codeReached) && maps.Equal(r.landed, landed) {
+		return r
+	}
+	r := &sinceRead{reached: maps.Clone(s.codeReached), landed: landed}
+	r.old, r.came = s.selectSince(changes)
+	// Its picks, and what they say, are all that is asked of it from now on.
+	r.old.spread, r.old.reasons = nil, nil
+	s.read.since = r
+	return r
+}

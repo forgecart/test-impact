@@ -62,7 +62,9 @@ func (s *selection) fieldsChange(dir, pkg string, fields map[string][]string, or
 	// codeReached holds every test of it, at any level the same.
 	all := s.aside()
 	reached := all.users(dir, pkg, names, nil, origin)
-	s.notes = append(s.notes, all.notes...)
+	for _, note := range all.notes {
+		s.note(note)
+	}
 	tests := slices.Sorted(maps.Keys(all.codeReached))
 	left := 0
 	for _, at := range tests {
@@ -140,10 +142,9 @@ func (s *selection) compile() {
 
 // aside returns a selection for the same change that has picked nothing.
 func (s *selection) aside() *selection {
-	return &selection{
-		in: s.in, ix: s.ix, head: s.head, picks: map[int]*Pick{}, place: s.place, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{}, start: s.start,
-		codeReached: map[int]bool{}, dropped: map[int]bool{}, twice: s.twice, landings: s.landings, protos: s.protos, wholes: s.wholes, sinceBase: s.sinceBase,
-	}
+	apart := s.read.selection(s.in)
+	apart.landings, apart.sinceBase = s.landings, s.sinceBase
+	return apart
 }
 
 // fieldReaders returns the tests that executed code which may tell that struct
