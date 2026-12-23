@@ -57,6 +57,7 @@ func TestAFileLeftToALaterRunRunsNoTestByARuleMarkedOnce(t *testing.T) {
 		doc      = "tools/steps/doc.go"
 		run      = "package steps\n\n// Run runs the steps.\nfunc Run() int {\n\treturn 1\n}\n"
 		docCode  = "// Package steps runs the gate's steps.\npackage steps\n\nfunc Doc() string { return \"steps\" }\n"
+		decides  = " changed: the selector's config decides every rule"
 	)
 	config := func(edit func(cfg *testimpact.Config)) *testimpact.Config {
 		cfg := onceConfig()
@@ -113,14 +114,29 @@ func TestAFileLeftToALaterRunRunsNoTestByARuleMarkedOnce(t *testing.T) {
 			name: "a workflow and a file no rule lists", edits: map[string]beforeAfter{workflow: {"a", "b"}, "docs/a.md": {"a", "b"}},
 			full: []string{"docs/a.md changed: no rule of the config says what it reaches (otherFiles: full)"}, noted: []string{workflow},
 		},
-		{name: "the config", edits: map[string]beforeAfter{testimpact.DefaultConfigFile: {"a", "b"}}, noted: []string{testimpact.DefaultConfigFile}},
 		{
-			name: "a config of another name", cfg: config(func(cfg *testimpact.Config) { cfg.File = "ci/selector.yaml" }),
+			name: "the config, marked by itself", cfg: configAt(testimpact.DefaultConfigFile, testimpact.DefaultConfigFile),
+			edits: map[string]beforeAfter{testimpact.DefaultConfigFile: {"a", "b"}}, noted: []string{testimpact.DefaultConfigFile},
+		},
+		{
+			name: "a config of another name, marked by itself", cfg: configAt("ci/selector.yaml", "ci/selector.yaml"),
 			edits: map[string]beforeAfter{"ci/selector.yaml": {"a", "b"}}, noted: []string{"ci/selector.yaml"},
 		},
 		{
+			name: "the config, which nothing marks", cfg: configAt(testimpact.DefaultConfigFile),
+			edits: map[string]beforeAfter{testimpact.DefaultConfigFile: {"a", "b"}}, full: []string{testimpact.DefaultConfigFile + decides},
+		},
+		{
 			name: "a config that its own rules list, not marked once", cfg: config(func(cfg *testimpact.Config) {
+				cfg.File = testimpact.DefaultConfigFile
 				cfg.FullRun = append(cfg.FullRun, testimpact.Rule{Pattern: testimpact.DefaultConfigFile, Why: "it chooses the tests"})
+			}),
+			edits: map[string]beforeAfter{testimpact.DefaultConfigFile: {"a", "b"}}, full: []string{testimpact.DefaultConfigFile + decides},
+		},
+		{
+			name: "a config that marks itself, and lists itself again without the mark", cfg: config(func(cfg *testimpact.Config) {
+				cfg.File = testimpact.DefaultConfigFile
+				cfg.FullRun = append(cfg.FullRun, testimpact.Rule{Pattern: testimpact.DefaultConfigFile, Why: "a", Once: true}, testimpact.Rule{Pattern: testimpact.DefaultConfigFile, Why: "it chooses the tests"})
 			}),
 			edits: map[string]beforeAfter{testimpact.DefaultConfigFile: {"a", "b"}}, full: []string{testimpact.DefaultConfigFile + " changed: it chooses the tests"},
 		},
@@ -199,7 +215,7 @@ func TestAFileLeftToALaterRunRunsNoTestByARuleMarkedOnce(t *testing.T) {
 // the plan of a change is marked once.
 func TestALaterRunIsLeftTheFilesOfTheRulesMarkedOnce(t *testing.T) {
 	t.Parallel()
-	cfg := onceConfig()
+	cfg := configAt(testimpact.DefaultConfigFile, testimpact.DefaultConfigFile)
 	cfg.FullRun = append(cfg.FullRun, testimpact.Rule{Pattern: "tools/record.sh", Why: "it records the map", RecordingOnly: true})
 	for file, want := range map[string]bool{
 		".github/workflows/ci.yml":     true,

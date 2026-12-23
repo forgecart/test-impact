@@ -61,6 +61,7 @@ func TestAFileLeftToALaterRunIsTestedInFullThere(t *testing.T) {
 		gate    = "tools/gate/gate.go"
 		renamed = ".github/workflows/gate.yml"
 		moved   = "more than its requirements: the go or toolchain line, a replace of anything but a module of the workspace by its own directory, an exclude, a retract, a godebug line, a comment"
+		decides = "the selector's config decides every rule"
 	)
 	on := func(pairs ...string) step {
 		files := map[string]string{}
@@ -70,6 +71,7 @@ func TestAFileLeftToALaterRunIsTestedInFullThere(t *testing.T) {
 		return step{files: files}
 	}
 	const gateRule = "  - {path: tools/gate/, why: \"the gate's own code\", once: true}\n"
+	marked := marksToo(provenRules, provenConfig)
 	unmarked := strings.Replace(provenRules, "own code\", once: true", "own code\"", 1)
 	unruled := strings.Replace(provenRules, gateRule, "", 1)
 	pin := strings.Replace(provenFiles[provenPin], "v1.0.0", "v1.1.0", 1)
@@ -110,27 +112,37 @@ func TestAFileLeftToALaterRunIsTestedInFullThere(t *testing.T) {
 		{name: "a new pinned tool", own: on("tools/pins/fmt/go.mod", "module example.com/pins/fmt\n"), noted: []string{"tools/pins/fmt/go.mod"}},
 		{name: "a pinned tool that is gone", own: on(provenPin, ""), noted: []string{provenPin}},
 		{
+			// The workspace is built from what its go.mod requires.
+			name: "a module that one of the workspace takes in by its directory", first: map[string]string{"libs/go.mod": provenFiles["libs/go.mod"] + "\nrequire example.com/pins/lint v0.0.0\n\nreplace example.com/pins/lint => ../tools/pins/lint\n"},
+			own: on(provenPin, pin), noted: []string{provenPin}, full: []string{runsEvery(provenPin, "tools/pins/lint is no module of the workspace file: it is built with versions of its own")},
+		},
+		{
 			// The versions of the workspace answer for it as ever.
 			name: "a module of the workspace under a rule marked once", first: map[string]string{provenConfig: strings.Replace(provenRules, "tools/pins/", "apps/", 1)},
 			own: on("apps/p/go.mod", "module "+fixturePrefix+"apps/p\n\ngo 1.26\n"), noted: []string{"apps/p/go.mod"}, full: []string{runsEvery("apps/p/go.mod", moved)},
 		},
-		{name: "the config", own: on(provenConfig, provenRules+"quiet: [docs/]\n"), noted: []string{provenConfig}},
+		{name: "the config, which nothing marks", own: on(provenConfig, provenRules+"quiet: [docs/]\n"), full: []string{runsEvery(provenConfig, decides)}},
+		{name: "the config, marked by itself", first: map[string]string{provenConfig: marked}, own: on(provenConfig, marked+"quiet: [docs/]\n"), noted: []string{provenConfig}},
 		{
-			name: "a config of another name", first: map[string]string{"ci/selector.yaml": provenRules}, own: on("ci/selector.yaml", provenRules+"quiet: [docs/]\n"),
+			name: "a config of another name, marked by itself", first: map[string]string{"ci/selector.yaml": marksToo(provenRules, "ci/selector.yaml")}, own: on("ci/selector.yaml", marksToo(provenRules, "ci/selector.yaml")+"quiet: [docs/]\n"),
 			config: "ci/selector.yaml", noted: []string{"ci/selector.yaml"},
 		},
 		{
 			// The push goes by the changed config already: what that leaves out
 			// is seen in the later run alone.
-			name: "the config, and a file that ran every test by the one before", own: on(provenConfig, strings.Replace(provenRules, "  - {path: tools/gen.sh, why: \"it generates code\"}\n", "", 1)+"quiet: [tools/gen.sh]\n", provenGen, "echo two\n"),
-			noted: []string{provenConfig},
+			name: "the config, and a file that ran every test by the one before", first: map[string]string{provenConfig: marked},
+			own: on(provenConfig, strings.Replace(marked, "  - {path: tools/gen.sh, why: \"it generates code\"}\n", "", 1)+"quiet: [tools/gen.sh]\n", provenGen, "echo two\n"), noted: []string{provenConfig},
 		},
 		{
 			name: "a rule that the change marks once", first: map[string]string{provenConfig: unmarked}, own: on(provenConfig, provenRules, provenScript, "echo two\n"),
+			noted: []string{provenScript}, full: []string{runsEvery(provenConfig, decides)},
+		},
+		{
+			name: "a rule that the change marks once, and the config with it", first: map[string]string{provenConfig: unmarked}, own: on(provenConfig, marked, provenScript, "echo two\n"),
 			noted: []string{provenConfig, provenScript},
 		},
 		{
-			name: "a rule that comes with the change", first: map[string]string{provenConfig: unruled}, own: on(provenConfig, provenRules, provenScript, "echo two\n"),
+			name: "a rule that comes with the change", first: map[string]string{provenConfig: marksToo(unruled, provenConfig)}, own: on(provenConfig, marked, provenScript, "echo two\n"),
 			noted: []string{provenConfig, provenScript},
 		},
 		{
@@ -328,6 +340,7 @@ func TestPruneLeavesOutAJobWhoseFilesAreLeftToALaterRun(t *testing.T) {
 	const gate = "tools/gate/gate.go"
 	both := []string{"p", "libs"}
 	pin := strings.Replace(provenFiles[provenPin], "v1.0.0", "v1.1.0", 1)
+	marked := marksToo(provenRules, provenConfig)
 	inputs := map[string]string{provenConfig: strings.Replace(provenRules, "project.json}", "project.json, jobInputs: [{path: .github/workflows/, why: \"the lint reads it\"}]}", 1)}
 	tool := map[string]string{provenConfig: provenRules + "tooling: [{path: tools/gate/gate.sh, package: libs/a, why: \"it installs what the package runs\"}]\n"}
 	for _, c := range []struct {
@@ -340,10 +353,17 @@ func TestPruneLeavesOutAJobWhoseFilesAreLeftToALaterRun(t *testing.T) {
 	}{
 		{name: "a workflow", own: map[string]string{provenWorkflow: "jobs: two\n"}, left: both, noted: []string{provenWorkflow}},
 		{name: "a new, a deleted and a renamed file", own: map[string]string{provenWorkflow: "", ".github/workflows/gate.yml": "jobs: one\n", provenScript: ""}, left: both, noted: []string{provenWorkflow, ".github/workflows/gate.yml", provenScript}},
-		{name: "a pinned tool and the config", own: map[string]string{provenPin: pin, provenConfig: provenRules + "quiet: [docs/]\n"}, left: both, noted: []string{provenConfig, provenPin}},
 		{
-			name: "a rule that the change marks once", first: map[string]string{provenConfig: strings.Replace(provenRules, "own code\", once: true", "own code\"", 1)},
-			own: map[string]string{provenConfig: provenRules, provenScript: "echo two\n"}, left: both, noted: []string{provenConfig, provenScript},
+			name: "a pinned tool and the config, marked by itself", first: map[string]string{provenConfig: marked}, own: map[string]string{provenPin: pin, provenConfig: marked + "quiet: [docs/]\n"},
+			left: both, noted: []string{provenConfig, provenPin},
+		},
+		{
+			name: "the config, which nothing marks", own: map[string]string{provenConfig: provenRules + "quiet: [docs/]\n"},
+			stays: runsEvery(provenConfig, "the selector's config decides every rule"), libs: runsEvery(provenConfig, "the selector's config decides every rule"),
+		},
+		{
+			name: "a rule that the change marks once, and the config with it", first: map[string]string{provenConfig: strings.Replace(provenRules, "own code\", once: true", "own code\"", 1)},
+			own: map[string]string{provenConfig: marked, provenScript: "echo two\n"}, left: both, noted: []string{provenConfig, provenScript},
 		},
 		{
 			name: "a second file whose rule is not marked once", own: map[string]string{provenWorkflow: "jobs: two\n", provenGen: "echo two\n"},

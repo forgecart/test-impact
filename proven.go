@@ -6,15 +6,16 @@ package testimpact
 import "strings"
 
 // Proven is another run of the change that answers for files of it, as the
-// caller says: that of an earlier head that was tested in full and was green
+// caller says: that of an earlier commit that was tested in full and was green
 // (testimpact plan -proven), or one to come (Later, plan -full-later). A rule
 // of every test marked Once says nothing of a file that the run answers for.
 type Proven struct {
-	// Commit is the earlier head; "" for a run to come.
+	// Commit is the earlier commit; "" for a run to come.
 	Commit string
-	// Files are the files the earlier head's run answers for: each is in its
-	// tree as in the tree under test, or in neither, its own change touched
-	// the file, and for that its own config ran every test (Config.EveryTest).
+	// Files are the files the earlier commit's run answers for: its own change
+	// touched each, and for that its own config ran every test
+	// (Config.EveryTest). The tree under test holds these, and every other file
+	// of that own change, as the commit has them.
 	Files map[string]bool
 	// Later says that the run is to come: the change cannot land without it,
 	// and a rule marked Once runs every test there. So it answers for every
