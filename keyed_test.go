@@ -1634,6 +1634,7 @@ func TestAKeyedFileOfAnotherModulesPackageIsJudgedByItsKeysWhereATestOfItNamesTh
 		{"a test of the external test package that names it", text, "package text_test\n\nfunc TestRules(t *testing.T) { text.Load(\"app.json\") }\n", "", true},
 		{"a test that names a helper that names it", text, "package text\n\nfunc all() { Load(\"app.json\") }\n\nfunc TestRules(t *testing.T) { all() }\n", "", true},
 		{"a test that names a function of the package that names it", text + "\nfunc Check() { Load(\"app.json\") }\n", "package text_test\n\nfunc TestRules(t *testing.T) { text.Check() }\n", "", true},
+		{"a test that calls a method that names it, on a value of another package's making", text + "\ntype Book struct{}\n\nfunc (Book) Check() { Load(\"app.json\") }\n", "package text_test\n\nfunc TestRules(t *testing.T) { shelf.First().Check() }\n", "", true},
 		{"the second test of the file", text, "package text\n\nfunc TestHelper(t *testing.T) { Helper() }\n\nfunc TestRules(t *testing.T) { Load(\"app.json\") }\n", "", true},
 		{"a test of the second file", text, "package text\n\nfunc TestHelper(t *testing.T) { Helper() }\n", "package text\n\nfunc TestRules(t *testing.T) { Load(\"app.json\") }\n", true},
 		{"a test of the second file under the name of one of the first", text, other, "package text\n\nfunc TestRules(t *testing.T) { Load(\"app.json\") }\n", true},
