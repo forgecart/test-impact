@@ -661,24 +661,10 @@ func (s *selection) protoSeers() *protoSeen {
 	if len(p.gained) == 0 {
 		return seen
 	}
-	p.newcomers = newcomersOf(p.gained, s.in.Config.PackageDir)
-	s.readDescriptorCode(p)
-	for _, dir := range s.in.Config.Generated.Dirs {
-		p.newcomers.dirs[dir] = true
-	}
-	// code are the directories a Go file of the tree lies under.
-	code := map[string]bool{}
-	for file := range p.tree {
-		for dir := path.Dir(file); strings.HasSuffix(file, ".go") && !code[dir]; dir = path.Dir(dir) {
-			code[dir] = true
-		}
-	}
-	for _, g := range p.gained {
-		for dir := g.dir; dir != "." && !code[dir]; dir = path.Dir(dir) {
-			if above := path.Dir(dir); code[above] || !p.tree[dir+"/"] && p.tree[above+"/"] {
-				p.newcomers.dirs[path.Base(dir)] = true
-			}
-		}
+	if p.newcomers.lists == nil {
+		p.newcomers = newcomersOf(p.gained, s.in.Config.PackageDir)
+		s.generatedDirs(p)
+		s.readDescriptorCode(p)
 	}
 	if seen.problem = s.landedSight(p); seen.problem != "" {
 		return seen
@@ -735,6 +721,29 @@ func (s *selection) protoSeers() *protoSeen {
 		seen.withheld[at] = true
 	}
 	return seen
+}
+
+// generatedDirs notes the directories generated code stands in
+// (newcomers.dirs).
+func (s *selection) generatedDirs(p *protoSources) {
+	dirs := p.newcomers.dirs
+	for _, dir := range s.in.Config.Generated.Dirs {
+		dirs[dir] = true
+	}
+	// code are the directories a Go file of the tree lies under.
+	code := map[string]bool{}
+	for file := range p.tree {
+		for dir := path.Dir(file); strings.HasSuffix(file, ".go") && !code[dir]; dir = path.Dir(dir) {
+			code[dir] = true
+		}
+	}
+	for _, g := range p.gained {
+		for dir := g.dir; dir != "." && !code[dir]; dir = path.Dir(dir) {
+			if above := path.Dir(dir); code[above] || !p.tree[dir+"/"] && p.tree[above+"/"] {
+				dirs[path.Base(dir)] = true
+			}
+		}
+	}
 }
 
 // landedSight says why the records do not show every test that can see a
