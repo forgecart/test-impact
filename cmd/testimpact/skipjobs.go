@@ -403,14 +403,15 @@ func (r *reach) readRecordings(dir string) {
 }
 
 // jobInput says why file is one every Go job reads (the config's
-// nx.jobInputs, or a rule of every test), or "".
+// nx.jobInputs, or a rule of every test that no earlier run answers for:
+// Config.Spared), or "".
 func (r *reach) jobInput(file string) string {
 	for _, rule := range r.cfg.Nx.JobInputs {
 		if testimpact.Matches(rule.Pattern, file) {
 			return rule.Why
 		}
 	}
-	if rule, ok := r.cfg.FullRule(file); ok {
+	if rule, ok := r.cfg.FullRule(file); ok && !r.cfg.Spared(r.src.proven, file) {
 		return rule.Why
 	}
 	return ""
@@ -801,7 +802,9 @@ func (r *reach) unreached(dir string, strict bool) (packages int, stays string) 
 		if c.Path == dir || strings.HasPrefix(c.Path, dir+"/") {
 			return 0, c.Path + " changed, a file of the module"
 		}
-		if why := r.jobInput(c.Path); why != "" && !isModuleFile(c.Path) {
+		// A go.mod or go.sum was judged by its versions (r.build), but for one
+		// an earlier run answers for: a job may still read it.
+		if why := r.jobInput(c.Path); why != "" && (!isModuleFile(c.Path) || r.cfg.Spared(r.src.proven, c.Path)) {
 			return 0, c.Path + " changed: " + why
 		}
 		if why := r.cfg.ProjectOf(c.Path, dir); why != "" && !testimpact.SameRuns(r.src.Old(c.Path), r.src.New(c.Path), r.src.New("nx.json")) {

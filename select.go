@@ -92,6 +92,11 @@ type Rule struct {
 	// file's name in any directory under the rule's; one with a / matches
 	// the file's path under the rule's directory.
 	Except []string
+	// Once marks a path that decides merely how the tests run: one green
+	// run of every test with its content is enough. The rule says nothing of
+	// a file that such a run of an earlier commit of the change answers for
+	// (Input.Proven).
+	Once bool
 	// moduleFile marks the built-in rules of a module's go.mod and go.sum,
 	// which Input.BuildList answers for where it is worked out.
 	moduleFile bool
@@ -237,7 +242,9 @@ type Plan struct {
 	// (dbuse.go), for a function judged by its blocks how many of the
 	// tests that executed it the change reaches (blocks.go), and for a Go
 	// file a landing changed too before the change's base, what of it
-	// landed there and is no part of the change (landedOf).
+	// landed there and is no part of the change (landedOf). And, for a file
+	// an earlier run of every test answers for, that it does, or why the
+	// commit of that run was not used (Proven.Notes).
 	Notes []string `json:"notes,omitempty"`
 	// Changed is the number of changed files.
 	Changed int `json:"changed"`
@@ -384,6 +391,9 @@ type Input struct {
 	// Seed's stand-in is chosen, and the records old are judged, as at the
 	// widest levels (withhold); stale=came may still leave them out.
 	Levels Levels
+	// Proven is an earlier commit of the change that was tested in full, and
+	// the files its run answers for; nil for none. A recording has none.
+	Proven *Proven
 	// protos is what an earlier selection from the same trees read of the
 	// proto files (Plan.protos); nil where there is none.
 	protos *protoSources
@@ -748,7 +758,7 @@ func Select(in Input) Plan {
 // (codeReached, staleReached), by "<package> <name>": the tests no stand-in
 // for Seed may be.
 func selectReached(in Input) (Plan, map[string]bool) {
-	plan := Plan{Module: in.Module, Changed: len(in.Changes)}
+	plan := Plan{Module: in.Module, Changed: len(in.Changes), Notes: in.Proven.Notes()}
 	for _, names := range in.Tests {
 		plan.Tests += len(names)
 	}
@@ -830,7 +840,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			// path that runs every test (a pinned tool's, built on its
 			// own outside the workspace) is not narrowed by the
 			// workspace's versions, here or by any later rule.
-			if rule, ok := cfg.fullRuleBut(c.Path, true, in.Blocks); ok {
+			if rule, ok := s.everyTest(c, true); ok {
 				plan.Full = append(plan.Full, c.Path+" changed: "+rule.Why)
 				continue
 			}
@@ -844,7 +854,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			}
 			continue
 		}
-		if rule, ok := cfg.fullRuleBut(c.Path, false, in.Blocks); ok && !s.commentsOnly(c) {
+		if rule, ok := s.everyTest(c, false); ok {
 			plan.Full = append(plan.Full, c.Path+" changed: "+rule.Why)
 			continue
 		}
@@ -1376,7 +1386,8 @@ func (s *selection) pickPackage(dir, reason string) bool {
 // is no quiet file, no file of typed queries or of their generator
 // (sqlcListed), no proto file code is generated from (ProtoSource), no
 // project file, no file of the database in a map that holds a catalog to
-// judge it by, and no file a package embeds.
+// judge it by, no file a package embeds, and none that a rule marked Once
+// lists and an earlier run of every test answers for (Config.Spared).
 // The callers read the tools and the rules of every test before. A script
 // a test opens may still decide how every test runs, so a reader does not
 // answer for it.
@@ -1386,6 +1397,9 @@ func (s *selection) unlisted(file string) bool {
 		return false
 	}
 	if anyMatches(cfg.Quiet, file) || cfg.queryFile(file) || cfg.ProtoSource(file) || cfg.IsProjectFile(file) {
+		return false
+	}
+	if cfg.Spared(s.in.Proven, file) {
 		return false
 	}
 	if _, ok := cfg.sqlcConfig(file); ok || s.sqlcListed(file) {
@@ -2604,6 +2618,12 @@ func (p Plan) Print(w io.Writer) {
 		line("testimpact: %s: ALL %d tests run", p.Module, p.Tests)
 		for _, why := range p.Full {
 			line("  %s", why)
+		}
+		for _, note := range p.Notes {
+			// The others say how picks came to be, and there are none.
+			if strings.HasPrefix(note, provenNote) {
+				line("testimpact: %s", note)
+			}
 		}
 		p.printLevels(line)
 		return

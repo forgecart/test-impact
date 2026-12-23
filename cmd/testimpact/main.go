@@ -7,7 +7,7 @@
 //
 //	testimpact record -module e2e [-plan <plan.json>] [-shard 0/8] [-jobs auto|<n>] [-variant <name>] -out <shard.json.gz>
 //	testimpact import -module web/e2e -serves cmd/server -profiles <file.json> -out <map.json.gz>
-//	testimpact prune -matrix <file> -plans <dir> -mode on -out <outputs file>
+//	testimpact prune -matrix <file> -plans <dir> -mode on [-base <commit> -head <commit> [-proven <commit>]] -out <outputs file>
 //	testimpact modules
 //	testimpact matrix -dir <plans> -out <outputs file>
 //	testimpact merge [-previous <map.json.gz> -plan <plan.json> [-tests <tests.json>]] -out <map.json.gz> <shard.json.gz>...
@@ -17,7 +17,7 @@
 //	testimpact levels -module e2e -before <levels.json> -selections <file> -plan <plan.json> -recorded <file> -map-before <map.json.gz> -map <map.json.gz> [-attribution <file>] -out <levels.json>
 //	testimpact fetch -repo owner/name -module e2e -out <map.json.gz> [-levels-out <levels.json>]
 //	testimpact prlevels -repo owner/name -pr <n> -head-ref <branch> -shared <levels.json> -out <own.json> [-requests 60]
-//	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-base <commit> [-levels <levels.json> [-own <own.json>]]] [-every | -full-after <d> -min-age <d>] [-variant <name>] -out <plan.json>
+//	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-base <commit> [-proven <commit>] [-levels <levels.json> [-own <own.json>]]] [-every | -full-after <d> -min-age <d>] [-variant <name>] -out <plan.json>
 //	testimpact action -plan <plan.json> -mode shadow|on
 //	testimpact run [-count <n>] [-packages <dir,...>] [-variant <name>] -plan <plan.json>
 //	testimpact compare -plan <plan.json> -log <file> [-summary <file>] [-out <file>]
@@ -109,6 +109,11 @@
 // sets it aside, and the plan does not fail: without the shared file every
 // rule is at its widest, without the own file the own level is the shared
 // one (in mode on, every rule at its widest), and the plan says why.
+//
+// With -base, -proven names an earlier commit of the change that was tested in
+// full and was green, for plan and for prune (proven.go): a rule of every test
+// marked once does not count for a file that this commit ran every test for,
+// while all that the commit changed is still as it was there.
 //
 // modules prints the Go modules of the workspace, each of which has a map
 // of its own, and matrix turns their recording plans into the jobs of the
@@ -338,6 +343,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	levelsFile := flags.String("levels", "", "the shared level file, which the map's workflow publishes beside the map: read with -base where the config's trust.mode is shadow or on; without it, or with one this version cannot use (fetch -levels-out would not have written it), every rule is at its widest and the plan says why")
 	ownFile := flags.String("own", "", "the pull request's own level file (testimpact prlevels -out), read with -levels: each rule is judged at the wider of its shared and its own level")
 	variant := variantFlag(flags, "plan the tests")
+	proven := provenFlag(flags)
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
@@ -355,6 +361,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	g := &git{ctx: ctx, root: *root, programs: w.programs}
 
 	in := testimpact.Input{Module: path.Clean(filepath.ToSlash(*module)), Config: cfg}
+	in.Proven = provenBy(g, cfg, *proven, *trunk, *base, *head)
 	m, problem := readMap(*mapFile)
 	if m != nil {
 		if problem = distrust(g, m, in.Module, *trunk); problem != "" {
@@ -383,6 +390,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		due = stale(m, w.clock.Now(), *fullAfter-phase(in.Module, *fullSpread))
 	}
 	src := &trees{git: g, root: *root, base: from, head: *head, changeBase: *base, cfg: cfg}
+	src.proven = in.Proven
 	// The config's module prefix holds for the tree under test, or is
 	// derived from it. Where git did not hand over go.work or a go.mod,
 	// that is the failure.
@@ -2058,6 +2066,9 @@ type trees struct {
 	// cfg says which test files declare tests (Config.Built) and where
 	// the fixtures lie (Database.FixturesDir).
 	cfg *testimpact.Config
+	// proven is the earlier commit of the change that was tested in full
+	// (-proven); nil without one. buildList asks it.
+	proven *testimpact.Proven
 }
 
 func (t *trees) Old(file string) []byte { return t.git.show(t.base, file) }
@@ -3425,6 +3436,8 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	maps := flags.String("maps", "", "the directory of the modules' maps, for what a module was built with when recorded and how much of that the repository held")
 	candidates := flags.Bool("candidates", false, "print the directories of the Go modules whose job the change may leave out, one a line, and nothing else: the modules a plan is worth making for")
 	out := flags.String("out", "", "append the outputs to this file")
+	proven := provenFlag(flags)
+	trunk := flags.String("trunk", "", "with -proven: the trunk's tip as the clone has it (default: -base)")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
@@ -3467,6 +3480,20 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 		}
 	}
 	kept, names, left := []json.RawMessage{}, []string{}, []string{}
+	// note prints what became of -proven. The candidates stand alone on the
+	// standard output.
+	note := func(notes []string) {
+		log := stdout
+		if *candidates {
+			log = stderr
+		}
+		for _, line := range notes {
+			_, _ = fmt.Fprintln(log, "testimpact: "+line)
+		}
+	}
+	if *proven != "" && len(dirs) == 0 {
+		note((&testimpact.Proven{Commit: *proven, Problem: "no job here is judged by the change (-base, -head and -mode on)"}).Notes())
+	}
 	for i, job := range jobs {
 		named := all[i]
 		if why := nothingToRun(cfg, named.Project, named.Dir, *plans, *mode); why != "" {
@@ -3483,6 +3510,7 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 					return err
 				}
 				reached = newReach(cfg, g, *root, *base, *head, *maps, dirs)
+				note(reached.after(provenBy(g, cfg, *proven, *trunk, *base, *head)))
 			}
 			if *candidates {
 				if _, stays := reached.unreached(named.Dir, false); stays == "" {

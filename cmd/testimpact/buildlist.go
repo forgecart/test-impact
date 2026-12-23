@@ -57,6 +57,16 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 	for _, use := range work.Use {
 		uses[path.Clean(filepath.ToSlash(use.Path))] = true
 	}
+	// A module the workspace file does not use is built on its own, but where a
+	// replace takes it into the workspace: an earlier run of every test may
+	// answer for all its files decide (-proven).
+	changed = slices.DeleteFunc(changed, func(c testimpact.Change) bool {
+		dir := path.Dir(c.Path)
+		return !uses[dir] && src.cfg.Spared(src.proven, c.Path) && !takenIn(work, src, dir)
+	})
+	if len(changed) == 0 {
+		return &testimpact.BuildList{}
+	}
 	for _, c := range changed {
 		if path.Base(c.Path) == "go.mod" && c.Status != 'M' {
 			return problem("a go.mod was added or removed")
@@ -115,6 +125,27 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 	}
 	sort.Slice(build.Moved, func(i, j int) bool { return build.Moved[i].Path < build.Moved[j].Path })
 	return build
+}
+
+// takenIn reports whether the workspace of the tree under test is built with
+// the module in dir though the workspace file does not use it: it, or the
+// go.mod of a module it uses, replaces a module by that directory. What the
+// module requires then decides the workspace's versions. It is true too where
+// such a go.mod cannot be read.
+func takenIn(work *modfile.WorkFile, src *trees, dir string) bool {
+	by := func(replaces []*modfile.Replace, from string) bool {
+		return slices.ContainsFunc(replaces, func(r *modfile.Replace) bool {
+			return modfile.IsDirectoryPath(r.New.Path) && path.Join(from, filepath.ToSlash(r.New.Path)) == dir
+		})
+	}
+	if by(work.Replace, ".") {
+		return true
+	}
+	return slices.ContainsFunc(work.Use, func(use *modfile.Use) bool {
+		from := path.Clean(filepath.ToSlash(use.Path))
+		f, err := modfile.Parse(from+"/go.mod", src.New(from+"/go.mod"), nil)
+		return err != nil || by(f.Replace, from)
+	})
 }
 
 // firstLine is the first line of an error's text.
