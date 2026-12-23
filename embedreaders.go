@@ -131,16 +131,17 @@ func (s *selection) pickEmbedded(dir string, c Change, wide string) bool {
 		return s.pickFuncs(s.ix.packageFuncs(dir), func(string) string { return wide })
 	}
 	reached := false
-	keyed := s.keyedOf(dir, c)
+	listed := s.keyedOf(dir, c)
 	for _, v := range vars {
-		reads := "which can read " + v.name + " of " + dir + ", whose //go:embed patterns take " + c.Path + ", which changed"
-		if keyed != nil && keyed.problem != "" {
-			reads += " (its keys cannot be followed: " + keyed.problem + ")"
-		}
+		takes := "which can read " + v.name + " of " + dir + ", whose //go:embed patterns take " + c.Path + ", which changed"
 		for _, key := range v.readers {
 			at, ok := s.ix.place[key]
 			if !ok {
 				continue
+			}
+			keyed, reads := listed, takes
+			if why := s.unfollowed(dir, key, keyed); why != "" {
+				keyed, reads = nil, takes+" (its keys cannot be followed: "+why+")"
 			}
 			reached = s.pickReaders(keyed, []int{at}, "executed "+show(key)+", "+reads) || reached
 			if !s.ix.sometimes[at] {
@@ -164,9 +165,11 @@ func (s *selection) pickEmbedded(dir string, c Change, wide string) bool {
 
 // pickReaders picks the tests that executed one of the functions, with
 // the reason why; of a keyed file whose keys can be followed (keyedOf),
-// only those its changed keys reach, the reason followed by theirs.
+// only those its changed keys reach, the reason followed by theirs. At the
+// level sometimes=function it leaves out those that a function reaches for
+// being one a test executes only sometimes (keyReach.spread).
 func (s *selection) pickReaders(keyed *keyReach, funcs []int, why string) bool {
-	if keyed == nil || keyed.problem != "" {
+	if keyed == nil {
 		return s.pickFuncs(funcs, func(string) string { return why })
 	}
 	picked := false
@@ -174,6 +177,20 @@ func (s *selection) pickReaders(keyed *keyReach, funcs []int, why string) bool {
 		for _, at := range s.ix.byFunc[f] {
 			if more, ok := keyed.tests[at]; ok {
 				picked = s.pick(at, why+", and "+more) || picked
+				continue
+			}
+			more, ok := keyed.spread[at]
+			if !ok {
+				if keyed.moved {
+					keyed.left[at] = true
+				}
+				continue
+			}
+			spread := func() bool { return s.pick(at, why+", and "+more) }
+			if s.narrowed(RuleSometimes, levelFunction) {
+				s.withhold(spread)
+			} else {
+				picked = spread() || picked
 			}
 		}
 	}

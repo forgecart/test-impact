@@ -88,7 +88,11 @@
 //     its parameters and constants) registers nothing: it reaches the
 //     tests that read its variable (the rule above), and the cheapest test
 //     of each binary that links the package only where it may still fail
-//     at start, as a pattern that does not compile does. An init function
+//     at start, as a pattern that does not compile does. One that looks a
+//     name up in the descriptor of a proto file whose generated code the
+//     tree does not hold is pure where the proto files only gained
+//     declarations, and reaches the tests that can see those too
+//     (protoinit.go). An init function
 //     that only calls, with arguments that cannot fail, the writers of a
 //     listed registry (Registries), in a file
 //     with no new or changed variable whose initialiser may run code or
@@ -115,6 +119,11 @@
 //     //go: directive other than an embed pattern or that is linked and is
 //     not Go (edgeRule); every such binary where the map does not list
 //     what it links;
+//   - it is the cheapest test of a binary that an import of the change
+//     links a package into anew, and no other rule picks any test: what
+//     the binaries link is read with a recording, and a landing that
+//     records no test would leave the next map with the old list (relink,
+//     startup.go);
 //   - it executed generated code whose source changed: the query of a
 //     changed .sql file, the code of a changed .proto file (one under
 //     testdata, or outside Generated.Proto.Root where the config names
@@ -133,11 +142,11 @@
 //     initialiser that reads it, reflection, a test file that names it or
 //     embeds the file, code of the package that changed since the map's
 //     commit, a map without the package's functions). Of a JSON file the
-//     config lists as keyed (KeyedEmbeds), a changed value reaches only
-//     the readers' tests that may have asked for its key: those of the
-//     embedding package, those that executed a function that names the key
-//     or one that reads every key, and those of a package whose test files
-//     name it (keyed.go);
+//     config lists as keyed (KeyedEmbeds), a key that came, went or
+//     changed its value reaches only the readers' tests that may have
+//     asked for it: those of the embedding package, those that executed a
+//     function that names the key or one that reads every key, and those
+//     of a package whose test files name it (keyed.go);
 //   - it opened a changed file, or the nearest directory above a file that
 //     was added or removed;
 //   - a changed migration or fixture touches what it used of its database
@@ -155,8 +164,10 @@
 //     file of its package that changed outside the test functions
 //     (testrefs.go has the rule, and every fallback to all of the
 //     package's tests: a file that came or went, TestMain, an init function
-//     or an initialiser that runs at start, an import that enters or leaves
-//     the binary, a directive, a build constraint, a method of a type of
+//     or an initialiser that runs at start, an import that leaves the
+//     binary, one that enters it with something to run at start, one that
+//     may change the order the packages start in (testImport, testLeft,
+//     startup.go), a directive, a build constraint, a method of a type of
 //     the package's own code, a //go:linkname directive or cgo); or a file
 //     under its package no test opened;
 //   - a changed Go file is part of what one test process builds for the

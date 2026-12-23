@@ -77,7 +77,7 @@ The widest level is the rule as it always was.
 | rule | ladder, widest first | what the narrower level does |
 |---|---|---|
 | `sometimes` | `package` → `function` | a function a test executes only in some runs picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came` → `came` | a record older than the code it runs (landings came after the map's commit) is picked again only for a file in a package that came after the map's commit, not for a migration, fixture or roles file |
+| `stale` | `db+came` → `came` | a record older than the code it runs (landings came after the map's commit) is picked again only for a file in a package that came after the map's commit, or a key of a keyed file that code newer than the map names, not for a migration, fixture or roles file, nor for every key that came or went |
 | `registration` | `readers+probe` → `readers` | an `init` function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker` → `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive` → `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |
@@ -117,11 +117,13 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | a package-level initialiser or an `init` function | every test whose binary links the package: it runs at start |
 | a `//go:` directive or a build constraint, or what it acts on (a `//go:embed` that moved to another variable) | every test whose binary links the package |
 | a pure initialiser, such as a `regexp.MustCompile` of a constant or a lookup of a service or method by its constant name in a generated protobuf descriptor | the tests that read its variable, and the cheapest test of each binary that links the package, where the call may still panic |
+| such a lookup where the tree does not hold the generated code, for the build makes it | the same, and the tests that can see what the `.proto` files gained, where all they did is gain declarations; else every test whose binary links the package |
 | a test function | that test |
 | a test file outside its test functions (a helper, a variable) | the tests that name what changed, directly or through other declarations of the test files; else every test of the package |
+| an import that a test file gained or lost | no more than the code that uses it does, where what it links anew into the test binary runs nothing at start (no `init` function, no initialiser that is not pure or that calls a function of the workspace), what it named is still linked, and no package starts in another order; else every test of the package |
 | a file a test opened at run time | the tests that opened it (where tests were recorded side by side, every test running then is counted, see [Limitations](#limitations)); a file outside the planned module needs `otherFiles: reached` or a `quiet` entry, else every test runs |
 | a file added to or removed from a directory a test listed | the tests that listed the nearest such directory |
-| a file a `//go:embed` pattern takes | the tests that executed the embedding package, or only those that executed a reader of an unexported variable; for JSON the config lists as keyed, those whose code names a changed key |
+| a file a `//go:embed` pattern takes | the tests that executed the embedding package, or only those that executed a reader of an unexported variable; for JSON the config lists as keyed, those whose code names a key that came, went or changed its value |
 | a `.proto` file code is generated from | the tests that executed its generated code, or whose test files name its descriptor; under `testdata` it is a fixture, judged by the tests that opened it |
 | `go.mod` or `go.sum` | the tests whose binary links a module whose version moved |
 | a migration, fixture or roles file, with a test kit | the tests that used an object the file touches, or one that depends on it |
@@ -130,10 +132,11 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | a function a test executes only in some runs | every test that executed its package (level `sometimes`) |
 | a Go file under the paths of state one test process builds and others use (`shared`) | every test that executed the share's entry |
 
-Two cases are about the map rather than the change:
+Three cases are about the map rather than the change:
 
 - A test the map does not hold, new or never recorded, always runs.
-- Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, or a package that came after the map's commit (level `stale`); the backstop names what such a record misses.
+- Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, or a package that came after the map's commit, or a key of a keyed file that such a package, or a function a landing added, names, or, for the tests that read the file, any key that came or went (level `stale`); the backstop names what such a record misses.
+- What the test binaries link is read with a recording. Where an import brings a package into a test binary for the first time and no rule picks any test, the cheapest test of such a binary runs all the same: a landing that records no test would leave the next map with the old list.
 
 ## Install
 
@@ -215,7 +218,7 @@ A plan has one of three modes: `picked`, `empty` (no test runs) or `full` (every
 | `action -plan <plan> -mode on\|shadow` | prints what to do with a plan |
 | `run -plan <plan>` | runs the picked tests; `-n` prints the `go test` calls only; `-count <n>` runs each that many times; `-packages <dir,...>` runs only the picks of those packages; `GOFLAGS` reaches `go test` as it is |
 | `compare -plan <plan> -log <file>` | holds a plan against the output of a run of every test: a `MISS` line for each failed test the plan left out, a `LEVELS` line for each one the levels left out; `-summary` appends Markdown, `-out` writes JSON |
-| `verdict -plan <plan> -log <file> -map <map> -out <file>` | sorts each failed test of a gate job into `flake`, `inherited`, `own` or `nontest`; exits 0 whatever it finds |
+| `verdict -plan <plan> -log <file> -map <map> -out <file>` | runs each failed test of a gate job again and sorts it into `flake`, `inherited`, `own`, `nontest` or `unjudged`; exits 0 whatever it finds; stopped by a time limit, it keeps the answers it had, and a test without one is `unjudged` |
 | `modules` | prints the modules of `go.work`, each of which has a map of its own |
 | `matrix -dir <plans> -out <file>` | turns the recording plans of the modules (`plan -shards`) into the jobs of a recording workflow |
 | `backstop -plan <plan> -recorded <file>` | holds a recording of every test against what was selected before the merge, and prints `MISS`, `failed though selected` and `not judged`; runs a would-be MISS again first (`-confirm`, `-confirm-budget`) |
@@ -367,6 +370,8 @@ Notes:
   Functions that other programs execute, or a child process killed or still running when the test ends, are not recorded; the files they open are.
 - A test is judged by what it did when recorded: a path it takes only in some runs counts once a recording has seen it.
 - A change of comments and blank lines alone picks no test for the code it moves: one that asserts a line number of that code (`runtime.Caller`, a stack trace, the `file:line` of a log) is missed.
+- A test that lists what a `.proto` file declares, such as every call of a service, is picked for a new declaration where a lookup in the file's descriptor comes or changes with it ([which tests, and which not](docs/config.md#generated)).
+  Without one, only the tests that executed the generated code, or whose test files name the descriptor, are.
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.
 - A pass with other build tags or environment variables is seen only where the config declares it as a variant.
 - Generated code must be in place before `record`. `record` refuses `-race` and coverage flags in `GOFLAGS`, since it sets the coverage of the test binaries itself.

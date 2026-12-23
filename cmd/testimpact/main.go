@@ -133,9 +133,11 @@
 //
 // verdict sorts each failure of a gate job's run of its tests (verdict.go):
 // a flake where a run of it again passes, inherited where the map the plan
-// read holds it as failed or skipped, the pull request's own otherwise, and
-// nontest where no test is named. It writes <module>.verdict.json beside
-// the plan in the selection artifact, and never fails for what it finds.
+// read holds it as failed or skipped, unjudged where a run of it again was
+// cut or never began, the pull request's own otherwise, and nontest where no
+// test is named. It writes <module>.verdict.json beside the plan in the
+// selection artifact, and never fails for what it finds. Stopped by a time
+// limit around it, it leaves the answers it had.
 //
 // attribute gives each failed test of a recording of every test one class
 // and the landing that broke it (attribute.go): a flake, one that fails

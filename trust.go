@@ -373,13 +373,14 @@ type OwnOutcome string
 // The values of OwnOutcome.
 const (
 	// OwnNothing moves nothing: a flake, a failure inherited from the
-	// trunk, one that names no test, a cancelled run, a run without a
-	// verdict, or one that did not plan the module.
+	// trunk, one that names no test, one that is not judged, a cancelled
+	// run, a run without a verdict, or one that did not plan the module.
 	OwnNothing OwnOutcome = ""
 	// OwnRed is a run whose verdict holds the pull request's own red in
 	// the module: trust.pr.onRed.
 	OwnRed OwnOutcome = "red"
-	// OwnGreen is a run that ended in success and planned the module:
+	// OwnGreen is a run that ended in success and planned the module, and
+	// whose verdict leaves no picked test without an answer:
 	// trust.pr.onGreen.
 	OwnGreen OwnOutcome = "green"
 )

@@ -336,12 +336,12 @@ Every test that executed the package is picked instead, as before, when any of t
 - the map holds no function of the package, or is an imported one, or `shared` lists a Go file of the package;
 - a reader is one a test executes in one run and not in another, unless the level is `sometimes=function` ([levels](levels.md)).
 
-Where the config lists the file as keyed ([`keyedEmbeds`](#keyedembeds)), the readers' tests are narrowed further, to those that may have asked for a key whose value changed.
+Where the config lists the file as keyed ([`keyedEmbeds`](#keyedembeds)), the readers' tests are narrowed further, to those that may have asked for a key that came, went or changed its value.
 
 ### `keyedEmbeds`
 
-Embedded files of one shape: a JSON object whose keys the code names, such as the texts of messages by their identifier, one file for each part of the program.
-One reader reads them all, so the [embedded files](#embedded-files) rule picks every test that executed it, while a test only sees the value of a key it asks for.
+Embedded files of one shape: a JSON object whose keys the code names, such as the texts of messages by their identifier or the declarations of errors by their code, one file for each part of the program.
+One reader reads them all, so the [embedded files](#embedded-files) rule picks every test that executed it, while a test only sees the value of a key it asks for, and whether the file has the key.
 
 | key | type | default | refused |
 |---|---|---|---|
@@ -351,31 +351,67 @@ One reader reads them all, so the [embedded files](#embedded-files) rule picks e
 
 Default: `[]`.
 
-A changed file that `paths` takes, and that the embedded files rule judges by the readers of its variable, picks of the tests that executed a reader only these, each with the reader's reason followed by its own:
+A changed file that `paths` takes, and that the embedded files rule judges by the readers of its variable, is judged by its changed keys: those whose value changed, those that came and those that went.
+Of the tests that executed a reader it picks only these, each with the reader's reason followed by its own:
 
 - the tests of the package that embeds the file, which are the ones to hold every file to the reader's rules: a file the reader refuses fails every test that reads it, and these first;
-- the tests that executed a function of the tree under test whose body names a key whose value changed: as a string literal, as a string constant whose value it is (followed through other constants, a sum of strings and a conversion, in the package or in one it imports), or as a package-level variable whose initialiser names one (followed the same way); a function literal of such a variable is its file's `(vars)`;
-- the tests that executed a function of `every`: one that reads every key (a list of them all), or a key that a text made at run time names;
+- the tests that executed a function whose body names a changed key: as a string literal, as a string constant whose value it is, the function's own or a package's, as a sum or a conversion of such, or as a package-level variable whose initialiser names one; a function literal of such a variable is its file's `(vars)`.
+  Constants and variables are followed from one to another, in the package and in those of the workspace that the file imports, in every build.
+  Nothing outside the workspace is read: a key named by a constant such as `http.MethodPatch` is not followed, and the function that names it so is one for `every`;
+- the tests that executed a function of `every`, one that sees more than the keys it is asked for (see below);
 - the tests of a package whose test files name a changed key, the same way.
 
-A function that names a key and that the map does not hold stands for every function of its package.
-An `init` function that names one, or a package-level initialiser that names one and calls, stands for every test whose binary links the package.
-A key that the code makes at run time out of parts no constant holds is not followed: list the functions that take such a key in `every`.
+The functions and the test files are read in the tree under test, and for a key that went at the map's commit too: the constant that held the key, or the code that named it, may have gone with it.
+A key that moved from one of the files to another changed in both.
+
+The keys are those of the file's outermost object, and a value may be any JSON, a declaration such as `{"class": "input", "values": ["name"]}` as well as a text.
+Whatever differs in a value is a change of its key; the name of a member inside it is no key.
+
+A function that names a key and that the map does not hold stands for every function of its package, unless the change itself adds it: a recorded test comes to such a function only through code that changed with it.
+So does one that names a key, or one of `every`, that a test executes in one run and not in another, unless the level is `sometimes=function` ([levels](levels.md)).
+Where the map holds no function of its package at all, it stands for every test whose binary links the package.
+A test that executed a function of its package under a name the tree no longer has is picked too: this may be the function it executes now.
+Where code that came after the map's commit names a changed key, a package or a function that a landing brought, the tests whose record is older than the code they run are picked, as for a change of a package that came since.
+Where a key came or went, so are those of them that executed a reader, whatever names the key, unless the level is `stale=came` ([levels](levels.md)): a landing may have brought such a test to a function that stood already, which its record does not hold.
+What a landing did to the file counts too: a key that it brought and that the change takes back went, though the file is then as the map knows it.
+An `init` function that names one, or a package-level initialiser that names one and calls, stands for every test whose binary links the package, also where the package holds nothing else.
 
 Every test that executed a reader is picked instead, as the embedded files rule picks, with a reason that ends `(its keys cannot be followed: <why>)`, when:
 
 - the file is no JSON object at the map's commit or in the tree under test, holds more than one JSON value, or gives a key twice;
-- a key came or went;
+- no test of the package that embeds the file is known to execute the reader, so that nothing would hold the file to the reader's rules.
+  One is known when it is in the tree under test and executed the reader, passed and did not skip itself when it was recorded; not when a test executes the reader in one run and not in another.
+  For a package of another module than the one planned, whose tests the map does not hold, a test in its test files has to name the reader, directly or through other declarations of the package.
+  A reader that `every` names needs no such test, for every test that executed it is picked;
+- the map holds the package of a function of `every` and not the function: it was recorded before the function came, moved or was renamed;
 - a Go file that has to be read does not parse.
 
-A change that leaves every value as it was (white space, the order of the keys) picks the tests of the embedding package alone.
+A file that was added or removed as a whole picks every test that executed the package, as any embedded file does, whether it is listed here or not: its name came or went with its keys, and a function that lists the files hands that on.
+
+A change that leaves every key and every value as it was (white space, the order of the keys) picks the tests of the embedding package, and those that executed a function of `every`: one that hands on the file as it is hands on that too.
 
 ```yaml
 keyedEmbeds:
   - paths: [internal/text/messages/]
     every: ["internal/text/catalog.go#Catalog.Keys"]
-    why: "the texts of the messages by their identifier"
+    why: "the texts of the messages by their identifier: a test sees the text of a message it names, or of all of them through Keys"
 ```
+
+**What an entry promises.** A test sees nothing of the files but the values of the keys that a function it executes names, or that its package's test files name.
+The plan cannot check that, so `why` should say why it holds for these files, and `every` has to name each function that sees more, whichever package it is in:
+
+- one that lists or counts the keys, ranges over the values, or hands on a file as it is, its text or a hash of it;
+- one that picks keys by what their values hold, such as every error of one class;
+- one that takes a key by its number, or by its place among the others;
+- one that follows a value to another key, such as a declaration that takes its text from another one's;
+- one that falls back from the key it is asked for to another, which its caller does not name;
+- one that takes a key that the code makes at run time, with `fmt.Sprintf`, `strings.Join`, a sum with a variable or a number made a text, or that it reads from outside the code;
+- one that names a key where the plan does not look: by a constant of a package outside the workspace, in generated code that the tree under test does not hold, in a struct tag, or as the field of a struct the file is decoded into;
+- a reader whose checks of the file depend on more than the file, such as on what the packages of the binary registered when it started: the tests of the embedding package then do not stand for another binary's.
+
+The first of these matters most for a key that comes or goes: a function that only counts the keys sees no changed value, but it does see a key more or less.
+Where a reader hands the whole object to its callers, name those of them that do any of this; where test code does it itself, outside a function of the map, do not list the files.
+The tests of the embedding package, for their part, have to read every file through the reader, and to fail where the reader refuses one.
 
 ### `build`
 
@@ -593,6 +629,33 @@ generated:
     queriesPackage: {from: /store/queries/, to: /store/gen}
 ```
 
+**Lookups in a descriptor.** A package-level variable that looks a service, a method or a message up in a `.proto` file's descriptor by its constant name (`examplev1.File_example_proto.Services().ByName("Greeter")`) acts on nothing when a process starts.
+It picks no more than the tests that read it and, where the lookup may fail, the cheapest test of each binary that links its package.
+Where the build makes the generated code and the tree does not hold it, the `.proto` file answers for that code, as long as every `.proto` file that changed since the map's commit only gained messages, enums, services, rpcs and fields.
+What an earlier build left in the working tree, where git ignores it, makes no difference.
+The lookup then always picks the cheapest test of each binary, and also the tests that can see what the `.proto` files gained: those that executed a function, or whose test files hold one, that
+
+- lists or counts what a descriptor (gRPC's `ServiceDesc` too), the registry of them or a Go type holds;
+- hands a descriptor to a package outside the workspace, or to a method whose package its text does not show, or renders a template: each may list what the descriptor holds;
+- has a name that came in a text;
+- names a message that gained a field, or the client or handler interface of a service that gained an rpc;
+- runs the go command on packages or loads them, or names a generated file, its package or a directory of generated code in a text;
+
+those that stand on [shared](#shared) state such a function built;
+those that executed generated code the plan cannot read (another generator's, such as a mock or a `_grpc.pb.go` file), opened a `go.mod` file, as the go command does, or a directory the tree does not hold, or executed a package that embeds a file the tree does not hold, which may be generated too;
+and, for a message that gained a field, those that executed code generated from a `.proto` file that imports its file.
+
+A test that sees what came in a way no text shows is left out: through a library that lists the registry of its own accord, or that is handed a descriptor by code whose declarations do not say so, or by a method whose name one of the workspace's own has that takes a descriptor; by a name that is read from a file or put together from parts; or by the methods of a type that embeds `Unimplemented<Service>Handler`.
+
+Every test whose binary links the package is picked, as for an initialiser that may do anything, in any other case:
+
+- a `.proto` file changed in another way (a value of an enum, an import, an option, a field with options, a declaration that went, moved or changed), came, went or cannot be read;
+- what came has a name the files used before, or one that clashes in Go with that of a field beside it (`get_name` and `name`);
+- a `buf.*` file, a `go.mod` or `go.sum`, a file under `proto.root` that is no `.proto` file, or a Go file of the generated package changed;
+- code that can see what came landed after the map's commit.
+
+The plan's notes say which.
+
 ### `database`
 
 The files that make the tests' databases. These rules are shaped for PostgreSQL, and they need a test kit that writes the use lines of the [test-kit protocol](kit.md).
@@ -786,7 +849,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | rule | ladder, widest first | the narrower level |
 |---|---|---|
 | `sometimes` | `package`, `function` | a changed function that a test executes only sometimes picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came`, `came` | an older record is picked again only for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit, not merely one the module's map does not know), not for a migration, a fixture or the roles |
+| `stale` | `db+came`, `came` | an older record is picked again only for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit, not merely one the module's map does not know) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles, nor for a keyed file of which any key came or went |
 | `registration` | `readers+probe`, `readers` | an init function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker`, `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive`, `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |
@@ -854,14 +917,17 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
   - `counts`: the failures that count as the pull request's own red. Only `test`, a picked test that failed, exists for now.
   - `testimpact prlevels` works out the own level before the gate plans. It reads the gate's runs of this repository and workflow that are the pull request's own: its `pull_request` runs of its head branch that GitHub ties to it, and its `merge_group` runs, whose head branch starts with `gh-readonly-queue/<trunk>/pr-<n>-`. Each attempt of a run is read on its own, and each job's artifact of it; attempts are replayed in the order their artifacts were kept, so a run run again comes after the runs between.
     The queue's runs are listed down to the first page older than the pull request's oldest run of its own; without one (GitHub ties a fork's runs to no pull request), the newest page alone.
-    It starts at the shared level, clamped to the floors. An attempt whose verdict holds an `own` failure of a test the plan picked applies `onRed`, even in a run that was cancelled after; an attempt that ended in `success` and planned the module applies `onGreen`, whatever flakes its verdict holds; a flake, an inherited or nontest failure, a cancelled run and a missing verdict move nothing. After each the level is put back to the shared level wherever it is narrower.
+    It starts at the shared level, clamped to the floors. An attempt whose verdict holds an `own` failure of a test the plan picked applies `onRed`, even in a run that was cancelled after; an attempt that ended in `success` and planned the module applies `onGreen`, whatever flakes its verdict holds, but not with an `unjudged` test the plan picked; a flake, an inherited, nontest or unjudged failure, a cancelled run and a missing verdict move nothing. After each the level is put back to the shared level wherever it is narrower.
     Where an artifact has expired, no run can be read, or the request limit is reached, the own level is the shared level, and the file's `fallback` and the output say why; the events read before are kept, and moved nothing. Each run costs a request for its artifacts and one for each job's archive: raise `-requests` for a gate of many jobs.
     The file holds `format`, `pr`, `module`, the shared file's `mapCommit`, the levels by scope key and rule, and `events` (run, attempt, event, module, class, why, the level after) to audit by.
     `plan -levels … -own <file>` judges each rule at the wider of its shared and its own level; the plan's `levels` block records `shared`, `own`, `ownFrom` and `effective`. An own file of another map commit is taken all the same: the wider of the two is never narrower than the shared level. An own file that is not JSON, or that names a rule or a level this version does not know, is set aside: the own level is the shared one, and in `on` every rule is at its widest.
     In this version each module's own level is moved by that module's verdicts alone, also under `scope: repo`.
 - `checks.rerun`: how often a failed test runs again before it counts as red. `checks.base`: `known` takes a test known to fail on the base as not the pull request's own; `off` asks nothing of the base.
-  `verdict` applies them to a gate job's failures, in this order: a test that passes on a run again is a `flake`; with `base: known`, one that the map the plan read holds as failed or skipped is `inherited`; any other is the pull request's `own`. A package that failed without naming a test, and an empty log, are `nontest`, never `own`.
-  `rerun: 0` with `base: off` makes every failure `own`, flakes and inherited ones among them: unsafe.
+  `verdict` applies them to a gate job's failures, in this order: a test that passes on a run again is a `flake`; with `base: known`, one that the map the plan read holds as failed or skipped is `inherited`; one without an answer is `unjudged`; any other is the pull request's `own`. A package that failed without naming a test, such as one that a time limit cut, and an empty log are `nontest`, never `own`.
+  A test has no answer where it passed on no run again and not each of its `rerun` runs came to its end: `verdict` was stopped before or while it ran, as by a time limit around the command (`timeout 300 testimpact verdict …`); go test's own `-timeout`, or the system's kill for memory, cut it; or the test never began, as where its package did not build. The test may be the pull request's own red or a flake: it widens no level, and `green` in the file is false.
+  A run again that skips the test, or finds no test of its name, has come to its end without a pass.
+  `verdict` writes its file before each run again, so what stops it leaves the answers it had. Keep that file, and do not make the verdict again with `-rerun 0`: that runs nothing, and calls every test `own` that the map does not hold as failed or skipped, one that had just passed too.
+  With `rerun: 0` no test runs again, and the failure in the log is the answer: a flake is then `own`. `rerun: 0` with `base: off` makes every failure `own`, flakes and inherited ones among them: unsafe.
 
 ```yaml
 trust:

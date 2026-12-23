@@ -609,6 +609,7 @@ const (
 	// landed since it last ran: a flake, or a fault of the queue.
 	classSelected = "selected"
 	// classUnjudged: what the newest landing's run selected is not known.
+	// It is a class of verdict's too (verdict.go).
 	classUnjudged = "unjudged"
 	// classRecordedOnly: the newest landings' runs left it out, and it
 	// failed only when recorded: it passed under go test -run and failed
