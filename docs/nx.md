@@ -180,6 +180,7 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
 
   Such a change picks the tests that opened the file.
   In a module where one did, it also picks those whose code changed since the map's commit, at every level of `stale`: nothing recorded what they open now.
+  In any other module an older record is trusted, as it is for every other file outside the module.
   Two things stay unseen.
   The lists that a plugin gives a project are not read.
   And where Nx's cache outlives the job, a generator that lacked an input may have answered with old code: once it has the input it runs, and what it leaves may differ though nothing else changed.
