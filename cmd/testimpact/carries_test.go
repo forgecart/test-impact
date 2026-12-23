@@ -175,6 +175,33 @@ func TestMergeWithoutAShardCarriesNoTestWhoseBinaryLinksAPackageAnew(t *testing.
 	}
 }
 
+// A shard may hold tests and not say what the binaries link. It says no more
+// of the packages linked anew than a lost one does: their tests are left out
+// of the map, but for the one it holds.
+func TestMergeOfAShardThatListsNoLinksCarriesNoTestWhoseBinaryLinksAPackageAnew(t *testing.T) {
+	t.Parallel()
+	c, before := linkingClone(t)
+	previous, out := c.writeMap("before", before), filepath.Join(t.TempDir(), "map.json.gz")
+	_, plan := c.plan("-module", "e2e", "-map", previous, "-trunk", "trunk")
+	shard := c.writeMap("shard", testimpact.Build(secondCommit, "e2e", nil, []testimpact.Recorded{
+		{Test: testimpact.Test{Package: "e2e/far", Name: "TestFar", Passed: true, Millis: 5}, Funcs: []string{"e2e/lib/lib.go#Used"}},
+	}, nil))
+	if err := c.do(io.Discard, "merge", "-root", c.root, "-previous", previous, "-plan", plan, "-out", out, shard); err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	m, problem := readMap(out)
+	if m == nil {
+		t.Fatalf("no map: %s", problem)
+	}
+	var held []string
+	for _, test := range m.Tests {
+		held = append(held, test.Name)
+	}
+	if want := []string{"TestFar", "TestOther"}; !slices.Equal(held, want) {
+		t.Errorf("the map holds %q, want %q: TestUses runs until a recording says what its binary links", held, want)
+	}
+}
+
 // Without a plan the shards are of every test, and the map before gives only
 // what it says of those tests.
 func TestMergeOfEveryTestTakesTheMapBeforeWithoutAPlan(t *testing.T) {

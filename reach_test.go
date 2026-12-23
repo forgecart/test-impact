@@ -220,13 +220,17 @@ func TestATestThatOpenedAPackagesDirectoryRunsForAnImportThePackageGains(t *test
 	m.SetLinked(map[string][]string{"e2e/a": startupLinked, "e2e/graph": {"os/exec"}})
 	src, changes := firstImport(map[string]string{"libs/f/f.go": "package f\n\nconst F = 1\n"}, mp+"libs/f")
 	for _, carries := range []bool{false, true} {
-		got, reasons := picksOf(t, selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: testsOf(m), Source: src, Changes: changes, Carries: carries}))
+		plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: testsOf(m), Source: src, Changes: changes, Carries: carries})
+		got, reasons := picksOf(t, plan)
 		want := map[string]string{
 			"e2e/graph TestBeside": "ran beside other tests while the directory libs/i/ was opened, by it or by one of them, " + imports,
 			"e2e/graph TestI":      "opened the directory libs/i/, " + imports,
 		}
 		if !maps.Equal(reasons, want) {
 			t.Errorf("a plan that carries tests = %v: picked %q for %q, want %q", carries, got, reasons, want)
+		}
+		if len(plan.Unreached) != 0 {
+			t.Errorf("a plan that carries tests = %v: %q reached no test, want none: the import reaches the two", carries, plan.Unreached)
 		}
 	}
 	// A file of the package that changed and imports what it did.
