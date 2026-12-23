@@ -1483,7 +1483,8 @@ func TestAKeyThatCameOrWentReachesTheReadersWithAnOlderRecord(t *testing.T) {
 	const data, app, web = "libs/text/data/app.json", "libs/app/app.go", "libs/web/web.go"
 	const older = "its record is older than the code it runs (executed libs/web/web.go Other, which changed, since the map's commit), and the change touches " + data + ", which it read and of which a key came or went: it may ask for that through a function its record does not hold"
 	// The test files of libs/web name no key, and TestNamed executed Other,
-	// which a landing has call Late.
+	// which a landing has call Late. So did TestHelper, which read no key.
+	m := keyedMap(map[string][]string{"TestHelper": {"libs/web/web.go#Other"}})
 	tree := keyedTree(appGo)
 	tree["libs/web/web_test.go"] = "package web\n\nfunc TestNamed(t *testing.T) {}\n"
 	landed := map[string]string{web: edit(t, tree[web], "func Other() {}", "func Other() { app.Late() }")}
@@ -1520,7 +1521,7 @@ func TestAKeyThatCameOrWentReachesTheReadersWithAnOlderRecord(t *testing.T) {
 		maps.Copy(base, c.landed)
 		updated := maps.Clone(base)
 		maps.Copy(updated, c.changed)
-		in := landedKeyed(t, keyedMap(nil), tree, base, updated)
+		in := landedKeyed(t, m, tree, base, updated)
 		for level, want := range map[string][]string{"": c.want, "came": c.came} {
 			if want == nil {
 				want = c.want
