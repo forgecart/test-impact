@@ -64,8 +64,9 @@ type plainRuns struct {
 	// past names the run the budget left no time for, cannot says why it
 	// runs nowhere here, and atHead is how its last run ended.
 	past, cannot, atHead string
-	// again runs it at a commit the way it failed again.
+	// again runs it at a commit the way it failed again, and by says how.
 	again func(dir, commit string) (string, error)
+	by    string
 }
 
 // plainAgain runs a test that failed plainly again: alone as often as a
@@ -77,8 +78,8 @@ func (a *attributor) plainAgain(f testimpact.Failure, how plainFailure) (plainRu
 	if err != nil {
 		return plainRuns{cannot: "it failed in the pass of the variant " + how.Variant + ", which does not run here: " + err.Error()}, nil
 	}
-	done := plainRuns{again: func(dir, commit string) (string, error) { return a.goTestOf(cfg, dir, commit, f) }}
-	beside := func(dir, commit string) (string, error) { return a.goTestBeside(cfg, dir, commit, f, how) }
+	done := plainRuns{again: a.onceForPackage(f, how, byGoTest, func(dir, commit string) (string, error) { return a.goTestOf(cfg, dir, commit, f) }), by: byGoTest}
+	beside := a.onceForPackage(f, how, byGoTestBeside, func(dir, commit string) (string, error) { return a.goTestBeside(cfg, dir, commit, f, how) })
 	run := func(by string, again func(dir, commit string) (string, error)) (string, error) {
 		ended, err := again(a.root, a.commit)
 		if err == nil {
@@ -116,10 +117,34 @@ func (a *attributor) plainAgain(f testimpact.Failure, how plainFailure) (plainRu
 			return done, nil
 		}
 		// It passes alone and fails beside them: it runs so from here on.
-		done.again = beside
+		done.again, done.by = beside, byGoTestBeside
 		return done, nil
 	}
 	return done, nil
+}
+
+// onceForPackage is run, the run again of a test at a commit, but for a
+// test whose whole package failed: there it runs once for all of its tests.
+// A package that does not build may have hundreds, and what is said of one
+// at a commit holds for each.
+func (a *attributor) onceForPackage(f testimpact.Failure, how plainFailure, by string, run func(dir, commit string) (string, error)) func(dir, commit string) (string, error) {
+	if !how.Package {
+		return run
+	}
+	return func(dir, commit string) (string, error) {
+		key := strings.Join([]string{by, commit, how.Variant, f.Package}, " ")
+		if ended, ok := a.packages[key]; ok {
+			return ended, nil
+		}
+		ended, err := run(dir, commit)
+		if err == nil {
+			if a.packages == nil {
+				a.packages = map[string]string{}
+			}
+			a.packages[key] = ended
+		}
+		return ended, err
+	}
 }
 
 // goTestBeside runs a failed test in its package under the tree at dir with
@@ -173,7 +198,8 @@ func (a *attributor) confirmPlain(f testimpact.Failure, how plainFailure) (strin
 	if a.spent() {
 		return fmt.Sprintf("past the budget of %s, before it ran again under go test -run", a.budget), nil
 	}
-	ended, err := a.goTestOf(cfg, a.root, a.commit, f)
+	run := a.onceForPackage(f, how, byGoTest, func(dir, commit string) (string, error) { return a.goTestOf(cfg, dir, commit, f) })
+	ended, err := run(a.root, a.commit)
 	switch {
 	case err != nil:
 		return "", err

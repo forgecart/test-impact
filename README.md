@@ -70,6 +70,9 @@ Each failed test gets one verdict:
 Before it counts a MISS, `backstop` runs the test again at the recording's commit.
 One that passes under `go test -run` twice and fails again under the recorder failed only when recorded: a warning, not a MISS.
 
+A recording takes several times what `go test` takes. `plan -rest` records only what the landing reaches and has every other test run with `go test`: every test still runs after every merge, for less, and a test that fails is judged the same way.
+See [docs/after-merge.md](docs/after-merge.md).
+
 **Impact levels.** These are optional, and off by default.
 A few rules are broad on purpose, and each has a ladder: its levels, from its widest to a narrower one.
 The widest level is the rule as it always was.
@@ -217,7 +220,9 @@ A plan has one of three modes: `picked`, `empty` (no test runs) or `full` (every
 | `merge -out <map> <shard>...` | folds shards into a map; with `-previous` and `-plan`, carries the tests that were not recorded again from the map before; a test recorded in more than one pass gets one record of all of them |
 | `fetch -repo <owner/name> -module <dir> -out <map>` | downloads the newest map that a push run of the recording workflow on the trunk published as an artifact; reads the token from `GH_TOKEN`; `-levels-out <file>` also writes the shared level file of the same artifact |
 | `plan -module <dir> -map <map> -out <plan>` | plans the tests a change reaches; `-base`, `-head` and `-trunk` say which change, and which maps to trust; with `-base`, `-levels <file>` and `-own <file>` name the shared and the pull request's own level files; `-every` plans a recording of every test; `-variant <name>` plans one variant's pass |
+| `plan … -rest -full-after <time> -full-landings <n> -shards <n>` | plans the run after a merge: the tests the landing reaches are recorded, and the rest is dealt over the same shards to run with `go test`; every test is recorded when the last recording of every test is older than the time, or more than `n` landings back ([docs/after-merge.md](docs/after-merge.md)) |
 | `action -plan <plan> -mode on\|shadow` | prints what to do with a plan |
+| `run -rest -plan <plan> -shard k/n -out <file>` | runs what such a plan leaves out of the recording, one shard's part, with `go test`, and writes how each test ended; `merge` takes the file with the shards, and `backstop`, `attribute` and `levels` judge it |
 | `run -plan <plan>` | runs the picked tests; `-n` prints the `go test` calls only; `-count <n>` runs each that many times; `-packages <dir,...>` runs only the picks of those packages; `GOFLAGS` reaches `go test` as it is |
 | `compare -plan <plan> -log <file>` | holds a plan against the output of a run of every test: a `MISS` line for each failed test the plan left out, a `LEVELS` line for each one the levels left out; `-summary` appends Markdown, `-out` writes JSON |
 | `verdict -plan <plan> -log <file> -map <map> -out <file>` | runs each failed test of a gate job again and sorts it into `flake`, `inherited`, `own`, `nontest` or `unjudged`; exits 0 whatever it finds; stopped by a time limit, it keeps the answers it had, and a test without one is `unjudged` |
@@ -248,6 +253,7 @@ Commit the config before you record the first maps: a change to it makes every p
 
 - **On every push to the trunk**, record each module and merge its shards into a map, and publish the map as an artifact.
   Once the gate plans, the same job can record every test (`plan -every`) and hold it against the gate's selections (`selections`, `backstop`), and with impact levels run `attribute` and `levels`.
+  In a large workspace, record what the landing reaches and run the other tests with `go test` (`plan -rest`, `run -rest`): [docs/after-merge.md](docs/after-merge.md) has the complete workflow.
 - **On a pull request**, `fetch` the map, then `plan -base "$(git merge-base origin/main HEAD)" -head HEAD -trunk origin/main`: only the files the pull request changed are judged, and a changed function body by the blocks each test executed.
   The base, the map's commit and the trunk must be in the clone (`fetch-depth: 0`).
 - **Start with `action -mode shadow`**, and switch to `on` once shadow runs show no misses.
@@ -396,6 +402,7 @@ These make the whole plan full, so every test of the module runs, with the reaso
 ## Documentation
 
 - [docs/config.md](docs/config.md): every key of `.testimpact.yaml`, its default and what is refused.
+- [docs/after-merge.md](docs/after-merge.md): the run after a merge, which records what a landing reaches and runs every other test, with a complete workflow.
 - [docs/levels.md](docs/levels.md): impact levels, the evidence that moves them, and their CI wiring.
 - [docs/kit.md](docs/kit.md): the protocol a test kit speaks to report what each test used of its databases.
 - [docs/nx.md](docs/nx.md): testimpact in a workspace that Nx runs through `@nx-go/nx-go`.

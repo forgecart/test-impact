@@ -357,8 +357,10 @@ type attributor struct {
 	// held are the tests of the map before, by "<package> <name>".
 	held map[string]testimpact.Test
 	// plain says of each failed test that failed when it ran plainly how it
-	// did, by "<package> <name>" (restDone.Failed).
-	plain map[string]plainFailure
+	// did, by "<package> <name>" (restDone.Failed), and packages how the runs
+	// again of a package that failed as a whole ended (onceForPackage).
+	plain    map[string]plainFailure
+	packages map[string]string
 	// candidates are the landings since the module's recording of every
 	// test before (candidatesOf), cut set where more landed; problem says
 	// why there are none.
@@ -414,8 +416,8 @@ func (a *attributor) attribute(id string) (attributed, error) {
 		return nil
 	}
 	// again runs it in the tree of a landing, as the search for the one that
-	// broke it does; cannot says why it runs nowhere.
-	again, cannot := func(dir, commit string) (string, error) { return a.goTest(dir, commit, f) }, ""
+	// broke it does, and by says how; cannot says why it runs nowhere.
+	again, by, cannot := func(dir, commit string) (string, error) { return a.goTest(dir, commit, f) }, byGoTest, ""
 	how, plainly := a.plain[id]
 	runs := a.runs
 	if plainly {
@@ -429,7 +431,7 @@ func (a *attributor) attribute(id string) (attributed, error) {
 			t.Class, t.Why = testimpact.ClassFlake, done.flake
 			return t, nil
 		}
-		past, atHead, cannot, again, runs = done.past, done.atHead, done.cannot, done.again, 0
+		past, atHead, cannot, again, by, runs = done.past, done.atHead, done.cannot, done.again, done.by, 0
 	}
 	// A run again under the recorder at the recording's commit: a pass is a
 	// flake. Then go test -run there: a pass is a failure of the recorder
@@ -498,7 +500,7 @@ func (a *attributor) attribute(id string) (attributed, error) {
 		if err != nil {
 			return false, err
 		}
-		t.Reruns = append(t.Reruns, rerunDone{Commit: l.Commit, By: byGoTest, Ended: ended})
+		t.Reruns = append(t.Reruns, rerunDone{Commit: l.Commit, By: by, Ended: ended})
 		return ended == endFailed, nil
 	})
 	if a.ctx.Err() != nil {

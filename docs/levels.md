@@ -93,6 +93,7 @@ trust:
 
 `testimpact levels` reads the level file before, the gate plans of the landings since the last recording of every test (`selections`), the recording's failed tests, and the maps before and after it.
 Only a recording made with `plan -every` whose shards hold every test of the new map counts. Anything else carries the file on to the new map's commit unchanged.
+A run made with `plan -rest` counts too, where every test was recorded or ran with `go test` ([after-merge.md](after-merge.md)). In such a run a landing is an exposure of a rule only when each test that the rule's next level leaves out was recorded: a reach miss is read off a new record.
 Times are the new map's `recordedAt`, never the clock.
 
 - **Exposure** of a rule: a landing whose gate plan, judged at the rule's current shared level, the rule's next narrower level would have reduced. The plan must be of the map before.
@@ -125,6 +126,7 @@ Times are the new map's `recordedAt`, never the clock.
 | `unknown` | no landing can be found, the runs pass `-budget`, the gate run cannot be read, or the gate ran it and it passed | nothing; and a landing it may be of is no exposure |
 
 The landing that broke a test is searched for among the landings since the module's last recording of every test: run at each landing's commit in a worktree, bisected when there are more than three.
+A test that failed in a plain run (`plan -rest`) runs again with `go test`, not under the recorder: alone, and where it passes, beside the tests it had run beside. It is a `flake` when it passes in both, and never `recorder-only`.
 In `shadow` the gate ran every test its levels would leave out, so a narrowing miss comes only from gates in `on`.
 
 ### What moves the own level
@@ -159,6 +161,7 @@ It builds on the workflows in the [README](../README.md#ci-on-github-hosted-runn
 ### The map workflow
 
 After each push to the trunk: record every test, `backstop`, `attribute`, `levels`, then publish the map and `<slug>.levels.json` in one artifact.
+[after-merge.md](after-merge.md#a-complete-workflow) has a workflow that records only what the landing reaches, runs every other test with `go test`, and deals both over several jobs.
 The landings' history must be in the clone (`fetch-depth: 0`): `levels` reads each landing's changed functions, and `attribute` runs tests at the landings' commits in worktrees.
 
 ```yaml

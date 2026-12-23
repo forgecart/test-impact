@@ -41,6 +41,9 @@ type ranTest struct {
 	Millis int64 `json:"millis,omitempty"`
 	// Why says what a test ended by that did not say so itself.
 	Why string `json:"why,omitempty"`
+	// Package is set where the whole package failed, and the test with it:
+	// what one of its tests does when it runs again, each does.
+	Package bool `json:"package,omitempty"`
 	// Seed is how a failed test failed in Seed (testimpact.SeedFailure).
 	Seed string `json:"seed,omitempty"`
 	// Run and Skip are the names of the -run or the -skip pattern a failed
@@ -260,6 +263,7 @@ func (p *packageState) withSeen(due []string) []string {
 func (p *packageState) judge(due []string, gone string) (done map[string]ranTest, again []string) {
 	done = map[string]ranTest{}
 	say := func(name, ended, why string) { done[name] = ranTest{Ended: ended, Why: why} }
+	withPackage := func(name, why string) { done[name] = ranTest{Ended: ranFailed, Why: why, Package: true} }
 	if p == nil || p.ended == "" {
 		for _, name := range due {
 			say(name, ranNone, gone)
@@ -301,13 +305,13 @@ func (p *packageState) judge(due []string, gone string) (done map[string]ranTest
 			why = "its package does not build, or go vet refuses it"
 		}
 		for _, name := range due {
-			say(name, ranFailed, why)
+			withPackage(name, why)
 		}
 	case len(open) == 0 && len(running) == 0:
 		if !failed {
 			for _, name := range due {
 				if done[name].Ended != ranSkipped {
-					say(name, ranFailed, "its package failed though none of its tests did (TestMain, or what runs after the tests): it may be any of them")
+					withPackage(name, "its package failed though none of its tests did (TestMain, or what runs after the tests): it may be any of them")
 				}
 			}
 		}
@@ -323,7 +327,7 @@ func (p *packageState) judge(due []string, gone string) (done map[string]ranTest
 			case slices.Contains(running, name):
 				say(name, ranFailed, why)
 			case len(running) == 0:
-				say(name, ranFailed, "the process of its package ended before it did, and no test was running")
+				withPackage(name, "the process of its package ended before it did, and no test was running")
 			default:
 				again = append(again, name)
 			}

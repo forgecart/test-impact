@@ -362,6 +362,8 @@ func TestATestEndsAsGoTestSaysOrAsItsPackageEnded(t *testing.T) {
 		// want is how each test ended, "again" for one that is to run again.
 		want map[string]string
 		why  string
+		// whole says that those that failed did with their whole package.
+		whole bool
 	}{
 		{
 			name:   "each by its own word",
@@ -383,12 +385,14 @@ func TestATestEndsAsGoTestSaysOrAsItsPackageEnded(t *testing.T) {
 			events: []string{"start", "build"},
 			want:   map[string]string{"A": ranFailed, "B": ranFailed},
 			why:    "does not build",
+			whole:  true,
 		},
 		{
 			name:   "a process that ends before its first test fails each",
 			events: []string{"start", "output - panic: init", "fail"},
 			want:   map[string]string{"A": ranFailed, "B": ranFailed},
 			why:    "ended before its first test",
+			whole:  true,
 		},
 		{
 			name:   "a test that panics takes none with it",
@@ -423,12 +427,14 @@ func TestATestEndsAsGoTestSaysOrAsItsPackageEnded(t *testing.T) {
 			events: []string{"run A", "pass A", "fail"},
 			want:   map[string]string{"A": ranPassed, "B": ranFailed},
 			why:    "no test was running",
+			whole:  true,
 		},
 		{
 			name:   "a package that fails after its tests fails each that passed",
 			events: []string{"run A", "pass A", "run B", "pass B", "run C", "skip C", "output - leak", "fail"},
 			want:   map[string]string{"A": ranFailed, "B": ranFailed, "C": ranSkipped},
 			why:    "though none of its tests did",
+			whole:  true,
 		},
 		{
 			name:   "but not for a failed test the plan does not name",
@@ -473,6 +479,9 @@ func TestATestEndsAsGoTestSaysOrAsItsPackageEnded(t *testing.T) {
 				got[name] = r.Ended
 				if r.Why != "" {
 					why = r.Why
+				}
+				if r.Package != (c.whole && r.Ended == ranFailed) {
+					t.Errorf("%s failed with its whole package: %v, want %v", name, r.Package, !r.Package)
 				}
 			}
 			for _, name := range again {
@@ -550,8 +559,10 @@ type restPrograms struct {
 	calls [][]string
 	dirs  []string
 	// broken is what go says on its error output before it fails without an
-	// event; stop is called when go test starts.
+	// event, and fails what it says there before it fails though each package
+	// ended well; stop is called when go test starts.
 	broken string
+	fails  string
 	stop   func()
 	clock  *clock.Fake
 }
@@ -612,6 +623,10 @@ func (r *restPrograms) stream(ctx context.Context, dir string, stdout, stderr io
 		if end == "fail" {
 			failed = refused
 		}
+	}
+	if r.fails != "" {
+		_, _ = io.WriteString(stderr, r.fails+"\n")
+		return refused
 	}
 	return failed
 }
@@ -790,6 +805,38 @@ func TestRunRestRunsAgainWhatATestTookWithIt(t *testing.T) {
 		if r.ID == "libs/a TestD" && !slices.Equal(r.Run, []string{"TestC", "TestD", "TestE"}) {
 			t.Errorf("TestD failed beside -run %q", r.Run)
 		}
+	}
+}
+
+// A test that no test file declares, and that the binary holds all the same,
+// is judged as the others are: also where it ends the process after all of
+// them, or waits for its turn when another one does.
+func TestATestTheTreeDoesNotDeclareIsJudgedToo(t *testing.T) {
+	t.Parallel()
+	w := newRestWorld(t, nil, map[string][]string{"libs/a": {"TestA"}})
+	w.programs.held["libs/a"] = []string{"TestA", "TestMade"}
+	w.programs.die["libs/a TestMade"] = true
+	ran, _, err := w.run(t.Context())
+	if !fail.Has(err, codeFailed) || !strings.Contains(err.Error(), "libs/a TestMade") {
+		t.Errorf("run -rest: %v, want it to fail for the test that ended the process", err)
+	}
+	if ends := endsOf(ran); !maps.Equal(ends, map[string]string{"libs/a TestA": ranPassed, "libs/a TestMade": ranFailed}) {
+		t.Errorf("the tests ended as %v", ends)
+	}
+}
+
+// Where go test fails and says of no package and no test that it did, no
+// test of the call counts as passed.
+func TestAFailureThatNamesNothingLeavesNoTestPassed(t *testing.T) {
+	t.Parallel()
+	w := newRestWorld(t, nil, map[string][]string{"libs/a": {"TestA"}, "libs/b": {"TestB"}})
+	w.programs.fails = "go: writing the cache: no space left on device"
+	ran, _, err := w.run(t.Context())
+	if !fail.Has(err, codeFailed) || !strings.Contains(err.Error(), "2 of 2 tests have no result: go test failed and names no test or package that did: go: writing the cache") {
+		t.Errorf("run -rest: %v, want it to fail for go test itself", err)
+	}
+	if ends := endsOf(ran); !maps.Equal(ends, map[string]string{"libs/a TestA": ranNone, "libs/b TestB": ranNone}) {
+		t.Errorf("the tests ended as %v, want none with a result", ends)
 	}
 }
 

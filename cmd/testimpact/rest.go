@@ -241,8 +241,8 @@ func (r *restPlan) print(module string, tests int, stdout io.Writer) {
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: every test is recorded: no test is left to run plainly\n", module)
 		return
 	}
-	_, _ = fmt.Fprintf(stdout, "testimpact: %s: the rest, %d of %d tests, run plainly beside the recording (testimpact run -rest), taken to cost %d s, in %d shards of which the first %d record\n",
-		module, r.Tests, tests, r.Millis/1000, len(r.Shards), r.Recorded)
+	_, _ = fmt.Fprintf(stdout, "testimpact: %s: the rest, %d of %d tests, run plainly beside the recording (testimpact run -rest), taken for %d s; %d of the %d shards record\n",
+		module, r.Tests, tests, r.Millis/1000, r.Recorded, len(r.Shards))
 }
 
 // ---- the results
@@ -332,6 +332,8 @@ type plainFailure struct {
 	Run  []string `json:"run,omitempty"`
 	Skip []string `json:"skip,omitempty"`
 	Why  string   `json:"why,omitempty"`
+	// Package is set where its whole package failed (ranTest.Package).
+	Package bool `json:"package,omitempty"`
 	// Seed is how it failed in Seed (ranTest.Seed).
 	Seed string `json:"seed,omitempty"`
 }
@@ -484,7 +486,7 @@ func foldRest(m, before *testimpact.Map, whole *recordingPlan, recorded map[stri
 	}
 	failed := func(id, variant string) {
 		t := said[id][variant]
-		done.Failed[id] = plainFailure{Variant: variant, Run: t.Run, Skip: t.Skip, Why: t.Why, Seed: t.Seed}
+		done.Failed[id] = plainFailure{Variant: variant, Run: t.Run, Skip: t.Skip, Why: t.Why, Package: t.Package, Seed: t.Seed}
 		if i, held := at[id]; held && !recorded[id] {
 			m.Tests[i].Passed, m.Tests[i].Plain = false, true
 		}

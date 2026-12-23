@@ -235,7 +235,11 @@
 // Every test is recorded together when the selection says every test, and
 // again when that was last done too long ago (FullAt). A test recorded
 // again keeps what it was seen to execute before: what a test executes
-// differs from run to run.
+// differs from run to run. The tests a recording leaves out may run plainly
+// beside it (testimpact plan -rest and run -rest): one that failed or
+// skipped itself there is picked from then on as one whose recording did
+// (Test.Plain), and the map says which commit every test last ran together
+// on, recorded or not (Map.RanCommit).
 //
 // A plan says, with each pick, the first reason found and how many more
 // there are; written with plan -attribution, it also lists every reason of

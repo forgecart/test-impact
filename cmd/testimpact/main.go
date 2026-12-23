@@ -17,9 +17,10 @@
 //	testimpact levels -module e2e -before <levels.json> -selections <file> -plan <plan.json> -recorded <file> -map-before <map.json.gz> -map <map.json.gz> [-attribution <file>] -out <levels.json>
 //	testimpact fetch -repo owner/name -module e2e -out <map.json.gz> [-levels-out <levels.json>]
 //	testimpact prlevels -repo owner/name -pr <n> -head-ref <branch> -shared <levels.json> -out <own.json> [-requests 60]
-//	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-base <commit> [-levels <levels.json> [-own <own.json>]]] [-every | -full-after <d> -min-age <d>] [-variant <name>] -out <plan.json>
+//	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-base <commit> [-levels <levels.json> [-own <own.json>]]] [-every | [-rest] -full-after <d> -full-landings <n> -min-age <d>] [-variant <name>] -out <plan.json>
 //	testimpact action -plan <plan.json> -mode shadow|on
 //	testimpact run [-count <n>] [-packages <dir,...>] [-variant <name>] -plan <plan.json>
+//	testimpact run -rest [-shard 0/8 | -packages <dir,...>] [-count <n>] [-variant <name>] -plan <plan.json> -out <ran.json.gz>
 //	testimpact compare -plan <plan.json> -log <file> [-summary <file>] [-out <file>]
 //	testimpact verdict -plan <plan.json> -log <file> -map <map.json.gz> [-rerun <n>] -out <module.verdict.json>
 //
@@ -97,6 +98,13 @@
 // plan keeps what they picked, each with its reason: the run after a merge,
 // which backstop holds against what the gate selected before the merge
 // (selections reads that from the gate's merge-queue runs; missed.go).
+// With -rest every test runs after the merge too, but only what the rules
+// pick is recorded: the plan deals the others, the rest, over the same
+// shards, run -rest runs them with go test, and merge folds how they ended
+// into the map (rest.go). Such a plan is of every test when the last
+// recording of every test is older than -full-after or more than
+// -full-landings landings back, and when the recorder records otherwise
+// than it did when the map was made.
 // With -base and the config's trust.mode shadow, -levels names the shared
 // level file: the plan stays the one at the widest levels, and records what
 // the impact levels would have saved and left out (testimpact.ShadowLevels),
@@ -132,6 +140,13 @@
 // makes only the calls of those package directories, each with only those
 // of its packages, and refuses a directory the plan picks no test in.
 //
+// run -rest runs the tests a plan made with plan -rest leaves out of the
+// recording, those of one shard or of the packages named, in one process a
+// package as the gate does, and writes how each ended (runrest.go). A test
+// that ended its process takes no other with it: they run again without it.
+// A test without a result is written as one: merge names it, and nothing
+// takes it for passed.
+//
 // verdict sorts each failure of a gate job's run of its tests (verdict.go):
 // a flake where a run of it again passes, inherited where the map the plan
 // read holds it as failed or skipped, unjudged where a run of it again was
@@ -145,7 +160,8 @@
 // under the recorder alone, one inherited from the map before, one its
 // landing's gate ran and landed red, a narrowing miss of the rule that
 // left it out, a rule gap, or unknown. backstop -attribution prints the
-// class beside each verdict, and levels -attribution widens by it.
+// class beside each verdict, and levels -attribution widens by it. A test
+// that failed when it ran plainly runs again plainly (restagain.go).
 package main
 
 import (

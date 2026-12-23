@@ -457,6 +457,7 @@ variants:
 
 - `record -variant <name>` records the variant's pass: the test binaries are built with `build.tags` and the variant's tags, `go list` lists the packages with them, and the tests run in the recorder's environment.
   It refuses a variant one of whose variables is not set or is empty: the pass would otherwise be the plain one under the variant's name.
+  `run -rest -variant <name>` runs the tests such a pass leaves out of its recording the same way ([after-merge.md](after-merge.md#variants)).
   The shard says which variant it holds. Record the plain pass and each variant into shards of their own, from the same commit; `-shard`, `-plan` and `-packages` work as for the plain pass, so a variant may record only the packages its pass runs.
 - `merge` takes the shards of every pass together.
   A test recorded in more than one pass gets one record that holds what it did in all of them: the functions it executed, the blocks of each, the files it opened, what it used of its databases.

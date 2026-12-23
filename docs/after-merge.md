@@ -1,0 +1,290 @@
+# The run after a merge
+
+The gate runs the tests a change reaches. So a test that the rules miss is not seen before the merge.
+The run after the merge is the net under it: every test runs once more, a failed test is held against what the gate had selected, and the maps of the next gate runs are made.
+
+There are three shapes. They differ in the flag of `plan`:
+
+| shape | the plan | recorded | the other tests | what it is for |
+|---|---|---|---|---|
+| record every test | `plan -every` | every test | none is left | the simplest net; a recording takes several times what `go test` takes |
+| record what the landing reaches, run the rest | `plan -rest` | what the landing reaches | run with `go test` | the same net for less: every test still runs after every merge |
+| record what the landing reaches | `plan` | what the landing reaches | do not run | the cheapest map; no net between two recordings of every test |
+
+This page is about the second shape.
+
+## How it works
+
+1. **`plan -rest`** picks as a recording does: every test whose record may no longer say what it does. The picks are recorded. Every other test of the module is *the rest*, and the plan says which shard runs it.
+   `-shards <n>` deals both over the same shards: at most `n`, each of 300 s at most. The first ones record, and the rest fills these up and takes the others.
+   A test counts with what its last plain run took. Until it ran plainly once, a quarter of its recorded time is taken.
+2. **`record -plan <plan> -shard k/n`** records the shard's picks, as before. A shard past those that record writes an empty map, and builds nothing.
+3. **`run -rest -plan <plan> -shard k/n -out <file>`** runs the shard's part of the rest: `go test -count=1`, one process a package, with the config's build tags and your `GOFLAGS`. There is no coverage and no trace.
+   Tests of a package that share a database or a port run as your gate runs them.
+   The file says how each test ended. The command fails when a test failed, and it still writes the file.
+4. **`merge`** takes the files of the plain runs with the shards. It tells them apart by what is in them, so one glob is enough.
+   It carries the records of the rest into the new map. A test that failed plainly is held as failed, one that skipped itself as skipped: every plan picks it from then on, and the next run records it.
+5. **`backstop`, `attribute` and `levels`** keep their command lines. A test that failed plainly is judged as one that failed in a recording.
+
+`matrix` packs the shards into jobs by the time of both.
+
+### When every test is recorded again
+
+A record that is only carried on does not get better: a file that a test opens for the first time, on a path the rules do not see, is in no record until the test is recorded again.
+So `plan -rest` needs two bounds, and each plan is of every test when one is past:
+
+- `-full-after 20h`: the last recording of every test is older than that;
+- `-full-landings 10`: more landings than that came since.
+
+It is of every test for these reasons too, whatever the bounds say:
+
+- there is no map it can trust, or a file the config lists under `fullRun` changed. List the file that pins the version of testimpact there: a new version is then recorded from the start;
+- the map was recorded by a version that records less (another coverage version), or is of another format;
+- the map does not say when every test was last recorded, or git cannot count the landings.
+
+The plan says which reason it was. Such a plan has an empty rest: the same workflow then records every test.
+`-full-spread` spreads the recordings of every test over the modules, as before.
+
+### When a test has no result
+
+A job may die or never start. Its tests have not run, and nothing says that they passed:
+
+| what happened | what is said |
+|---|---|
+| a job gave no file, or was stopped before a test ran | `merge` and `backstop` name the tests as *not judged*, with the reason. The map says that not every test ran. The next run counts the landings from the last run in which every test did. `levels` takes the run for no evidence |
+| no job at all gave a file | `merge` fails and writes no map: the map before stays the newest |
+| a package does not build, or `go vet` refuses it | each of its tests failed. The other packages run |
+| a test ends the process: a panic, `os.Exit`, the time limit | the test failed. Those that had not run yet run again without it |
+| the package failed and none of its tests did (`TestMain`, or what runs after the tests) | each of its tests failed, since it may be any of them. The next run records them one by one |
+| `TestMain` ended well without running a test | *not judged*, but where its record says that it executed nothing either |
+| a test skipped itself | it counts as skipped, never as passed |
+
+### How a failed test is judged
+
+- `backstop` holds it against the gate's runs since every test last ran, as it does for a recording of every test. A test they had left out is a `MISS`.
+  It runs once more, alone, for the log. It stays a `MISS` whatever that says: it failed without the recorder, so it is none that failed only when recorded.
+- `attribute` runs it again with `go test`, not under the recorder. First alone. If it passes alone, it runs beside the tests it had run beside: some tests fail only there.
+  It is a `flake` when it passes there too. Else the landing that broke it is searched for in the way it failed.
+- `levels` counts the run as one of every test. One thing differs: whether a narrower level would have missed a test is read off a new record, and a test that ran plainly has none.
+  So a landing is an exposure of a rule only when every test that the rule's next level leaves out was recorded in this run. That is the usual case: a recording picks at the widest levels.
+
+## Switching from `plan -every`
+
+Two changes. The plan:
+
+```diff
+-testimpact plan -module "$module" -map "$dir/before.json.gz" -trunk HEAD -every -shards 12 -out "$dir/plan.json"
++testimpact plan -module "$module" -map "$dir/before.json.gz" -trunk HEAD -rest -full-after 20h -full-landings 10 -shards 12 -out "$dir/plan.json"
+```
+
+And one more command in the job that records, after `record` of the same shard:
+
+```diff
+ testimpact record -module "$module" -plan "$plan" -shard "$shard/$shards" -out "shards/$slug.$shard.json.gz" || status=1
++testimpact run -rest -plan "$plan" -shard "$shard/$shards" -out "shards/$slug.$shard.ran.json.gz" || status=1
+```
+
+Upload both files, and give both to `merge`. If you forget the second command, `merge` fails and says so.
+To go back, put `-every` in the place of the three flags: `run -rest` then finds a plan without a rest and refuses, so take its line out too.
+
+### Variants
+
+A [variant](config.md#variants) is one more pass over some packages. Name them, for the rest as for the recording, and give each pass files of its own:
+
+```sh
+testimpact record -module "$module" -plan "$plan" -variant proxy -packages "$packages" -out "shards/$slug.proxy.json.gz" || status=1
+testimpact run -rest -plan "$plan" -variant proxy -packages "$packages" -out "shards/$slug.proxy.ran.json.gz" || status=1
+```
+
+`-packages` takes the whole rest of each package named, whichever shard it is dealt to.
+A test failed when it failed in one pass, and `backstop` says in which.
+When neither file of a variant's pass is there, though the map before holds it, the pass is named as *not judged*.
+Run a variant's pass in one job for each module: when it is split, a lost half is not noticed.
+
+## A complete workflow
+
+For a workspace of any number of modules, with a merge queue whose workflow keeps its plans ([levels.md](levels.md#the-gate-workflow)).
+The config names the trunk and both workflows: `github.trunk`, `github.mapWorkflow` and `github.gateWorkflow`.
+
+```yaml
+name: record-maps
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  actions: read             # fetch and selections read artifacts and runs
+concurrency:
+  group: record-maps        # one run at a time: each carries on the maps of the one before
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+      shards: ${{ steps.plan.outputs.shards }}
+      tested: ${{ steps.plan.outputs.tested }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0    # the maps' commits and the landings since them
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+      - run: go install github.com/forgecart/test-impact/cmd/testimpact@latest
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tested=()
+          for module in $(testimpact modules); do
+            dir="plans/${module//\//-}"
+            # The map and the level file before. Without a map the plan is of every test.
+            testimpact fetch -repo "$GITHUB_REPOSITORY" -module "$module" \
+              -out "$dir/before.json.gz" -levels-out "$dir/levels-before.json" || true
+            testimpact plan -module "$module" -map "$dir/before.json.gz" -trunk HEAD \
+              -rest -full-after 20h -full-landings 10 -shards 12 -out "$dir/plan.json"
+            if [ "$(jq .tests "$dir/plan.json")" != 0 ]; then tested+=("$module"); fi
+          done
+          # What the gate selected for the landings since. Without it each run is
+          # held against its own plan.
+          testimpact selections -repo "$GITHUB_REPOSITORY" -dir plans -pull-request-runs \
+            -out plans/selections.json || true
+          testimpact matrix -dir plans -jobs 12 -out "$GITHUB_OUTPUT"
+          echo "tested=$(jq -cn '$ARGS.positional' --args "${tested[@]}")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-impact-plans
+          path: plans
+          overwrite: true
+
+  record:
+    name: Record ${{ matrix.job }}
+    needs: plan
+    if: needs.plan.outputs.jobs != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false      # a failed test in one job stops no other
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+      - run: go install github.com/forgecart/test-impact/cmd/testimpact@latest
+      # ... what your tests need: databases, generated code ...
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-impact-plans
+          path: plans
+      - name: Record what the landing reaches, run the rest
+        env:
+          ITEMS: ${{ matrix.items }}
+        run: |
+          mkdir -p shards
+          status=0
+          # Each item is <module>:<slug>:<shard>:<shards>.
+          for item in $ITEMS; do
+            IFS=: read -r module slug shard shards <<<"$item"
+            plan="plans/$slug/plan.json"
+            testimpact record -module "$module" -plan "$plan" -shard "$shard/$shards" \
+              -out "shards/$slug.$shard.json.gz" || status=1
+            testimpact run -rest -plan "$plan" -shard "$shard/$shards" \
+              -out "shards/$slug.$shard.ran.json.gz" || status=1
+          done
+          exit "$status"
+      # Kept when a test failed, and what a stopped job has too.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-impact-shard-${{ matrix.job }}
+          path: shards
+          if-no-files-found: ignore
+          overwrite: true
+
+  judge:
+    name: Judge ${{ matrix.module }}
+    needs: [plan, record]
+    # Also when a job of the recording failed or was lost: its tests are named as not judged.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tested != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.plan.outputs.tested) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0    # attribute runs a failed test at the landings' commits
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+      - run: go install github.com/forgecart/test-impact/cmd/testimpact@latest
+      # ... what your tests need: attribute and backstop run failed tests again ...
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-impact-plans
+          path: plans
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: test-impact-shard-*
+          path: shards
+          merge-multiple: true
+      - id: judge
+        env:
+          MODULE: ${{ matrix.module }}
+        run: |
+          slug="${MODULE//\//-}"
+          dir="plans/$slug"
+          echo "slug=$slug" >> "$GITHUB_OUTPUT"
+          mkdir -p map
+          # The maps of the shards and the results of the plain runs, by one glob. Where
+          # every job of the module was lost it gives no file, and merge says so.
+          shopt -s nullglob
+          testimpact merge -previous "$dir/before.json.gz" -plan "$dir/plan.json" \
+            -recorded recorded.json -out "map/$slug.json.gz" "shards/$slug".*.json.gz
+          attribution=() status=0
+          if [ -f "$dir/before.json.gz" ]; then
+            testimpact attribute -module "$MODULE" -plan "$dir/plan.json" -recorded recorded.json \
+              -selections plans/selections.json -map-before "$dir/before.json.gz" \
+              -out attribution.json && attribution=(-attribution attribution.json)
+          fi
+          testimpact backstop -plan "$dir/plan.json" -recorded recorded.json \
+            -selections plans/selections.json "${attribution[@]}" \
+            -summary "$GITHUB_STEP_SUMMARY" || status=1
+          testimpact levels -module "$MODULE" -before "$dir/levels-before.json" \
+            -selections plans/selections.json -plan "$dir/plan.json" -recorded recorded.json \
+            -map-before "$dir/before.json.gz" -map "map/$slug.json.gz" "${attribution[@]}" \
+            -out "map/$slug.levels.json"
+          exit "$status"
+      # Published when a test failed too: the gates must select it from now on.
+      - if: ${{ !cancelled() && steps.judge.outputs.slug != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-impact-map-${{ steps.judge.outputs.slug }}
+          path: map
+          if-no-files-found: ignore
+          overwrite: true
+```
+
+Notes:
+
+- A run that GitHub leaves out, because a newer push waits in the same `concurrency` group, is no loss: the next one counts its landings too.
+- The run is red when a test failed, in the job that ran it, and once more in `judge` when it is a `MISS`.
+- Without impact levels (`trust.mode: off`, the default), `levels` writes no file, and the artifact holds the map alone.
+- `-min-age` keeps its meaning: while every map is younger than that, nothing is recorded, and then the rest does not run either. Leave it out when every test must run after every merge.
+- Give the plain runs the environment that your gate gives its tests. A test that skips itself for want of a database is counted as skipped, and the log says how many are.
+- `GOFLAGS=-p=1` in the step runs one package at a time, for packages that share one database.
+
+## What it does not see
+
+- The picks are recorded, each test in a process of its own, and the rest runs without them. A test that fails only beside a *picked* test of its package is not seen, and it was not seen by a recording of every test either.
+- A test that fails only at times is seen when it fails.

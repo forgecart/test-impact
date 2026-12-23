@@ -71,6 +71,19 @@ func confirmMisses(ctx context.Context, w world, cfg *testimpact.Config, root, c
 		return nil, nil, nil
 	}
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
+	// Those that failed plainly come last: their run again changes no
+	// verdict, and takes no other test's place among the most.
+	slices.SortStableFunc(ids, func(x, y string) int {
+		_, xPlain := plain[x]
+		_, yPlain := plain[y]
+		switch {
+		case xPlain == yPlain:
+			return 0
+		case yPlain:
+			return -1
+		}
+		return 1
+	})
 	if most <= 0 || budget <= 0 {
 		return nil, []string{fmt.Sprintf("no test that would be a MISS runs again (-confirm %d, -confirm-budget %s): each stays a MISS", most, budget)}, nil
 	}
