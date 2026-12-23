@@ -1430,12 +1430,12 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 
 // testFile: a changed test file of the module. Where only test functions
 // changed, those tests run. Anything else in the file (a helper, TestMain,
-// a declaration, an import, a directive) reaches the tests that name a
-// changed declaration, directly or through the package's other test-file
-// declarations, where the package's test files show them (testrefs.go),
-// and every test of its package where they do not. An example whose output
-// comment changed what go test checks of it runs too, though comments are
-// no code otherwise (changedChecks).
+// a declaration, an import that came or went, the package clause, a
+// directive) reaches the tests that name a changed declaration, directly or
+// through the package's other test-file declarations, where the package's
+// test files show them (testrefs.go), and every test of its package where
+// they do not. An example whose output comment changed what go test checks
+// of it runs too, though comments are no code otherwise (changedChecks).
 func (s *selection) testFile(c Change) bool {
 	reached := s.testFileCode(c)
 	for _, name := range s.changedChecks(c) {
@@ -1480,11 +1480,11 @@ func (s *selection) changedChecks(c Change) []string {
 func (s *selection) testFileCode(c Change) bool {
 	dir := path.Dir(c.Path)
 	updated := s.in.Source.New(c.Path)
-	change := s.goChange(c, nil, nil)
-	if change.Empty() {
+	change, head := s.goChange(c, nil, nil), s.headChanged(c)
+	if change.Empty() && !head {
 		return false
 	}
-	onlyTests := !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0
+	onlyTests := !head && !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0
 	var changed []string
 	for _, fn := range append(append([]string(nil), change.Funcs...), change.Added...) {
 		switch {
@@ -1507,6 +1507,31 @@ func (s *selection) testFileCode(c Change) bool {
 		reached = s.pickTest(dir, name, "its test function changed in "+c.Path) || reached
 	}
 	return reached
+}
+
+// headChanged reports whether the change took an import from a test file, or
+// moved the file to the other of its directory's two packages, its own and
+// the external test package. The test binary may link less then, and its
+// packages may start in another order: that reaches tests the file does not
+// hold, though nothing but test functions changed with it, or nothing at all
+// (changedTestDecls judges it). What the base of the change has already is of
+// the landing that wrote it, as for the file's code (goChange), and the
+// stale pass counts it.
+func (s *selection) headChanged(c Change) bool {
+	old, updated := s.in.Source.Old(c.Path), s.in.Source.New(c.Path)
+	base := old
+	if l := s.landedOf(c.Path); l != nil && !s.sinceBase {
+		base = l.src
+	}
+	if clause := clauseOf(updated); !bytes.Equal(clauseOf(old), clause) && !bytes.Equal(clauseOf(base), clause) {
+		return true
+	}
+	before, _ := importSpecs(old)
+	held, _ := importSpecs(base)
+	after, _ := importSpecs(updated)
+	return slices.ContainsFunc(before, func(spec importSpec) bool {
+		return importsPath(held, spec.path) && !importsPath(after, spec.path)
+	})
 }
 
 // pickTest selects one test of the tree under test by package and name. A

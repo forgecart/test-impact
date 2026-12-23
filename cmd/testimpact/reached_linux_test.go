@@ -374,7 +374,8 @@ func TestWhole(t *testing.T) {
 // before it. One of them now waits for a package that only its external test
 // package waited for, one has its first test file and with it the testing
 // package, one no longer waits for what it did, and one gains an import that
-// it waited for already.
+// it waited for already. Two lose a package from their binary: one with the
+// test function that named it, and one with a file that held nothing else.
 func TestAnImportThatMovesAPackageInTheStartOrderPicksTheTestsItBreaks(t *testing.T) {
 	t.Parallel()
 	const lib = fixturePrefix + "libs/"
@@ -382,7 +383,7 @@ func TestAnImportThatMovesAPackageInTheStartOrderPicksTheTestsItBreaks(t *testin
 	// A package that starts once what it imports has: later than the testing
 	// package for text/template, and before it for regexp and flag.
 	for name, after := range map[string]string{"zeta": "text/template", "zinc": "flag", "zulu": "regexp"} {
-		files["libs/"+name+"/"+name+".go"] = "package " + name + "\n\nimport (\n\t_ \"" + after + "\"\n\n\t\"" + lib + "reg\"\n)\n\nfunc init() { reg.Add(\"" + name + "\") }\n"
+		files["libs/"+name+"/"+name+".go"] = "package " + name + "\n\nimport (\n\t_ \"" + after + "\"\n\n\t\"" + lib + "reg\"\n)\n\nconst Name = \"" + name + "\"\n\nfunc init() { reg.Add(Name) }\n"
 	}
 	// counting is a package that counts the names as it starts, and tests a
 	// test of it that wants so many.
@@ -398,7 +399,7 @@ func TestAnImportThatMovesAPackageInTheStartOrderPicksTheTestsItBreaks(t *testin
 	}
 	blank := func(name string) string { return "_ \"" + lib + name + "\"" }
 	named := func(name string) string { return "\"" + lib + name + "\"" }
-	for _, name := range []string{"cart", "desk", "fair", "gate", "page"} {
+	for _, name := range []string{"cart", "desk", "fair", "gate", "hall", "lane", "page"} {
 		files["libs/"+name+"/"+name+".go"] = counting(name)
 	}
 	maps.Copy(files, map[string]string{
@@ -410,6 +411,10 @@ func TestAnImportThatMovesAPackageInTheStartOrderPicksTheTestsItBreaks(t *testin
 		"libs/gate/gate_test.go":   tests("gate", "TestInside", "Seen()", "1"),
 		"libs/gate/other_test.go":  "package gate\n\nimport _ \"" + lib + "zeta\"\n",
 		"libs/gate/out_test.go":    tests("gate_test", "TestOutside", "gate.Seen()", "1", named("gate"), blank("zeta")),
+		"libs/hall/hall_test.go":   tests("hall", "TestInside", "Seen()", "1"),
+		"libs/hall/name_test.go":   "package hall\n\nimport (\n\t\"testing\"\n\n\t" + named("zeta") + "\n)\n\nfunc TestName(t *testing.T) { _ = zeta.Name }\n",
+		"libs/lane/lane_test.go":   tests("lane", "TestInside", "Seen()", "1"),
+		"libs/lane/other_test.go":  "package lane\n\nimport _ \"" + lib + "zeta\"\n",
 		"libs/page/export_test.go": "package page\n\nfunc Inner() int { return seen }\n",
 		"libs/page/out_test.go":    tests("page_test", "TestOutside", "page.Inner()", "0", named("page"), blank("zinc")),
 	})
@@ -421,10 +426,12 @@ func TestAnImportThatMovesAPackageInTheStartOrderPicksTheTestsItBreaks(t *testin
 		"libs/desk/first_test.go":  "package desk\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) {}\n",
 		"libs/fair/fair_test.go":   tests("fair", "TestInside", "Seen()", "1"),
 		"libs/gate/gate_test.go":   tests("gate", "TestInside", "Seen()", "1", blank("zeta")),
+		"libs/hall/name_test.go":   "package hall\n\nimport \"testing\"\n\nfunc TestName(t *testing.T) {}\n",
+		"libs/lane/other_test.go":  "",
 		"libs/page/export_test.go": "package page\n\nimport _ \"path/filepath\"\n\nfunc Inner() int { return seen }\n",
 	}, w.results(), recorded, base,
-		[]string{"libs/cart TestInside", "libs/cart TestOutside", "libs/desk TestOutside", "libs/fair TestInside", "libs/fair TestOutside", "libs/page TestOutside"},
-		[]string{"libs/cart TestInside", "libs/cart TestOutside", "libs/desk TestFirst", "libs/desk TestOutside", "libs/fair TestInside", "libs/fair TestOutside", "libs/page TestOutside"})
+		[]string{"libs/cart TestInside", "libs/cart TestOutside", "libs/desk TestOutside", "libs/fair TestInside", "libs/fair TestOutside", "libs/hall TestInside", "libs/lane TestInside", "libs/page TestOutside"},
+		[]string{"libs/cart TestInside", "libs/cart TestOutside", "libs/desk TestFirst", "libs/desk TestOutside", "libs/fair TestInside", "libs/fair TestOutside", "libs/hall TestInside", "libs/hall TestName", "libs/lane TestInside", "libs/page TestOutside"})
 }
 
 // Two landings, one after the other. The first brings a package that does

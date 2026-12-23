@@ -446,16 +446,13 @@ func importsChange(c testChange) string {
 		return ""
 	}
 	elsewhere := importedElsewhere(c.file, c.files)
-	in := func(specs []importSpec, importPath string) bool {
-		return slices.ContainsFunc(specs, func(spec importSpec) bool { return spec.path == importPath })
-	}
 	for _, spec := range came {
 		switch {
 		case spec.name == ".":
 			return "a dot import of " + spec.path + " came"
 		case spec.name != "" && spec.name != "_" && types.Universe.Lookup(spec.name) != nil:
 			return "the import of " + spec.path + " takes a predeclared name"
-		case !in(was, spec.path):
+		case !importsPath(was, spec.path):
 			if why := c.enters(spec.path, elsewhere[spec.path]); why != "" {
 				return why
 			}
@@ -470,7 +467,7 @@ func importsChange(c testChange) string {
 		switch {
 		case spec.name == ".":
 			return "a dot import of " + spec.path + " went"
-		case in(is, spec.path):
+		case importsPath(is, spec.path):
 		case !testBinaryStd[spec.path] && !elsewhere[spec.path]:
 			return "the import of " + spec.path + " went, and no other file of the package imports it: what it ran at start is gone from every test"
 		default:
@@ -521,6 +518,11 @@ func importSpecs(src []byte) ([]importSpec, bool) {
 		specs = append(specs, importSpec{name: name, path: importPath})
 	}
 	return specs, true
+}
+
+// importsPath reports whether one of the imports is of the path.
+func importsPath(specs []importSpec, importPath string) bool {
+	return slices.ContainsFunc(specs, func(spec importSpec) bool { return spec.path == importPath })
 }
 
 // names returns the names an import may give its package in the file;

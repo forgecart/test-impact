@@ -759,6 +759,18 @@ func TestATestFilesImportOfALinkedPackageIsQuietOnlyWhereItsOwnPackageWaitsForIt
 	tests := func(clause string, paths ...string) string {
 		return importing(clause, append([]string{"testing"}, paths...)...) + "\nfunc help() {}\n\nfunc TestMore(t *testing.T) { help() }\n"
 	}
+	// used is such a file without the helper, whose test function names what
+	// path imports: the import comes and goes with that function alone.
+	used := func(text, path string) string {
+		if !strings.Contains(text, "TestMore") {
+			return text
+		}
+		text = strings.Replace(text, "func help() {}\n\n", "", 1)
+		if named := strings.Replace(text, "_ \""+path+"\"", "k \""+path+"\"", 1); named != text {
+			return strings.Replace(named, "{ help() }", "{ _ = k.K }", 1)
+		}
+		return strings.Replace(text, "{ help() }", "{}", 1)
+	}
 	// all is shop_test.go as the external test package's: the package's own
 	// files then import no testing package.
 	all := strings.Replace(shopTest, "package shop\n", "package shop_test\n", 1)
@@ -929,6 +941,23 @@ func TestATestFilesImportOfALinkedPackageIsQuietOnlyWhereItsOwnPackageWaitsForIt
 			came: came, went: went,
 		},
 		{
+			name: "one of a file that holds nothing else, which the external test package has too",
+			with: map[string]string{external: tests("shop_test", shop, kit)},
+			file: "e2e/shop/deps_test.go", having: importing("shop", kit), links: []string{outside, kit},
+			came: came, went: went,
+		},
+		{
+			name: "one of a file that holds nothing else, which no other file of the package has",
+			with: map[string]string{external: tests("shop_test", shop, hub), "libs/hub/hub.go": importing("hub", kit)},
+			file: "e2e/shop/deps_test.go", having: importing("shop", kit), links: []string{outside, hub, kit},
+			came: came, went: gone,
+		},
+		{
+			name: "one of a file that holds nothing else, which a file of the package has too",
+			with: map[string]string{external: tests("shop_test", shop, kit), "e2e/shop/kit.go": importing("shop", kit)},
+			file: "e2e/shop/deps_test.go", having: importing("shop", kit), links: []string{outside, kit},
+		},
+		{
 			name: "the testing package itself, with the one test file of such a package",
 			with: map[string]string{test: all},
 			file: "e2e/shop/kit_test.go", having: tests("shop"), path: "testing", links: []string{outside},
@@ -936,15 +965,20 @@ func TestATestFilesImportOfALinkedPackageIsQuietOnlyWhereItsOwnPackageWaitsForIt
 		},
 	}
 	for _, c := range cases {
-		for _, leaves := range []bool{false, true} {
+		for i := range 4 {
+			c, leaves, alone := c, i%2 == 1, i > 1
 			name, why := c.name+", came", c.came
 			if leaves {
 				name, why = c.name+", went", c.went
 			}
+			if alone {
+				name += " with a test function"
+				c.without, c.having = used(c.without, cmp.Or(c.path, kit)), used(c.having, cmp.Or(c.path, kit))
+			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				tree := shopTree()
-				tree["libs/kit/kit.go"] = "package kit\n\nfunc init() { println() }\n"
+				tree["libs/kit/kit.go"] = "package kit\n\nconst K = 1\n\nfunc init() { println() }\n"
 				maps.Copy(tree, c.with)
 				trees := [2]map[string]string{maps.Clone(tree), maps.Clone(tree)}
 				texts := maps.Clone(c.also)
@@ -1424,6 +1458,59 @@ func TestAnImportThatLandedSinceTheMapAnswersForNoneOfATestFile(t *testing.T) {
 	got, reasons, _ := shopPicks(t, in)
 	if why := "the packages may start in another order: e2e/shop is not known to have waited for it"; !slices.Equal(got, everyShopTest) || !strings.HasSuffix(reasons["TestOne"], why) {
 		t.Errorf("picked %q (%q), want every test of e2e/shop for a reason that ends with %q", got, reasons, why)
+	}
+}
+
+// Of a test file that a landing changed since the map's commit and the change
+// edits too, the change answers for the import it took itself. One the landing
+// took makes the records of the package's tests older than their code.
+func TestAnImportThatWentFromATestFileALandingChangedTooIsOfTheOneThatTookIt(t *testing.T) {
+	t.Parallel()
+	const file = "e2e/shop/shop_test.go"
+	with := usingKit(t)
+	edited := func(text string) string {
+		return edit(t, text, "f := &fake{}; _ = f", "f := &fake{}; _ = f.n")
+	}
+	cases := []struct {
+		name string
+		// old, base and updated are the file as the map's commit has it, as
+		// the landing left it and as the change does; the change touches the
+		// database too where migrates is set.
+		old, base, updated string
+		migrates           bool
+		want               []string
+	}{
+		{"the landing took it", with, shopTest, edited(shopTest), false, []string{"TestFour"}},
+		{"the change took it", with, edited(with), edited(shopTest), false, everyShopTest},
+		{"the landing brought it and the change took it", shopTest, with, edited(shopTest), false, []string{"TestFour"}},
+		{"the landing took it, and the change touches the database", with, shopTest, edited(shopTest), true, everyShopTest},
+		{"the landing took it, and the change brought it back and touches the database", with, shopTest, edited(with), true, []string{"TestFive", "TestFour"}},
+		{"the landing left it, and the change touches the database", with, edited(with), edited(edit(t, with, "= kit.K", "= kit.K + 1")), true, []string{"TestFive", "TestFour"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var trees [3]map[string]string
+			for i, text := range []string{c.old, c.base, c.updated} {
+				trees[i] = shopTree()
+				trees[i]["libs/kit/kit.go"] = "package kit\n\nconst K = 1\n\nfunc init() { println() }\n"
+				trees[i][file] = text
+			}
+			if c.migrates {
+				trees[2][olderProbe] = "ALTER TABLE team ADD COLUMN note text;\n"
+			}
+			in := shopInput(t, append(slices.Clone(shopLinked), kit), trees[0], trees[2])
+			in.Source = baseSource{source{old: trees[0], updated: trees[2]}, trees[1]}
+			in.Changes, in.Since = differing(trees[1], trees[2], trees[0]), differing(trees[0], trees[1], trees[0])
+			cfg, err := config.Load(exampleConfigFile)
+			if err != nil {
+				t.Fatalf("read the config %s: %v", exampleConfigFile, err)
+			}
+			in.Config = &cfg
+			if got, reasons, _ := shopPicks(t, in); !slices.Equal(got, c.want) {
+				t.Errorf("picked %q (%q), want %q", got, reasons, c.want)
+			}
+		})
 	}
 }
 

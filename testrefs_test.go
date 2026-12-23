@@ -4,6 +4,7 @@
 package testimpact_test
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -441,6 +442,51 @@ func TestATestFileChangedOutsideItsTestFunctionsRunsTheTestsItsDeclarationsReach
 			name, part, _ := strings.Cut(c.wantReason, ": ")
 			if !strings.Contains(reasons[name], part) {
 				t.Errorf("the reason of %s = %q, want it to hold %q", name, reasons[name], part)
+			}
+		})
+	}
+}
+
+// A file that holds test functions alone may still change as a whole. What
+// its head says, the builds it is of and which of the directory's two
+// packages, reaches the tests of the package's other files.
+func TestTheHeadOfAFileOfTestFunctionsAloneReachesThePackage(t *testing.T) {
+	t.Parallel()
+	const file, text = "e2e/shop/more_test.go", "package shop\n\nimport \"testing\"\n\nfunc TestMore(t *testing.T) {}\n"
+	const external = "package shop_test\n\nimport \"testing\"\n\nfunc TestMore(t *testing.T) {}\n"
+	const clause = "its package clause changed"
+	cases := []struct {
+		name string
+		// old, base and updated are the file as the map's commit has it, as
+		// a landing left it ("" for no landing) and as the change does.
+		old, base, updated string
+		// why ends the reason of every test of the package, "" for none.
+		why string
+	}{
+		{"its build line", text, "", "//go:build !windows\n\n" + text, "a //go: directive of it changed"},
+		{"its package clause", text, "", external, clause},
+		{"the package clause of a file that holds an import alone", "package shop\n\nimport _ \"errors\"\n", "", "package shop_test\n\nimport _ \"errors\"\n", clause},
+		{"its package clause, which a landing left", text, text + "\n// More to come.\n", external, clause},
+		{"nothing: a landing changed its package clause", text, external, external + "\nfunc TestLater(t *testing.T) {}\n", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var trees [3]map[string]string
+			for i, text := range []string{c.old, cmp.Or(c.base, c.old), c.updated} {
+				trees[i] = shopTree()
+				trees[i][file] = text
+			}
+			in := shopInput(t, shopLinked, trees[0], trees[2])
+			in.Source = baseSource{source{old: trees[0], updated: trees[2]}, trees[1]}
+			in.Changes, in.Since = differing(trees[1], trees[2], trees[0]), differing(trees[0], trees[1], trees[0])
+			got, reasons, _ := shopPicks(t, in)
+			var want []string
+			if c.why != "" {
+				want = everyShopTest
+			}
+			if !slices.Equal(got, want) || !strings.HasSuffix(reasons["TestOne"], c.why) {
+				t.Errorf("picked %q (%q), want %q for a reason that ends with %q", got, reasons, want, c.why)
 			}
 		})
 	}
