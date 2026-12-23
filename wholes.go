@@ -4,6 +4,7 @@
 package testimpact
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -62,38 +63,29 @@ func (s *selection) fieldsChange(dir, pkg string, fields map[string][]string, or
 	reached := all.users(dir, pkg, names, nil, origin)
 	s.notes = append(s.notes, all.notes...)
 	tests := slices.Sorted(maps.Keys(all.codeReached))
-	// compiles is the test of each package that is to compile it. That one is
-	// picked where the level of a rule leaves some test of the package (runs),
-	// and none that stays anyway.
-	compiles, runs, stays := map[string]int{}, map[string]bool{}, map[string]bool{}
-	for _, at := range tests {
-		t, picked := s.in.Map.Tests[at], all.picks[at] != nil
-		best, ok := compiles[t.Package]
-		if !ok || readers[at] && !readers[best] || readers[at] == readers[best] && t.Millis < s.in.Map.Tests[best].Millis {
-			compiles[t.Package] = at
-		}
-		runs[t.Package] = runs[t.Package] || picked
-		stays[t.Package] = stays[t.Package] || picked && readers[at]
-	}
 	left := 0
 	for _, at := range tests {
-		in, pick := s.in.Map.Tests[at].Package, all.picks[at]
-		if pick != nil && readers[at] {
+		t, pick := s.in.Map.Tests[at], all.picks[at]
+		if s.compiles == nil {
+			s.compiles = map[string]compiling{}
+		}
+		one, ok := s.compiles[t.Package]
+		if !ok {
+			one = compiling{at: at, why: "compiles its package, of which a test executed or holds code that uses " + what + ", changed in " + origin}
+		} else if t.Millis < s.in.Map.Tests[one.at].Millis {
+			one.at = at
+		}
+		one.asked = one.asked || pick != nil
+		s.compiles[t.Package] = one
+		switch {
+		case !readers[at]:
+			left++
+		case pick == nil:
+			s.withhold(func() bool { return s.pick(at, one.why) })
+		default:
 			for _, reason := range pick.All {
 				s.pick(at, all.texts[reason])
 			}
-			continue
-		}
-		compile := func() bool {
-			return s.pick(at, "compiles its package, of which a test executed or holds code that uses "+what+", changed in "+origin)
-		}
-		switch {
-		case at == compiles[in] && runs[in] && !stays[in]:
-			compile()
-		case at == compiles[in] || readers[at]:
-			s.withhold(compile)
-		default:
-			left++
 		}
 	}
 	if left > 0 {
@@ -103,6 +95,46 @@ func (s *selection) fieldsChange(dir, pkg string, fields map[string][]string, or
 	// follows the types to those tests.
 	s.recent = append(s.recent, recentNames{dir: dir, pkg: pkg, file: origin, types: names})
 	return reached
+}
+
+// compiling is a package that may compile no more since a struct type gained
+// or lost fields: at is the cheapest of its tests that a change of the type
+// reaches, and asked says whether it reaches one at the levels of the rules.
+type compiling struct {
+	at    int
+	why   string
+	asked bool
+}
+
+// compile picks one test of each package that may compile no more
+// (fieldsChange), once every rule of the change has picked: where one runs
+// anyway, none is added. A level that leaves out what the widest one picks in
+// the package gets one of these, for a narrower level adds no test.
+func (s *selection) compile() {
+	reached, runs := map[string]int{}, map[string]bool{}
+	for at, t := range s.in.Map.Tests {
+		if !s.codeReached[at] {
+			continue
+		}
+		if best, ok := reached[t.Package]; !ok || t.Millis < s.in.Map.Tests[best].Millis {
+			reached[t.Package] = at
+		}
+		runs[t.Package] = runs[t.Package] || s.picks[at] != nil
+	}
+	for _, dir := range slices.Sorted(maps.Keys(s.compiles)) {
+		one := s.compiles[dir]
+		if at, ok := reached[dir]; ok {
+			one.at = at
+		}
+		pick := func() bool { return s.pick(one.at, one.why) }
+		switch {
+		case runs[dir]:
+		case one.asked:
+			pick()
+		default:
+			s.withhold(pick)
+		}
+	}
 }
 
 // aside returns a selection for the same change that has picked nothing.
@@ -207,17 +239,20 @@ func (s *selection) fieldReaders(fields map[string][]string, origin string) (rea
 // function of its test files: the test it is, and those that come to it by
 // the names that their code holds, directly or through other declarations of
 // the test files (testRefs.reach). Where names do not tell, that is every test
-// of the package for what is no test itself.
+// of the package: of what is no test itself, and of any function where one
+// test may start another (typeFacts.untold).
 func (s *selection) testsNaming(dir string, fn codeAt) []int {
 	var every, naming []int
+	for at, t := range s.in.Map.Tests {
+		if t.Package == dir {
+			every = append(every, at)
+		}
+	}
+	if s.wholes.untold[dir] {
+		return every
+	}
 	if own, ok := s.place[dir+" "+fn.fn]; ok {
 		every, naming = []int{own}, []int{own}
-	} else {
-		for at, t := range s.in.Map.Tests {
-			if t.Package == dir {
-				every = append(every, at)
-			}
-		}
 	}
 	refs := s.testRefsOf(dir)
 	receiver, _, method := strings.Cut(fn.fn, ".")
@@ -255,6 +290,12 @@ type typeFacts struct {
 	// nothing at all.
 	unseen map[string]string
 	unread string
+	// untold are the directories of the packages where the names in the test
+	// files do not tell which tests run a function of these: a file holds the
+	// flag by which one test starts another, in a child process, and may pick
+	// it by a part of its name; or one that is no test file, and only builds
+	// with those, uses what they declare.
+	untold map[string]bool
 }
 
 // codeAt is a function of a Go file, as a recording names it; fn is "" for
@@ -406,7 +447,7 @@ func (s *selection) typeFacts(dir string) *typeFacts {
 	r := s.wholes
 	if r.fset == nil {
 		*r = typeReader{
-			typeFacts: typeFacts{handings: map[handing]bool{}, promoted: map[promoted]bool{}, measures: map[codeAt]bool{}, unseen: map[string]string{}},
+			typeFacts: typeFacts{handings: map[handing]bool{}, promoted: map[promoted]bool{}, measures: map[codeAt]bool{}, unseen: map[string]string{}, untold: map[string]bool{}},
 			fset:      token.NewFileSet(), files: map[string]*ast.File{}, packages: map[string]*types.Package{}, tested: map[string]bool{},
 		}
 		for _, t := range s.in.Map.Tests {
@@ -442,7 +483,7 @@ func (r *typeReader) read(dir string) *types.Package {
 	// not compile finds this one here.
 	r.packages[importPath] = types.NewPackage(importPath, path.Base(importPath))
 	files := r.parse(r.s.in.Source.GoFiles(dir))
-	pkg := r.check(importPath, files, files)
+	pkg, _ := r.check(importPath, files, files)
 	r.packages[importPath] = pkg
 	if file := r.untracked(dir); file != "" {
 		r.unseen[dir] = file
@@ -494,9 +535,19 @@ func (r *typeReader) readTests(dir string) {
 			own = append(own, file)
 		}
 	}
+	for _, name := range slices.Concat(r.s.in.Source.GoFiles(dir), r.s.in.Source.TestFiles(dir)) {
+		r.untold[dir] = r.untold[dir] || bytes.Contains(r.s.in.Source.New(name), []byte(startFlag))
+	}
 	under := r.packages[importPath]
 	if len(own) > 0 {
-		under = r.check(importPath, slices.Concat(files, own), own)
+		var info *types.Info
+		under, info = r.check(importPath, slices.Concat(files, own), own)
+		inTest := func(at token.Pos) bool { return strings.HasSuffix(r.fset.File(at).Name(), "_test.go") }
+		for id, used := range info.Uses {
+			if used.Parent() == under.Scope() && inTest(used.Pos()) && !inTest(id.Pos()) {
+				r.untold[dir] = true
+			}
+		}
 	}
 	if len(external) > 0 {
 		r.under = under
@@ -532,9 +583,9 @@ func (r *typeReader) parse(names []string) []*ast.File {
 	return files
 }
 
-// check checks files as the package of an import path, and reads the facts of
-// those of read.
-func (r *typeReader) check(importPath string, files, read []*ast.File) *types.Package {
+// check checks files as the package of an import path, reads the facts of
+// those of read, and returns what the names of all of them stand for.
+func (r *typeReader) check(importPath string, files, read []*ast.File) (*types.Package, *types.Info) {
 	info := &types.Info{
 		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
 		Selections: map[*ast.SelectorExpr]*types.Selection{}, Instances: map[*ast.Ident]types.Instance{},
@@ -563,7 +614,7 @@ func (r *typeReader) check(importPath string, files, read []*ast.File) *types.Pa
 			reader.decl(decl)
 		}
 	}
-	return pkg
+	return pkg, info
 }
 
 // Import returns a package by its import path (types.Importer). One from

@@ -505,10 +505,11 @@ func TestAFieldReachesTheTestsWhoseFilesReadAValueWhole(t *testing.T) {
 	t.Parallel()
 	const uses = "func TestNames(t *testing.T) { _ = box.Box{} }\n\nfunc TestUses(t *testing.T) { _ = see.Names(box.Box{}) }\n"
 	every := []string{"TestNames", "TestOther", "TestSee", "TestUses"}
+	const other = "--- x.go\n"
 	cases := []struct {
 		name string
 		// pkg is the package of the test file, and code what stands in it
-		// beside the other tests.
+		// beside the other tests, then what stands in the package's other file.
 		pkg, code string
 		want      []string
 	}{
@@ -528,15 +529,19 @@ func TestAFieldReachesTheTestsWhoseFilesReadAValueWhole(t *testing.T) {
 		{"a helper that an init function calls", "x", "func TestSee(t *testing.T) { _ = box.Box{} }\n\nfunc init() { _ = text(box.Box{}) }\n\nfunc text(b box.Box) string { return fmt.Sprint(b) }\n", every},
 		{"a helper that a variable calls", "x", "func TestSee(t *testing.T) { _ = box.Box{} }\n\nvar line = text(box.Box{})\n\nfunc text(b box.Box) string { return fmt.Sprint(b) }\n", every},
 		{"a helper of files that names do not tell of", "x", "func TestSee(t *testing.T) { _ = box.Box{} }\n\nfunc text(b box.Box) string { return fmt.Sprint(b) }\n\n//go:linkname run runtime.run\nfunc run()\n", every},
+		{"a test that another may start by a part of its name", "x", "func TestSee(t *testing.T) { _ = fmt.Sprint(box.Box{}) }\n\nfunc TestOther(t *testing.T) { _ = []any{\"-test.run=See$\", box.Box{}.Name} }\n", every},
+		{"one that a function of the package may start", "x", "func TestSee(t *testing.T) { _ = fmt.Sprint(box.Box{}) }\n\nfunc TestOther(t *testing.T) { _ = child(box.Box{}.Name) }\n" + other + "func child(name string) string { return \"-test.run=\" + name }\n", every},
+		{"a helper that a file which is no test file calls", "x", "func TestSee(t *testing.T) { _ = box.Box{} }\n\nfunc TestOther(t *testing.T) { _ = Text(box.Box{}.Name) }\n\nfunc text() string { return fmt.Sprint(box.Box{}) }\n" + other + "func Text(name string) string { return name + text() }\n", every},
 		{"what the memory costs", "x", "func TestSee(t *testing.T) { _ = testing.AllocsPerRun(1, func() { _ = box.Box{} }) }\n", []string{"TestSee"}},
 		{"what the runtime says of the memory", "x", "func TestSee(t *testing.T) {\n\tmetrics.Read(nil)\n\t_ = box.Box{}\n}\n", []string{"TestSee"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			code, more, _ := strings.Cut(c.code, other)
 			in := wholeInput(t, "", map[string]string{
-				"e2e/x/x_test.go":  strings.Replace(withImports(c.pkg, c.code+"\n"+uses), "\n\n", "\n\nimport \"runtime/metrics\"\n", 1),
-				"e2e/x/x.go":       "package x\n\nimport \"example.com/repo/libs/box\"\n\ntype held struct{ box box.Box }\n",
+				"e2e/x/x_test.go":  strings.Replace(withImports(c.pkg, code+"\n"+uses), "\n\n", "\n\nimport \"runtime/metrics\"\n", 1),
+				"e2e/x/x.go":       "package x\n\nimport \"example.com/repo/libs/box\"\n\ntype held struct{ box box.Box }\n\nfunc (h held) name() string { return h.box.Name }\n\n" + more,
 				"libs/see/more.go": "package see\n\nimport \"runtime/metrics\"\n\nfunc Read() { metrics.Read(nil) }\n",
 			})
 			in.Map.Packages["e2e/x"] = testimpact.Package{Imports: []string{"libs/box", "libs/see"}}
@@ -758,17 +763,32 @@ func TestAFieldReachesWhoReadsAValueWholeInAnyBuild(t *testing.T) {
 
 // A test whose record is older than the code it runs may read a value whole
 // by code that its record does not hold: it is picked as for any change of
-// the type, and no other test is.
+// the type, and no other test is. A landing that only gave another type a field
+// makes no record old where nobody reads a value of that whole.
 func TestAFieldReachesATestWhoseRecordIsOld(t *testing.T) {
 	t.Parallel()
-	in := wholeInput(t, "func See(b box.Box) string { return b.Name }\n\nfunc Read(b box.Box) string { return b.Name }\n", nil)
-	was := in.Source.(source)
-	base := maps.Clone(was.old)
-	was.old["libs/see/see.go"] = strings.Replace(was.old["libs/see/see.go"], "Read(b box.Box) string { return b.Name }", "Read(b box.Box) string { return b.Name + b.Name }", 1)
-	in.Source = baseSource{source: was, base: base}
-	in.Since = []testimpact.Change{{Path: "libs/see/see.go", Status: 'M'}}
-	if got, plan := wholePicks(t, in); !slices.Equal(got, []string{"TestNames", "TestSee"}) {
-		t.Errorf("picked %q, want TestNames, and TestSee, which executed a function that a landing changed; the plan says %q", got, plan.Notes)
+	for name, c := range map[string]struct {
+		// see is the code that TestSee executed, in which landed took the
+		// place of was.
+		see, was, landed string
+		want             []string
+	}{
+		"a landing that changed a function": {
+			"func See(b box.Box) string { return b.Name }\n\nfunc Read(b box.Box) string { return b.Name }\n", "b.Name + b.Name }\n\nfunc Names", "b.Name }\n\nfunc Names", []string{"TestNames", "TestSee"},
+		},
+		"a landing that gave another type a field": {
+			"type Crate struct{ Name, Lid string }\n\nfunc Open(c Crate, b box.Box) string { return c.Name + b.Name }\n", "Crate struct{ Name string }", "Crate struct{ Name, Lid string }", []string{"TestNames"},
+		},
+	} {
+		in := wholeInput(t, c.see, nil)
+		tree := in.Source.(source)
+		base := maps.Clone(tree.old)
+		tree.old["libs/see/see.go"] = strings.Replace(base["libs/see/see.go"], c.landed, c.was, 1)
+		in.Source = baseSource{source: tree, base: base}
+		in.Since = []testimpact.Change{{Path: "libs/see/see.go", Status: 'M'}}
+		if got, plan := wholePicks(t, in); !slices.Equal(got, c.want) {
+			t.Errorf("%s: picked %q, want %q; the plan says %q", name, got, c.want, plan.Notes)
+		}
 	}
 }
 
@@ -801,8 +821,37 @@ func TestAFieldLeavesOneTestOfEachPackageToCompileIt(t *testing.T) {
 			t.Errorf("the reason of %s is %q, want %q", name, reasons[name], want)
 		}
 	}
-	if want := "libs/box/box.go only gives fields to Box or takes some: of 5 tests that a change of a type reaches, 3 executed no code that may read a value of it whole"; !slices.Contains(plan.Notes, want) {
+	if want := "libs/box/box.go only gives fields to Box or takes some: of 5 tests that a change of a type reaches, 4 executed no code that may read a value of it whole"; !slices.Contains(plan.Notes, want) {
 		t.Errorf("the plan says %q, want %q among it", plan.Notes, want)
+	}
+}
+
+// Where another rule picks a test of the package, that one compiles it. A level
+// that leaves out what the other rule picks takes one of these tests, the
+// cheapest, and none beside one that still runs.
+func TestAFieldLeavesNoTestToCompileAPackageOfWhichAnotherRuns(t *testing.T) {
+	t.Parallel()
+	in := wholeInput(t, "", map[string]string{"e2e/y/y_test.go": "package y\n\nimport \"testing\"\n\nfunc TestLong(t *testing.T) {}\n\nfunc TestMid(t *testing.T) {}\n\nfunc TestShort(t *testing.T) {}\n"})
+	const names, label, count = "libs/see/see.go#Names", "libs/show/show.go#Label", "libs/show/show.go#Count"
+	rec := func(pkg, name string, millis int64, funcs ...string) testimpact.Recorded {
+		return testimpact.Recorded{Test: testimpact.Test{Package: pkg, Name: name, Passed: true, Millis: millis}, Funcs: funcs}
+	}
+	in.Map.Packages["e2e/y"] = testimpact.Package{Imports: []string{"libs/see"}}
+	in.Map = testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+		rec("e2e/x", "TestNames", 1, names, label), rec("e2e/x", "TestUses", 1, names, label), rec("e2e/x", "TestSee", 50, count), rec("e2e/x", "TestOther", 1),
+		rec("e2e/y", "TestLong", 60, names, label), rec("e2e/y", "TestMid", 40, names, label), rec("e2e/y", "TestShort", 20, names),
+	}, in.Map.Packages)
+	in.Tests["e2e/y"] = []string{"TestLong", "TestMid", "TestShort"}
+	// A function changes that a test executes in one run and not in another.
+	tree := in.Source.(source)
+	tree.old["libs/show/show.go"] = strings.Replace(tree.old["libs/show/show.go"], "return len(list)", "return cap(list)", 1)
+	in.Changes = append(in.Changes, testimpact.Change{Path: "libs/show/show.go", Status: 'M'})
+	in.Map.Sometimes = []int{slices.Index(in.Map.Funcs, count)}
+	for level, want := range map[string][]string{"package": {"TestNames", "TestSee", "TestUses", "TestLong", "TestMid"}, "function": {"TestSee", "TestMid"}} {
+		in.Levels = testimpact.Levels{}.With(testimpact.RuleSometimes, level)
+		if got, plan := wholePicks(t, in); !slices.Equal(got, want) {
+			t.Errorf("at the level %s picked %q, want %q; the plan says %q", level, got, want, plan.Notes)
+		}
 	}
 }
 
@@ -822,10 +871,10 @@ func TestAFieldLeavesNoTestToCompileAPackageWhereALevelNeedsNone(t *testing.T) {
 	in.Map.Packages["e2e/y"] = testimpact.Package{Imports: []string{"libs/see"}}
 	in.Map.Packages["e2e/z"] = testimpact.Package{Imports: []string{"libs/see"}}
 	in.Map = testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
-		rec("e2e/x", "TestNames", 1, "Names"), rec("e2e/y", "TestLong", 60, "Far"), rec("e2e/y", "TestShort", 20, "Far"),
+		rec("e2e/x", "TestNames", 1, "Names"), rec("e2e/x", "TestUses", 50, "Far"), rec("e2e/y", "TestLong", 60, "Far"), rec("e2e/y", "TestShort", 20, "Far"),
 		rec("e2e/z", "TestNear", 60, "Whole"), rec("e2e/z", "TestFar", 20, "FarWhole"),
 	}, in.Map.Packages)
-	in.Tests = map[string][]string{"e2e/x": {"TestNames"}, "e2e/y": {"TestLong", "TestShort"}, "e2e/z": {"TestFar", "TestNear"}}
+	in.Tests = map[string][]string{"e2e/x": {"TestNames", "TestUses"}, "e2e/y": {"TestLong", "TestShort"}, "e2e/z": {"TestFar", "TestNear"}}
 	if got, plan := wholePicks(t, in); !slices.Equal(got, []string{"TestNames", "TestShort", "TestFar", "TestNear"}) {
 		t.Errorf("picked %q, want TestNames, TestShort, and both tests of e2e/z; the plan says %q", got, plan.Notes)
 	}

@@ -578,6 +578,9 @@ type selection struct {
 	// alone may be picked.
 	recent []recentNames
 	only   map[int]*Pick
+	// compiles are the packages of which one test has to run, for they may
+	// compile no more, by directory (compile).
+	compiles map[string]compiling
 }
 
 // recentNames are the members of types that went from the package pkg in dir
@@ -900,6 +903,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 		}
 	}
 
+	s.compile()
 	plan.Notes = append(plan.Notes, s.notes...)
 
 	if len(in.Since) > 0 {
