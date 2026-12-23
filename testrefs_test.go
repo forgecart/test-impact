@@ -468,7 +468,25 @@ func TestAMethodOfATypeThatMayBeTheNonTestCodesReachesThePackage(t *testing.T) {
 				"package shop\n\ntype mine = Store\n\nfunc (m *mine) Count() int { return 1 }\n",
 				"package shop\n\ntype mine = Store\n\nfunc (m *mine) Count() int { return 2 }\n",
 			}, "", nil,
-			"mine.Count is a method of mine, which the package's non-test code declares",
+			"mine.Count is a method of mine, which is or was an alias",
+		},
+		{
+			"an alias on one system, and on the others a type, in a file after its own",
+			[]string{
+				"package shop\n\nfunc (c *Cart) Count() int { return 1 }\n",
+				"package shop\n\nfunc (c *Cart) Count() int { return 2 }\n",
+			}, "",
+			map[string]string{"cart_linux_test.go": "package shop\n\ntype Cart = Store\n", "cart_test.go": "//go:build !linux\n\npackage shop\n\ntype Cart struct{}\n"},
+			"Cart.Count is a method of Cart, which is or was an alias",
+		},
+		{
+			"an alias on one system, and on the others a type, in a file before its own",
+			[]string{
+				"package shop\n\nfunc (c *Cart) Count() int { return 1 }\n",
+				"package shop\n\nfunc (c *Cart) Count() int { return 2 }\n",
+			}, "",
+			map[string]string{"cart_linux_test.go": "package shop\n\ntype Cart = Store\n", "bare_test.go": "//go:build !linux\n\npackage shop\n\ntype Cart struct{}\n"},
+			"Cart.Count is a method of Cart, which is or was an alias",
 		},
 		{
 			"a type another test file declares, and a file of the package that does not parse may",
@@ -486,7 +504,7 @@ func TestAMethodOfATypeThatMayBeTheNonTestCodesReachesThePackage(t *testing.T) {
 				"package shop\n\ntype mine = Store\n\nfunc (m *mine) Count() int { return 2 }\n",
 			}, "",
 			map[string]string{"ext_test.go": "package shop_test\n\ntype mine struct{}\n"},
-			"mine.Count is a method of mine, which the package's non-test code declares",
+			"mine.Count is a method of mine, which is or was an alias",
 		},
 		{
 			"a method of the package's own type that names what changed",
@@ -513,15 +531,279 @@ func TestAMethodOfATypeThatMayBeTheNonTestCodesReachesThePackage(t *testing.T) {
 }
 
 // A type of the external test package is its own, though the package's code
-// has one of that name.
+// has one of that name: a method of it that changed, and one that names what
+// did.
 func TestAMethodOfATypeOfTheExternalTestPackageIsFollowedByItsName(t *testing.T) {
 	t.Parallel()
 	const file = "e2e/shop/ext_test.go"
-	const ext = "package shop_test\n\nimport \"testing\"\n\nfunc (Store) Count() int { return 1 }\n\nfunc TestOutside(t *testing.T) { _ = Store{}.Count() }\n\nfunc TestApart(t *testing.T) {}\n"
-	more := map[string]string{"ext_test.go": edit(t, ext, "return 1", "return 2"), "types_test.go": "package shop_test\n\ntype Store struct{}\n"}
-	reasons, why := testimpact.ReachOfTestFile(shopPackage(shopTest, more), file, ext)
-	if got, want := slices.Sorted(maps.Keys(reasons)), []string{"TestOutside"}; why != "" || !slices.Equal(got, want) {
-		t.Errorf("reached %q (why %q), want %q", got, why, want)
+	const ext = "package shop_test\n\nimport \"testing\"\n\nfunc (Store) Count() int { return size() }\n\nfunc size() int { return 1 }\n\nfunc TestOutside(t *testing.T) { _ = Store{}.Count() }\n\nfunc TestApart(t *testing.T) {}\n"
+	for what, updated := range map[string]string{
+		"the method":    edit(t, ext, "return size()", "return size() + 1"),
+		"what it names": edit(t, ext, "return 1", "return 2"),
+	} {
+		more := map[string]string{"ext_test.go": updated, "types_test.go": "package shop_test\n\ntype Store struct{}\n"}
+		reasons, why := testimpact.ReachOfTestFile(shopPackage(shopTest, more), file, ext)
+		if got, want := slices.Sorted(maps.Keys(reasons)), []string{"TestOutside"}; why != "" || !slices.Equal(got, want) {
+			t.Errorf("%s changed: reached %q (why %q), want %q", what, got, why, want)
+		}
+	}
+}
+
+// shopChange plans the change between two trees of the package e2e/shop, each
+// given as the texts of its files by their names, and returns the tests it
+// picks, sorted, each with its reason. A name with a slash is a file's path.
+// The map holds the tests of the first tree, none of which executed a function
+// of the package's own code.
+func shopChange(t *testing.T, old, updated map[string]string) ([]string, map[string]string) {
+	t.Helper()
+	trees, tests := [2]map[string]string{{}, {}}, [2][]string{}
+	for at, files := range []map[string]string{old, updated} {
+		for name, text := range files {
+			if strings.Contains(name, "/") {
+				trees[at][name] = text
+				continue
+			}
+			trees[at]["e2e/shop/"+name] = text
+			if strings.HasSuffix(name, "_test.go") {
+				tests[at] = append(tests[at], testimpact.TestsOf([]byte(text))...)
+			}
+		}
+	}
+	var recs []testimpact.Recorded
+	for _, name := range tests[0] {
+		recs = append(recs, testimpact.Recorded{Test: testimpact.Test{Package: "e2e/shop", Name: name, Passed: true, Millis: 100}})
+	}
+	plan := selectPlan(t, testimpact.Input{
+		Config:  fixtureConfig(t),
+		Map:     testimpact.Build("c0", "e2e", nil, recs, map[string]testimpact.Package{"e2e/shop": {}}),
+		Tests:   map[string][]string{"e2e/shop": tests[1]},
+		Source:  source{old: trees[0], updated: trees[1]},
+		Changes: differing(trees[0], trees[1], trees[0]),
+	})
+	if plan.Mode == testimpact.ModeFull {
+		t.Fatalf("the plan runs every test: %q", plan.Full)
+	}
+	got, reasons := picked(plan)
+	slices.Sort(got)
+	return got, reasons
+}
+
+// The package e2e/shop of the cases of an alias: a Real counts 0, as the Store
+// in it does, unless a method that a test file declares is nearer.
+const (
+	countShop  = "package shop\n\ntype Store struct{}\n\nfunc (Store) Count() int { return 0 }\n\ntype Cart struct{ Store }\n"
+	countTests = "package shop\n\nimport \"testing\"\n\ntype Real struct{ Cart }\n\nfunc TestReal(t *testing.T) {\n\tvar r Real\n\tif got := r.Count(); got != 19 {\n\t\tt.Errorf(\"it counts %d\", got)\n\t}\n}\n\nfunc TestApart(t *testing.T) {}\n"
+	countFake  = "\nfunc (Fake) Count() int { return 19 }\n"
+)
+
+// A method that a test file declares on an alias is one of the type the alias
+// stands for, and code that holds a value of that names no alias. Where the
+// name is an alias no more, the other type has lost the method: TestReal fails,
+// and names neither the alias nor what became of it.
+func TestAMethodDeclaredOnWhatWasAnAliasReachesThePackage(t *testing.T) {
+	t.Parallel()
+	const (
+		none  = "package shop\n"
+		alias = "package shop\n\ntype Fake = Real\n"
+		own   = "package shop\n\ntype Fake struct{}\n"
+	)
+	cases := []struct {
+		name string
+		// old and updated are the package's files in the two trees, beside
+		// shop.go and real_test.go where they give none of that name.
+		old, updated map[string]string
+	}{
+		{
+			"the alias became a type, which has the method now",
+			map[string]string{"fake_test.go": alias, "count_test.go": none + countFake},
+			map[string]string{"fake_test.go": own, "count_test.go": none + countFake},
+		},
+		{
+			"the alias became a type, and the method went from its file",
+			map[string]string{"fake_test.go": alias + countFake},
+			map[string]string{"fake_test.go": own},
+		},
+		{
+			"the alias became a type, and the method went from another file",
+			map[string]string{"fake_test.go": alias, "count_test.go": none + countFake},
+			map[string]string{"fake_test.go": own, "count_test.go": none},
+		},
+		{
+			"the alias went with its file, and a type of its name came with another",
+			map[string]string{"fake_test.go": alias, "count_test.go": none + countFake},
+			map[string]string{"own_test.go": own, "count_test.go": none + countFake},
+		},
+		{
+			"an alias of an alias became a type",
+			map[string]string{"fake_test.go": "package shop\n\ntype Fake = (middle)\n\ntype middle = Real\n", "count_test.go": none + countFake},
+			map[string]string{"fake_test.go": "package shop\n\ntype Fake struct{}\n\ntype middle = Real\n", "count_test.go": none + countFake},
+		},
+		{
+			"what an alias stands for was an alias, and became a type",
+			map[string]string{"fake_test.go": "package shop\n\ntype Fake = middle\n\ntype middle = Real\n", "count_test.go": none + countFake},
+			map[string]string{"fake_test.go": "package shop\n\ntype Fake = middle\n\ntype middle struct{}\n", "count_test.go": none + countFake},
+		},
+		{
+			"an alias of a pointer became a type",
+			map[string]string{"fake_test.go": "package shop\n\ntype Fake = *(Real)\n", "count_test.go": none + countFake},
+			map[string]string{"fake_test.go": own, "count_test.go": none + countFake},
+		},
+		{
+			"an alias of the package's own code went with the method, and a test file defines a type of its name",
+			map[string]string{"shop.go": countShop + "\ntype Fake = Cart\n", "count_test.go": none + countFake},
+			map[string]string{"fake_test.go": own, "count_test.go": none},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var trees [2]map[string]string
+			for at, files := range []map[string]string{c.old, c.updated} {
+				trees[at] = map[string]string{"shop.go": countShop, "real_test.go": countTests}
+				maps.Copy(trees[at], files)
+			}
+			got, reasons := shopChange(t, trees[0], trees[1])
+			if want := []string{"TestApart", "TestReal"}; !slices.Equal(got, want) {
+				t.Fatalf("picked %q, want %q", got, want)
+			}
+			if part := "Fake.Count is a method of Fake, which is or was an alias"; !strings.Contains(reasons["TestReal"], part) {
+				t.Errorf("reason %q, want one that holds %q", reasons["TestReal"], part)
+			}
+		})
+	}
+}
+
+// The compiler refuses a method on some aliases: such a name had none when it
+// was one. The method of the type it became is new, and reaches the tests that
+// name the type, as it does where something else had an alias of its name.
+func TestAMethodOfWhatWasAnAliasWithoutMethodsIsFollowedByTheNameOfItsType(t *testing.T) {
+	t.Parallel()
+	const own = "package shop\n\ntype Fake struct{}\n\nfunc (Fake) Count() int { return 19 }\n"
+	money := map[string]string{"libs/money/money.go": "package money\n\ntype Kind struct{}\n", "money_test.go": "package shop\n\nimport \"example.com/repo/libs/money\"\n\nvar _ money.Kind\n"}
+	box := map[string]string{"box_test.go": "package shop\n\ntype box[T any] struct{}\n"}
+	cases := []struct {
+		name string
+		// old and updated are files of the two trees, and more of both.
+		old, updated, more map[string]string
+	}{
+		{"of another package's type", map[string]string{"fake_test.go": "package shop\n\nimport \"example.com/repo/libs/money\"\n\ntype Fake = money.Kind\n"}, map[string]string{"fake_test.go": own}, money},
+		{"of a pointer to one", map[string]string{"fake_test.go": "package shop\n\nimport \"example.com/repo/libs/money\"\n\ntype Fake = *money.Kind\n"}, map[string]string{"fake_test.go": own}, money},
+		{"of an instantiated type", map[string]string{"fake_test.go": "package shop\n\ntype Fake = box[int]\n"}, map[string]string{"fake_test.go": own}, box},
+		{"of a type literal", map[string]string{"fake_test.go": "package shop\n\ntype Fake = struct{}\n"}, map[string]string{"fake_test.go": own}, nil},
+		{"with type parameters", map[string]string{"fake_test.go": "package shop\n\ntype Fake[T any] = bare\n"}, map[string]string{"fake_test.go": "package shop\n\ntype Fake[T any] struct{}\n\nfunc (Fake[T]) Count() int { return 19 }\n"}, map[string]string{"bare_test.go": "package shop\n\ntype bare struct{}\n"}},
+		{
+			"of another package that has the package's name",
+			map[string]string{"fake_test.go": "package shop\n", "libs/shop/shop_test.go": "package shop\n\ntype Real struct{}\n\ntype Fake = Real\n"},
+			map[string]string{"fake_test.go": "package shop\n\nfunc (Fake) Count() int { return 19 }\n", "libs/shop/shop_test.go": "package shop\n\ntype Real struct{}\n"},
+			map[string]string{"type_test.go": "package shop\n\ntype Fake struct{}\n"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var trees [2]map[string]string
+			for at, files := range []map[string]string{c.old, c.updated} {
+				names := "var f Fake"
+				if strings.Contains(files["fake_test.go"], "Fake[T any]") {
+					names = "var f Fake[int]"
+				}
+				trees[at] = map[string]string{
+					"shop.go": countShop,
+					"real_test.go": strings.Replace(countTests, "got != 19", "got != 0", 1) +
+						"\nfunc TestFake(t *testing.T) {\n\t" + names + "\n\tif _, ok := any(f).(interface{ Count() int }); ok {\n\t\tt.Error(\"it counts\")\n\t}\n}\n",
+				}
+				maps.Copy(trees[at], files)
+				maps.Copy(trees[at], c.more)
+			}
+			got, reasons := shopChange(t, trees[0], trees[1])
+			if want := []string{"TestFake"}; !slices.Equal(got, want) {
+				t.Errorf("picked %q (%q), want %q", got, reasons, want)
+			}
+		})
+	}
+}
+
+// A landing since the map's commit that made an alias a type is judged alike,
+// for which records are older than their code: a migration of the change picks
+// those tests again.
+func TestALandingThatMadeAnAliasATypeLeavesNoRecordOfThePackageNew(t *testing.T) {
+	t.Parallel()
+	const file, migration = "e2e/shop/fake_test.go", "db/migrations/team/2.sql"
+	old := map[string]string{"e2e/shop/shop.go": countShop, "e2e/shop/real_test.go": countTests + countFake, file: "package shop\n\ntype Fake = Real\n"}
+	updated := maps.Clone(old)
+	updated[file], updated[migration] = "package shop\n\ntype Fake struct{}\n", "CREATE TABLE marks (id int PRIMARY KEY);\n"
+	var recs []testimpact.Recorded
+	for _, name := range []string{"TestApart", "TestReal"} {
+		recs = append(recs, testimpact.Recorded{Test: testimpact.Test{Package: "e2e/shop", Name: name, Passed: true}})
+	}
+	plan := selectPlan(t, testimpact.Input{
+		Config:  exampleConfig(t),
+		Map:     testimpact.Build("c0", "e2e", nil, recs, map[string]testimpact.Package{"e2e/shop": {}}),
+		Tests:   map[string][]string{"e2e/shop": {"TestApart", "TestReal"}},
+		Source:  source{old: old, updated: updated},
+		Changes: []testimpact.Change{{Path: migration, Status: 'A'}},
+		Since:   []testimpact.Change{{Path: file, Status: 'M'}},
+	})
+	got, reasons := picked(plan)
+	slices.Sort(got)
+	if want := []string{"TestApart", "TestReal"}; !slices.Equal(got, want) {
+		t.Errorf("picked %q (%q), want %q", got, reasons, want)
+	}
+}
+
+// The package and its external test package may each declare a name. Where the
+// package's changed, the other's is code that may name it, like any other; the
+// package's code can name nothing of the external test package.
+func TestWhatHasAChangedNameInTheOtherTestPackageIsFollowed(t *testing.T) {
+	t.Parallel()
+	const (
+		one     = "package shop\n\ntype Fake struct{}\n\nfunc (Fake) Count() int { return 1 }\n"
+		outside = "package shop_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/repo/e2e/shop\"\n)\n\nfunc TestApart(t *testing.T) {}\n\n"
+		counts  = "func (Fake) Count() int { return shop.Fake{}.Count() }\n\n"
+		real    = "func TestReal(t *testing.T) {\n\tif got := made.Count(); got != 1 {\n\t\tt.Errorf(\"it counts %d\", got)\n\t}\n}\n"
+	)
+	cases := []struct {
+		name string
+		// old are the package's test files at the map's commit, and edit is
+		// what of one of them the change replaces, and by what.
+		old  map[string]string
+		edit [2]string
+		want []string
+	}{
+		{
+			"a method, which the other package declares on an alias",
+			map[string]string{"fake_test.go": one, "ext_test.go": outside + "type kind struct{}\n\nvar made kind\n\ntype Fake = kind\n\n" + counts + real},
+			[2]string{"return 1", "return 2"}, []string{"TestApart", "TestReal"},
+		},
+		{
+			"a method, which the other package declares on a type of its own",
+			map[string]string{"fake_test.go": one, "ext_test.go": outside + "type Fake struct{}\n\nvar made Fake\n\n" + counts + real},
+			[2]string{"return 1", "return 2"}, []string{"TestReal"},
+		},
+		{
+			"a function, which a variable of its name calls as the process starts",
+			map[string]string{"export_test.go": "package shop\n\nfunc Default() int { return 1 }\n", "ext_test.go": outside + "var Default = shop.Default()\n\nfunc TestOther(t *testing.T) {}\n"},
+			[2]string{"{ return 1 }", "{ panic(\"no default\") }"}, []string{"TestApart", "TestOther"},
+		},
+		{
+			"a method of the external test package, which the package declares on an alias",
+			map[string]string{"fake_test.go": "package shop\n\ntype Fake = Cart\n\nfunc (Fake) Count() int { return 0 }\n", "ext_test.go": outside + "type Fake struct{ shop.Store }\n\nvar made Fake\n\nfunc (Fake) Count() int { return 1 }\n\n" + real},
+			[2]string{"return 1", "return 2"}, []string{"TestReal"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			old := maps.Clone(c.old)
+			old["shop.go"] = countShop
+			updated := maps.Clone(old)
+			for name, text := range old {
+				updated[name] = strings.Replace(text, c.edit[0], c.edit[1], 1)
+			}
+			if got, reasons := shopChange(t, old, updated); !slices.Equal(got, c.want) {
+				t.Errorf("picked %q (%q), want %q", got, reasons, c.want)
+			}
+		})
 	}
 }
 
