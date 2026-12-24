@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -49,6 +50,15 @@ func SelectReached(in Input) (Plan, map[string]bool) {
 		return plan, nil
 	}
 	return plan, reached()
+}
+
+// OnlyGrew is onlyGrew of a changed file of the task runner.
+func OnlyGrew(in Input, c Change) bool { return (&selection{in: in}).onlyGrew(c) }
+
+// Covers reports whether an input that came to a list of a project's file, or
+// of nx.json, may take a file (arrival.covers).
+func Covers(input, project, file string) bool {
+	return arrivalOf(plainInput.FindStringSubmatch(strconv.Quote(input)), said{}.root(project)).covers(file, false)
 }
 
 // Widened and Narrowed are widened and narrowed: the place on a ladder a
