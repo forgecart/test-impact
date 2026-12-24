@@ -221,6 +221,19 @@ func wholePicks(t *testing.T, in testimpact.Input) ([]string, testimpact.Plan) {
 
 const boxed = "box.Box{Name: \"b\"}"
 
+// withheld is a source that lists a file and does not give it.
+type withheld struct {
+	source
+	file string
+}
+
+func (w withheld) New(file string) []byte {
+	if file == w.file {
+		return nil
+	}
+	return w.source.New(file)
+}
+
 // A function that gives a value of the type away, or one that holds it, picks
 // the tests that executed it. TestSee executed the case's functions.
 func TestAFieldReachesWhoReadsAValueWhole(t *testing.T) {
@@ -321,7 +334,6 @@ func TestAFieldReachesWhoReadsAValueWhole(t *testing.T) {
 		{"what a context holds", "type key struct{}\n\nfunc See(ctx context.Context, b *box.Box) string {\n\tctx = context.WithValue(ctx, key{}, b)\n\treturn text(ctx.Value(key{}))\n}\n\nfunc text(v any) string { return fmt.Sprint(v) }\n", nil},
 		{"the key of a map from outside", "func See(m *sync.Map, b box.Box) { m.Load(b) }\n", nil},
 		{"an interface as the key of a map from outside", "func See(m *sync.Map, l show.Labeled) {\n\tl = " + boxed + "\n\tm.Load(l)\n}\n", []string{"Whole", "Text", "Label", "Print", "Count", "Pair.First"}},
-		{"what a map from outside holds", "func See(b *box.Box) string {\n\tvar m sync.Map\n\tm.Store(1, b)\n\tv, _ := m.Load(1)\n\treturn text(v)\n}\n\nfunc text(v any) string { return fmt.Sprint(v) }\n", nil},
 		{"what an interface gives of a map from outside", "type loader interface{ Load(key any) (value any, ok bool) }\n\nfunc See(m *sync.Map, b *box.Box) string {\n\tm.Store(1, b)\n\treturn text(m)\n}\n\nfunc text(l loader) string {\n\tv, _ := l.Load(1)\n\treturn fmt.Sprint(v)\n}\n", nil},
 		{"what a function gets of a map from outside that is embedded", "type held struct{ sync.Map }\n\nfunc See(h *held, b *box.Box) {\n\th.Store(1, b)\n\th.Range(text)\n}\n\nfunc text(_, v any) bool { return fmt.Sprint(v) != \"\" }\n", nil},
 		{"what a function gets of a map from outside", "func See(m *sync.Map, b *box.Box) {\n\tm.Store(1, b)\n\tm.Range(func(_, v any) bool { _ = fmt.Sprint(v); return true })\n}\n", nil},
@@ -345,6 +357,7 @@ func TestAFieldReachesWhoReadsAValueWhole(t *testing.T) {
 		{"a field that another type embeds deeper, by the key of a literal", "type low struct{ inner }\n\ntype inner struct{ Size []int }\n\ntype mix struct {\n\tbox.Box\n\tlow\n}\n\nfunc See() mix { return mix{Size: nil} }\n", nil},
 		{"a field that another type embeds deeper, behind a pointer", "type low struct{ inner }\n\ntype inner struct{ Size int }\n\ntype mix struct {\n\tbox.Box\n\tlow\n}\n\nfunc See(m *mix) int { return m.Size }\n", nil},
 		{"a method that the field hides, by a type parameter", "type inner struct{}\n\nfunc (inner) Size() int { return 1 }\n\ntype mix struct {\n\tbox.Box\n\tinner\n}\n\nfunc See() bool { return is[show.Sized](mix{}) }\n\nfunc is[E any](l show.Labeled) bool {\n\t_, ok := l.(E)\n\treturn ok\n}\n", []string{"Whole", "Text", "Label", "Print", "Count", "Pair.First"}},
+		{"an assertion to a type parameter", "func See() string { return as[box.Box](" + boxed + ").Name }\n\nfunc as[E any](l show.Labeled) E {\n\te, _ := l.(E)\n\treturn e\n}\n", []string{"Pair.Text", "Whole", "Text", "Label", "Print", "Count", "Pair.First"}},
 		{"a method that the field hides, by an assertion", "type inner struct{}\n\nfunc (inner) Size() int { return 1 }\n\ntype mix struct {\n\tbox.Box\n\tinner\n}\n\nfunc See() bool { return sized(mix{}) }\n\nfunc sized(l show.Labeled) bool {\n\t_, ok := l.(show.Sized)\n\treturn ok\n}\n", []string{"Whole", "Text", "Label", "Print", "Count", "Pair.First"}},
 
 		{"what its memory costs", "func See(b box.Box) float64 { return testing.AllocsPerRun(1, func() { _ = b.Label() }) }\n", nil},
@@ -421,7 +434,6 @@ func TestAFieldReachesNobodyWhoOnlyNamesTheType(t *testing.T) {
 		{"a value that goes nowhere", "func See(b box.Box) { _ = b }\n\nvar _ show.Labeled = box.Box{}\n\nvar _ any = box.Box{}\n", nil},
 		{"results that stay what they are", "func See(b box.Box) (n, m int, c box.Box) { return 1, 2, b }\n", nil},
 		{"an interface whose methods stay, beside an instance by another", "func See() string {\n\t_ = is[show.Sized](1)\n\treturn show.Label(" + boxed + ")\n}\n\nfunc is[E any](v any) bool {\n\t_, ok := v.(E)\n\treturn ok\n}\n", []string{"Pair.Text", "Whole", "Text", "Print", "Count", "Pair.First"}},
-		{"an assertion to a type parameter", "func See() string { return as[box.Box](" + boxed + ").Name }\n\nfunc as[E any](l show.Labeled) E {\n\te, _ := l.(E)\n\treturn e\n}\n", []string{"Pair.Text", "Whole", "Text", "Label", "Print", "Count", "Pair.First"}},
 		{"an assertion to it", "func See(v any) bool {\n\tb, ok := v.(box.Box)\n\treturn ok && b.Name != \"\"\n}\n", nil},
 		{"a type switch", "func See(v any) string {\n\tswitch v := v.(type) {\n\tcase box.Box:\n\t\treturn v.Name\n\tcase *box.Box:\n\t\treturn v.Label()\n\t}\n\treturn \"\"\n}\n", nil},
 		{"a switch over a field", "func See(b box.Box) bool {\n\tswitch b.Name {\n\tcase \"b\":\n\t\treturn true\n\t}\n\treturn false\n}\n", nil},
@@ -433,8 +445,6 @@ func TestAFieldReachesNobodyWhoOnlyNamesTheType(t *testing.T) {
 		{"an atomic pointer", "var latest atomic.Pointer[box.Box]\n\nfunc See(b *box.Box) string {\n\tlatest.Store(b)\n\treturn latest.Load().Name\n}\n", nil},
 		{"an error that is looked for", "func See(err error) bool {\n\tvar b box.Box\n\treturn errors.As(err, &b)\n}\n", nil},
 		{"an error that is looked for by its type", "func See(err error) string {\n\tb, _ := errors.AsType[box.Box](err)\n\treturn b.Name\n}\n", nil},
-		{"what a map from outside holds", "func See(m *sync.Map, b *box.Box) string {\n\tm.Store(b, b)\n\tv, _ := m.LoadOrStore(b, b)\n\treturn v.(*box.Box).Name\n}\n", nil},
-		{"the name of the type", "func See() string { return reflect.TypeFor[box.Box]().PkgPath() }\n", nil},
 		{"a value that is made once", "var first = sync.OnceValue(func() box.Box { return " + boxed + " })\n\nfunc See() string { return first().Name }\n", nil},
 		{"values that are deeply equal", "func See(a, b box.Box) bool { return reflect.DeepEqual(a, b) }\n", nil},
 		{"what a test logs", "func See(t *testing.T, b box.Box) { t.Errorf(\"got %v\", b) }\n\nfunc also(t *testing.B, b *box.Box) { t.Log(b) }\n", nil},
@@ -459,20 +469,16 @@ func TestAFieldReachesNobodyWhoOnlyNamesTheType(t *testing.T) {
 
 // The types that are written down are those of the standard library: each
 // function takes and returns the same, but for a value that is read without a
-// consequence (int) and one that a map holds (stored), and each type has every
-// method that it has there.
+// consequence (int), and each type has every method that it has there.
 func TestTheTypesWrittenDownAreThoseOfTheStandardLibrary(t *testing.T) {
 	t.Parallel()
 	fset := token.NewFileSet()
 	library := importer.ForCompiler(fset, "source", nil)
-	words := regexp.MustCompile(`\b(any|error|int|sync\.stored|reflect\.(Type\b|about\[T\]))`)
+	words := regexp.MustCompile(`\b(any|error|int|cmp\.Ordered|slices\.ordered)\b`)
 	text := func(of types.Type) string { return words.ReplaceAllString(types.TypeString(of, nil), "value") }
 	methods := func(of types.Object) map[string]string {
-		receiver, all := of.Type(), map[string]string{}
-		if !types.IsInterface(receiver) {
-			receiver = types.NewPointer(receiver)
-		}
-		for method := range types.NewMethodSet(receiver).Methods() {
+		all := map[string]string{}
+		for method := range types.NewMethodSet(types.NewPointer(of.Type())).Methods() {
 			if method.Obj().Exported() {
 				all[method.Obj().Name()] = text(method.Type())
 			}
@@ -515,7 +521,7 @@ func TestTheTypesWrittenDownAreThoseOfTheStandardLibrary(t *testing.T) {
 			}
 			// What a test, a benchmark or a fuzz test does beyond these takes
 			// no value.
-			if len(have) != len(wanted) && (types.IsInterface(is.Type()) || importPath != "testing") {
+			if len(have) != len(wanted) && importPath != "testing" {
 				t.Errorf("%s.%s has the methods %q, want %q", importPath, name, slices.Sorted(maps.Keys(have)), slices.Sorted(maps.Keys(wanted)))
 			}
 		}
@@ -554,7 +560,7 @@ func TestAFieldReachesTheTestsWhoseFilesReadAValueWhole(t *testing.T) {
 		{"a helper that a variable calls", "x", "func TestSee(t *testing.T) { _ = box.Box{} }\n\nvar line = text(box.Box{})\n\nfunc text(b box.Box) string { return fmt.Sprint(b) }\n", every},
 		{"a helper of files that names do not tell of", "x", "func TestSee(t *testing.T) { _ = box.Box{} }\n\nfunc text(b box.Box) string { return fmt.Sprint(b) }\n\n//go:linkname run runtime.run\nfunc run()\n", every},
 		{"a test that another may start by a part of its name", "x", "func TestSee(t *testing.T) { _ = fmt.Sprint(box.Box{}) }\n\nfunc TestOther(t *testing.T) { _ = child(box.Box{}.Name) }\n\nfunc child(name string) string { return \"-test.run=\" + name }\n", []string{"TestOther", "TestSee"}},
-		{"a test that any other may start", "x", "func TestSee(t *testing.T) { _ = box.Box{} }\n\nfunc TestOther(t *testing.T) { _ = box.Box{} }\n\nconst child = \"-test.run=See$\"\n", every},
+		{"a test that any other may start", "x", "func TestSee(t *testing.T) { _ = box.Box{} }\n\nfunc TestOther(t *testing.T) { _ = box.Box{} }\n\nvar child = \"-test.run=See$\"\n", every},
 		{"a test that starts another in a child process, whose functions no record holds", "x", "func TestSee(t *testing.T) { _ = whole() }\n\nfunc TestOther(t *testing.T) { _ = \"-test.run=See$\" }\n\nfunc name(b box.Box) string { return b.Name }\n" + other + "func whole() any { return box.Box{} }\n", []string{"TestOther"}},
 		{"a helper that a file which is no test file calls", "x", "func TestSee(t *testing.T) { _ = box.Box{} }\n\nfunc TestOther(t *testing.T) { _ = Text(box.Box{}.Name) }\n\nfunc text() string { return fmt.Sprint(box.Box{}) }\n" + other + "func Text(name string) string { return name + text() }\n", every},
 		{"what the memory costs", "x", "func TestSee(t *testing.T) { _ = testing.AllocsPerRun(1, func() { _ = box.Box{} }) }\n", []string{"TestSee"}},
@@ -591,6 +597,12 @@ func TestAFieldReachesTheTestsOfEitherPackageOfADirectory(t *testing.T) {
 		"a type that a test file lends the external test package": {
 			"e2e/x/x_test.go": withImports("x", "type Held struct{ box box.Box }\n\n"+others),
 			"e2e/x/y_test.go": "package x_test\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n\n\t\"example.com/repo/e2e/x\"\n)\n\nfunc TestSee(t *testing.T) { _ = fmt.Sprint(x.Held{}) }\n",
+		},
+		"a method that a test file adds to a type, on a value of a package between": {
+			"e2e/x/x.go":        withImports("x", "type Pool struct{ box box.Box }\n"),
+			"e2e/x/x_test.go":   withImports("x", "func (p *Pool) Next() *Pool { return p }\n\n"+others),
+			"e2e/x/y_test.go":   "package x_test\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n\n\t\"example.com/repo/libs/pool\"\n)\n\nfunc TestSee(t *testing.T) {\n\tp := pool.New().Next()\n\t_ = fmt.Sprint(p)\n}\n",
+			"libs/pool/pool.go": "package pool\n\nimport \"example.com/repo/e2e/x\"\n\nfunc New() *x.Pool { return &x.Pool{} }\n",
 		},
 		"a package whose name ends in _test": {
 			"e2e/x/x.go":      withImports("x_test", "type held struct{ box box.Box }\n"),
@@ -635,6 +647,122 @@ func TestAFieldReachesWhoMayRunCodeThatItsRecordDoesNotHold(t *testing.T) {
 		}
 		if got, plan := wholePicks(t, in); !slices.Contains(got, "TestNames") || !slices.Contains(got, "TestUses") {
 			t.Errorf("%s: picked %q, want TestNames and TestUses among them; the plan says %q", name, got, plan.Notes)
+		}
+	}
+}
+
+// A function that reads a value whole, and that a test executed in one
+// recording and not in another, may run in every test that links it and came
+// to where the way to it may turn off: a function that does not always run the
+// same blocks, or a package of which a function does not always run. TestNames
+// executed libs/turn, which goes on to libs/deep at times, and TestUses libs/see
+// alone.
+func TestAFieldReachesWhoMayTakeAnotherWayToTheCodeThatReadsAValue(t *testing.T) {
+	t.Parallel()
+	const see, turn, deep = "libs/see/see.go#Names", "libs/turn/turn.go#Turn", "libs/deep/deep.go#Deep"
+	for name, c := range map[string]struct {
+		// sometimes are the functions that a test does not always execute, and
+		// blocks one of which it does not always execute the same blocks.
+		sometimes []string
+		blocks    string
+		// linked is whether the tests link libs/deep.
+		linked bool
+		want   []string
+	}{
+		"code that always runs":                                         {linked: true, want: []string{"TestSee"}},
+		"code that runs at times":                                       {sometimes: []string{deep}, linked: true, want: []string{"TestSee"}},
+		"beside a function of another package that does so":             {sometimes: []string{deep, "libs/turn/turn.go#Late"}, linked: true, want: []string{"TestNames", "TestSee"}},
+		"beside a function that does not always run the same blocks":    {sometimes: []string{deep}, blocks: turn, linked: true, want: []string{"TestNames", "TestSee"}},
+		"beside one, where the code always runs":                        {blocks: turn, linked: true, want: []string{"TestSee"}},
+		"beside one, of which only the test that ran it links the code": {sometimes: []string{deep}, blocks: turn, want: []string{"TestSee"}},
+	} {
+		in := wholeInput(t, "", map[string]string{
+			"libs/deep/deep.go": withImports("deep", "func Deep(b box.Box) string { return fmt.Sprint(b) }\n"),
+			"libs/turn/turn.go": "package turn\n\nfunc Turn() {}\n\nfunc Late() {}\n",
+			"e2e/y/y_test.go":   "package y\n\nimport \"testing\"\n\nfunc TestSee(t *testing.T) {}\n",
+		})
+		packages := maps.Clone(in.Map.Packages)
+		packages["libs/turn"], packages["libs/deep"] = testimpact.Package{}, testimpact.Package{Imports: []string{"libs/box"}}
+		packages["e2e/x"] = testimpact.Package{Imports: []string{"libs/see", "libs/turn"}}
+		packages["e2e/y"] = testimpact.Package{Imports: []string{"libs/deep"}}
+		if c.linked {
+			packages["e2e/x"] = testimpact.Package{Imports: []string{"libs/deep", "libs/see", "libs/turn"}}
+		}
+		rec := func(pkg, name string, millis int64, funcs ...string) testimpact.Recorded {
+			return testimpact.Recorded{Test: testimpact.Test{Package: pkg, Name: name, Passed: true, Millis: millis}, Funcs: funcs}
+		}
+		in.Map = testimpact.Build("c0", "e2e", in.Map.Funcs, []testimpact.Recorded{
+			rec("e2e/x", "TestNames", 50, see, turn), rec("e2e/x", "TestUses", 1, see), rec("e2e/x", "TestOther", 1, turn), rec("e2e/y", "TestSee", 1, deep),
+		}, packages)
+		in.Tests = map[string][]string{"e2e/x": {"TestNames", "TestUses", "TestOther"}, "e2e/y": {"TestSee"}}
+		for _, key := range c.sometimes {
+			in.Map.Sometimes = append(in.Map.Sometimes, slices.Index(in.Map.Funcs, key))
+		}
+		slices.Sort(in.Map.Sometimes)
+		if c.blocks != "" {
+			in.Map.Blocks = make([]*testimpact.FuncBlocks, len(in.Map.Funcs))
+			in.Map.Blocks[slices.Index(in.Map.Funcs, c.blocks)] = &testimpact.FuncBlocks{Sometimes: "80"}
+		}
+		got, plan := wholePicks(t, in)
+		// TestUses is the cheapest of its package, and compiles it.
+		got = slices.DeleteFunc(got, func(name string) bool { return name == "TestUses" })
+		if slices.Sort(got); !slices.Equal(got, c.want) {
+			t.Errorf("%s: picked %q, want %q; the plan says %q", name, got, c.want, plan.Notes)
+		}
+	}
+}
+
+// What a test's own process does not execute may be in another's record, or in
+// none: what the holder of its package executed, what one process builds for
+// the others, and what no recording can see. TestNames and TestUses executed
+// none of libs/fix, which reads a value whole.
+func TestAFieldReachesWhomCodeOfAnotherProcessServes(t *testing.T) {
+	t.Parallel()
+	const fix = "libs/fix/fix.go#Fix"
+	every, sees := []string{"TestNames", "TestSee", "TestUses"}, []string{"TestSee"}
+	for name, c := range map[string]struct {
+		edit func(in *testimpact.Input)
+		want []string
+	}{
+		"no other process": {func(*testimpact.Input) {}, sees},
+		"the holder of the package": {func(in *testimpact.Input) {
+			in.Map.Holders = []testimpact.Holder{{Version: testimpact.HolderVersion, Package: "e2e/x", Executed: []int{slices.Index(in.Map.Funcs, fix)}}}
+		}, every},
+		"a holder that executed something else": {func(in *testimpact.Input) {
+			in.Map.Holders = []testimpact.Holder{{Version: testimpact.HolderVersion, Package: "e2e/x", Executed: []int{slices.Index(in.Map.Funcs, "libs/show/show.go#Label")}}}
+		}, sees},
+		"a holder that executed a function which went from the package": {func(in *testimpact.Input) {
+			in.Map.Holders = []testimpact.Holder{{Version: testimpact.HolderVersion, Package: "e2e/x", Lost: []string{"libs/fix"}}}
+		}, every},
+		"a holder whose record cannot be read": {func(in *testimpact.Input) {
+			in.Map.Holders = []testimpact.Holder{{Version: testimpact.HolderVersion + 1, Package: "e2e/x"}}
+		}, every},
+		"the holder of another package": {func(in *testimpact.Input) {
+			in.Map.Holders = []testimpact.Holder{{Version: testimpact.HolderVersion, Package: "e2e/y", Executed: []int{slices.Index(in.Map.Funcs, fix)}}}
+		}, sees},
+		"state that one test builds": {func(in *testimpact.Input) {
+			in.Config.Shared = []testimpact.Share{{Package: "libs/see", Entry: "libs/see/see.go#Names", Paths: []string{"libs/fix/"}, Why: "a store"}}
+		}, every},
+		"state whose entry the map does not hold": {func(in *testimpact.Input) {
+			in.Config.Shared = []testimpact.Share{{Package: "libs/see", Entry: "libs/see/see.go#Gone", Paths: []string{"libs/fix/"}, Why: "a store"}}
+		}, every},
+		"state of other paths": {func(in *testimpact.Input) {
+			in.Config.Shared = []testimpact.Share{{Package: "libs/see", Entry: "libs/see/see.go#Names", Paths: []string{"libs/show/"}, Why: "a store"}}
+		}, sees},
+		"code that no recording could see": {func(in *testimpact.Input) { in.Map = withoutFunctions(in.Map, "libs/fix/fix.go") }, []string{"TestNames", "TestUses"}},
+		"code that came with the change": {func(in *testimpact.Input) {
+			in.Map = withoutFunctions(in.Map, "libs/fix/fix.go")
+			in.Source.(source).old["libs/fix/fix.go"] = withImports("fix", "func Name(b box.Box) string { return fmt.Sprint(b.Name) }\n")
+			in.Source.(source).updated["libs/fix/fix.go"] = in.Source.(source).old["libs/fix/fix.go"] + "\nfunc Fix(b box.Box) string { return fmt.Sprint(b) }\n"
+			in.Changes = append(in.Changes, testimpact.Change{Path: "libs/fix/fix.go", Status: 'M'})
+		}, []string{"TestNames"}},
+	} {
+		in := wholeInput(t, "", map[string]string{"libs/fix/fix.go": withImports("fix", "func Fix(b box.Box) string { return fmt.Sprint(b) }\n")})
+		in.Map.Packages["libs/fix"] = testimpact.Package{Imports: []string{"libs/box"}}
+		in.Map.Packages["e2e/x"] = testimpact.Package{Imports: []string{"libs/fix", "libs/see"}}
+		c.edit(&in)
+		if got, plan := wholePicks(t, in); !slices.Equal(got, c.want) {
+			t.Errorf("%s: picked %q, want %q; the plan says %q", name, got, c.want, plan.Notes)
 		}
 	}
 }
@@ -705,6 +833,67 @@ func TestAFieldReachesEveryUserWhereTheSourceDoesNotTell(t *testing.T) {
 		}, ""},
 		{"a generated file of its own package", func(in *testimpact.Input) { recorded(in, "libs/box/zz_gen.go#Box.Text") }, "the tree does not hold libs/box/zz_gen.go, which may hold a value of it"},
 		{"a generated file of a package that holds one", func(in *testimpact.Input) { recorded(in, "libs/see/zz_gen.go#Row.Text") }, "the tree does not hold libs/see/zz_gen.go, which may hold a value of it"},
+		{"a generated package that gets one from a function", func(in *testimpact.Input) {
+			held(in, "libs/make/make.go", "package make\n\nimport \"example.com/repo/libs/box\"\n\nfunc New() []*box.Box { return nil }\n")
+			in.Map.Packages["libs/make"] = testimpact.Package{Imports: []string{"libs/box"}}
+			generated(in, "libs/make")
+		}, "the tree does not hold a Go file of libs/gen, which may hold a value of it"},
+		{"one that gets another from a variable", func(in *testimpact.Input) {
+			held(in, "libs/make/make.go", "package make\n\nimport \"example.com/repo/libs/box\"\n\nvar size = len(box.Box{}.Name)\n\nvar Lid box.Lid\n")
+			in.Map.Packages["libs/make"] = testimpact.Package{Imports: []string{"libs/box"}}
+			generated(in, "libs/make")
+		}, ""},
+		{"one that gets one from a variable", func(in *testimpact.Input) {
+			held(in, "libs/make/make.go", "package make\n\nimport \"example.com/repo/libs/box\"\n\nvar Last = &box.Box{}\n")
+			in.Map.Packages["libs/make"] = testimpact.Package{Imports: []string{"libs/box"}}
+			generated(in, "libs/make")
+		}, "the tree does not hold a Go file of libs/gen, which may hold a value of it"},
+		{"generated types beside code that names them", func(in *testimpact.Input) {
+			held(in, "libs/see/row.go", "package see\n\nimport \"example.com/repo/libs/box\"\n\nfunc row(b box.Box) string { return newRow(b).Name }\n")
+		}, "the tree does not hold what declares newRow in libs/see, which may hold a value of it"},
+		{"a generated type that a function takes", func(in *testimpact.Input) {
+			held(in, "libs/see/row.go", "package see\n\nfunc row(r Row) string { return r.Name }\n")
+		}, "the tree does not hold what declares Row in libs/see, which may hold a value of it"},
+		{"a generated name of another package", func(in *testimpact.Input) {
+			held(in, "libs/see/row.go", "package see\n\nimport \"example.com/repo/libs/show\"\n\nfunc row() string { return show.Row{}.Name }\n")
+		}, "the tree does not hold what declares Row in libs/show, which may hold a value of it"},
+		{"a generated method", func(in *testimpact.Input) {
+			held(in, "libs/see/row.go", "package see\n\ntype row struct{ Name string }\n\nfunc text(r row) string { return r.Text() }\n")
+		}, "the tree does not hold what declares Text in libs/see, which may hold a value of it"},
+		{"a generated method of the type", func(in *testimpact.Input) {
+			held(in, "libs/see/row.go", "package see\n\nimport \"example.com/repo/libs/box\"\n\nfunc row(b *box.Box) string { return b.Text() }\n")
+		}, "the tree does not hold what declares Text in libs/box, which may hold a value of it"},
+		{"a method of a generated type", func(in *testimpact.Input) {
+			held(in, "libs/box/kind.go", "package box\n\nfunc (k Kind) Text() string { return \"\" }\n")
+		}, "the tree does not hold what declares Kind in libs/box, which may hold a value of it"},
+		{"generated names of a package that imports the type's since the map", func(in *testimpact.Input) {
+			held(in, "libs/far/far.go", "package far\n\nimport \"example.com/repo/libs/box\"\n\nfunc size() int { return len(rows[box.Box{}.Name]) }\n")
+			in.Map.Packages["libs/far"] = testimpact.Package{}
+			in.Map.Packages["libs/see"] = testimpact.Package{Imports: []string{"libs/box", "libs/far", "libs/show"}}
+		}, "the tree does not hold what declares rows in libs/far, which may hold a value of it"},
+		{"generated names of a package that knows nothing of it", func(in *testimpact.Input) {
+			held(in, "libs/plain/plain.go", "package plain\n\nfunc Text(r Row) string { return r.Text() }\n")
+			in.Map.Packages["libs/plain"] = testimpact.Package{}
+			in.Map.Packages["libs/see"] = testimpact.Package{Imports: []string{"libs/box", "libs/plain", "libs/show"}}
+		}, ""},
+		{"names from outside", func(in *testimpact.Input) {
+			held(in, "libs/see/row.go", "package see\n\nimport (\n\t\"example.org/go-lib/v2\"\n\t. \"example.org/lib/lru\"\n\talias \"example.org/other\"\n)\n\nfunc row(e Entry) string { return lib.Text(alias.Text(Text(e))) }\n")
+		}, ""},
+		{"more names of packages than the file imports", func(in *testimpact.Input) {
+			held(in, "libs/see/row.go", "package see\n\nimport \"example.org/go-lib/v2\"\n\nfunc row() string { return lib.Text(rows.Last) }\n")
+		}, "the tree does not hold what declares lib or rows in libs/see, which may hold a value of it"},
+		{"a package of programs that a file imports with a dot", func(in *testimpact.Input) {
+			held(in, "libs/see/row.go", "package see\n\nimport . \"os/exec\"\n\nfunc row(name string) error { return Command(name).Run() }\n")
+		}, "libs/see/row.go imports os/exec with a dot"},
+		{"a file that is not given", func(in *testimpact.Input) {
+			in.Source = withheld{in.Source.(source), "libs/show/show.go"}
+		}, "libs/show/show.go cannot be read"},
+		{"a file of another package beside the others", func(in *testimpact.Input) {
+			held(in, "libs/show/zz.go", "package other\n\nfunc other() {}\n")
+		}, "libs/show/zz.go is of another package than the files beside it"},
+		{"documentation beside the others", func(in *testimpact.Input) {
+			held(in, "libs/show/doc.go", "package documentation\n")
+		}, ""},
 		{"a file that the change took away", func(in *testimpact.Input) {
 			recorded(in, "libs/see/zz_gen.go#Row.Text")
 			in.Source.(source).old["libs/see/zz_gen.go"] = "package see\n"

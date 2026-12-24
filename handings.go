@@ -8,6 +8,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -22,6 +23,9 @@ type codeReader struct {
 	fset  *token.FileSet
 	info  *types.Info
 	pkg   *types.Package
+	// under is the package under test with its test files, while a file of its
+	// external test package is read.
+	under *workPackage
 	at    codeAt
 	// scope is the scope of the file, and dir the directory of a package of
 	// the workspace by its import path.
@@ -31,34 +35,33 @@ type codeReader struct {
 	results []types.Type
 	// over are the function literals in code that the checker passed over.
 	over map[*ast.FuncLit]bool
-	// system are the functions that start a program, where one is called with
-	// the name of a program of the system.
-	system map[ast.Expr]bool
-	// names are the names that nothing declares; bases are those by which the
-	// file selects something: there is one for each package from outside that
-	// it imports without a name. dots says that it imports one with a dot.
-	names *undeclared
-	bases map[string]*ast.Ident
+	// bases are the names that nothing declares by which the file selects
+	// something: there is one for each package from outside that it imports
+	// without a name. dots says that it imports one with a dot.
+	bases map[string]bool
 	dots  bool
 }
 
 // file reads the declarations of a file.
 func (r *codeReader) file(file *ast.File) {
-	r.names.reads[r.at.file]++
 	r.scope = r.pkg.Scope().Innermost(file.Name.Pos())
-	unnamed, parts := 0, map[string]bool{}
+	dir, unnamed := path.Dir(r.at.file), 0
 	for _, spec := range file.Imports {
 		importPath := importOf(spec)
-		if _, inner := r.dir(importPath); inner || outsideTypes[importPath] != "" || importPath == "C" || importPath == "unsafe" {
+		if _, inner := r.dir(importPath); inner || importPath == "C" || importPath == "unsafe" {
 			continue
 		}
-		if spec.Name != nil {
-			r.dots = r.dots || spec.Name.Name == "."
-			continue
-		}
-		unnamed++
-		for _, part := range strings.FieldsFunc(importPath, func(c rune) bool { return c == '/' || c == '.' || c == '-' }) {
-			parts[part] = true
+		dot := spec.Name != nil && spec.Name.Name == "."
+		switch {
+		case outsideTypes[importPath] != "":
+			if dot {
+				// What it does is asked for by the name of the package.
+				r.facts.unread[dir] = r.at.file + " imports " + importPath + " with a dot"
+			}
+		case dot:
+			r.dots = true
+		case spec.Name == nil:
+			unnamed++
 		}
 	}
 	for _, decl := range file.Decls {
@@ -66,11 +69,7 @@ func (r *codeReader) file(file *ast.File) {
 	}
 	if len(r.bases) > unnamed {
 		// More names than packages: something of the workspace is not there.
-		for name, id := range r.bases {
-			if !parts[name] {
-				r.missing(id, path.Dir(r.at.file))
-			}
-		}
+		r.missing(strings.Join(slices.Sorted(maps.Keys(r.bases)), " or "), dir)
 	}
 }
 
@@ -117,7 +116,7 @@ func (r *codeReader) method(fn *types.Func) {
 	}
 	params, of := fn.Signature().RecvTypeParams(), named.Origin().TypeParams()
 	for at := range min(params.Len(), of.Len()) {
-		r.facts.standsFor(params.At(at), of.At(at), r.at.file)
+		r.facts.lead(of.At(at), params.At(at).Obj().Pos(), codeAt{file: r.at.file}, false)
 	}
 	// Who gets a value may call its exported methods by reflection, as a
 	// template does, and read what they return whole.
@@ -137,16 +136,28 @@ func (r *codeReader) function(of *ast.FuncType, body *ast.BlockStmt) {
 			}
 		}
 	}
-	r.code(of)
+	r.signature(of)
 	r.code(body)
 	r.results = outer
+}
+
+// signature reads what a function or a method takes and returns. The checker
+// notes no type for that of a declaration.
+func (r *codeReader) signature(of *ast.FuncType) {
+	for _, fields := range []*ast.FieldList{of.TypeParams, of.Params, of.Results} {
+		if fields != nil {
+			r.code(fields)
+		}
+	}
 }
 
 // code reads a declaration, or a part of a function.
 func (r *codeReader) code(node ast.Node) {
 	ast.Inspect(node, func(n ast.Node) bool {
 		if e, ok := n.(ast.Expr); ok {
-			_ = r.of(e)
+			if _ = r.of(e); r.startsTests(e) {
+				r.facts.wide[r.at] = true
+			}
 		}
 		switch e := n.(type) {
 		case *ast.FuncLit:
@@ -163,18 +174,24 @@ func (r *codeReader) code(node ast.Node) {
 			r.code(e.Type)
 			return false
 		case *ast.Ident:
-			r.comparedOutside(e)
 			r.name(e)
-		case *ast.BasicLit:
-			r.text(e.Value)
 		case *ast.IndexExpr:
 			r.index(e.X, e.Index)
 		case *ast.IndexListExpr:
 			r.index(e.X, e.Indices...)
-		case *ast.ArrayType:
-			if r.of(e) == nil {
-				r.doubt(e.Elt)
+		case *ast.ArrayType, *ast.ChanType, *ast.FuncType, *ast.MapType, *ast.StructType:
+			if r.of(n.(ast.Expr)) == nil {
+				r.unknown(n)
 			}
+		case *ast.InterfaceType:
+			for _, field := range e.Methods.List {
+				if method, ok := field.Type.(*ast.FuncType); ok {
+					r.signature(method)
+				} else {
+					r.code(field.Type)
+				}
+			}
+			return false
 		case *ast.ValueSpec:
 			r.each(e.Values, len(e.Names), func(at int) types.Type {
 				switch {
@@ -199,7 +216,7 @@ func (r *codeReader) code(node ast.Node) {
 			})
 		case *ast.RangeStmt:
 			for _, to := range []ast.Expr{e.Key, e.Value} {
-				if to != nil && !isBlank(to) && e.Tok == token.ASSIGN {
+				if to != nil && e.Tok == token.ASSIGN {
 					r.put(e.X, r.of(to))
 				}
 			}
@@ -262,7 +279,97 @@ func (r *codeReader) of(e ast.Expr) types.Type {
 		})
 		t = r.info.TypeOf(e)
 	}
+	if t == nil {
+		return r.written(e)
+	}
 	return valid(t)
+}
+
+// written returns the type of code that the checker stopped in, for a name in
+// it is from outside, where the rest of it tells.
+func (r *codeReader) written(e ast.Expr) types.Type {
+	switch e := e.(type) {
+	case *ast.ParenExpr:
+		return r.of(e.X)
+	case *ast.CompositeLit:
+		if e.Type != nil {
+			return r.of(e.Type)
+		}
+	case *ast.SelectorExpr:
+		if is := r.member(r.of(e.X), e.Sel.Name); is != nil {
+			return valid(is.Type())
+		}
+	case *ast.IndexExpr:
+		if of, ok := core(deref(r.of(e.X))).(interface{ Elem() types.Type }); ok {
+			return valid(of.Elem())
+		}
+	case *ast.SliceExpr:
+		return r.of(e.X)
+	case *ast.StarExpr:
+		if of, ok := core(r.of(e.X)).(*types.Pointer); ok {
+			return valid(of.Elem())
+		}
+	case *ast.UnaryExpr:
+		of := r.of(e.X)
+		if channel, ok := core(of).(*types.Chan); ok && e.Op == token.ARROW {
+			return valid(channel.Elem())
+		}
+		if of != nil && e.Op == token.AND {
+			return types.NewPointer(of)
+		}
+	case *ast.CallExpr:
+		callee := r.info.Types[e.Fun]
+		is, _ := core(r.of(e.Fun)).(*types.Signature)
+		switch {
+		case callee.IsType():
+			return valid(callee.Type)
+		case callee.IsBuiltin():
+			if nameOf(e.Fun) == "make" && len(e.Args) > 0 {
+				return r.of(e.Args[0])
+			}
+		case is == nil || is.TypeParams().Len() > 0:
+		case is.Results().Len() == 1:
+			return valid(is.Results().At(0).Type())
+		default:
+			return is.Results()
+		}
+	}
+	return nil
+}
+
+// nameOf returns the name that an expression ends in, "" for one that ends in
+// none.
+func nameOf(e ast.Expr) string {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		return e.Sel.Name
+	}
+	return ""
+}
+
+// member returns a field or a method of a type, nil for one that the type is
+// not known to have.
+func (r *codeReader) member(of types.Type, name string) types.Object {
+	if of == nil {
+		return nil
+	}
+	is, _, _ := types.LookupFieldOrMethod(of, true, r.pkg, name)
+	return is
+}
+
+// added returns a method that the test files of the package under test add to
+// one of its types: a package between gives a value of the type without them.
+func (r *codeReader) added(of types.Type, name string) types.Object {
+	named, ok := types.Unalias(deref(of)).(*types.Named)
+	if !ok || r.under == nil || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != r.under.base.Path() {
+		return nil
+	}
+	if is := r.under.base.Scope().Lookup(named.Obj().Name()); is != nil {
+		return r.member(is.Type(), name)
+	}
+	return nil
 }
 
 // valid returns a type, nil for one that is not known.
@@ -325,30 +432,22 @@ func madeOf(t types.Type) types.Type {
 	return t.Underlying()
 }
 
-// core is madeOf, and for a type parameter what every type is made of that it
-// may stand for, nil where that is not one type.
+// core is madeOf, and for a type parameter what the types are made of that its
+// constraint names: code that takes them apart needs them to be alike in that.
 func core(t types.Type) types.Type {
 	param, ok := types.Unalias(t).(*types.TypeParam)
 	if !ok {
 		return madeOf(t)
 	}
-	var made types.Type
 	constraint, _ := param.Constraint().Underlying().(*types.Interface)
 	if constraint == nil || constraint.NumEmbeddeds() != 1 {
 		return nil
 	}
-	terms, ok := types.Unalias(constraint.EmbeddedType(0)).(*types.Union)
-	if !ok {
-		return madeOf(constraint.EmbeddedType(0))
+	of := constraint.EmbeddedType(0)
+	if terms, ok := types.Unalias(of).(*types.Union); ok {
+		of = terms.Term(0).Type()
 	}
-	for term := range terms.Terms() {
-		of := madeOf(term.Type())
-		if of == nil || made != nil && !types.Identical(made, of) {
-			return nil
-		}
-		made = of
-	}
-	return made
+	return madeOf(of)
 }
 
 func deref(t types.Type) types.Type {
@@ -436,27 +535,17 @@ func (r *codeReader) give(from, to types.Type) {
 	if to != nil && types.Identical(from, to) {
 		return
 	}
-	if is, ok := madeOf(from).(*types.Signature); ok {
-		// Code from outside calls it with what it stored.
-		if wanted, ok := madeOf(to).(*types.Signature); ok {
-			for at := range min(is.Params().Len(), wanted.Params().Len()) {
-				if stored := wanted.Params().At(at).Type(); outside(stored) {
-					r.give(stored, is.Params().At(at).Type())
-				}
-			}
-		}
-	}
 	named, _ := types.Unalias(to).(*types.Named)
 	param, _ := types.Unalias(to).(*types.TypeParam)
-	_, pointer := madeOf(from).(*types.Pointer)
 	switch {
 	case madeOf(to) == nil:
 		r.facts.give(from, r.at)
 	case param != nil:
-		r.facts.params[param.Obj().Pos()] = true
+		// What it stands for may be an interface type with any method.
+		add(r.facts.methods, param.Obj().Pos(), anyMethod)
 		r.facts.lead(from, param.Obj().Pos(), r.at, true)
 	case !isInterface(to):
-	case named == nil, named.Obj().Pkg() == nil, outside(from), outside(to) && !pointer:
+	case named == nil, named.Obj().Pkg() == nil, outside(from):
 		r.facts.give(from, r.at)
 	default:
 		r.facts.lead(from, named.Obj().Pos(), r.at, true)
@@ -465,27 +554,23 @@ func (r *codeReader) give(from, to types.Type) {
 
 // put notes that the value of an expression goes where one of the type to is
 // wanted, nil where that is not known.
-func (r *codeReader) put(value ast.Expr, to types.Type) {
-	from := r.of(value)
-	if _, param := types.Unalias(to).(*types.TypeParam); from == nil && (param || madeOf(to) == nil || isInterface(to)) {
-		r.doubt(value)
-		return
-	}
-	r.give(from, to)
-}
+func (r *codeReader) put(value ast.Expr, to types.Type) { r.give(r.of(value), to) }
 
-// each puts the values of a list of expressions, or the results of the one
-// call it is, where to says: at one of n places each.
+// each puts the values of a list of expressions where to says, or the results
+// of the one call that it is: at one of n places each.
 func (r *codeReader) each(from []ast.Expr, n int, to func(at int) types.Type) {
-	if len(from) == 1 && n > 1 {
-		switch of := r.of(from[0]).(type) {
-		case nil:
-			r.doubt(from[0])
-			return
-		case *types.Tuple:
-			for at := range of.Len() {
-				r.give(valid(of.At(at).Type()), to(at))
+	if len(from) == 1 {
+		of := r.of(from[0])
+		if results, ok := of.(*types.Tuple); ok {
+			for at := range results.Len() {
+				r.give(valid(results.At(at).Type()), to(at))
 			}
+			return
+		}
+		if e, ok := ast.Unparen(from[0]).(*ast.TypeAssertExpr); ok && of == nil && n > 1 && !isInterface(r.of(e.Type)) {
+			// Of a value that is none of the type an empty one comes back, and
+			// nobody gave that away.
+			r.doubt(e.Type)
 			return
 		}
 	}
@@ -494,60 +579,24 @@ func (r *codeReader) each(from []ast.Expr, n int, to func(at int) types.Type) {
 	}
 }
 
-// doubt gives away code that goes where no type is known: a value, or a type
-// that something from outside is made with. Code that has no type itself, for
-// a part of it is from outside, counts as what of it is known: the types that
-// a type is made of, and what a function returns that such a part is given
-// to. What is taken of a value that is known, a field say, is from outside.
+// doubt gives away what stands in code that has no type, for something in it
+// is from outside: values, and types.
 func (r *codeReader) doubt(parts ...ast.Expr) {
 	for _, part := range parts {
-		if of := r.of(part); of != nil {
-			r.give(of, nil)
-			continue
-		}
-		switch e := part.(type) {
-		case *ast.CallExpr:
-			if is, ok := core(r.of(e.Fun)).(*types.Signature); ok {
-				r.give(is.Results(), nil)
-			} else {
-				r.doubtWithin(e.Fun)
-			}
-		case *ast.ParenExpr:
-			r.doubt(e.X)
-		case *ast.SelectorExpr:
-			r.doubtWithin(e.X)
-		case *ast.IndexExpr:
-			r.doubtWithin(e.X)
-		case *ast.SliceExpr:
-			r.doubtWithin(e.X)
-		case *ast.StarExpr:
-			r.doubtWithin(e.X)
-		case *ast.UnaryExpr:
-			r.doubtWithin(e.X)
-		case *ast.ArrayType, *ast.ChanType, *ast.FuncType, *ast.InterfaceType, *ast.MapType, *ast.StructType:
-			ast.Inspect(e, func(n ast.Node) bool {
-				switch n := n.(type) {
-				case *ast.Field:
-					r.doubt(n.Type)
-					return false
-				case ast.Expr:
-					if n != part {
-						r.doubt(n)
-						return false
-					}
-				}
-				return true
-			})
-		}
+		r.give(r.of(part), nil)
 	}
 }
 
-// doubtWithin is doubt of a value of which code takes a part, where that value
-// is not known either.
-func (r *codeReader) doubtWithin(e ast.Expr) {
-	if r.of(e) == nil {
-		r.doubt(e)
-	}
+// unknown gives away the types that a type is made of which is not known, for
+// one of them is from outside.
+func (r *codeReader) unknown(of ast.Node) {
+	ast.Inspect(of, func(n ast.Node) bool {
+		if e, ok := n.(ast.Expr); ok && n != of {
+			r.doubt(e)
+			return false
+		}
+		return true
+	})
 }
 
 // infers gives away what a value of the type t may lead code of the workspace
@@ -559,7 +608,6 @@ func (r *codeReader) infers(t types.Type) {
 		return
 	}
 	parts(t, func(part types.Type) {
-		r.facts.ask(part, r.at.file)
 		of := part
 		if named, ok := part.(*types.Named); ok {
 			for arg := range named.TypeArgs().Types() {
@@ -598,53 +646,27 @@ func (r *codeReader) declares(e *ast.TypeSpec) {
 		return
 	}
 	r.facts.lead(of, declared.Pos(), codeAt{file: r.at.file}, false)
-	switch is := madeOf(of).(type) {
-	case *types.Interface:
+	if is, ok := madeOf(of).(*types.Interface); ok {
 		r.facts.methods[declared.Pos()] = methodsOf(is)
-	case *types.Struct:
-		for field := range is.Fields() {
-			if takesRoom(field.Type()) {
-				add(r.facts.room, declared.Pos(), field.Name())
-			}
-		}
 	}
 }
 
-// takesRoom reports whether a value of a type takes room in memory, false
-// where that is not known.
-func takesRoom(t types.Type) bool {
-	if _, param := types.Unalias(t).(*types.TypeParam); param {
-		return false
+// startsTests reports whether an expression is a constant text that holds the
+// flag by which a test starts others in a child process (startFlag), and no
+// longer name that begins with it.
+func (r *codeReader) startsTests(e ast.Expr) bool {
+	text := ""
+	if value := r.info.Types[e].Value; value != nil && value.Kind() == constant.String {
+		text = constant.StringVal(value)
+	} else if literal, ok := e.(*ast.BasicLit); ok {
+		text = literal.Value
 	}
-	switch is := madeOf(t).(type) {
-	case nil:
-		return false
-	case *types.Array:
-		return is.Len() > 0 && takesRoom(is.Elem())
-	case *types.Struct:
-		return slices.ContainsFunc(slices.Collect(is.Fields()), func(field *types.Var) bool { return takesRoom(field.Type()) })
-	}
-	return true
+	return strings.Contains(text, startFlag) && regexp.MustCompile(`\b`+regexp.QuoteMeta(startFlag)+`\b`).MatchString(text)
 }
-
-// text reads a text of the code: one that holds the flag by which a test
-// starts others in a child process.
-func (r *codeReader) text(text string) {
-	if startFlagIn.MatchString(text) {
-		r.facts.wide[r.at] = true
-	}
-}
-
-// startFlagIn finds startFlag in a text, and no longer name that begins with
-// it.
-var startFlagIn = regexp.MustCompile(`\b` + regexp.QuoteMeta(startFlag) + `\b`)
 
 // binary reads an operator of two values, and reports whether what they are
 // made of is to be read too.
 func (r *codeReader) binary(e *ast.BinaryExpr) bool {
-	if joined := r.info.Types[e].Value; joined != nil && joined.Kind() == constant.String {
-		r.text(constant.StringVal(joined))
-	}
 	// Only == and != take a value that is not basic.
 	switch {
 	case r.info.Types[e.Y].IsNil():
@@ -663,29 +685,33 @@ func (r *codeReader) binary(e *ast.BinaryExpr) bool {
 // selector reads a name that is selected on a value, a type or a package.
 func (r *codeReader) selector(e *ast.SelectorExpr) {
 	r.comparedOutside(e.Sel)
-	if r.measuresMemory(e) || r.startsProgram(e) && !r.system[e] {
+	if r.measuresMemory(e) || r.startsProgram(e) {
 		r.facts.wide[r.at] = true
 	}
 	if base, ok := e.X.(*ast.Ident); ok {
 		is := r.means(base)
 		if pkg, ok := is.(*types.PkgName); ok {
 			if dir, inner := r.dir(pkg.Imported().Path()); inner && pkg.Imported().Scope().Lookup(e.Sel.Name) == nil {
-				r.missing(e.Sel, dir)
+				r.missing(e.Sel.Name, dir)
 			}
 			return
 		}
 		if is == nil && !r.seen(base) {
-			r.bases[base.Name] = base
+			r.bases[base.Name] = true
 			return
 		}
 	}
 	of := r.of(e.X)
 	r.selects(of, e.Sel.Name)
-	if of != nil && r.info.Selections[e] == nil && !r.seen(e.Sel) {
+	if of != nil && r.info.Selections[e] == nil && r.member(of, e.Sel.Name) == nil {
+		added := r.added(of, e.Sel.Name)
 		switch {
 		case outside(of):
 			// It is not written down what this does.
 			r.give(of, nil)
+		case added != nil:
+			// The checker gives none of its values a type.
+			r.lost(added.Type())
 		case !embedsUnknown(of, nil):
 			// A method that no file declares.
 			dir := path.Dir(r.at.file)
@@ -694,7 +720,7 @@ func (r *codeReader) selector(e *ast.SelectorExpr) {
 					dir = of
 				}
 			}
-			r.missing(e.Sel, dir)
+			r.missing(e.Sel.Name, dir)
 		}
 	}
 	r.code(e.X)
@@ -739,26 +765,14 @@ func (r *codeReader) from(e *ast.SelectorExpr) string {
 	return ""
 }
 
-// startsProgram reports whether a selector names a function by which another
-// program starts. It may be one of the workspace, built before, and no
-// recording holds what that executes.
+// startsProgram reports whether a selector names a function, or a type, by
+// which another program starts. It may be one of the workspace, built before,
+// and no recording holds what that executes: neither its path tells, nor its
+// name.
 func (r *codeReader) startsProgram(e *ast.SelectorExpr) bool {
 	switch r.from(e) + "." + e.Sel.Name {
-	case "os.StartProcess", "os/exec.Command", "os/exec.CommandContext", "plugin.Open", "syscall.Exec", "syscall.ForkExec", "syscall.StartProcess":
+	case "os.StartProcess", "os/exec.Cmd", "os/exec.Command", "os/exec.CommandContext", "plugin.Open", "syscall.Exec", "syscall.ForkExec", "syscall.StartProcess":
 		return true
-	}
-	return false
-}
-
-// ofTheSystem reports whether one of a call's arguments names a program that
-// is none of the workspace: a constant without a path, which is looked for
-// where the system has its programs, and no shell, which runs what it is told.
-func (r *codeReader) ofTheSystem(args []ast.Expr) bool {
-	for _, arg := range args {
-		if value := r.info.Types[arg].Value; value != nil && value.Kind() == constant.String {
-			name := constant.StringVal(value)
-			return name != "" && !strings.ContainsAny(name, `/\`) && !slices.Contains([]string{"bash", "cmd", "dash", "env", "make", "powershell", "pwsh", "sh", "zsh"}, name)
-		}
 	}
 	return false
 }
@@ -865,9 +879,6 @@ func (r *codeReader) literal(e *ast.CompositeLit) {
 	if e.Type != nil {
 		r.code(e.Type)
 	}
-	if e, ok := e.Type.(*ast.SelectorExpr); ok && r.from(e)+"."+e.Sel.Name == "os/exec.Cmd" {
-		r.facts.wide[r.at] = true
-	}
 	of := r.of(e)
 	is := core(deref(of))
 	for at, element := range e.Elts {
@@ -881,8 +892,6 @@ func (r *codeReader) literal(e *ast.CompositeLit) {
 			if pair == nil {
 				if at < is.NumFields() {
 					r.put(value, valid(is.Field(at).Type()))
-				} else {
-					r.doubt(value)
 				}
 				break
 			}
@@ -919,9 +928,6 @@ func (r *codeReader) literal(e *ast.CompositeLit) {
 }
 
 func (r *codeReader) call(e *ast.CallExpr) {
-	if fun, ok := e.Fun.(*ast.SelectorExpr); ok && r.startsProgram(fun) {
-		r.system[fun] = r.ofTheSystem(e.Args)
-	}
 	callee := r.info.Types[e.Fun]
 	switch {
 	case callee.IsBuiltin():
@@ -943,11 +949,7 @@ func (r *codeReader) call(e *ast.CallExpr) {
 		return
 	}
 	last := sig.Params().Len() - 1
-	places := last + 1
-	if sig.Variadic() {
-		places++
-	}
-	r.each(e.Args, places, func(at int) types.Type {
+	r.each(e.Args, 1, func(at int) types.Type {
 		switch {
 		case last < 0:
 			return nil
@@ -965,7 +967,7 @@ func (r *codeReader) call(e *ast.CallExpr) {
 // lie, and a value from outside may be a pointer to do that with.
 func (r *codeReader) convert(from, to types.Type) {
 	for _, t := range []types.Type{from, to} {
-		if basic, ok := madeOf(t).(*types.Basic); ok && basic.Kind() == types.UnsafePointer || from == nil && !isInterface(t) {
+		if basic, ok := madeOf(t).(*types.Basic); ok && basic.Kind() == types.UnsafePointer || from == nil {
 			r.give(from, nil)
 			r.give(to, nil)
 			return
@@ -975,31 +977,19 @@ func (r *codeReader) convert(from, to types.Type) {
 }
 
 func (r *codeReader) builtin(e *ast.CallExpr) {
-	name := ""
-	switch fun := ast.Unparen(e.Fun).(type) {
-	case *ast.Ident:
-		name = fun.Name
-	case *ast.SelectorExpr:
-		name = fun.Sel.Name
-	}
-	switch name {
+	switch nameOf(e.Fun) {
 	case "clear", "close", "complex", "copy", "imag", "len", "make", "max", "min", "new", "print", "println", "real", "recover":
 		// They tell nothing of a value, or take none but a basic one.
 	case "append":
-		if r.of(e) == nil {
-			// The checker gives the list no type that it returns.
+		to, ok := core(r.of(e.Args[0])).(*types.Slice)
+		switch {
+		case !ok || r.of(e) == nil:
+			// The list that it returns has no type.
 			r.doubt(e.Args...)
-			return
-		}
-		if e.Ellipsis.IsValid() {
-			return
-		}
-		if to, ok := core(r.of(e.Args[0])).(*types.Slice); ok {
+		case !e.Ellipsis.IsValid():
 			for _, arg := range e.Args[1:] {
 				r.put(arg, valid(to.Elem()))
 			}
-		} else {
-			r.doubt(e.Args[1:]...)
 		}
 	case "delete":
 		if len(e.Args) == 2 {
@@ -1016,28 +1006,15 @@ func (r *codeReader) builtin(e *ast.CallExpr) {
 	}
 }
 
-// undeclared are the names in the source of a package that nothing declares:
-// what does is code that the tree does not hold. A file that several builds
-// hold is read in each, and a name counts that none of them declares.
-type undeclared struct {
-	// reads says how often each file was read, and missing how often nothing
-	// declared a name, with the directory of the package that should.
-	reads   map[string]int
-	missing map[*ast.Ident]undeclaredName
-}
-
-type undeclaredName struct {
-	file, dir string
-	times     int
-}
-
 // name reads a name that stands for itself.
 func (r *codeReader) name(id *ast.Ident) {
 	if id.Name != "_" && !r.seen(id) && r.means(id) == nil && !(r.dots && id.IsExported()) {
-		r.missing(id, path.Dir(r.at.file))
+		r.missing(id.Name, path.Dir(r.at.file))
 	}
 }
 
-func (r *codeReader) missing(id *ast.Ident, dir string) {
-	r.names.missing[id] = undeclaredName{file: r.at.file, dir: dir, times: r.names.missing[id].times + 1}
+// missing notes a name that nothing declares, and the directory of the
+// package that should.
+func (r *codeReader) missing(name, dir string) {
+	r.facts.undeclared[undeclared{file: r.at.file, name: name, dir: dir}] = true
 }

@@ -80,7 +80,7 @@ The widest level is the rule as it always was.
 | rule | ladder, widest first | what the narrower level does |
 |---|---|---|
 | `sometimes` | `package` → `function` | a function a test executes only in some runs picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came` → `came` | a record older than the code it runs (landings came after the map's commit) is picked again only for a file in a package that came after the map's commit, a data file that a test file of its package embeds, or a key of a keyed file that code newer than the map names, not for a migration, fixture or roles file, nor for every key that came or went, nor for a field that a struct type gained or lost |
+| `stale` | `db+came` → `came` | a record older than the code it runs (landings came after the map's commit) is picked again only for a file in a package that came after the map's commit, a data file that a test file of its package embeds, or a key of a keyed file that code newer than the map names, not for a migration, fixture or roles file, nor for every key that came or went |
 | `registration` | `readers+probe` → `readers` | an `init` function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker` → `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive` → `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |
@@ -117,7 +117,7 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 |---|---|
 | a function's body | the tests that executed the function; with `-base`, where the map holds blocks, only those that executed a block the change touches |
 | a constant, variable, type, field or method | the tests that executed code naming it, followed through declarations that name it in turn |
-| a struct type that only gained fields, or lost some | of these tests, those that executed code which may read a value of the type whole, whatever its fields are (one that `fmt`, `encoding/json` or other code from outside gets, or that is compared as an interface), and one test of each package of which none runs anyway, for a literal without keys may compile no more; all of them, where the tree does not hold generated code that may have such a value |
+| a struct type that only gained fields, or lost some | of these tests, those that executed code which may read a value of the type whole, whatever its fields are: code that gives one to `fmt`, `encoding/json` or anything else outside the workspace, that compares one as an interface or measures its size, that starts another program, or that cannot be judged; and one test of each package of which none runs anyway, for a literal without keys may compile no more. All of these tests, where the tree does not hold code that may have such a value ([what may still be missed](docs/config.md#fields-of-a-struct-type)) |
 | a package-level initialiser or an `init` function | every test whose binary links the package: it runs at start |
 | an import swapped for another package under the same name, or one that takes the name of a declaration that went | the same as a change to every function and declaration of the file, those that kept their text included |
 | a `//go:` directive or a build constraint, or what it acts on (a `//go:embed` that moved to another variable) | every test whose binary links the package |
@@ -142,7 +142,7 @@ Three cases are about the map rather than the change:
 
 - A test the map does not hold, new or never recorded, always runs.
 - A recording may carry from the map before every test it does not pick (`plan` without `-base`, `merge -previous -plan`). Its plan also picks the tests whose record would no longer say all they run at start: every test whose binary runs a pure initialiser that calls a function of the workspace, or an `init` function that registers into a listed registry, where one is new or changed. And it picks the cheapest test where a binary links a package for the first time and nothing else is recorded: what the binaries link is read with a recording.
-- Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, a data file that a test file of their package embeds, or a package that came after the map's commit, or a key of a keyed file that such a package, or a function a landing added, names, or, for the tests that read the file, any key that came or went, or gives a struct type fields or takes some, for the tests that execute code naming it (level `stale`); the backstop names what such a record misses.
+- Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, a data file that a test file of their package embeds, or a package that came after the map's commit, or a key of a keyed file that such a package, or a function a landing added, names, or, for the tests that read the file, any key that came or went (level `stale`), or, at every level, where the change gives a struct type fields or takes some, for the tests that executed code naming it; the backstop names what such a record misses.
 
 ## Install
 
@@ -379,7 +379,7 @@ Notes:
   Functions that other programs execute, or a child process killed or still running when the test ends, are not recorded; the files they open are.
 - A test is judged by what it did when recorded: a path it takes only in some runs counts once a recording has seen it.
 - A file that a test file embeds picks the tests of the package that name its variable. A test that comes to it in a way no name shows, such as a child process of the test binary started without `-test.run`, is missed ([the ways](docs/config.md#embedded-files)).
-- A change of comments and blank lines alone picks no test for the code it moves: one that asserts a line number of that code (`runtime.Caller`, a stack trace, the `file:line` of a log) is missed.
+- A change of comments and blank lines alone picks no test for the code it moves: one that asserts a line number of that code (`runtime.Caller`, a stack trace, the `file:line` of a log) is missed. So is one that asserts a line below a field that a struct type gained or lost, where nothing it executed can tell the field ([the other ways to miss one](docs/config.md#fields-of-a-struct-type)).
 - A test that lists what a `.proto` file declares, such as every call of a service, is picked for a new declaration where a lookup in the file's descriptor comes or changes with it ([which tests, and which not](docs/config.md#generated)).
   Without one, only the tests that executed the generated code, or whose test files name the descriptor, are.
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.

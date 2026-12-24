@@ -56,9 +56,6 @@ func (s *selection) fieldsChange(dir, pkg string, fields map[string][]string, or
 	// codeReached holds every test of it, at any level the same.
 	all := s.aside()
 	reached := all.users(dir, pkg, names, nil, origin)
-	for _, note := range all.notes {
-		s.note(note)
-	}
 	tests := slices.Sorted(maps.Keys(all.codeReached))
 	left := 0
 	for _, at := range tests {
@@ -161,11 +158,6 @@ func (s *selection) fieldReaders(fields map[string][]string, origin string) (rea
 		if !found {
 			return nil, "no test binary holds the declaration of " + name
 		}
-		stays := func(field string) bool { return !slices.Contains(fields[name], field) }
-		if !slices.ContainsFunc(slices.Collect(maps.Keys(facts.room[at])), stays) {
-			// Pointers to two values that take none may be equal.
-			return nil, "no field of " + name + " is known to stay that takes room in memory"
-		}
 		types = append(types, at)
 		for _, field := range fields[name] {
 			moved[field] = true
@@ -176,13 +168,9 @@ func (s *selection) fieldReaders(fields map[string][]string, origin string) (rea
 		return nil, open
 	}
 	readers = map[int]bool{}
-	asked := map[codeAt]bool{}
 	for at := range facts.tell(h, moved) {
-		if !asked[at] {
-			asked[at] = true
-			for _, test := range s.whoRuns(at) {
-				readers[test] = true
-			}
+		for _, test := range s.whoRuns(at) {
+			readers[test] = true
 		}
 	}
 	return readers, ""
@@ -287,9 +275,6 @@ func (s *selection) testsOf(dir string) []int {
 // other files use what the test files declare (typeFacts.lent).
 func (s *selection) testsNaming(dir string, fn codeAt) []int {
 	every := s.testsOf(dir)
-	if s.wholes.lent[dir] {
-		return every
-	}
 	var naming []int
 	if own, ok := s.place[dir+" "+fn.fn]; ok {
 		every, naming = []int{own}, []int{own}

@@ -21,71 +21,130 @@ func TestAFieldReachesWhoReadsAValueWholeInABuildThatTheConfigDoesNotName(t *tes
 	const plain, special = "//go:build !special\n\n", "//go:build special\n\n"
 	const whole = "\nfunc text(b box.Box) string { return fmt.Sprint(b) }\n"
 	const others = "func TestNames(t *testing.T) { _ = box.Box{} }\n\nfunc TestUses(t *testing.T) { _ = box.Box{} }\n\nfunc TestOther(t *testing.T) {}\n"
+	const in = "package see\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/repo/libs/box\"\n\t\"example.com/repo/libs/make\"\n)\n\nvar _ box.Lid\n\n"
 	cases := []struct {
 		name string
 		more map[string]string
-		// left are functions that no binary of the map held.
-		left []string
-		want string
+		// left is a file of which no binary of the map held a function.
+		left, want string
 	}{
-		{"a tag", map[string]string{"libs/see/text.go": special + "package see\n\nimport \"fmt\"\n" + box + whole}, nil, "TestSee"},
-		{"a tag, of a file that no binary held", map[string]string{"libs/see/text.go": special + "package see\n\nimport \"fmt\"\n" + box + whole}, []string{"text"}, "TestNames"},
-		{"another system", map[string]string{"libs/see/text_plan9.go": "package see\n\nimport \"fmt\"\n" + box + whole}, nil, "TestSee"},
-		{"another system and machine", map[string]string{"libs/see/text_windows_arm.go": "package see\n\nimport \"fmt\"\n" + box + whole}, nil, "TestSee"},
-		{"cgo", map[string]string{"libs/see/text.go": "package see\n\nimport \"C\"\n\nimport \"fmt\"\n" + box + whole}, nil, "TestSee"},
-		{"code of C", map[string]string{"libs/see/text.go": "package see\n\n// int text(void *b);\nimport \"C\"\n\n" + box + "\nfunc text(b box.Box) int { return int(C.text(b)) }\n"}, nil, "TestSee"},
+		{"a tag", map[string]string{"libs/see/text.go": special + "package see\n\nimport \"fmt\"\n" + box + whole}, "", "TestSee"},
+		{"a tag, of a file that no binary held", map[string]string{"libs/see/text.go": special + "package see\n\nimport \"fmt\"\n" + box + whole}, "libs/see/text.go", "TestNames"},
+		{"another system", map[string]string{"libs/see/text_plan9.go": "package see\n\nimport \"fmt\"\n" + box + whole}, "", "TestSee"},
+		{"another system and machine", map[string]string{"libs/see/text_windows_arm.go": "package see\n\nimport \"fmt\"\n" + box + whole}, "", "TestSee"},
+		{"cgo", map[string]string{"libs/see/text.go": "package see\n\nimport \"C\"\n\nimport \"fmt\"\n" + box + whole}, "", "TestSee"},
+		{"code of C", map[string]string{"libs/see/text.go": "package see\n\n// int text(void *b);\nimport \"C\"\n\n" + box + "\nfunc text(b box.Box) int { return int(C.text(b)) }\n"}, "", "TestSee"},
 		{"a function that the plain build declares too", map[string]string{
 			"libs/see/plain.go": plain + "package see\n\n" + box + "\nfunc text(b box.Box) string { return b.Name }\n",
 			"libs/see/text.go":  special + "package see\n\nimport \"fmt\"\n" + box + whole,
-		}, nil, "TestSee"},
+		}, "", "TestSee"},
 		{"a function that two builds beside the plain one declare", map[string]string{
 			"libs/see/text_plan9.go":   "package see\n\n" + box + "\nfunc text(b box.Box) string { return b.Name }\n",
 			"libs/see/text_windows.go": "package see\n\nimport \"fmt\"\n" + box + whole,
-		}, nil, "TestSee"},
+		}, "", "TestSee"},
 		{"a type that the plain build declares too", map[string]string{
 			"libs/see/plain.go": plain + "package see\n\ntype held struct{ n int }\n",
 			"libs/see/held.go":  special + "package see\n\n" + box + "\ntype held struct{ box box.Box }\n",
 			"libs/see/text.go":  "package see\n\nimport \"fmt\"\n\nfunc text(h held) string { return fmt.Sprint(h) }\n",
-		}, nil, "TestSee"},
+		}, "", "TestSee"},
 		{"a generic type that the plain build declares too", map[string]string{
 			"libs/see/plain.go": plain + "package see\n\ntype held[E any] struct{ n E }\n\nfunc (h held[E]) text() string { return \"\" }\n",
 			"libs/see/held.go":  special + "package see\n\nimport \"fmt\"\n\ntype held[E any] struct{ e E }\n\nfunc (h held[E]) text() string { return fmt.Sprint(h.e) }\n",
 			"libs/see/text.go":  "package see\n\n" + box + "\nfunc make() string { return held[box.Box]{}.text() }\n",
-		}, nil, "TestSee"},
+		}, "", "TestSee"},
 		{"a function of a package that is imported, with another result", map[string]string{
 			"libs/make/plain.go":   plain + "package make\n\nfunc Make() string { return \"b\" }\n",
 			"libs/make/special.go": special + "package make\n\n" + box + "\nfunc Make() box.Box { return box.Box{} }\n",
 			"libs/see/text.go":     "package see\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/repo/libs/make\"\n)\n\nfunc text() string { return fmt.Sprint(make.Make()) }\n",
-		}, nil, "TestSee"},
+		}, "", "TestSee"},
 		{"a function that another build alone declares, of a package that is imported", map[string]string{
 			"libs/make/plain.go":   "package make\n",
 			"libs/make/special.go": special + "package make\n\n" + box + "\nfunc Make() box.Box { return box.Box{} }\n",
 			"libs/see/text.go":     special + "package see\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/repo/libs/make\"\n)\n\nfunc text() string { return fmt.Sprint(make.Make()) }\n",
-		}, nil, "TestSee"},
+		}, "", "TestSee"},
+		{"a type of a package that another one hands on", map[string]string{
+			"libs/make/plain.go":   plain + "package make\n\ntype Held struct{ N int }\n",
+			"libs/make/special.go": special + "package make\n\n" + box + "\ntype Held struct{ Box box.Box }\n",
+			"libs/hand/hand.go":    "package hand\n\nimport \"example.com/repo/libs/make\"\n\nfunc New() make.Held { return make.Held{} }\n",
+			"libs/see/text.go":     "package see\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/repo/libs/hand\"\n)\n\nfunc text() string { return fmt.Sprint(hand.New()) }\n",
+		}, "", "TestSee"},
+		{"an interface type of a package that is imported", map[string]string{
+			"libs/make/plain.go":   plain + "package make\n\ntype Seen interface{ Label() string }\n\nfunc Show(s Seen) string { return s.Label() }\n",
+			"libs/make/special.go": special + "package make\n\nimport \"fmt\"\n\ntype Seen interface{ Label() string }\n\nfunc Show(s Seen) string { return fmt.Sprint(s) }\n",
+			"libs/see/text.go":     in + "func text(b box.Box) string { return fmt.Sprint(1) + make.Show(b) }\n",
+		}, "", "TestSee"},
+		{"a generic function of a package that is imported", map[string]string{
+			"libs/make/plain.go":   plain + "package make\n\nfunc Show[E any](e E) string { return \"\" }\n",
+			"libs/make/special.go": special + "package make\n\nimport \"fmt\"\n\nfunc Show[E any](e E) string { return fmt.Sprint(e) }\n",
+			"libs/see/text.go":     in + "func text(b box.Box) string { return fmt.Sprint(1) + make.Show(b) }\n",
+		}, "", "TestSee"},
+		{"a type that is not exported, of which a function returns one", map[string]string{
+			"libs/make/make.go":    "package make\n\nfunc New() held { return held{} }\n",
+			"libs/make/plain.go":   plain + "package make\n\ntype held struct{ Of string }\n",
+			"libs/make/special.go": special + "package make\n\n" + box + "\ntype held struct{ Of box.Box }\n",
+			"libs/see/text.go":     in + "func text() string { return fmt.Sprint(make.New().Of) }\n",
+		}, "", "TestSee"},
+		{"a method of a type of a package that is imported, with another result", map[string]string{
+			"libs/make/make.go":    "package make\n\ntype Held struct{}\n",
+			"libs/make/plain.go":   plain + "package make\n\nfunc (Held) Of() string { return \"\" }\n",
+			"libs/make/special.go": special + "package make\n\n" + box + "\nfunc (Held) Of() box.Box { return box.Box{} }\n",
+			"libs/see/text.go":     in + "func text() string { return fmt.Sprint(make.Held{}.Of()) }\n",
+		}, "", "TestSee"},
+		{"a function that a file of another tag declares", map[string]string{
+			"libs/see/crate.go": special + "package see\n\n" + box + "\nfunc crate() box.Box { return box.Box{} }\n",
+			"libs/see/text.go":  "//go:build special && more\n\npackage see\n\nimport \"fmt\"\n\nfunc text() string { return fmt.Sprint(crate()) }\n",
+		}, "", "TestSee"},
+		{"a type that a file with cgo declares too", map[string]string{
+			"libs/see/held.go":     "//go:build !cgo\n\npackage see\n\ntype held struct{ n int }\n",
+			"libs/see/held_cgo.go": "package see\n\nimport \"C\"\n\n" + box + "\ntype held struct{ box box.Box }\n",
+			"libs/see/text.go":     "package see\n\nimport \"fmt\"\n\nfunc text(h held) string { return fmt.Sprint(h) }\n",
+		}, "", "TestSee"},
+		{"a type of a file whose function does nothing", map[string]string{
+			"libs/see/plain.go": plain + "package see\n\ntype held struct{ n int }\n",
+			"libs/see/held.go":  special + "package see\n\n" + box + "\ntype held struct{ box box.Box }\n\nfunc (held) hook() {}\n",
+			"libs/see/text.go":  "package see\n\nimport \"fmt\"\n\nfunc text(h held) string { return fmt.Sprint(h) }\n",
+		}, "libs/see/held.go", "TestSee"},
 		{"a test file", map[string]string{
 			"e2e/x/x_test.go": withImports("x", others),
 			"e2e/x/y_test.go": special + withImports("x", "func TestSee(t *testing.T) { _ = fmt.Sprint(box.Box{}) }\n"),
-		}, nil, "TestSee"},
+		}, "", "TestSee"},
 		{"a test file whose second test alone the map holds", map[string]string{
 			"e2e/x/x_test.go": withImports("x", others),
 			"e2e/x/y_test.go": special + withImports("x", "func TestNew(t *testing.T) {}\n\nfunc TestSee(t *testing.T) { _ = fmt.Sprint(box.Box{}) }\n"),
-		}, nil, "TestSee"},
+		}, "", "TestSee"},
 		{"a test file with helpers alone", map[string]string{
 			"e2e/x/x_test.go":     withImports("x", others+"\nfunc TestSee(t *testing.T) { _ = text(box.Box{}) }\n"),
 			"e2e/x/plain_test.go": plain + withImports("x", "func text(b box.Box) string { return b.Name }\n"),
 			"e2e/x/text_test.go":  special + withImports("x", whole),
-		}, nil, "TestSee"},
+		}, "", "TestSee"},
+		{"a test file with helpers alone, of a tag that no binary was built with", map[string]string{
+			"e2e/x/x_test.go":    withImports("x", others),
+			"e2e/x/perf_test.go": special + withImports("x", "const around = 1\n\nfunc TestPerf(t *testing.T) {}\n"),
+			"e2e/x/text_test.go": special + withImports("x", "func text(b box.Box) string { return fmt.Sprint(b, around) }\n"),
+		}, "", "TestNames"},
+		{"a test file with a suite alone", map[string]string{
+			"e2e/x/x_test.go":     withImports("x", others+"\nfunc TestSee(t *testing.T) { suite{}.TestText() }\n"),
+			"e2e/x/suite_test.go": special + withImports("x", "type suite struct{}\n\nfunc (suite) TestText() string { return fmt.Sprint(box.Box{}) }\n"),
+		}, "", "TestSee"},
+		{"a function of the test files that the external test package calls, with another result", map[string]string{
+			"e2e/x/x_test.go":       withImports("x", others),
+			"e2e/x/plain_test.go":   plain + "package x\n\nfunc Of() string { return \"\" }\n",
+			"e2e/x/special_test.go": special + "package x\n\n" + box + "\nfunc Of() box.Box { return box.Box{} }\n",
+			"e2e/x/see_test.go":     "package x_test\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n\n\t\"example.com/repo/e2e/x\"\n)\n\nfunc TestSee(t *testing.T) { _ = fmt.Sprint(x.Of()) }\n",
+		}, "", "TestSee"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			in := wholeInput(t, "func See(b box.Box) string { return b.Name }\n", c.more)
-			if len(c.left) > 0 {
-				in.Map = withoutFunctions(in.Map, "libs/see/text.go")
+			if c.left != "" {
+				in.Map = withoutFunctions(in.Map, c.left)
 			}
-			if c.more["libs/make/plain.go"] != "" {
-				in.Map.Packages["libs/make"] = testimpact.Package{Imports: []string{"libs/box"}}
-				in.Map.Packages["libs/see"] = testimpact.Package{Imports: []string{"libs/box", "libs/make", "libs/show"}}
+			for pkg, imports := range map[string][]string{"libs/make": {"libs/box"}, "libs/hand": {"libs/make"}} {
+				if in.Source.GoFiles(pkg) != nil {
+					in.Map.Packages[pkg] = testimpact.Package{Imports: imports}
+					in.Map.Packages["libs/see"] = testimpact.Package{Imports: append(in.Map.Packages["libs/see"].Imports, pkg)}
+				}
 			}
 			in.Map.Packages["e2e/x"] = testimpact.Package{Imports: []string{"libs/box", "libs/see"}}
 			if got, plan := wholePicks(t, in); !slices.Equal(got, []string{c.want}) {

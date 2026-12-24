@@ -5,6 +5,7 @@ package testimpact
 
 import (
 	"bytes"
+	"cmp"
 	"go/ast"
 	"go/build/constraint"
 	"go/parser"
@@ -39,20 +40,30 @@ import (
 //
 //   - a value goes where no type is known: it is given away (codeReader.give);
 //   - code has no type, for something in it is from outside: each value and
-//     each type that is written in it is given away (codeReader.doubt). What
-//     comes back from outside needs no more: it holds a value of the type only
-//     where a function of the workspace gave it away before, in the same
-//     process;
-//   - a function from outside is taken for one of a known type: it is given
-//     what a function of that type is given (codeReader.give);
-//   - a function literal that the checker passed over, a function that has no
-//     Go code, and one that may run code in another process, which no recording
-//     holds: they count for every type (typeFacts.wide);
-//   - a file that is not there or cannot be read, and a name that no file
-//     declares: every test is picked that a change of the type reaches
-//     (typeFacts.unreadable, typeFacts.lacks).
+//     each type that is written in it is given away (codeReader.doubt), and so
+//     is what code of the workspace may take of an instance that the checker
+//     could not make (codeReader.infers);
+//   - a value comes back from outside: it has the type only where a function of
+//     the workspace gave it away before, in the same process. An assertion
+//     that fails makes one too, an empty one: its type is given away
+//     (codeReader.each);
+//   - a function from outside is taken for one of a known type, or a function
+//     has no Go code: what such a function takes and returns is given away
+//     (codeReader.give, codeReader.decl);
+//   - a value is converted by unsafe, or from something that has no type: both
+//     types are given away (codeReader.convert);
+//   - an interface type embeds one that is not known, or a type parameter
+//     stands for one: it may ask for a method of any name (anyMethod);
+//   - a function literal that the checker passed over, and a function that may
+//     run code in another process, which no recording holds: they count for
+//     every type (typeFacts.wide);
+//   - a file is not there or cannot be read, or nothing declares a name: every
+//     test is picked that a change of the type reaches (typeFacts.unreadable,
+//     typeFacts.lacks);
+//   - a test may run a function that its record does not hold: it is picked as
+//     one that executed it (selection.whoRuns).
 //
-// Of two builds of a package each is read as it stands (eachBuild).
+// Of two builds of a package each is read as it stands (typeReader.builds).
 
 // typeFacts is what the types of the workspace's source say of the values
 // that its functions give away. It names a type by the place of its name in
@@ -68,38 +79,32 @@ type typeFacts struct {
 	// type that embeds others: one may be a name of theirs.
 	selected map[string]map[selected]bool
 	// methods are the names of the methods of each interface type that has a
-	// name, params the type parameters that a value goes as, and asks the
-	// files, by the name of a method, in which a type parameter stands for an
-	// interface type with it. The name is anyMethod where a part of the
-	// interface type is not known.
+	// name, and of a type parameter, anyMethod among them where not all is known.
 	methods map[token.Pos]map[string]bool
-	params  map[token.Pos]bool
-	asks    map[string]map[string]bool
 	// wide are the functions that count for every type.
 	wide map[codeAt]bool
-	// room are, by struct type, the names of the fields that take room in
-	// memory for certain (takesRoom).
-	room map[token.Pos]map[string]bool
 	// names are the types that the declarations of each package directory
 	// lead to, and imports the directories of the packages it imports.
 	names   map[string]map[token.Pos]bool
 	imports map[string]map[string]bool
-	// unread is, by package directory, why a file of it cannot be read, unseen
-	// a file that the tree does not hold, and names those that nothing
-	// declares in the files of the package.
+	// unread is, by package directory, why a file of it cannot be read, and
+	// unseen a file that the tree does not hold; undeclared are the names that
+	// nothing declares.
 	unread, unseen map[string]string
-	undeclared     map[string]*undeclared
-	// lent are the directories of the packages where a file that is no test
-	// file uses what the test files declare, and only builds with them.
-	lent map[string]bool
+	undeclared     map[undeclared]bool
 }
+
+// undeclared is a name in the source that nothing declares, and dir the
+// directory of the package that should: what does is code that the tree does
+// not hold.
+type undeclared struct{ file, name, dir string }
 
 func newTypeFacts() typeFacts {
 	return typeFacts{
 		declared: map[codeAt]token.Pos{}, leads: map[token.Pos]map[lead]bool{}, given: map[token.Pos]map[codeAt]bool{}, selected: map[string]map[selected]bool{},
-		methods: map[token.Pos]map[string]bool{}, params: map[token.Pos]bool{}, asks: map[string]map[string]bool{}, wide: map[codeAt]bool{}, room: map[token.Pos]map[string]bool{},
+		methods: map[token.Pos]map[string]bool{}, wide: map[codeAt]bool{},
 		names: map[string]map[token.Pos]bool{}, imports: map[string]map[string]bool{},
-		unread: map[string]string{}, unseen: map[string]string{}, undeclared: map[string]*undeclared{}, lent: map[string]bool{},
+		unread: map[string]string{}, unseen: map[string]string{}, undeclared: map[undeclared]bool{},
 	}
 }
 
@@ -144,24 +149,6 @@ func (f *typeFacts) give(t types.Type, at codeAt) {
 			add(f.given, from, at)
 		}
 	})
-}
-
-// standsFor notes what a type parameter stands for in a file: where a generic
-// function or type is used, and where a method names the parameters of its
-// receiver anew.
-func (f *typeFacts) standsFor(param *types.TypeParam, arg types.Type, file string) {
-	f.lead(arg, param.Obj().Pos(), codeAt{file: file}, false)
-	f.ask(arg, file)
-}
-
-// ask notes the methods of the interface type that a type parameter stands
-// for in a file.
-func (f *typeFacts) ask(arg types.Type, file string) {
-	if is, ok := madeOf(arg).(*types.Interface); ok {
-		for name := range methodsOf(is) {
-			add(f.asks, name, file)
-		}
-	}
 }
 
 func add[K, V comparable](sets map[K]map[V]bool, key K, value V) {
@@ -245,7 +232,7 @@ type typeReader struct {
 	tested   map[string]bool
 	binaries map[string]*typesIn
 	// under is the package under test with its test files, while its external
-	// test package is checked, and build the build that is read (eachBuild).
+	// test package is checked, and build the build that is read (builds).
 	under *workPackage
 	build string
 	// turns are the tests that may take another way than the one they were
@@ -253,26 +240,32 @@ type typeReader struct {
 	turns map[int]bool
 }
 
-// workPackage is a package of the workspace as its builds have it: base in
-// the plain pass of the tests, and apart in each other build that holds other
-// files of it. differs holds those builds in which a name that base has means
-// another thing.
+// workPackage is a package of the workspace: base as the plain pass of the
+// tests has it, and apart as each other build in which one of its names stands
+// for another thing.
 type workPackage struct {
-	base    *types.Package
-	apart   map[string]*types.Package
-	differs map[string]bool
+	base  *types.Package
+	apart map[string]*types.Package
 }
 
-// goSource is a Go file that a test binary may hold; build is "" where the
-// plain pass of the tests builds it, else what says when it is built.
+// goSource is a Go file; build is "" where the plain pass of the tests builds
+// it, else what says when it is built. held says that a pass builds it or that
+// the map shows it in a binary, and tells that the map would show it.
 type goSource struct {
 	name, build string
 	file        *ast.File
+	held, tells bool
+}
+
+// place says where a file stands among those of its package in a build: the
+// build's own come first, then those of the plain pass.
+func (f *goSource) place(build string) int {
+	return slices.Index([]string{build, "", f.build}, f.build)
 }
 
 // typesIn is what the types say of the code that the test binaries hold which
-// link one package: the packages they link, and the test files of those they
-// test, by directory.
+// link one package: the packages they link, those they test among them, whose
+// test files they hold too, by directory.
 type typesIn struct {
 	*typeFacts
 	linked, tested map[string]bool
@@ -348,61 +341,36 @@ func (f *typesIn) holders(types []token.Pos) map[token.Pos]bool {
 	return h
 }
 
-// tell yields the functions that count for the types of h (holders), of which
+// tell returns the functions that count for the types of h (holders), of which
 // one gained or lost fields of the names moved: those that give a value away,
 // select one of these names on a type that embeds others, or ask whether a
 // value has a method of such a name, which the field hides or uncovers where a
 // struct has it from a type beside; and those that count for every type.
-func (f *typesIn) tell(h map[token.Pos]bool, moved map[string]bool) func(yield func(codeAt) bool) {
-	param := false
-	for _, name := range slices.Concat([]string{anyMethod}, slices.Collect(maps.Keys(moved))) {
-		param = param || slices.ContainsFunc(slices.Collect(maps.Keys(f.asks[name])), f.hold)
-	}
-	asks := func(to token.Pos) bool {
-		if f.params[to] {
-			return param
-		}
-		methods := f.methods[to]
-		for name := range moved {
-			if methods[name] {
-				return true
-			}
-		}
-		return methods[anyMethod]
-	}
-	return func(yield func(codeAt) bool) {
-		tell := func(at codeAt) bool { return !f.hold(at.file) || yield(at) }
-		for at := range f.wide {
-			if !tell(at) {
-				return
-			}
-		}
-		for name := range moved {
-			for sel := range f.selected[name] {
-				if h[sel.of] && !tell(sel.at) {
-					return
-				}
-			}
-		}
-		for from := range h {
-			for at := range f.given[from] {
-				if !tell(at) {
-					return
-				}
-			}
-			for l := range f.leads[from] {
-				if l.as && asks(l.to) && !tell(l.at) {
-					return
-				}
+func (f *typesIn) tell(h map[token.Pos]bool, moved map[string]bool) map[codeAt]bool {
+	told, names := maps.Clone(f.wide), append(slices.Collect(maps.Keys(moved)), anyMethod)
+	for name := range moved {
+		for sel := range f.selected[name] {
+			if h[sel.of] {
+				told[sel.at] = true
 			}
 		}
 	}
+	for from := range h {
+		maps.Copy(told, f.given[from])
+		for l := range f.leads[from] {
+			if l.as && slices.ContainsFunc(names, func(name string) bool { return f.methods[l.to][name] }) {
+				told[l.at] = true
+			}
+		}
+	}
+	maps.DeleteFunc(told, func(at codeAt, _ bool) bool { return !f.hold(at.file) })
+	return told
 }
 
 // unreadable says why the source tells nothing at all, "" where it does.
 func (f *typesIn) unreadable() string {
 	for _, dir := range slices.Sorted(maps.Keys(f.unread)) {
-		if f.linked[dir] || f.tested[dir] {
+		if f.linked[dir] {
 			return f.unread[dir]
 		}
 	}
@@ -428,18 +396,13 @@ func (f *typesIn) lacks(h map[token.Pos]bool) string {
 		}
 	}
 	for dir, file := range f.unseen {
-		if f.linked[dir] || f.tested[dir] {
+		if f.linked[dir] {
 			note(dir, file)
 		}
 	}
-	for dir, names := range f.undeclared {
-		if !f.linked[dir] && !f.tested[dir] {
-			continue
-		}
-		for id, m := range names.missing {
-			if m.times == names.reads[m.file] {
-				note(m.dir, "what declares "+id.Name+" in "+m.dir)
-			}
+	for one := range f.undeclared {
+		if f.hold(one.file) {
+			note(one.dir, "what declares "+one.name+" in "+one.dir)
 		}
 	}
 	if len(lacks) == 0 {
@@ -456,24 +419,13 @@ func (r *typeReader) read(dir string) *workPackage {
 	}
 	// Go refuses packages that import each other: one of a tree that does
 	// not compile finds this one here.
-	pkg := &workPackage{base: types.NewPackage(importPath, path.Base(importPath)), apart: map[string]*types.Package{}, differs: map[string]bool{}}
+	pkg := &workPackage{base: types.NewPackage(importPath, path.Base(importPath)), apart: map[string]*types.Package{}}
 	r.packages[importPath] = pkg
 	for _, imported := range r.s.in.Map.Packages[dir].Imports {
 		add(r.imports, dir, imported)
 	}
-	r.eachBuild(r.sources(dir, r.s.in.Source.GoFiles(dir)), func(build string, held []*goSource) {
-		checked, info := r.check(importPath, held)
-		r.code(checked, info, held)
-		if build == "" {
-			pkg.base = checked
-		} else {
-			pkg.apart[build] = checked
-			pkg.differs[build] = r.compare(pkg.base, checked, held)
-		}
-		for _, name := range checked.Scope().Names() {
-			parts(checked.Scope().Lookup(name).Type(), func(part types.Type) { add(r.names, dir, nameAt(part)) })
-		}
-	})
+	files := r.sources(dir, r.s.in.Source.GoFiles(dir))
+	r.builds(pkg, dir, importPath, files, files)
 	if file := r.untracked(dir); file != "" {
 		r.unseen[dir] = file
 	}
@@ -526,33 +478,12 @@ func (r *typeReader) readTests(dir string) {
 	}
 	under := r.packages[importPath]
 	if len(own) > 0 {
-		under = &workPackage{apart: map[string]*types.Package{}, differs: map[string]bool{}}
-		inTest := func(at token.Pos) bool { return strings.HasSuffix(r.fset.File(at).Name(), "_test.go") }
-		r.eachBuild(slices.Concat(code, own), func(build string, held []*goSource) {
-			pkg, info := r.check(importPath, held)
-			for id, used := range info.Uses {
-				if used.Pkg() == pkg && inTest(used.Pos()) && !inTest(id.Pos()) {
-					r.lent[dir] = true
-				}
-			}
-			if !r.lent[dir] {
-				held = slices.DeleteFunc(slices.Clone(held), func(f *goSource) bool { return !strings.HasSuffix(f.name, "_test.go") })
-			}
-			r.code(pkg, info, held)
-			if build == "" {
-				under.base = pkg
-			} else {
-				under.apart[build] = pkg
-				under.differs[build] = r.compare(under.base, pkg, held)
-			}
-		})
+		under = &workPackage{apart: map[string]*types.Package{}}
+		r.builds(under, dir, importPath, slices.Concat(code, own), own)
 	}
 	if len(external) > 0 {
 		r.under = under
-		r.eachBuild(external, func(_ string, held []*goSource) {
-			pkg, info := r.check(importPath+"_test", held)
-			r.code(pkg, info, held)
-		})
+		r.builds(&workPackage{apart: map[string]*types.Package{}}, dir, importPath+"_test", external, external)
 		r.under = nil
 	}
 	for _, f := range slices.Concat(code, own, external) {
@@ -560,109 +491,53 @@ func (r *typeReader) readTests(dir string) {
 	}
 }
 
-// eachBuild calls check with the files that each build of a package holds,
-// the plain pass of the tests first, whose files are built "". A file that
-// this pass does not build may declare what another file declares too, and is
-// read with those that can stand beside it; so is a package in which something
-// that it imports means another thing in such a build.
-func (r *typeReader) eachBuild(files []*goSource, check func(build string, files []*goSource)) {
-	outer := r.build
-	defer func() { r.build = outer }()
-	r.build = ""
-	held := together(files, "")
-	check("", held)
-	builds := map[string]bool{}
+// builds checks the files of a package as each of its builds has them, the
+// plain pass of the tests first, and reads the facts of those in read: a file
+// of another build may declare what one of the plain pass declares too, and
+// what the package imports may be another thing in such a build. Every file is
+// there each time, those of the build first, then those of the plain pass:
+// what two declare is what the first one says, and a name is missing that none
+// of them declares.
+func (r *typeReader) builds(pkg *workPackage, dir, importPath string, files, read []*goSource) {
+	builds := map[string]bool{"": true}
 	for _, f := range files {
-		if f.build == "" && !slices.Contains(held, f) {
-			// Two files of the pass declare one name.
-			f.build = f.name
-		}
-		if f.build != "" {
-			builds[f.build] = true
-		}
+		builds[f.build] = true
 		for _, imported := range f.file.Imports {
-			if pkg := r.workspace(importOf(imported)); pkg != nil {
-				for build, differs := range pkg.differs {
-					builds[build] = builds[build] || differs
+			if from := r.workspace(importOf(imported)); from != nil {
+				for build := range from.apart {
+					builds[build] = true
 				}
 			}
 		}
 	}
 	for _, build := range slices.Sorted(maps.Keys(builds)) {
-		if builds[build] {
-			r.build = build
-			check(build, together(files, build))
+		r.build = build
+		slices.SortStableFunc(files, func(a, b *goSource) int { return cmp.Compare(a.place(build), b.place(build)) })
+		checked, info := r.check(importPath, files)
+		r.code(checked, info, read)
+		for _, name := range checked.Scope().Names() {
+			parts(checked.Scope().Lookup(name).Type(), func(part types.Type) { add(r.names, dir, nameAt(part)) })
+		}
+		if build == "" {
+			pkg.base = checked
+		} else if r.compare(pkg.base, checked) {
+			pkg.apart[build] = checked
 		}
 	}
-}
-
-// together returns those of the files of a package that a build holds of which
-// no two declare one name: the build's own first, then those of the plain
-// pass, and in another build any that can stand beside them.
-func together(files []*goSource, build string) []*goSource {
-	var held []*goSource
-	declared := map[string]bool{}
-	for _, is := range []func(f *goSource) bool{
-		func(f *goSource) bool { return f.build == build },
-		func(f *goSource) bool { return f.build == "" && build != "" },
-		func(f *goSource) bool { return f.build != "" && f.build != build && build != "" },
-	} {
-		for _, f := range files {
-			if !is(f) {
-				continue
-			}
-			names := declares(f.file)
-			if !slices.ContainsFunc(names, func(name string) bool { return declared[name] }) {
-				held = append(held, f)
-				for _, name := range names {
-					declared[name] = true
-				}
-			}
-		}
-	}
-	return held
-}
-
-// declares returns the names that a Go file declares at package level, a
-// method by "<type>.<name>".
-func declares(file *ast.File) []string {
-	var names []string
-	for _, decl := range file.Decls {
-		switch d := decl.(type) {
-		case *ast.FuncDecl:
-			if name := funcName(d); name != "init" && d.Name.Name != "_" {
-				names = append(names, name)
-			}
-		case *ast.GenDecl:
-			for _, spec := range d.Specs {
-				switch s := spec.(type) {
-				case *ast.TypeSpec:
-					names = append(names, s.Name.Name)
-				case *ast.ValueSpec:
-					for _, id := range s.Names {
-						names = append(names, id.Name)
-					}
-				}
-			}
-		}
-	}
-	return slices.DeleteFunc(names, func(name string) bool { return name == "_" })
 }
 
 // compare notes that a type which two builds of a package declare is one type
-// for whoever names it, and reports whether a name that others may know from
-// base means another thing in the other build.
-func (r *typeReader) compare(base, other *types.Package, files []*goSource) bool {
-	differs := slices.ContainsFunc(other.Scope().Names(), func(name string) bool {
-		return ast.IsExported(name) && base.Scope().Lookup(name) == nil
-	})
+// for whoever names it, and reports whether a name stands for another thing in
+// the other build.
+func (r *typeReader) compare(base, other *types.Package) bool {
+	differs := false
 	for _, name := range base.Scope().Names() {
 		was, is := base.Scope().Lookup(name), other.Scope().Lookup(name)
-		_, isType := was.(*types.TypeName)
 		if is == nil {
-			differs = differs || was.Exported()
-			continue
+			// They hold files of two packages.
+			return true
 		}
+		_, isType := was.(*types.TypeName)
 		if was.Pos() != is.Pos() {
 			at := codeAt{file: r.fset.File(is.Pos()).Name()}
 			if isType {
@@ -672,19 +547,19 @@ func (r *typeReader) compare(base, other *types.Package, files []*goSource) bool
 			these, those := typeParams(was), typeParams(is)
 			for i := range min(these.Len(), those.Len()) {
 				r.lead(these.At(i), those.At(i).Obj().Pos(), at, false)
-				r.lead(those.At(i), these.At(i).Obj().Pos(), at, false)
 			}
 		}
-		differs = differs || (isType || was.Exported()) && shape(was) != shape(is)
+		differs = differs || shape(was) != shape(is)
 	}
 	return differs
 }
 
 // typeParams returns the type parameters of a function or a type.
 func typeParams(of types.Object) *types.TypeParamList {
+	if fn, ok := of.(*types.Func); ok {
+		return fn.Origin().Signature().TypeParams()
+	}
 	switch t := of.Type().(type) {
-	case *types.Signature:
-		return t.TypeParams()
 	case *types.Named:
 		return t.Origin().TypeParams()
 	case *types.Alias:
@@ -708,9 +583,13 @@ func shape(of types.Object) string {
 	return text
 }
 
-// sources reads those of the Go files that a test binary may hold.
+// sources reads those of the Go files that a test binary may hold: those that a
+// pass of the tests builds, by the config and for the system that the plan is
+// made on, and those that the map's recording may have built, on a system or
+// with tags of its own. What is built under one condition is there together.
 func (r *typeReader) sources(dir string, names []string) []*goSource {
 	var files []*goSource
+	held, tells := map[string]bool{}, map[string]bool{}
 	for _, name := range names {
 		f, read := r.files[name]
 		if !read {
@@ -721,8 +600,10 @@ func (r *typeReader) sources(dir string, names []string) []*goSource {
 		}
 		if f != nil {
 			files = append(files, f)
+			held[f.build], tells[f.build] = held[f.build] || f.held, tells[f.build] || f.tells
 		}
 	}
+	files = slices.DeleteFunc(files, func(f *goSource) bool { return tells[f.build] && !held[f.build] })
 	// A program that go run starts may stand beside the package.
 	if at := slices.IndexFunc(files, func(f *goSource) bool { return f.build == "" }); at >= 0 {
 		pkg := strings.TrimSuffix(files[at].file.Name.Name, "_test")
@@ -733,10 +614,7 @@ func (r *typeReader) sources(dir string, names []string) []*goSource {
 	return files
 }
 
-// source reads a Go file, nil for one that no test binary holds: neither a
-// pass of the tests builds it, by the config and for the system that the plan
-// is made on, nor can the map's recording have, on a system or with tags of its
-// own.
+// source reads a Go file, nil for one that is none of a test binary.
 func (r *typeReader) source(dir, name string) *goSource {
 	cfg, src := r.s.in.Config, r.s.in.Source.New(name)
 	if src == nil {
@@ -744,42 +622,37 @@ func (r *typeReader) source(dir, name string) *goSource {
 		return nil
 	}
 	file, err := parser.ParseFile(r.fset, name, src, parser.SkipObjectResolution)
-	if file != nil && file.Name.Name == "documentation" {
+	if file.Name.Name == "documentation" {
 		// The go command leaves it out.
 		return nil
 	}
-	cgo := file != nil && slices.ContainsFunc(file.Imports, func(imported *ast.ImportSpec) bool { return importOf(imported) == "C" })
+	cgo := slices.ContainsFunc(file.Imports, func(imported *ast.ImportSpec) bool { return importOf(imported) == "C" })
 	builds := func(tags []string) bool { return cfg.builds(name, src, tags) && (cfg.Build.Cgo || !cgo) }
-	plain := builds(cfg.Build.Tags)
-	if !plain && !slices.ContainsFunc(cfg.Variants, func(v Variant) bool { return builds(slices.Concat(cfg.Build.Tags, v.Tags)) }) && !r.recorded(dir, name, file, err != nil) {
-		return nil
-	}
-	if err != nil {
-		r.unread[dir] = name + " does not parse"
-		return nil
-	}
-	f := &goSource{name: name, file: file}
-	if !plain {
+	f := &goSource{name: name, file: file, held: builds(cfg.Build.Tags)}
+	if !f.held {
 		f.build = strings.Join(slices.Concat(constraints(src), systemOf(cfg, name)), " ")
-		if cgo || f.build == "" {
+		if cgo {
 			f.build += " cgo"
 		}
+		f.held, f.tells = r.recorded(dir, name, file)
+		f.held = f.held || slices.ContainsFunc(cfg.Variants, func(v Variant) bool { return builds(slices.Concat(cfg.Build.Tags, v.Tags)) })
+	}
+	if err != nil {
+		if f.held {
+			r.unread[dir] = name + " does not parse"
+		}
+		return nil
 	}
 	return f
 }
 
-// recorded reports whether the binaries that the map was recorded with may
-// have held a file that no pass of the tests builds here. The map holds each
-// function of these binaries that has code, and each test, but neither tells
-// of a file that declares none.
-func (r *typeReader) recorded(dir, name string, file *ast.File, broken bool) bool {
+// recorded reports whether the map shows a file in one of the binaries that it
+// was recorded with, and whether it would: it holds each function of these
+// that has code, and each test, but nothing of a file that declares none.
+func (r *typeReader) recorded(dir, name string, file *ast.File) (held, tells bool) {
 	if len(r.s.ix.byFile[name]) > 0 {
-		return true
+		return true, true
 	}
-	if broken {
-		return false
-	}
-	tells := false
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		switch {
@@ -787,24 +660,19 @@ func (r *typeReader) recorded(dir, name string, file *ast.File, broken bool) boo
 		case !strings.HasSuffix(name, "_test.go"):
 			tells = tells || fn.Body != nil && len(fn.Body.List) > 0
 		case fn.Recv == nil && isTestName(fn.Name.Name):
-			if _, held := r.s.place[dir+" "+fn.Name.Name]; held {
-				return true
-			}
-			tells = true
+			_, recorded := r.s.place[dir+" "+fn.Name.Name]
+			held, tells = held || recorded, true
 		}
 	}
-	return !tells
+	return held, tells
 }
 
 // constraints returns the lines of a Go file that say when it is built.
 func constraints(src []byte) []string {
 	var lines []string
 	for line := range bytes.Lines(src) {
-		text := string(bytes.TrimSpace(line))
-		if constraint.IsGoBuild(text) || constraint.IsPlusBuild(text) {
+		if text := string(bytes.TrimSpace(line)); constraint.IsGoBuild(text) || constraint.IsPlusBuild(text) {
 			lines = append(lines, text)
-		} else if strings.HasPrefix(text, "package ") {
-			break
 		}
 	}
 	return lines
@@ -853,34 +721,28 @@ func (r *typeReader) check(importPath string, files []*goSource) (*types.Package
 		}
 	}
 	for id, use := range info.Instances {
-		var params *types.TypeParamList
-		switch generic := info.Uses[id].(type) {
-		case *types.Func:
-			params = generic.Origin().Signature().TypeParams()
-		case *types.TypeName:
-			params = typeParams(generic)
+		if outsideTypes[info.Uses[id].Pkg().Path()] != "" {
+			// It has no code here that gives one away.
+			continue
 		}
+		params := typeParams(info.Uses[id])
 		for i := range min(params.Len(), use.TypeArgs.Len()) {
-			r.standsFor(params.At(i), use.TypeArgs.At(i), r.fset.File(id.Pos()).Name())
+			r.lead(use.TypeArgs.At(i), params.At(i).Obj().Pos(), codeAt{file: r.fset.File(id.Pos()).Name()}, false)
 		}
 	}
 	return pkg, info
 }
 
-// code reads the facts of checked files.
+// code reads the facts of checked files, but not of those of another build,
+// which stand among them for what they declare.
 func (r *typeReader) code(pkg *types.Package, info *types.Info, files []*goSource) {
 	for _, f := range files {
 		if f.build != "" && f.build != r.build {
-			// It stands here for what it declares.
 			continue
 		}
-		dir := path.Dir(f.name)
-		if r.undeclared[dir] == nil {
-			r.undeclared[dir] = &undeclared{reads: map[string]int{}, missing: map[*ast.Ident]undeclaredName{}}
-		}
 		reader := codeReader{
-			facts: &r.typeFacts, fset: r.fset, info: info, pkg: pkg, at: codeAt{file: f.name}, dir: r.s.in.Config.PackageDir,
-			over: map[*ast.FuncLit]bool{}, system: map[ast.Expr]bool{}, names: r.undeclared[dir], bases: map[string]*ast.Ident{},
+			facts: &r.typeFacts, fset: r.fset, info: info, pkg: pkg, under: r.under, at: codeAt{file: f.name}, dir: r.s.in.Config.PackageDir,
+			over: map[*ast.FuncLit]bool{}, bases: map[string]bool{},
 		}
 		reader.file(f.file)
 	}
