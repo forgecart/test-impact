@@ -2259,8 +2259,10 @@ type trees struct {
 	// one to come (-full-later); nil without one. buildList asks it.
 	proven *testimpact.Proven
 	// outside are the packages outside the workspace listed so far, by their
-	// import path, for each build of the tests (Outside).
+	// import path, for each build of the tests (Outside), and links what each
+	// asked for by itself links, by those that are listed.
 	outside []map[string]*outsidePackage
+	links   map[string]outsideLinks
 	// since are the files that landed between the map's commit and the
 	// change's base (testimpact.Input.Since). selectorBuildList asks them.
 	since []testimpact.Change
