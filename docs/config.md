@@ -922,6 +922,58 @@ database:
         create_x: "842979184d4a"
 ```
 
+#### Records older than the code
+
+A map is often a few landings old, in a merge queue always.
+Where a landing changed the code that a test runs, the test's record says what it used of its database before that landing, not what it uses now.
+A changed migration, fixture or roles file picks such a test
+
+- where its record says that it used what the file touches, as for every test, and
+- where its code, as it is in the tree under test, can come to a use of what the file touches.
+
+So a migration of the table `invoices` picks no test that cannot come to `invoices`, however much has landed since the map.
+At the level `stale=came` the record alone counts ([levels](levels.md)).
+
+**What a test can come to.** Its own function, `TestMain`, and every declaration that these name, in their package or in another of the workspace, and so on to the end.
+A type counts with its exported methods, since an interface or reflection may call them.
+A variable counts with the start code that may have put something into it, as into a registry.
+Start code counts for every test of the binary where it opens a connection to a database, and so does what it hands to code outside the workspace.
+Which branch the code takes does not matter: a landing may have moved the flag, the constant or the row that decides it.
+
+**What uses the file's tables.** A declaration with a text of SQL that names one of them, or a view, a function, an index, a type or a table by which a statement comes to one: through a trigger, a default, a check, a foreign key.
+A text is a string constant, one put together from constants, a file that `//go:embed` takes, an SQL file that the code names, or a query of sqlc that it calls.
+
+**Where the code does not say it.** Then the test is picked too, and the reason names the place:
+
+- a statement whose table is put in when it is made (`"DELETE FROM " + table`, `FROM %s`, `FROM {{.Table}}`), or that a library makes of Go values, such as an ORM;
+- a read of the system catalog (`pg_class`, `information_schema`);
+- a path to the folder of the changed file, or a function of `filesMap`;
+- the start of another program;
+- a package that holds C or assembler code, a Go file that does not parse, or one that ties a function to another package of the workspace (`go:linkname`);
+- a package from outside the workspace that no test binary linked when the map was recorded;
+- a landed migration that is not understood;
+- a map without a catalog: every test whose code can open a connection to a database.
+
+And the records hold this reading to account.
+Every test that runs the code it was recorded with, and that the server counted to have used what the file touches, has to come to a name of it as well.
+Where one does not, something uses the table that no text shows, and every test with an older record is picked.
+
+**The code of `setupCode`** counts for the names in its statements like any other.
+What else it does is not read as the test's own: the cheapest tests that hold a database run for every migration, and answer for what it does in every test.
+For what it does in some tests alone, a test is picked that can
+
+- come to a function of it that no recorded test ran as it is now, or with which every recorded test used the changed table;
+- hand it the name of the table, or a text that does not stand written out in the call;
+- hand a text or a number to a function of it that holds the name of the table (`dbtest.Fill(t, dbtest.Orders)`).
+
+**What is missed.** A test with an older record that comes to a changed table in one of these ways alone, and whose record does not show the use:
+
+- by a statement whose whole text, or whose table, comes from outside the code: a file that is no SQL file, the environment, a row;
+- by a package outside the workspace that was linked before and names the table itself, where no recorded test of the module shows that use;
+- by code that a generator other than sqlc writes, and that the tree under test does not hold;
+- by an option of the `setupCode` that is a field, or a method that sends nothing itself, and that no recorded test used;
+- by a program that something else than the test starts.
+
 ### `kit`
 
 The test kit: the code that hands each test its database.
@@ -1050,7 +1102,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | rule | ladder, widest first | the narrower level |
 |---|---|---|
 | `sometimes` | `package`, `function` | a changed function that a test executes only sometimes picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came`, `came` | an older record is picked again only for a change that takes back what landed since the map's commit (a revert, or an edit that ends at the old text), for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles, nor for a keyed file of which any key came or went |
+| `stale` | `db+came`, `came` | an older record is picked again only for a change that takes back what landed since the map's commit (a revert, or an edit that ends at the old text), for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles by [what the test's code can come to](#records-older-than-the-code), nor for a keyed file of which any key came or went |
 | `registration` | `readers+probe`, `readers` | an init function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker`, `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive`, `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |

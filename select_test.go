@@ -733,7 +733,7 @@ func TestAnOlderRecordRunsOnlyForTheDatabaseOrAPackageThatCame(t *testing.T) {
 	const (
 		landed    = "executed libs/p/p.go F, which changed"
 		older     = "its record is older than the code it runs (" + landed + ", since the map's commit), and the change touches "
-		byDB      = ", which reaches a test by what its record says it used of its database"
+		byDB      = ", which reaches a test by what its record says it used of its database, and what its code can come to now is not known: the tree under test holds no Go file of the package e2e/a"
 		executedG = "executed libs/q/q.go G, which changed"
 		migration = "db/migrations/team/2.sql"
 	)

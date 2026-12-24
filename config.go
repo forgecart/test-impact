@@ -1004,6 +1004,22 @@ func (c *Config) dbFile(file string) bool {
 	return false
 }
 
+// dbFolder returns the folder that holds a file of a database: the one that the
+// config names with all below it, else the file's own.
+func (c *Config) dbFolder(file string) string {
+	name, kind := c.Database.databaseOf(file)
+	d := &c.Database
+	if name != "" {
+		d = c.Database.Kinds[name]
+	}
+	for _, pattern := range map[string][]string{"roles": d.Roles, "migration": d.Migrations, "fixture": d.Fixtures}[kind] {
+		if folder, ok := strings.CutSuffix(pattern, "/"); ok && matches(pattern, file) {
+			return folder
+		}
+	}
+	return path.Dir(file)
+}
+
 // setupCode reports whether a Go file is of Database.SetupCode.
 func (c *Config) setupCode(file string) bool { return anyMatches(c.Database.SetupCode, file) }
 
