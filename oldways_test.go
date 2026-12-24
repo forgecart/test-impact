@@ -123,6 +123,7 @@ func TestAnOldRecordRunsForAnSQLFileByThePathToIt(t *testing.T) {
 	seeds := map[string]string{"ops/seeds/ask.sql": asks}
 	near := map[string]string{"e2e/seeds/ask.sql": asks}
 	below := map[string]string{"e2e/a/sub/sub.go": "package sub\n", "e2e/a/sub/ask.sql": asks}
+	others := map[string]string{storeFile: "package store\n", "libs/store/testdata/a/seeds/ask.sql": asks}
 	queries := map[string]string{"libs/team/queries/tasks.sql": "-- name: ListTasks :many\nSELECT id FROM tasks;\n"}
 	join, format := []string{`"path/filepath"`}, []string{`"fmt"`}
 	const of = "x := t.Name(); _ = "
@@ -154,6 +155,11 @@ func TestAnOldRecordRunsForAnSQLFileByThePathToIt(t *testing.T) {
 		{name: "by its path without the end", body: "println(\"seeds/ask\")", files: seeds, want: ops},
 		{name: "by a path to another file without the end", body: "println(\"more/ask\")", files: seeds},
 		{name: "a folder of its name alone", body: "println(\"seeds\")", files: seeds},
+		{name: "in the testdata of its package", imports: join, body: of + "filepath.Join(x, \"seeds\")", files: map[string]string{"e2e/a/testdata/seeds/ask.sql": asks}, want: "may open e2e/a/testdata/seeds/ask.sql, " + namesTasks},
+		{name: "in the testdata of another package", imports: join, body: of + "filepath.Join(x, \"seeds\")", files: others},
+		{name: "in the testdata of another package, by its name without the end", body: "println(\"ask\")", files: others},
+		{name: "in the testdata of another package, by a folder that is put in", imports: join, body: of + "filepath.Join(\"..\", \"..\", \"libs\", \"store\", x, \"a\", \"seeds\")", files: others, want: "may open libs/store/testdata/a/seeds/ask.sql, " + namesTasks},
+		{name: "in the testdata of another package, which the path names", imports: join, body: of + "filepath.Join(x, \"testdata\", x, \"seeds\")", files: others, want: "may open libs/store/testdata/a/seeds/ask.sql, " + namesTasks},
 
 		{name: "a file of typed queries", imports: format, body: of + "fmt.Sprintf(\"../../libs/team/queries/%s.sql\", x)", files: queries, want: "may open libs/team/queries/tasks.sql, " + namesTasks},
 		{name: "a file of typed queries, by one folder", imports: join, body: of + "filepath.Join(x, \"queries\")", files: queries, want: namesTasks},

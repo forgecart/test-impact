@@ -600,9 +600,10 @@ type openPath struct {
 	// name. away is set where they are more than one, or where something stands before
 	// them that does not say where they lie: the root, what leads out of a folder, or
 	// what is put in. sure is set where they are a path, and no word of another text
-	// or part of a URL ("/tasks").
-	names      string
-	away, sure bool
+	// or part of a URL ("/tasks"), base where they lead to the folder of a changed
+	// database (sought.opened), and gap where a folder within the path is put in.
+	names                 string
+	away, sure, base, gap bool
 }
 
 // pathOpen are the bytes of a path that stand for others: those of a pattern and of
@@ -634,6 +635,7 @@ func newOpenPath(s string) openPath {
 	several := end-start > 1
 	p.names, p.away = strings.Join(parts[start:end], "/"), start > 0 || several
 	p.sure = several || start > 0 && (strings.Contains(s, "..") || parts[0] == "*" || strings.HasSuffix(s, ".sql"))
+	p.gap = len(parts) > 1 && strings.ContainsAny(strings.Join(parts[1:], "/"), pathOpen)
 	return p
 }
 
@@ -643,7 +645,10 @@ func newOpenPath(s string) openPath {
 // lies with the package there; a file of typed queries counts so for code of its own
 // package alone (own). Anywhere it counts by the name of the file, and by those of the
 // folders above it where the path does not start in from: code that finds the root of
-// the repository, or that another package's test runs.
+// the repository, or that another package's test runs. Two of these do not count: a
+// folder of the database is not meant for another of the same name, and what lies in the
+// testdata of another package is opened by a path that names that folder, or leaves one
+// open.
 func (f *usingFile) takenBy(from string, own bool, p openPath) bool {
 	in, lies := path.Join(from, p.folder), path.Dir(f.path)
 	switch {
@@ -652,8 +657,9 @@ func (f *usingFile) takenBy(from string, own bool, p openPath) bool {
 		p.end != "" && strings.HasSuffix(f.path, p.end) && (f.owner == from || p.folder != "" && (in == "." || strings.HasPrefix(f.path, in+"/"))):
 		return true
 	}
+	data := func(folders string) bool { return strings.Contains("/"+folders+"/", "/testdata/") }
 	switch {
-	case p.names == "" || f.typed && !p.sure:
+	case p.names == "" || f.typed && !p.sure, p.base, f.owner != from && data(lies) && !data(p.text) && !p.gap:
 		return false
 	case p.away && (strings.Contains("/"+lies+"/", "/"+p.names+"/") || strings.HasSuffix("/"+p.names, "/"+lies)):
 		// A folder above it, or its own behind one above the repository's.
@@ -676,7 +682,11 @@ func (w *sought) opened(t *codeText, s string) {
 	if !w.holders[base] && !strings.Contains(s, ".sql") && !slices.Contains(dataFiles, path.Ext(base)) {
 		return
 	}
-	t.paths = append(t.paths, newOpenPath(s))
+	p := newOpenPath(s)
+	for folder := range w.folders {
+		p.base = p.base || p.away && strings.HasPrefix(p.names+"/", folder+"/")
+	}
+	t.paths = append(t.paths, p)
 	for _, file := range w.files {
 		if strings.Contains(s, path.Base(file.path)) {
 			t.takes(file)

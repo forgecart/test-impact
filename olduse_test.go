@@ -778,6 +778,11 @@ func TestTheKitOfATestWithAnOldRecord(t *testing.T) {
 		return alongside(quiet, saveFile, "package dbtest\n\nimport (\n\t\"context\"\n\t\"fmt\"\n\t\"reflect\"\n\t\"testing\"\n\n\t\"gorm.io/gorm\"\n\n\t\""+pgxPath+"\"\n\n\t"+storePath+"\n)\n\n"+save+"\n",
 			storeFile, "package store\n\ntype Slot struct{ ID int }\n\nfunc (Slot) Table() string { return \"slots\" }\n")
 	}
+	// Files is a function of the kit that names a folder "migrations".
+	files := func(above string) map[string]string {
+		return alongside(quiet, "libs/pkg/dbtest/files.go", "package dbtest\n\nimport \"path/filepath\"\n\nfunc Files(root string) string { return filepath.Join(root, \""+above+"\", \"migrations\") }\n",
+			"ops/db/migrations/team/ask.sql", "INSERT INTO tasks VALUES (1);\n")
+	}
 	const published = "which calls libs/pkg/dbtest/rig.go rig.Publish, which sets a database up and which no recorded test ran as it is now"
 	holdAll(t, []oldUse{
 		{name: "a method of a type that a function gives out", imports: []string{kit}, body: "dbtest.Rig().Publish()", files: rig("func Rig() *rig { return nil }"), edit: ran("Open"), want: published},
@@ -796,6 +801,8 @@ func TestTheKitOfATestWithAnOldRecord(t *testing.T) {
 		{name: "a function that no recorded test ran, handed on, with the name of a field", imports: []string{kit}, body: "dbtest.Open(); run(dbtest.Plain)", files: alongside(quiet, "libs/pkg/dbtest/plain.go", "package dbtest\n\nfunc Plain() { println(\"DELETE FROM slots\") }\n", "e2e/a/run_test.go", "package a\n\ntype options struct{ Plain bool }\n\nfunc run(f func()) { f() }\n"), edit: ran("Open", "reset"), want: "which calls libs/pkg/dbtest/plain.go Plain, which sets a database up and which no recorded test ran as it is now"},
 		{name: "the table's name in code that does not name it", imports: []string{kit, storePath}, body: "dbtest.Open(); store.Label(store.Slot{})", files: alongside(quiet, storeFile, "package store\n\ntype Slot struct{ ID int }\n\nfunc Label(s Slot) string { println(s.ID); return \"tasks\" }\n"), edit: ran("Open", "reset")},
 		{name: "what it does for every test", imports: []string{kit}, body: "dbtest.Open()", files: quiet, edit: ran("Open", "reset")},
+		{name: "the folder of the migrations, and another of its name", imports: []string{kit}, body: "dbtest.Open(); dbtest.Files(\"\")", files: files("db"), edit: ran("Open", "reset", "libs/pkg/dbtest/files.go#Files")},
+		{name: "the folder above another of that name", imports: []string{kit}, body: "dbtest.Open(); dbtest.Files(\"\")", files: files("ops\", \"db"), edit: ran("Open", "reset", "libs/pkg/dbtest/files.go#Files"), want: "which may open ops/db/migrations/team/ask.sql, " + namesTasks},
 		{name: "a statement of it that names the table", imports: []string{kit}, body: "dbtest.Open()", files: kitFiles(""), edit: ran("Open", "reset"), want: "libs/pkg/dbtest/dbtest.go DB.Fill, " + namesTasks},
 		{name: "the table's name, handed to one that puts it into a statement", imports: []string{kit}, body: "dbtest.Open().Count(\"tasks\")", files: quiet, edit: ran("Open", "reset", "DB.Count"), want: handsTasks},
 		{name: "the name of a table, of two letters", imports: []string{kit}, body: "dbtest.Open().Count(\"hq\")", files: quiet, edit: ran("Open", "reset", "DB.Count"), change: map[string]string{oldMigration: "CREATE TABLE hq (id int);\n"}, want: "which may hand the name of the table public.hq to the code that sets a database up"},
