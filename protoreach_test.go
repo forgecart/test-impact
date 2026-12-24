@@ -377,10 +377,15 @@ func TestADeclarationThatCanMeetWhatChangedReachesTheTestsThatNameIt(t *testing.
 		{"a name in a text of a constant", `const shelf = "desk.v1.Shelf"`, "_ = 1", []string{"TestIdle", "TestSees"}},
 		{"a function that asks the registry, in a variable", "var find = func() { t, _ := types.FindMessageByName(name); t.Descriptor().Fields() }", "_ = 1", []string{"TestIdle", "TestSees"}},
 		{"a variable set to what lists a descriptor", "var all = deskv1.File_desk_v1_desk_proto.Messages()", "_ = 1", []string{"TestIdle", "TestSees"}},
+		{"a function that runs at its first call, which nobody called", "var first = sync.OnceValue(func() any { return keep(deskv1.Shelf{}) })", "_ = 1", nil},
+		{"one that is called", "var first = sync.OnceValue(func() any { return keep(deskv1.Shelf{}) })", "_ = first()", []string{"TestSees"}},
+		{"one that another variable's function calls", "var first = sync.OnceValue(func() any { return keep(deskv1.Shelf{}) })\n\nvar then = sync.OnceFunc(func() { first() })", "then()", []string{"TestSees"}},
+		{"one that another variable takes its value from", "var first = sync.OnceValue(func() any { return keep(deskv1.Shelf{}) })\n\nvar value = first()", "_ = 1", []string{"TestIdle", "TestSees"}},
+		{"one that is called where it is made", "var first = sync.OnceValue(func() any { return keep(deskv1.Shelf{}) })()", "_ = 1", []string{"TestIdle", "TestSees"}},
 	} {
 		got, reasons, _ := deskCase{desk: shelf, more: map[string]string{
 			seeFile: "package see\n\nfunc See() { " + c.see + " }\n",
-			holder:  "package see\n\nimport (\n\tdeskv1 \"example.com/repo/gen/desk/v1\"\n\t\"example.com/repo/libs/names\"\n)\n\n" + c.holds + "\n",
+			holder:  "package see\n\nimport (\n\t\"sync\"\n\n\tdeskv1 \"example.com/repo/gen/desk/v1\"\n\t\"example.com/repo/libs/names\"\n)\n\n" + c.holds + "\n",
 		}}.plan(t)
 		got = slices.DeleteFunc(got, func(name string) bool { return name != "TestIdle" && name != "TestSees" })
 		if !slices.Equal(got, c.want) {
@@ -407,10 +412,11 @@ func TestATestThatIsAskedAnswersForWhatAVariableDoesAtStart(t *testing.T) {
 		{"it is made with what may fail", shelf, "func pair(of, by any) any { return []any{of, by} }\n\nvar _ = pair(&deskv1.Shelf{}, regexp.MustCompile(\"a\"))", cheapest, testimpact.Levels{}, false},
 		{"a function is handed a value of an enum", renumbered, "var _ = keep(deskv1.Way_WAY_SEA)", cheapest, probe, false},
 		{"a function in it is one a test executed", shelf, "var name = func() string { return reflect.TypeFor[deskv1.Shelf]().Field(1).Name }", "executed a function of a package-level variable of " + holder + ", which names Shelf", testimpact.Levels{}, true},
+		{"a function that runs at its first call is one a test executed", shelf, "var name = sync.OnceValue(func() string { return reflect.TypeFor[deskv1.Shelf]().Field(1).Name })", "executed a function of a package-level variable of " + holder + ", which names Shelf", testimpact.Levels{}, true},
 	} {
 		plan := func(holds string) map[string]string {
 			_, reasons, _ := deskCase{desk: c.desk, levels: c.levels, more: map[string]string{
-				holder: "package see\n\nimport (\n\t\"reflect\"\n\t\"regexp\"\n\n\tdeskv1 \"example.com/repo/gen/desk/v1\"\n)\n\n" + holds + "\n",
+				holder: "package see\n\nimport (\n\t\"reflect\"\n\t\"regexp\"\n\t\"sync\"\n\n\tdeskv1 \"example.com/repo/gen/desk/v1\"\n)\n\n" + holds + "\n",
 			}, change: func(in *testimpact.Input) {
 				if at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestCancel" }); c.executes {
 					in.Map.Funcs = append(in.Map.Funcs, holder+"#(vars)")
