@@ -658,7 +658,7 @@ func (s *selection) pastEmbedVars(dir string, now []embedVar) (vars []embedVar, 
 		}
 		v.readers = slices.DeleteFunc(v.readers, func(key string) bool {
 			return slices.ContainsFunc(now, func(is embedVar) bool {
-				return is.name == v.name && slices.Equal(is.patterns, v.patterns) && slices.Contains(is.readers, key)
+				return is.name == v.name && slices.Contains(is.readers, key)
 			})
 		})
 	}

@@ -294,9 +294,6 @@ func (r *rewrites) leading(key string) (lead leads, known bool) {
 						}
 					}
 				}
-				if found.uses.Vars {
-					lead.funcs[FuncKey(found.file, VarsFunc)] = true
-				}
 				for _, name := range found.uses.Decls {
 					// Nothing names a blank one.
 					if name != "_" {
@@ -431,7 +428,7 @@ func (r *rewrites) startsTest(key string, old bool) bool {
 	if !known {
 		if src := r.reader(old)(file); startFlagWord.Match(src) {
 			parsed, ok := parseForEmbeds(file, src)
-			starts = !ok || parsed.holdsStartFlag()
+			starts = ok && parsed.holdsStartFlag()
 		}
 		r.starting[treeOf(old, file)] = starts
 	}

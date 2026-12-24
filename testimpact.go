@@ -226,8 +226,9 @@
 //     builds, where the map holds what the holder of the test's package
 //     executed (Map.Holders), only a change the holder executed (held.go);
 //   - a changed function is one a test was seen to execute in one recording
-//     and not in another, both of which passed (Map.Sometimes), though not
-//     because a landing rewrote the test (Rewritten): it reaches
+//     and not in another, both of which passed (Map.Sometimes; a mark that a
+//     landing made by rewriting the test goes where no test needs it,
+//     Rewritten): it reaches
 //     every test that executed its package; a changed Go file lies in a
 //     package of which the test executed a function the tree no longer has
 //     under that name (Test.Lost);

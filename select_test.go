@@ -950,8 +950,8 @@ func TestAPackageComesWithItsFirstFileThatAnotherMayRun(t *testing.T) {
 	cases := []struct {
 		name string
 		// own is set where the map holds a test of apps/web, which the change
-		// reaches anyhow.
-		own bool
+		// reaches anyhow, and linked where the binary of TestLib links apps/web.
+		own, linked bool
 		// old are files of apps/web at the map's commit, and since those that
 		// landed; touched is what the change touches.
 		old, since map[string]string
@@ -967,7 +967,10 @@ func TestAPackageComesWithItsFirstFileThatAnotherMayRun(t *testing.T) {
 		{name: "the first file that is no program of its own", old: map[string]string{"gen.go": "//go:build ignore\n\npackage main\n"}, since: map[string]string{"routes.go": routes}, touched: "routes.go", came: true},
 		{name: "the first file for the tests' system", old: map[string]string{"web_plan9.go": routes}, since: map[string]string{"routes.go": routes}, touched: "routes.go", came: true},
 		{name: "a second file", old: map[string]string{"web.go": "package web\n"}, since: map[string]string{"routes.go": routes}, touched: "routes.go"},
+		{name: "a second file beside one that a variant alone builds", old: map[string]string{"slow.go": "//go:build gate && slow\n\npackage web\n"}, since: map[string]string{"routes.go": routes}, touched: "routes.go"},
+		{name: "a second file beside one that no variant builds", old: map[string]string{"fast.go": "//go:build gate && !slow\n\npackage web\n"}, since: map[string]string{"routes.go": routes}, touched: "routes.go"},
 		{name: "a second file of a package that the map knows by its own tests", own: true, old: map[string]string{"web.go": "package web\n", "web_test.go": tests}, since: map[string]string{"routes.go": routes}, touched: "routes.go"},
+		{name: "the first file beside generated code that no commit holds, which the test links", linked: true, since: map[string]string{"routes.go": routes}, touched: "routes.go"},
 		{name: "a Go file among the test data, which is no test file of a package", since: map[string]string{"testdata/x_test.go": routes, "testdata/y.txt": "a"}, touched: "testdata/y.txt", came: true},
 	}
 	for _, c := range cases {
@@ -975,9 +978,13 @@ func TestAPackageComesWithItsFirstFileThatAnotherMayRun(t *testing.T) {
 			t.Run(c.name+" with "+string(constraints), func(t *testing.T) {
 				t.Parallel()
 				cfg := fixtureConfig(t)
-				cfg.Build.Constraints = constraints
+				cfg.Build.Constraints, cfg.Build.Tags = constraints, []string{"gate"}
+				cfg.Variants = []testimpact.Variant{{Name: "slow", Tags: []string{"slow"}}}
 				recs := []testimpact.Recorded{{Test: testimpact.Test{Package: "libs/core", Name: "TestLib", Passed: true}, Funcs: []string{"libs/core/core.go#F"}}}
 				packages := map[string]testimpact.Package{"libs/core": {}}
+				if c.linked {
+					packages["libs/core"], packages["apps/web"] = testimpact.Package{Imports: []string{"apps/web"}}, testimpact.Package{}
+				}
 				if c.own {
 					recs = append(recs, testimpact.Recorded{Test: testimpact.Test{Package: "apps/web", Name: "TestWeb", Passed: true}})
 					packages["apps/web"] = testimpact.Package{}

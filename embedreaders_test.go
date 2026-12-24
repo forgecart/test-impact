@@ -398,6 +398,8 @@ func TestAnEmbeddedFileBesideMoreThanACommentEditReachesThePackage(t *testing.T)
 		{"a comment of generated code", goFilesOf{mapped: is(mark + catalogGo("")), updated: is(mark + comment + catalogGo(""))}},
 		{"the mark of generated code came", goFilesOf{updated: is(mark + catalogGo(""))}},
 		{"the mark of generated code went", goFilesOf{mapped: is(mark + catalogGo(""))}},
+		{"the code of a generated file", goFilesOf{mapped: is(mark + catalogGo("")), updated: is(mark + edit("return 1", "return 2"))}},
+		{"the code of a file that imports C", goFilesOf{mapped: is(cgo("int one;")), updated: is(strings.Replace(cgo("int one;"), "return 1", "return 2", 1))}},
 		{"a version that did not parse", goFilesOf{mapped: is(catalogGo("\nfunc {\n"))}},
 	}
 	for _, c := range cases {
@@ -414,6 +416,37 @@ func TestAnEmbeddedFileBesideMoreThanACommentEditReachesThePackage(t *testing.T)
 				t.Errorf("why the readers were not told = %q, want it to hold %q", why, want)
 			}
 		})
+	}
+}
+
+// At the level declUses=direct a changed variable reaches the code that names it
+// and not the code that names another made of it. A function that read the embedded
+// file so, and does not any more, is found in the package as the map's commit has
+// it.
+func TestAnEmbeddedFileReachesWhoCouldReadItAtTheMapsCommit(t *testing.T) {
+	t.Parallel()
+	const file, data = "libs/catalog/catalog.go", "libs/catalog/data/a.json"
+	tree := func(sources, text string) map[string]string {
+		out := catalogTree(strings.Replace(catalogGo("\nvar sources = []embed.FS{"+sources+"}\n\nvar all = sources\n"), "return 1", "return len(all)", 1))
+		out[data] = text
+		return out
+	}
+	mapped, updated := tree("catalogFiles", "{}\n"), tree("", "{\"message\": \"two\"}\n")
+	plan := selectPlan(t, testimpact.Input{
+		Config:  fixtureConfig(t),
+		Map:     catalogMap(nil),
+		Tests:   map[string][]string{"libs/app": {"TestDescribe", "TestHelperA", "TestHelperB", "TestLoad", "TestOther"}},
+		Source:  source{old: mapped, updated: updated},
+		Changes: []testimpact.Change{{Path: file, Status: 'M'}, {Path: data, Status: 'M'}},
+		Levels:  testimpact.Levels{DeclUses: "direct"},
+	})
+	got, reasons := picked(plan)
+	if slices.Sort(got); !slices.Equal(got, everyCatalogTest) {
+		t.Errorf("picked %q, want %q", got, everyCatalogTest)
+	}
+	want := "executed libs/catalog/catalog.go Helper, which could read catalogFiles of libs/catalog at the map's commit, where its //go:embed patterns took " + data + ", which changed"
+	if got := reasons["TestHelperA"]; got != want {
+		t.Errorf("TestHelperA runs for %q, want %q", got, want)
 	}
 }
 
@@ -460,6 +493,16 @@ func TestAnEmbeddedFileBesideAnEditOfTheChangeReachesItsReadersInBothVersions(t 
 		{"any package could read it before", goFilesOf{mapped: map[string]string{file: exported}}, every, "at the map's commit CatalogFiles is exported, and any package may read it"},
 		{"it is read as every process starts now", goFilesOf{updated: map[string]string{file: atStart}}, every + " TestOther", "an init function of libs/catalog/catalog.go reads catalogFiles when every process that links the package starts"},
 		{"it was read as every process started", goFilesOf{mapped: map[string]string{file: atStart}}, every + " TestOther", "at the map's commit an init function of libs/catalog/catalog.go reads catalogFiles when every process that links the package starts"},
+		{
+			"a test file did not parse",
+			goFilesOf{mapped: map[string]string{"libs/catalog/export_test.go": "package catalog\n\nfunc {\n"}, updated: map[string]string{describe: strings.Replace(calls, "}", "+ \".\" }", 1)}},
+			every, "at the map's commit libs/catalog/export_test.go does not parse",
+		},
+		{
+			"a directive stood before no variable of its own",
+			goFilesOf{mapped: map[string]string{"libs/catalog/more.go": "package catalog\n\nimport \"embed\"\n\n//go:embed data\nvar one, two embed.FS\n"}, updated: map[string]string{describe: strings.Replace(calls, "}", "+ \".\" }", 1)}},
+			every, "at the map's commit a //go:embed directive of libs/catalog/more.go stands before no variable of its own",
+		},
 		{
 			"a test file named it",
 			goFilesOf{mapped: map[string]string{"libs/catalog/export_test.go": "package catalog\n\nvar Files = catalogFiles\n"}, updated: map[string]string{describe: strings.Replace(calls, "}", "+ \".\" }", 1)}},

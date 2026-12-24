@@ -4,6 +4,7 @@
 package testimpact_test
 
 import (
+	"cmp"
 	"go/build"
 	"go/parser"
 	"go/token"
@@ -109,13 +110,17 @@ func TestAFirstImportOfAnOutsidePackageIsJudgedByItsSource(t *testing.T) {
 		{"it has assembly", map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nfunc F()\n", "/example.org/fresh/f_amd64.s": "TEXT ·F(SB),$0\n"}, every, "/example.org/fresh holds /example.org/fresh/f_amd64.s, which is linked but not Go"},
 		{"its source is not at hand", nil, every, "example.org/fresh is no package of the workspace, and the binary does not link it yet"},
 		{"what it brings has an init function", map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nimport _ \"example.org/low\"\n", "/example.org/low/low.go": "package low\n\nfunc init() {}\n"}, every, "/example.org/low/low.go has an init function"},
+		{"what it brings by another has an init function", map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nimport _ \"example.org/low\"\n", "/example.org/low/low.go": "package low\n\nimport _ \"example.org/deep\"\n", "/example.org/deep/deep.go": "package deep\n\nfunc init() {}\n"}, every, "/example.org/deep/deep.go has an init function"},
 		{"the source of what it brings is not at hand", map[string]string{"/example.org/fresh/fresh.go": quiet}, every, "example.org/fresh is no package of the workspace, and the binary does not link it yet"},
 		{"it lets others name what it declares", map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nimport _ \"unsafe\"\n\n//go:linkname list\nvar list []string\n"}, nil, ""},
 		{"it borrows a function", map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nimport _ \"unsafe\"\n\n//go:linkname now runtime.nanotime\nfunc now() int64\n"}, nil, ""},
 		{"it calls a function it borrows", map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nimport _ \"unsafe\"\n\nvar start = now()\n\n//go:linkname now runtime.nanotime\nfunc now() int64\n"}, every, "the initialiser of start in /example.org/fresh/fresh.go can run code or fail at start"},
 		{"it lends a function to another package", map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nimport _ \"unsafe\"\n\n//go:linkname now example.org/other.now\nfunc now() int64 { return 1 }\n"}, every, "/example.org/fresh/fresh.go has a //go:linkname directive"},
+		{"it lends a function beside one that it borrows", map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nimport _ \"unsafe\"\n\n//go:linkname now runtime.nanotime\nfunc now() int64\n\n//go:linkname one example.org/other.one\nfunc one() int64 { return 1 }\n"}, every, "/example.org/fresh/fresh.go has a //go:linkname directive"},
 		{"it lends a variable", map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nimport _ \"unsafe\"\n\n//go:linkname on example.org/other.on\nvar on = true\n"}, every, "/example.org/fresh/fresh.go has a //go:linkname directive"},
+		{"it has a directive of cgo", map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\n//go:cgo_import_static made\n\nfunc F() int { return 1 }\n"}, every, "/example.org/fresh/fresh.go has a //go:cgo_import_static directive"},
 		{"it compiles a pattern", map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nimport \"regexp\"\n\nvar re = regexp.MustCompile(\"a\")\n", "/regexp/regexp.go": "package regexp\n\nfunc MustCompile(string) int { return 1 }\n"}, cheapest, ""},
+		{"what it brings compiles one", map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nimport _ \"example.org/low\"\n", "/example.org/low/low.go": "package low\n\nimport \"regexp\"\n\nvar re = regexp.MustCompile(\"a\")\n", "/regexp/regexp.go": "package regexp\n\nfunc MustCompile(string) int { return 1 }\n"}, cheapest, ""},
 		{"a value that go/build alone may make", map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nvar Default = defaultContext()\n\nfunc defaultContext() int { return 1 }\n"}, every, "the initialiser of Default in /example.org/fresh/fresh.go can run code or fail at start"},
 	}
 	for _, c := range cases {
@@ -154,7 +159,9 @@ func TestAFirstImportOfAnOutsidePackagePicksWhereWhatStartsLaterCanTell(t *testi
 		name   string
 		files  map[string]string
 		linked []string
-		since  []testimpact.Change
+		// waits is a package that imports the importer, by the map.
+		waits string
+		since []testimpact.Change
 		// why is what the reason says beyond the order, "" for no pick.
 		why string
 	}{
@@ -162,8 +169,11 @@ func TestAFirstImportOfAnOutsidePackagePicksWhereWhatStartsLaterCanTell(t *testi
 		{name: "the importer has an init function", files: map[string]string{"libs/i/i.go": importer("", "func init() { println() }")}, why: "libs/i starts later, and libs/i/i.go has an init function"},
 		{name: "what imports the importer has an init function", files: map[string]string{"libs/user/user.go": user + "\nfunc init() { println() }\n"}, why: "libs/user starts later, and libs/user/user.go has an init function"},
 		{name: "what imports the importer by a landing has an init function", files: map[string]string{"libs/k/k.go": "package k\n\nimport _ \"example.com/repo/libs/i\"\n\nconst K = 1\n\nfunc init() { println() }\n"}, since: []testimpact.Change{{Path: "libs/k/k.go", Status: 'M'}}, why: "libs/k starts later, and libs/k/k.go has an init function"},
+		{name: "what imports the importer is generated code that the tree does not hold", waits: "libs/made", linked: []string{mp + "libs/made"}, why: "libs/made starts later, and libs/made has no Go file in the tree under test"},
 		{name: "a package with an init function that landed and does not import the importer", since: []testimpact.Change{{Path: "libs/k/k.go", Status: 'M'}}},
 		{name: "a test file of the package under test has an init function", files: map[string]string{"e2e/a/a_test.go": "package a\n\nfunc init() { println() }\n"}, why: "the test files of e2e/a start later, and e2e/a/a_test.go has an init function"},
+		{name: "an initialiser of a test file calls a function of the workspace", files: map[string]string{"e2e/a/a_test.go": "package a\n\nimport \"example.com/repo/libs/q\"\n\nvar two = q.Two()\n", "libs/q/two.go": "package q\n\nfunc Two() int { return 2 }\n"}, why: "the test files of e2e/a start later, and the initialiser of two in e2e/a/a_test.go is not pure: it calls q.Two, which is not known to act on its arguments alone"},
+		{name: "the package under test has an init function, and may wait for the importer by a test file", files: map[string]string{"e2e/a/a.go": "package a\n\nfunc init() { println() }\n"}, why: "e2e/a starts later, and e2e/a/a.go has an init function"},
 		{name: "a test file does not parse", files: map[string]string{"e2e/a/a_test.go": "package a\n\nfunc {\n"}, why: "e2e/a/a_test.go does not parse"},
 		{name: "an initialiser of the importer reads a variable of another package", files: map[string]string{"libs/i/i.go": importer("", "var mode = q.Now")}, why: "libs/i/i.go starts later, and an initialiser of it reads q.Now, which another package may have changed by then"},
 		{name: "an initialiser of a test file does", files: map[string]string{"e2e/a/a_test.go": "package a\n\nimport \"example.com/repo/libs/q\"\n\nvar mode = q.Now\n"}, why: "e2e/a/a_test.go starts later, and an initialiser of it reads q.Now, which another package may have changed by then"},
@@ -183,7 +193,9 @@ func TestAFirstImportOfAnOutsidePackagePicksWhereWhatStartsLaterCanTell(t *testi
 			files["/math/math.go"] = "package math\n\nconst Pi = 3\n"
 			maps.Copy(files, c.files)
 			in := outsideInput(t, "example.org/fresh", files)
-			in.Since = c.since
+			if in.Since = c.since; c.waits != "" {
+				in.Map.Packages[c.waits] = testimpact.Package{Imports: []string{"libs/i"}}
+			}
 			linked := slices.Concat([]string{mp + "libs/user", mp + "libs/dot"}, startupLinked, c.linked)
 			in.Map.SetLinked(map[string][]string{"e2e/a": linked, "e2e/b": linked})
 			got, reason, plan := planOutside(t, in)
@@ -276,20 +288,31 @@ func TestATestFilesFirstImportOfAnOutsidePackageIsJudgedByItsSource(t *testing.T
 	external := func(text string) string { return strings.Replace(text, "package shop\n", "package shop_test\n", 1) }
 	quiet := map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nconst Fresh = 1\n"}
 	acting := "package shop\n\nimport \"example.com/repo/libs/store\"\n\ntype Store struct{}\n\nfunc (s *Store) Name() string { return store.Name }\n\nfunc init() { println() }\n"
-	gained := edit(t, gaining(t, shopTest, `"example.org/fresh"`), "func TestFive(t *testing.T) {}", "func TestFive(t *testing.T) { _ = fresh.Fresh }")
+	gained := func(brings string) string {
+		return edit(t, gaining(t, shopTest, strconv.Quote(brings)), "func TestFive(t *testing.T) {}", "func TestFive(t *testing.T) { _ = "+path.Base(brings)+".Fresh }")
+	}
 	const why = "e2e/shop starts later, and e2e/shop/shop.go has an init function"
 	cases := []struct {
-		name  string
-		shop  string
-		test  func(string) string
-		files map[string]string
-		want  []string
-		why   string
+		name string
+		// brings is the package that the test file imports, example.org/fresh
+		// where it is not given.
+		brings string
+		shop   string
+		test   func(string) string
+		files  map[string]string
+		// linked are further packages that the test binary links.
+		linked []string
+		want   []string
+		why    string
 	}{
 		{name: "it does nothing, and nor does the package", files: quiet, want: []string{"TestFive"}},
+		{name: "it is go/build, whose start may fail", brings: "go/build", files: map[string]string{"/go/build/build.go": "package build\n\nconst Fresh = 1\n\nvar Default = defaultContext()\n\nfunc defaultContext() int { return 1 }\n"}, want: []string{"TestFive", "TestFour"}},
 		{name: "it has an init function", files: map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nconst Fresh = 1\n\nfunc init() {}\n"}, want: everyShopTest, why: "/example.org/fresh/fresh.go has an init function"},
 		{name: "the package has an init function", shop: acting, files: quiet, want: everyShopTest, why: why},
 		{name: "the package has an init function and the file is of the external test package", shop: acting, test: external, files: quiet, want: []string{"TestFive"}},
+		{name: "the binary links a package of another module whose source is not at hand", test: external, files: quiet, linked: []string{"example.org/sdk"}, want: everyShopTest, why: "whether a package of another module reads which modules the binary is built from cannot be told"},
+		{name: "a test file of the package itself has an init function, and the import is of the external test package", test: external, files: map[string]string{"/example.org/fresh/fresh.go": quiet["/example.org/fresh/fresh.go"], "e2e/shop/own_test.go": "package shop\n\nfunc init() { println() }\n"}, want: []string{"TestFive"}},
+		{name: "an initialiser of the external test package reads a variable of another package", test: external, files: map[string]string{"/example.org/fresh/fresh.go": quiet["/example.org/fresh/fresh.go"], "libs/store/mode.go": "package store\n\nvar Mode = 1\n", "e2e/shop/own_test.go": "package shop_test\n\nimport \"example.com/repo/libs/store\"\n\nvar mode = store.Mode\n"}, want: everyShopTest, why: "e2e/shop/own_test.go starts later, and an initialiser of it reads store.Mode, which another package may have changed by then"},
 		{name: "the package reads which modules the binary is built from", shop: "package shop\n\nimport \"example.com/repo/libs/store\"\n\ntype Store struct{}\n\nfunc (s *Store) Name() string { return store.Name }\n\nfunc modules() any { return debug.ReadBuildInfo }\n", test: external, files: quiet, want: everyShopTest, why: "e2e/shop/shop.go may read which modules the binary is built from"},
 	}
 	for _, c := range cases {
@@ -301,24 +324,45 @@ func TestATestFilesFirstImportOfAnOutsidePackageIsJudgedByItsSource(t *testing.T
 					tree["e2e/shop/shop.go"] = c.shop
 				}
 			}
-			if updated["e2e/shop/shop_test.go"] = gained; c.test != nil {
-				old["e2e/shop/shop_test.go"], updated["e2e/shop/shop_test.go"] = c.test(shopTest), c.test(gained)
+			brings := cmp.Or(c.brings, "example.org/fresh")
+			if updated["e2e/shop/shop_test.go"] = gained(brings); c.test != nil {
+				old["e2e/shop/shop_test.go"], updated["e2e/shop/shop_test.go"] = c.test(shopTest), c.test(gained(brings))
 			}
-			maps.Copy(updated, c.files)
+			for file, text := range c.files {
+				if updated[file] = text; !strings.HasPrefix(file, "/") {
+					old[file] = text
+				}
+			}
 			for _, std := range bareLinked[1:] {
 				updated["/"+std+"/x.go"] = "package " + path.Base(std) + "\n"
 			}
-			in := shopInput(t, append([]string{mp + "e2e/shop_test"}, shopLinked...), old, updated)
+			in := shopInput(t, slices.Concat([]string{mp + "e2e/shop_test"}, shopLinked, c.linked), old, updated)
 			in.Source = beyond{in.Source.(source)}
 			in.Changes = slices.DeleteFunc(in.Changes, func(c testimpact.Change) bool { return strings.HasPrefix(c.Path, "/") })
 			got, reasons, plan := shopPicks(t, in)
 			if !slices.Equal(got, c.want) || !strings.Contains(reasons["TestOne"], c.why) {
 				t.Errorf("picked %q (%q), want %q for %q", got, reasons, c.want, c.why)
 			}
-			if notes := importNotes(plan); c.why == "" && (len(notes) != 1 || !strings.Contains(notes[0], "what that links anew (example.org/fresh) only makes values")) {
-				t.Errorf("notes = %q, want one that names example.org/fresh", notes)
+			if notes := importNotes(plan); c.why == "" && (len(notes) != 1 || !strings.Contains(notes[0], "what that links anew ("+brings+") only makes values")) {
+				t.Errorf("notes = %q, want one that names %s", notes, brings)
 			}
 		})
+	}
+}
+
+// A first external test package is itself new to the binary: nothing waited for
+// it, and nothing starts later for what it brings.
+func TestAFirstImportOfAnOutsidePackageByANewTestPackageMovesNothing(t *testing.T) {
+	t.Parallel()
+	old, updated := shopTree(), shopTree()
+	old["libs/store/mode.go"], updated["libs/store/mode.go"] = "package store\n\nvar Mode = 1\n", "package store\n\nvar Mode = 1\n"
+	updated["e2e/shop/out_test.go"] = "package shop_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/repo/libs/store\"\n\t\"example.org/fresh\"\n)\n\nvar mode = store.Mode\n\nfunc TestOut(t *testing.T) { _ = fresh.Fresh }\n"
+	updated["/example.org/fresh/fresh.go"] = "package fresh\n\nconst Fresh = 1\n"
+	in := shopInput(t, shopLinked, old, updated)
+	in.Source = beyond{in.Source.(source)}
+	in.Changes = slices.DeleteFunc(in.Changes, func(c testimpact.Change) bool { return strings.HasPrefix(c.Path, "/") })
+	if got, reasons, _ := shopPicks(t, in); slices.ContainsFunc(got, func(name string) bool { return slices.Contains(everyShopTest, name) }) {
+		t.Errorf("picked %q (%q), want no test that was there", got, reasons)
 	}
 }
 

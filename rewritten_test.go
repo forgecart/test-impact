@@ -18,7 +18,7 @@ const rewrittenFile = "libs/p/p.go"
 // goFileWith is a Go file of a package that imports what its text names of these.
 func goFileWith(pkg, text string) string {
 	imports := ""
-	for _, importPath := range []string{"bufio", "embed", "fmt", "maps", "math/rand/v2", "os", "os/exec", "regexp", "slices", "strings", "sync", "testing", "time", mp + "libs/p", mp + "libs/q"} {
+	for _, importPath := range []string{"bufio", "embed", "fmt", "maps", "math/rand/v2", "os", "os/exec", "regexp", "slices", "strings", "sync", "testing", "testing/fstest", "time", mp + "libs/p", mp + "libs/q"} {
 		name := strings.TrimSuffix(importPath, "/v2")
 		if name = name[strings.LastIndexByte(name, '/')+1:]; strings.Contains(text, name+".") {
 			imports += "\t\"" + importPath + "\"\n"
@@ -107,7 +107,7 @@ func (c rewritten) marks(t *testing.T, change func(before, fresh *testimpact.Map
 	m, err := testimpact.Carry(in.Config, before, fresh, false, in.Tests, func(key string) bool {
 		file, fn, _ := strings.Cut(key, "#")
 		text, held := updated[file]
-		return held && fn != testimpact.VarsFunc && !strings.Contains(text, strings.TrimPrefix(fn, "T.")+"(")
+		return held && fn != testimpact.VarsFunc && !strings.Contains(text, fn[strings.LastIndexByte(fn, '.')+1:]+"(")
 	}, nil)
 	if err != nil {
 		t.Fatalf("Carry: %v", err)
@@ -152,13 +152,15 @@ func TestAMarkOfARewrittenTestGoesWhereNoOtherRunComesToTheFunction(t *testing.T
 		// Another test.
 		{name: "another test comes near it at times", p: tick, other: "p.Tick()", did: "Tick", want: "read"},
 		{name: "another test comes near it for what it is given", p: again, other: "p.Again(1)", did: "Again"},
+		{name: "another test comes near it for a constant of its file", p: again, other: "p.Again(one)", helpers: "const one = 1", did: "Again"},
 		{name: "another test gives it what another function asks for", p: again + "\n" + level, other: "p.Again(p.Level())", did: "Again Level", want: "read"},
 		{name: "another test names it and calls it in some runs", other: "if len(os.Args) > 9 {\n\tp.Load()\n}", want: "Load read"},
 		{name: "another test calls it for the name of its directory", p: again, other: "p.Again(len(t.TempDir()))", did: "Again", want: "read"},
 		{name: "another test calls it for the name of its directory, by an interface of the package", p: again + "\ntype TB interface{ TempDir() string }\n\nfunc Dir(t TB) { Again(len(t.TempDir())) }\n", other: "p.Dir(t)", did: "Dir Again", want: "read"},
+		{name: "another test calls it for the time, by a method of its file", p: again, other: "p.Again(fake{}.late())", helpers: "type fake struct{}\n\nfunc (fake) late() int { return time.Now().Second() }", did: "Again", want: "read"},
 		{name: "another test starts one that calls it", other: "_ = exec.Command(os.Args[0], \"-test.run=Child\").Run()", helpers: "func TestChild(t *testing.T) { p.Load() }", want: "Load read"},
 		{name: "another test starts one by a function that it calls", p: "func Start() { _ = exec.Command(os.Args[0], \"-test.run=Child\").Run() }\n\n" + loading, other: "p.Start()", did: "Start", helpers: "func TestChild(t *testing.T) { p.Load() }", want: "Load read"},
-		{name: "another test holds a word that begins like the flag that starts one", other: "t.Log(\"test.run_ended\", len(os.Args))"},
+		{name: "another test holds a word that begins like the flag that starts one", other: "t.Log(\"test.run_ended\", len(os.Args))", helpers: "func unused() { p.Load() }"},
 		{name: "another test has a name in its code that is not of the package", other: "q.Load()\nt.Log(len(os.Args))", q: "func Load() {}\n"},
 		// The way.
 		{name: "a goroutine calls it", p: "func Load() { go read() }\n\nfunc read() {}\n", want: "read"},
@@ -169,6 +171,7 @@ func TestAMarkOfARewrittenTestGoesWhereNoOtherRunComesToTheFunction(t *testing.T
 		{name: "a function that asks for the time does", p: strings.Replace(tick, "Tick() {", "Tick() {\n\tread()", 1), is: "p.Tick()", has: "Tick read", want: "read"},
 		{name: "a function that names a length of time does", p: "const wait = time.Second\n\nfunc Load() { read(2 * time.Second + wait) }\n\nfunc read(time.Duration) {}\n"},
 		{name: "a function that asks for chance does", p: "func Load() {\n\tif rand.N(2) == 0 {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", want: "read"},
+		{name: "a function that is handed chance does", p: "func Load(r *rand.Rand) {\n\tif r.IntN(2) == 0 {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", is: "p.Load(rand.New(nil))", want: "read"},
 		{name: "a function that asks another for the time does", p: "func Load() {\n\tif late() {\n\t\tread()\n\t}\n}\n\nfunc late() bool { return time.Now().Second() > 9 }\n\nfunc read() {}\n", has: "Load late read", want: "late read"},
 		{name: "a function that asks another package for it does", p: "func Load() {\n\tif q.Late() {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", q: "func Late() bool { return time.Now().Second() > 9 }\n", has: "Load q.Late read", want: "read q.Late"},
 		{name: "a function that asks a method for it does", p: "type T struct{}\n\nfunc Load() {\n\tif (T{}).late() {\n\t\tread()\n\t}\n}\n\nfunc (T) late() bool { return time.Now().Second() > 9 }\n\nfunc read() {}\n", has: "Load T.late read", want: "T.late read"},
@@ -177,6 +180,7 @@ func TestAMarkOfARewrittenTestGoesWhereNoOtherRunComesToTheFunction(t *testing.T
 		{name: "a function does whose variable has the name of a method that asks for it", p: "type T struct{}\n\nfunc Load() {\n\tlate := 1\n\tread(late)\n}\n\nfunc Other() { T{}.late() }\n\nfunc (T) late() bool { return time.Now().Second() > 9 }\n\nfunc read(int) {}\n", is: "p.Load()\np.Other()", has: "Load Other T.late read", want: "T.late"},
 		// What a function on the way may name.
 		{name: "a variable of the package", p: "var on = true\n\nfunc Load() {\n\tif on {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", want: "read"},
+		{name: "a variable of a type of the standard library", p: "var b strings.Builder\n\nfunc Load() {\n\tif b.Len() == 0 {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", want: "read"},
 		{name: "a variable of its own", p: "var on = true\n\nfunc Load() {\n\ton := len(\"a\") > 0\n\tif on {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n"},
 		{name: "a variable of another package", p: "func Load() {\n\tif q.On {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", q: "var On = true\n", want: "read"},
 		{name: "a constant, a type and a function of another package", p: "func Load() {\n\tif q.Of(q.On) == q.Mode(1) {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", q: "const On = 1\n\ntype Mode int\n\nfunc Of(n int) Mode { return Mode(n) }\n", has: "Load q.Of read"},
@@ -187,23 +191,30 @@ func TestAMarkOfARewrittenTestGoesWhereNoOtherRunComesToTheFunction(t *testing.T
 		{name: "a slice in order", p: "func Load() {\n\tfor _, n := range numbers() {\n\t\tif n == 1 {\n\t\t\tread()\n\t\t}\n\t}\n}\n\nfunc numbers() []int { return []int{1} }\n\nfunc read() {}\n", has: "Load numbers read"},
 		{name: "a slice of another package", p: "func Load() {\n\tfor range q.Numbers() {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", q: "func Numbers() []int { return []int{1} }\n", has: "Load q.Numbers read"},
 		{name: "a map", p: "func Load() {\n\tfor n := range numbers() {\n\t\tif n == 1 {\n\t\t\tread()\n\t\t}\n\t\tbreak\n\t}\n}\n\nfunc numbers() map[int]bool { return map[int]bool{1: true, 2: true} }\n\nfunc read() {}\n", has: "Load numbers read", want: "numbers read"},
+		{name: "a map that the standard library hands back", p: "func Load() {\n\tm := maps.Clone(map[int]bool{1: true, 2: true})\n\tfor n := range m {\n\t\tif n == 1 {\n\t\t\tread()\n\t\t}\n\t\tbreak\n\t}\n}\n\nfunc read() {}\n", want: "read"},
+		{name: "a map as the standard library hands it back", p: "func Load() {\n\tfor n := range maps.Clone(map[int]bool{1: true, 2: true}) {\n\t\tif n == 1 {\n\t\t\tread()\n\t\t}\n\t\tbreak\n\t}\n}\n\nfunc read() {}\n", want: "read"},
 		{name: "a map of a type of another package", p: "func Load() {\n\tfor range q.Numbers() {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", q: "type Set map[int]bool\n\nfunc Numbers() Set { return Set{1: true} }\n", has: "Load q.Numbers read", want: "read q.Numbers"},
 		{name: "what is in order", p: "func Load() {\n\tfor range 1 {\n\t\tfor range \"a\" {\n\t\t\tfor range [1]int{} {\n\t\t\t\tfor range &[1]int{} {\n\t\t\t\t\tfor range func(yield func() bool) { yield() } {\n\t\t\t\t\t\tread()\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n\nfunc read() {}\n"},
 		{name: "the sorted keys of a map", p: "func Load() {\n\tfor range slices.Sorted(maps.Keys(map[int]bool{1: true})) {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n"},
+		{name: "the sorted values of a map", p: "func Load() {\n\tfor range slices.Sorted(maps.Values(map[int]int{1: 1})) {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n"},
 		{name: "the sorted keys of a map of the time", p: "func Load() {\n\tfor n := range slices.Sorted(maps.Keys(map[int]bool{time.Now().Second(): true})) {\n\t\tif n > 9 {\n\t\t\tread()\n\t\t}\n\t}\n}\n\nfunc read() {}\n", want: "read"},
 		{name: "the keys of a map, sorted by chance", p: "func Load() {\n\tfor _, n := range slices.SortedFunc(maps.Keys(map[int]bool{1: true, 2: true}), func(_, _ int) int { return rand.N(3) - 1 }) {\n\t\tif n == 1 {\n\t\t\tread()\n\t\t}\n\t\tbreak\n\t}\n}\n\nfunc read() {}\n", want: "read"},
 		{name: "the keys of a map", p: "func Load() {\n\tfor range slices.Collect(maps.Keys(map[int]bool{1: true})) {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", want: "read"},
 		{name: "the values of a map in no order", p: "func Load() {\n\tm := map[int]int{1: 1, 2: 2}\n\tmaps.EqualFunc(m, m, func(a, _ int) bool {\n\t\tif a == 1 {\n\t\t\tread()\n\t\t}\n\t\treturn false\n\t})\n}\n\nfunc read() {}\n", want: "read"},
 		{name: "the fields of a type that is not known here", p: "func Load() {\n\tif t := (bufio.ReadWriter{Reader: nil}); t.Reader == nil {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n"},
+		{name: "a key of one that is a variable", p: "var name = \"a\"\n\nfunc Load() {\n\tif _, err := (fstest.MapFS{name: nil}).ReadFile(\"a\"); err == nil {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", want: "read"},
 		{name: "a field of one that is made of what the system has", p: "func Load() {\n\tt := bufio.ReadWriter{Reader: bufio.NewReader(os.Stdin)}\n\tif _, err := t.ReadByte(); err == nil {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", want: "read"},
 		{name: "a type of the language beside a value that is not known here", p: "func Load() {\n\tif _, ok := slices.MaxFunc([]any{1}, func(_, _ any) int { return 0 }).(int); ok {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n"},
 		// What a value holds that the way comes by.
 		{name: "a field of a type that is steady", p: "type T struct {\n\tb  strings.Builder\n\tat *time.Time\n}\n\nfunc Load() {\n\tt := new(T)\n\tif t.b.WriteString(\"a\"); t.b.Len() == 1 && t.at == nil {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n"},
 		{name: "a field that goes over what it holds in no order", p: "type T struct{ m sync.Map }\n\nfunc Load() {\n\tnew(T).m.Range(" + first + ")\n}\n\nfunc read() {}\n", want: "read"},
+		{name: "another field of a type that has one", p: "type T struct {\n\tn int\n\tm sync.Map\n}\n\nfunc Load() {\n\tif new(T).n == 0 {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n"},
 		{name: "a field of an alias of its type", p: "type M = sync.Map\n\ntype T struct{ m []M }\n\nfunc Load() {\n\tnew(T).m[0].Range(" + first + ")\n}\n\nfunc read() {}\n", want: "read"},
+		{name: "a field that has one by a key", p: "type T struct{ m map[int]*sync.Map }\n\nfunc Load() {\n\tnew(T).m[1].Range(" + first + ")\n}\n\nfunc read() {}\n", want: "read"},
 		{name: "a field that has one for a key", p: "type T struct{ m map[*sync.Map]int }\n\nfunc Load() {\n\tslices.SortedFunc(maps.Keys(new(T).m), nil)[0].Range(" + first + ")\n}\n\nfunc read() {}\n", want: "read"},
 		{name: "a field that returns one", p: "type T struct{ m func() *sync.Map }\n\nfunc Load() {\n\tnew(T).m().Range(" + first + ")\n}\n\nfunc read() {}\n", want: "read"},
-		{name: "a field of a type that is made of one", p: "type L[E any] struct{ e E }\n\ntype T struct{ l L[*sync.Map] }\n\nfunc Load() {\n\tnew(T).l.e.Range(" + first + ")\n}\n\nfunc read() {}\n", want: "read"},
+		{name: "a field of a type that is made of one", p: "type L[E any] struct{ e E }\n\nfunc (l L[E]) get() E { return l.e }\n\ntype T struct{ l L[*sync.Map] }\n\nfunc Load() {\n\tnew(T).l.get().Range(" + first + ")\n}\n\nfunc read() {}\n", has: "Load L.get read", want: "L.get read"},
+		{name: "a field of a slice of them", p: "type M []*sync.Map\n\ntype T struct{ m M }\n\nfunc Load() {\n\tnew(T).m[0].Range(" + first + ")\n}\n\nfunc read() {}\n", want: "read"},
 		{name: "a field of another package's type, which only its name shows", p: "func Load() {\n\tslices.MaxFunc([]*q.T{{}}, func(_, _ *q.T) int { return 0 }).M.Range(" + first + ")\n}\n\nfunc read() {}\n", q: "type T struct{ M sync.Map }\n", want: "read"},
 		{name: "a field of a type whose package has another name than its path", p: "type T struct{ r *rand.Rand }\n\nfunc Load() {\n\tif new(T).r.IntN(2) == 0 {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", want: "read"},
 		{name: "a field of a type of no name, which only its name shows", p: "type T struct{ in struct{ m sync.Map } }\n\nfunc Load() {\n\tslices.MaxFunc([]*T{{}}, func(_, _ *T) int { return 0 }).in.m.Range(" + first + ")\n}\n\nfunc read() {}\n", want: "read"},
@@ -212,7 +223,7 @@ func TestAMarkOfARewrittenTestGoesWhereNoOtherRunComesToTheFunction(t *testing.T
 		// Where names do not tell.
 		{name: "an init function calls it", p: loading + "\nfunc init() { read() }\n", want: "read"},
 		{name: "an initialiser does", p: "var n = read()\n\nfunc Load() { read() }\n\nfunc read() int { return 1 }\n", want: "read"},
-		{name: "a blank variable holds it", p: loading + "\nvar _ = read\n", other: "_ = len(os.Args)"},
+		{name: "a blank variable holds it", p: loading + "\nvar _ = read\n", other: "_ = len(os.Args)", helpers: "func unused() { p.Load() }"},
 		{name: "a function literal of a variable", p: "var load = func() {}\n\nfunc Load() { load() }\n", has: "Load " + testimpact.VarsFunc, want: testimpact.VarsFunc},
 		{name: "a method that is not exported", p: "type T struct{}\n\nfunc Load() { T{}.read() }\n\nfunc (T) read() {}\n", has: "Load T.read"},
 		{name: "an exported method, and what only it leads to", p: "type T struct{}\n\nfunc Load() { T{}.Read() }\n\nfunc (T) Read() { T{}.fill() }\n\nfunc (T) fill() {}\n", has: "Load T.Read T.fill", want: "T.Read T.fill"},
@@ -254,10 +265,10 @@ func TestAMarkOfARewrittenTestStaysForWhatTheMapsSay(t *testing.T) {
 				m.Packages["libs/q"], m.Packages["libs/p"] = testimpact.Package{Imports: []string{"libs/p"}}, testimpact.Package{}
 			}
 		}},
-		{rewritten{name: "the tests are of the external test package"}, func(_, _ *testimpact.Map, in *testimpact.Input) {
+		{rewritten{name: "another test is of the external test package", p: "func Again(n int) {\n\tif n > 1 {\n\t\tread()\n\t}\n}\n\n" + loading, other: "p.Again(1)", did: "Again"}, func(_, _ *testimpact.Map, in *testimpact.Input) {
 			for _, tree := range []map[string]string{in.Source.(source).old, in.Source.(source).updated} {
-				tree["e2e/a/a_test.go"] = strings.Replace(tree["e2e/a/a_test.go"], "package a\n", "package a_test\n", 1)
-				tree["e2e/a/a.go"] = "package a\n"
+				tree["e2e/b/b_test.go"] = strings.Replace(tree["e2e/b/b_test.go"], "package b\n", "package b_test\n", 1)
+				tree["e2e/b/b.go"] = "package b\n"
 			}
 		}},
 		{rewritten{name: "a test file of another test does not parse", want: "Load read"}, func(_, _ *testimpact.Map, in *testimpact.Input) {
@@ -282,7 +293,7 @@ func TestAMarkOfARewrittenTestStaysForWhatTheMapsSay(t *testing.T) {
 			maps.Copy(in.Source.(source).updated, map[string]string{"libs/p/a.go": "//go:build never\n\npackage p\n\nconst on = true\n", "libs/p/b.go": "package p\n\nvar on = true\n"})
 		}},
 		{rewritten{name: "a test file that no build takes calls it at times"}, func(_, _ *testimpact.Map, in *testimpact.Input) {
-			in.Source.(source).updated["e2e/b/never_test.go"] = "//go:build never\n\npackage b\n\nfunc init() {\n\tif len(os.Args) > 9 {\n\t\tp.Load()\n\t}\n}\n"
+			in.Source.(source).updated["e2e/b/never_test.go"] = "//go:build never\n\npackage b\n\nimport (\n\t\"os\"\n\n\t\"" + mp + "libs/p\"\n)\n\nfunc init() {\n\tif len(os.Args) > 9 {\n\t\tp.Load()\n\t}\n}\n"
 		}},
 		{rewritten{name: "a package that imports it takes a function by a directive", want: "Load read"}, func(before, fresh *testimpact.Map, in *testimpact.Input) {
 			before.Packages["libs/r"], fresh.Packages["libs/r"] = testimpact.Package{Imports: []string{"libs/p"}}, testimpact.Package{Imports: []string{"libs/p"}}

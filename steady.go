@@ -354,7 +354,7 @@ func (r *rewrites) declare(file *ast.File, old bool) {
 			if selector, ok := n.(*ast.SelectorExpr); ok {
 				if q, ok := selector.X.(*ast.Ident); ok && outside[q.Name] != nil && outside[q.Name].Scope().Lookup(selector.Sel.Name) == nil {
 					name := types.NewTypeName(token.NoPos, outside[q.Name], selector.Sel.Name, nil)
-					types.NewNamed(name, types.NewInterfaceType(nil, nil).Complete(), nil)
+					types.NewNamed(name, types.NewStruct(nil, nil), nil)
 					outside[q.Name].Scope().Insert(name)
 				}
 			}
@@ -375,15 +375,10 @@ func (r *rewrites) imports(importPath string, old bool) *types.Package {
 		return p
 	}
 	// A package outside the workspace may have another name than its path ends
-	// in: what its files name is not known then, and not steady.
-	dir, inner := r.in.Config.PackageDir(importPath)
-	name := path.Base(importPath)
-	if inner {
-		name = r.clauseOf(dir, old)
-	}
-	r.imported[at] = types.NewPackage(importPath, name)
+	// in: what a file names of it is not known then, and not steady.
+	r.imported[at] = types.NewPackage(importPath, path.Base(importPath))
 	r.imported[at].MarkComplete()
-	if inner {
+	if dir, inner := r.in.Config.PackageDir(importPath); inner {
 		files := slices.DeleteFunc(r.filesAtMap(dir, false), func(file string) bool { return r.reader(old)(file) == nil })
 		r.imported[at] = r.check(importPath, files, old, nil)
 	}
