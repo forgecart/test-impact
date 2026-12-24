@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -153,8 +154,9 @@ import (
 //   - a test without one named statement runs for every migration and
 //     fixture, as one whose use is not known: its recording held no
 //     catalog to read the names against, because no test recorded with it
-//     took a database of its own. So does every test that holds a database
-//     in a map without a catalog at all.
+//     took a database of its own. So does one whose only names are of what it
+//     may not have run (nameUse), and every test that holds a database in a
+//     map without a catalog at all.
 //
 // In such a map Seed is no use that tells one test from another: the kit
 // applies the fixtures once to the shared database and copies the same
@@ -233,6 +235,13 @@ type Catalog struct {
 	// SetupReads are the functions of SetupCode, by key, whose statements
 	// read the system catalogs (NameUse).
 	SetupReads []string `json:"setupReads,omitempty"`
+	// CodeReads are the other functions of a recording whose statements read
+	// them, by key, each with the mark it gives a test (DBUse.Catalog), and
+	// those whose text the recording has not read, with "" (unread). Carry
+	// asks them whether the mark of the record before still stands
+	// (stillReads), and leaves them out of the map it makes. nil in a
+	// recording of an earlier version, which does not say.
+	CodeReads map[string]string `json:"codeReads,omitzero"`
 }
 
 // The setup code (Database.SetupCode of the config) is the code that sets
@@ -243,12 +252,12 @@ type Catalog struct {
 // for each of its functions that does, the cheapest test that executed the
 // function runs, to show that the setup still works.
 
-// joinCatalogs returns the first catalog there is, with the setup
-// functions of all: each recording knows those its own test binaries hold.
-// It returns nil when there is none.
+// joinCatalogs returns the first catalog there is, with the functions of all
+// that read the system catalogs: each recording knows those its own test
+// binaries hold. It returns nil when there is none.
 func joinCatalogs(catalogs ...*Catalog) *Catalog {
 	var joined *Catalog
-	setup := map[string]bool{}
+	setup, code, told := map[string]bool{}, map[string]string{}, true
 	for _, c := range catalogs {
 		if c == nil {
 			continue
@@ -260,11 +269,55 @@ func joinCatalogs(catalogs ...*Catalog) *Catalog {
 		for _, fn := range c.SetupReads {
 			setup[fn] = true
 		}
+		maps.Copy(code, c.CodeReads)
+		told = told && c.CodeReads != nil
 	}
 	if joined != nil {
-		joined.SetupReads = sortedKeys(setup)
+		joined.SetupReads, joined.CodeReads = sortedKeys(setup), nil
+		if told {
+			joined.CodeReads = code
+		}
 	}
 	return joined
+}
+
+// unread returns what the shards' catalogs of a database do not say, to be
+// joined with them: the functions whose text none of them has read against it.
+// A shard in which no test held the database has no catalog of it, and reads no
+// text (nameUse). nil where no shard has one.
+func unread(shards []*Map, database string) *Catalog {
+	var rest *Catalog
+	read := map[string]bool{}
+	for _, shard := range shards {
+		if shard.catalogOf(database) != nil {
+			rest = &Catalog{CodeReads: map[string]string{}}
+			for _, key := range shard.Funcs {
+				read[key] = true
+			}
+		}
+	}
+	if rest == nil {
+		return nil
+	}
+	for _, shard := range shards {
+		for _, key := range shard.Funcs {
+			if !read[key] {
+				rest.CodeReads[key] = ""
+			}
+		}
+	}
+	return rest
+}
+
+// joined returns the catalog as the map that Carry makes holds it: without
+// what the code of the recording reads (CodeReads).
+func (c *Catalog) joined() *Catalog {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	out.CodeReads = nil
+	return &out
 }
 
 // joinKindCatalogs joins the catalogs of each database kind as
@@ -282,9 +335,9 @@ func joinKindCatalogs(kinds map[string][]*Catalog) map[string]*Catalog {
 	return out
 }
 
-// joinUses joins what a test used of each database kind as joinUse does;
-// nil for none.
-func joinUses(fresh, was map[string]*DBUse) map[string]*DBUse {
+// joinUses joins what a test used of each database kind as joinUse does, read
+// being the recording's catalogs by kind; nil for none.
+func joinUses(fresh, was map[string]*DBUse, read map[string]*Catalog, ran ranBefore) map[string]*DBUse {
 	if len(fresh)+len(was) == 0 {
 		return nil
 	}
@@ -293,7 +346,7 @@ func joinUses(fresh, was map[string]*DBUse) map[string]*DBUse {
 		out[name] = use
 	}
 	for name, use := range fresh {
-		out[name] = joinUse(use, was[name])
+		out[name] = joinUse(use, was[name], read[name], ran)
 	}
 	return out
 }
@@ -375,11 +428,16 @@ func (m *Map) database(name string) *Map {
 // before, nor the tables among them that its statements were seen to
 // truncate, and runs for every migration until a recording names its own.
 //
+// The mark of a reader of the system catalogs (DBUse.Catalog) is the other
+// exception: it runs the test for every migration, and stays only while
+// something still gives it (stillReads). read is the recording's catalog, and
+// ran the code that the test ran before.
+//
 // The way Seed went grows the same way, both ways ORed: a test one
 // recording saw seeded by the fixtures is never one seeded by the rows
 // alone. A seeded record that says neither way (an older kit's, which
 // Carry could not read from DB.Seed's blocks) joins as one by the fixtures.
-func joinUse(fresh, was *DBUse) *DBUse {
+func joinUse(fresh, was *DBUse, read *Catalog, ran ranBefore) *DBUse {
 	if fresh == nil || was == nil {
 		if fresh == nil {
 			return was
@@ -408,8 +466,70 @@ func joinUse(fresh, was *DBUse) *DBUse {
 		Scanned: union(fresh.Scanned, was.Scanned), Inserted: union(fresh.Inserted, was.Inserted),
 		Changed: union(fresh.Changed, was.Changed), Sequences: union(fresh.Sequences, was.Sequences),
 		Named: union(fresh.Named, was.Named), Truncates: union(fresh.Truncates, was.Truncates),
-		Catalog: first(fresh.Catalog, was.Catalog),
+		Catalog: joinMarks(fresh.Catalog, read.stillReads(was.Catalog, ran)),
 	}
+}
+
+// What a mark of DBUse.Catalog begins with: the text of the test's code gave
+// it, or a statement that the kit saw the test send.
+const (
+	markOfCode = "a statement of its code "
+	markOfSent = "a statement it sent "
+)
+
+// joinMarks returns the mark of a test that either of two may mark
+// (DBUse.Catalog). One that a statement it sent gave comes first: the next
+// recording reads the text of the code again, but may not see the test send
+// the statement.
+func joinMarks(a, b string) string {
+	if strings.HasPrefix(b, markOfSent) && !strings.HasPrefix(a, markOfSent) {
+		return b
+	}
+	return first(a, b)
+}
+
+// ranBefore is the code that the map before says a test ran: the functions it
+// executed that the tree still has, by key, and the packages of those that it
+// no longer has (Test.Lost). unread says that the recording has not read all of
+// it: no binary of the recording holds one of these functions or packages, or
+// the test opened an SQL file then and not this time.
+type ranBefore struct {
+	funcs, lost []string
+	unread      bool
+}
+
+// stillReads returns what is left of the mark (DBUse.Catalog) that the record
+// before gives a test which was recorded again, c being the recording's
+// catalog; "" for nothing.
+//
+// Each recording reads the text of the test's own code. A mark which that
+// gave before and does not now is of a statement the code no longer holds, or
+// of one that an earlier version of this package took for the test's: it
+// would run the test for every migration for good. What the recording has not
+// read for the test is the code that it ran before and not this time. So a
+// mark stays where a function that the test executed then reads the catalogs,
+// by what the recording read of it (Catalog.CodeReads), or one of a package
+// that such a function went from; and where no code gave it: a statement that
+// the test sent once is one it may send again.
+//
+// It also stays where the recording has not read all of that code
+// (ranBefore.unread, CodeReads), and where it does not say what the code
+// reads: c is nil where it lacks a pass that the map before holds.
+func (c *Catalog) stillReads(mark string, ran ranBefore) string {
+	if !strings.HasPrefix(mark, markOfCode) || c == nil || c.CodeReads == nil || ran.unread {
+		return mark
+	}
+	for _, key := range ran.funcs {
+		if why, told := c.CodeReads[key]; told {
+			return first(why, mark)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(c.CodeReads)) {
+		if file, _ := splitKey(key); slices.Contains(ran.lost, path.Dir(file)) {
+			return first(c.CodeReads[key], mark)
+		}
+	}
+	return ""
 }
 
 // unionUse returns what a test used of its databases in two passes of one
@@ -453,7 +573,7 @@ func unionUse(a, b *DBUse) *DBUse {
 		Scanned: union(a.Scanned, b.Scanned), Inserted: union(a.Inserted, b.Inserted),
 		Changed: union(a.Changed, b.Changed), Sequences: union(a.Sequences, b.Sequences),
 		Named: union(a.Named, b.Named), Truncates: union(a.Truncates, b.Truncates),
-		Catalog: first(a.Catalog, b.Catalog),
+		Catalog: joinMarks(a.Catalog, b.Catalog),
 	}
 }
 

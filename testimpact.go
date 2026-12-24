@@ -1090,7 +1090,10 @@ func Merge(shards []*Map) (*Map, error) {
 			kinds[name] = append(kinds[name], c)
 		}
 	}
-	m.Catalog = joinCatalogs(catalogs...)
+	for name := range kinds {
+		kinds[name] = append(kinds[name], unread(shards, name))
+	}
+	m.Catalog = joinCatalogs(append(catalogs, unread(shards, ""))...)
 	m.Catalogs = joinKindCatalogs(kinds)
 	return m, nil
 }
@@ -1194,6 +1197,11 @@ func joinPackage(a, b Package) Package {
 // a test showed, says nothing of what the test does from run to run. One
 // the test executed before and not this time is marked whatever the
 // versions.
+//
+// One thing goes that a recording does not give again: the mark of a test that
+// reads the system catalogs, which runs the test for every migration. It goes
+// where the recording has read all that the test ever ran, and nothing of it
+// gives the mark any more (joinUse).
 //
 // What a test of the map before says of the way Seed seeded its databases
 // is read once more where the record says it seeded and not how (an older
@@ -1314,6 +1322,24 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		return keys, sets, lost
 	}
 	seedWay := seedWayOf(previous, cfg.Database.LegacySeed)
+	// held are the functions that the recording's binaries hold, and their
+	// packages.
+	held := map[string]bool{}
+	for _, key := range fresh.Funcs {
+		file, _ := splitKey(key)
+		held[key], held[path.Dir(file)] = true, true
+	}
+	// read are the catalogs of the recording by database kind, for what they
+	// say of the code it read (Catalog.stillReads): none where it lacks a pass
+	// of the tests that the map before holds and the config declares, whose
+	// code it has not read.
+	read := map[string]*Catalog{"": fresh.Catalog}
+	maps.Copy(read, fresh.Catalogs)
+	if slices.ContainsFunc(cfg.Variants, func(v Variant) bool {
+		return slices.Contains(previous.Variants, v.Name) && !slices.Contains(fresh.Variants, v.Name)
+	}) {
+		read = nil
+	}
 	var tests []Recorded
 	recorded := map[string]bool{}
 	for _, t := range fresh.Tests {
@@ -1372,11 +1398,22 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 			before := ownReads(cfg, previous, was.Read)
 			own := append(without(rec.Read, rec.ReadBeside), without(before, was.ReadBeside)...)
 			rec.ReadBeside = without(append(append([]string(nil), rec.ReadBeside...), was.ReadBeside...), own)
+			code := ranBefore{funcs: keys, lost: append(slices.Clone(lost), was.Lost...)}
+			code.unread = slices.ContainsFunc(keys, func(key string) bool {
+				// What the protobuf compiler writes sends no statement, and
+				// is not known to go with the message (gone).
+				file, _ := splitKey(key)
+				return !held[key] && !strings.HasSuffix(file, ".pb.go")
+			}) || slices.ContainsFunc(code.lost, func(dir string) bool {
+				return !held[dir]
+			}) || slices.ContainsFunc(before, func(file string) bool {
+				return strings.HasSuffix(file, ".sql") && !slices.Contains(rec.Read, file)
+			})
 			rec.Read = append(append([]string(nil), rec.Read...), before...)
 			// What it has ever been seen to use of its database grows the
-			// same way (dbuse.go).
-			rec.DB = joinUse(rec.DB, seedWay(was))
-			rec.DBs = joinUses(rec.DBs, was.DBs)
+			// same way, but for what joinUse says (dbuse.go).
+			rec.DB = joinUse(rec.DB, seedWay(was), read[""], code)
+			rec.DBs = joinUses(rec.DBs, was.DBs, read, code)
 			// A recording of the test clears what an earlier one lost; what
 			// this landing took away is lost now.
 			rec.Lost = lost
@@ -1469,12 +1506,12 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	m.SetLinked(links)
 	// What each test used of its database rides with the test (Test.DB).
 	// The catalog is the recording's, where it holds one: it is of the
-	// landing's commit.
-	m.Catalog = joinCatalogs(fresh.Catalog, previous.Catalog)
+	// landing's commit. What it says of the code was for this join alone.
+	m.Catalog = joinCatalogs(fresh.Catalog.joined(), previous.Catalog.joined())
 	kinds := map[string][]*Catalog{}
 	for _, from := range []*Map{fresh, previous} {
 		for name, c := range from.Catalogs {
-			kinds[name] = append(kinds[name], c)
+			kinds[name] = append(kinds[name], c.joined())
 		}
 	}
 	m.Catalogs = joinKindCatalogs(kinds)
