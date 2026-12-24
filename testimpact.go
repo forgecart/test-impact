@@ -92,7 +92,8 @@
 //     executed; where the blocks cannot say (touched), the function does;
 //   - it executed a function that names a declaration the change edits or
 //     removes: a constant, a variable, a type (its fields, their order, its
-//     methods, a method it gains), a field or a method by its name alone in
+//     methods; an exported method that it gains has a rule of its own,
+//     below), a field or a method by its name alone in
 //     any package that can be handed a value of the type (a selector on an
 //     import reads neither, and one that went with its type is looked for
 //     only where the test's record is older than its code). A constant, a
@@ -161,6 +162,17 @@
 //   - it reads the descriptor of a changed .proto file: its test function,
 //     or a test file of its package outside the test functions, names the
 //     variable the generated code declares for it;
+//   - it executed a function that names a type which gained an exported
+//     method, as after any change of the type, where code that was there may
+//     see the method: an interface type or a lookup by reflection has its
+//     name, the type has the members of another and code selects that name,
+//     or the method may decide whether the type, or a struct that embeds it,
+//     has any at all; and where what the code outside the repository and
+//     generated code ask for is not known. Elsewhere such a test runs only
+//     where it may list the methods of a type, or render a template that
+//     names this one, or where its record is older than its code and cannot
+//     say so; and the cheapest test that compiles the package does
+//     (methods.go, which says what the rule does not see);
 //   - it executed a package that embeds a changed file or embeds from a
 //     directory above it, or that stands for a changed tool (Tooling). A
 //     changed file that an unexported //go:embed variable takes reaches
@@ -443,6 +455,12 @@ type Map struct {
 	// what the holder builds then reaches the package's tests as before
 	// (held.go).
 	Holders []Holder `json:"holders,omitempty"`
+	// Methods are what the code of the test binaries that is in no tree of
+	// the repository asks of the methods of a type; nil where the recording
+	// could not read it all, and in a map recorded before it was kept: an
+	// exported method that a type gains is then a change of the type, as any
+	// other (methods.go).
+	Methods *Methods `json:"methods,omitempty"`
 }
 
 // CoverVersion is the version of what the recorder records of a test's
@@ -1112,6 +1130,7 @@ func Merge(shards []*Map) (*Map, error) {
 	}
 	m.Catalog = joinCatalogs(append(catalogs, unread(shards, ""))...)
 	m.Catalogs = joinKindCatalogs(kinds)
+	m.Methods = joinMethods(shards)
 	return m, nil
 }
 
@@ -1356,9 +1375,10 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	// code it has not read.
 	read := map[string]*Catalog{"": fresh.Catalog}
 	maps.Copy(read, fresh.Catalogs)
-	if slices.ContainsFunc(cfg.Variants, func(v Variant) bool {
+	lacks := slices.ContainsFunc(cfg.Variants, func(v Variant) bool {
 		return slices.Contains(previous.Variants, v.Name) && !slices.Contains(fresh.Variants, v.Name)
-	}) {
+	})
+	if lacks {
 		read = nil
 	}
 	var tests []Recorded
@@ -1536,6 +1556,18 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		}
 	}
 	m.Catalogs = joinKindCatalogs(kinds)
+	// So is what the code outside the repository asks of methods: a
+	// recording that recorded nothing read no code, and the map before
+	// says it. One that lacks a pass read neither the code that its build
+	// alone has nor what its binaries link: nobody can say it until that pass
+	// is recorded again.
+	m.Methods = fresh.Methods
+	switch {
+	case len(fresh.Packages) == 0:
+		m.Methods = previous.asked()
+	case lacks:
+		m.Methods = nil
+	}
 	return m, nil
 }
 
@@ -1957,6 +1989,9 @@ type index struct {
 	// linkers are the tests whose binary links each package: those of the
 	// packages that import it, directly or through others, and its own.
 	linkers map[string][]int
+	// past are the tests that a package has beside its linkers
+	// (pastLinkers), worked out at the first question.
+	past map[string][]int
 	// config says the directory of each of the workspace's import paths
 	// (Config.PackageDir).
 	config *Config
@@ -2167,6 +2202,39 @@ func (ix *index) testsOf(dir string) []int {
 	}
 	ix.executors[dir] = tests
 	return tests
+}
+
+// pastLinkers returns the tests that executed code of the package in dir, or
+// of one that imports it, though the map does not say that their binary links
+// that: a record keeps what the test ever did (Carry), also where a landing
+// took the import away since.
+func (ix *index) pastLinkers(dir string) []int {
+	if ix.past == nil {
+		ix.past = map[string][]int{}
+		known := make([]bool, len(ix.m.Tests))
+		for in, funcs := range ix.byDir {
+			clear(known)
+			for _, at := range ix.linkers[in] {
+				known[at] = true
+			}
+			var past []int
+			for _, f := range funcs {
+				for _, at := range ix.byFunc[f] {
+					if !known[at] {
+						known[at] = true
+						past = append(past, at)
+					}
+				}
+			}
+			if len(past) == 0 {
+				continue
+			}
+			for _, d := range ix.closure(in, func(d string) []string { return ix.m.Packages[d].Imports }) {
+				ix.past[d] = append(ix.past[d], past...)
+			}
+		}
+	}
+	return ix.past[dir]
 }
 
 // packageFuncs returns the functions that stand for the package in dir: its

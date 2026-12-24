@@ -4,6 +4,7 @@
 package workspace_test
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,6 +70,32 @@ func TestUsesOfAGoWorkThatDoesNotParseFailsAsTheWorkspaces(t *testing.T) {
 				t.Errorf("Uses = %q, %v (code %q); want nil and the code workspace.parse", got, err, code)
 			}
 		})
+	}
+}
+
+// Each module is named with the paths it stands for by a replace, whatever its
+// own go.mod says it is.
+func TestBuiltNamesWhatAModuleStandsFor(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"go.work":        "go 1.27\n\nuse ./libs\n\nreplace example.org/lint => ./fork\n",
+		"libs/go.mod":    "module example.com/libs\n\nreplace (\n\texample.org/other v1.0.0 => ../fork\n\texample.org/far => example.org/near v1.2.0\n)\n",
+		"fork/go.mod":    "module example.net/fork\n",
+		"unasked/go.mod": "module example.org/lint\n",
+	}
+	read := func(file string) []byte {
+		if text, ok := files[file]; ok {
+			return []byte(text)
+		}
+		return nil
+	}
+	built, known := workspace.Built(read)
+	if want := map[string][]string{"libs": nil, "fork": {"example.org/lint", "example.org/other"}}; !known || !maps.EqualFunc(built, want, slices.Equal) {
+		t.Errorf("Built = %q, %v; want %q, all known", built, known, want)
+	}
+	files["libs/go.mod"] += "\nreplace example.org/out => ../../out\n"
+	if built, known = workspace.Built(read); known || !slices.Equal(built["fork"], []string{"example.org/lint", "example.org/other"}) {
+		t.Errorf("with a replace that leaves the tree, Built = %q, %v; want what it says of fork, and that not all is known", built, known)
 	}
 }
 

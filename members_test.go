@@ -169,6 +169,7 @@ func TestAMemberIsFollowedToWhateverMayReadIt(t *testing.T) {
 		{"a method a type gets by embedding", head + "type both struct{ queue.Lister }\n\nfunc Read(b both) int { return b.Jobs() }\n", nil},
 		{"a field that holds a function", head + "type table struct{ Jobs func() int }\n\nfunc Read(t table) int { return t.Jobs() }\n", nil},
 		{"a key of a literal", head + "type table struct{ Jobs int }\n\nfunc Read() int { return len([]table{{Jobs: 1}}) }\n", nil},
+		{"a key of a literal, in a file that writes the name nowhere else", "package desk\n\nimport \"example.com/repo/libs/queue\"\n\nvar _ = queue.Slow{}\n\ntype table struct{ Jobs int }\n\nfunc Read() int { return len([]table{{Jobs: 1}}) }\n", nil},
 		{"a type parameter's method", head + "func Read[Q queue.Lister](q Q) int { return q.Jobs() }\n", nil},
 		{"an assertion to an interface that has it", head + "func Read(v any) int { return v.(interface{ Jobs() int }).Jobs() }\n", nil},
 		{"a variable of another package", head + "func Read() int { return queue.Default.Jobs() }\n", map[string]string{"libs/queue/default.go": "package queue\n\nvar Default Lister = Slow{}\n"}},

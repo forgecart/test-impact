@@ -293,6 +293,23 @@ func TestANewMemberOfATypeThatEmbedsAnotherCounts(t *testing.T) {
 	if !slices.Equal(plain.Names, []string{"Plain"}) || len(plain.Members) != 0 {
 		t.Errorf("a new field of a type that embeds none: %+v, want the type Plain and no member: nothing that was there reads it", plain)
 	}
+	pointer := testimpact.DiffGo([]byte(old), []byte(strings.Replace(old, "\tB\n", "\t*B\n", 1)))
+	if !slices.Equal(pointer.Names, []string{"A"}) || !slices.Equal(pointer.Members, []string{"B"}) {
+		t.Errorf("a type that embeds another's pointer in its place: %+v, want the type A and the member B", pointer)
+	}
+}
+
+// A field may have the name of the type of another one, and neither stands for
+// the other.
+func TestAFieldThatHasTheNameOfAnothersTypeCounts(t *testing.T) {
+	t.Parallel()
+	const old = "package p\n\ntype A struct {\n\tB int\n\tc B\n}\n"
+	if got := testimpact.DiffGo([]byte(old), []byte(strings.Replace(old, "B int", "B int64", 1))); !slices.Equal(got.Members, []string{"B"}) {
+		t.Errorf("DiffGo = %+v, want the member B: its type changed", got)
+	}
+	if got := testimpact.DiffGo([]byte(old), []byte(strings.Replace(old, "c B", "c *B", 1))); !slices.Equal(got.Members, []string{"c"}) {
+		t.Errorf("DiffGo = %+v, want the member c alone", got)
+	}
 }
 
 // An embedded member is known by the name of its type, however it is embedded:
