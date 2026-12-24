@@ -110,6 +110,13 @@ func TestAMigrationReachesTheTestsThatDropOrAlterWhatItRefersTo(t *testing.T) {
 		{"a table among several statements", "SELECT * FROM tasks; DROP TABLE archive; SELECT 1", foreignKey, "table public.archive", "CREATE TABLE archive_notes"},
 		{"a table, by the words between", "ALTER TABLE IF EXISTS ONLY archive DISABLE TRIGGER ALL", foreignKey, "table public.archive", "CREATE TABLE archive_notes"},
 		{"a table that becomes a partition, by a foreign key", "ALTER TABLE visits ATTACH PARTITION archive DEFAULT", foreignKey, "table public.archive", "CREATE TABLE archive_notes"},
+		{"a table whose name and schema are quoted, by a view", `ALTER TABLE "public"."archive" DROP COLUMN title`, view, "table public.archive", "CREATE VIEW archive_titles"},
+		{"a table whose name is quoted, by a view", `ALTER TABLE IF EXISTS public."archive" DROP COLUMN title`, view, "table public.archive", "CREATE VIEW archive_titles"},
+		{"a table in a schema of a template, by a view", "ALTER TABLE {{.Schema}}.archive DROP COLUMN title", view, "table public.archive", "CREATE VIEW archive_titles"},
+		{"a table behind a comment that alters", "-- alter the title by hand\nDROP TABLE archive", foreignKey, "table public.archive", "CREATE TABLE archive_notes"},
+		{"a table behind a comment that alters a table", "-- alter table visits first\nDROP TABLE archive", foreignKey, "table public.archive", "CREATE TABLE archive_notes"},
+		{"a column behind a comment that drops it", "-- drop column title\nALTER TABLE archive DROP COLUMN title", view, "table public.archive", "CREATE VIEW archive_titles"},
+		{"a view behind a comment that alters", "/* alter it */ DROP MATERIALIZED VIEW archive_view", "CREATE VIEW archive_titles AS SELECT title FROM archive_view;\n", "view public.archive_view", "CREATE VIEW archive_titles"},
 		{"a function's owner, by a default", "ALTER FUNCTION next_number() OWNER TO other", "CREATE TABLE archive_notes (id bigint DEFAULT next_number());\n", "function public.next_number", "CREATE TABLE archive_notes"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

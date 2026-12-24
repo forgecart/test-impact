@@ -713,9 +713,15 @@ var (
 // what it adds, takes away or refers to: a column of ALTER TABLE visits ADD COLUMN
 // archive is not the table archive. But the table that it attaches or detaches as a
 // partition counts, for PostgreSQL refuses one to which a foreign key leads.
+//
+// Where a kind of object follows the DROP or the ALTER, a statement starts, whatever
+// was read before: "-- alter it by hand" stands above a DROP TABLE of its own.
 func (a *altering) word(w string) bool {
 	last := a.last
 	a.last = w
+	if (last == "drop" || last == "alter") && (alterable[w] || w == "foreign" || w == "materialized") {
+		*a = altering{verb: last, last: w}
+	}
 	switch {
 	case a.verb == "":
 		if w == "drop" || w == "alter" {
@@ -746,11 +752,13 @@ func (ix *textIndex) literal(text string, out *textNames) {
 	var before []bool // whether the word stands before an opening parenthesis
 	var after []bool  // whether a DROP or an ALTER drops or alters it
 	var alters altering
+	joined := false // whether the next word is of the name of the one before: "public"."archive"
 	for i := 0; i < len(text); {
 		if !wordStart(text[i]) {
 			if text[i] == ';' {
 				alters = altering{}
 			}
+			joined = text[i] == '"' && joined || text[i] == '.' && i > 0 && (text[i-1] == '"' || text[i-1] == '}')
 			i++
 			continue
 		}
@@ -765,7 +773,11 @@ func (ix *textIndex) literal(text string, out *textNames) {
 		// A dotted word counts whole (a name with its schema) and by each
 		// of its parts (a column with its table).
 		whole := strings.ToLower(strings.Trim(text[i:j], "."))
-		call, altered := k < len(text) && text[k] == '(', alters.word(whole)
+		call, altered := k < len(text) && text[k] == '(', len(after) > 0 && after[len(after)-1]
+		if !joined {
+			altered = alters.word(whole)
+		}
+		joined = text[j-1] == '.'
 		words, before, after = append(words, whole), append(before, call), append(after, altered)
 		if strings.Contains(whole, ".") {
 			for _, part := range strings.Split(whole, ".") {
