@@ -69,10 +69,12 @@ import (
 // reads the registry of its own accord, and a name that is read from a file or
 // put together from parts.
 
-// routes are the ways that lead to what changed in a proto file.
+// routes are the ways that lead to what changed in a proto file, whose Go code
+// goes to dir, in the files of the tree under test.
 type routes struct {
-	in  Input
-	dir string
+	in   Input
+	tree map[string]bool
+	dir  string
 	// changed are the names of the messages and the enums that changed or hold
 	// one that did, of the values, the services and the rpcs that did, and
 	// takes and returns the rpcs that take, or return, such a message.
@@ -172,6 +174,7 @@ func (s *selection) pickMeeting(of *protoChange, every []int, what string) bool 
 	if len(left) == 0 {
 		return false
 	}
+	s.protoLeft[of.file] = left
 	seen, reached := s.protoMeeting(of, left), false
 	for _, at := range slices.Sorted(maps.Keys(left)) {
 		how := seen.how[at]
@@ -205,14 +208,7 @@ func (s *selection) protoMeeting(of *protoChange, left map[int]string) *protoSee
 	if seen.problem = s.landedSight(&landed); seen.problem != "" {
 		return seen
 	}
-	// A selection of its own, as for a newcomer (protoSeers).
-	shared := s.protoSources()
-	if shared.apart == nil {
-		shared.apart = s.read.withoutProtos()
-	}
-	o := shared.apart.selection(s.in)
-	o.landings, o.left = s.landings, func(file string) bool { return !p.tree[file] }
-	binaries := map[string]bool{}
+	o, binaries := s.withoutProtos(), map[string]bool{}
 	for at := range left {
 		binaries[s.in.Map.Tests[at].Package] = true
 	}
@@ -274,7 +270,7 @@ func (s *selection) meetingSources(of *protoChange) *protoSources {
 		p.changed[c.Path] = true
 	}
 	r := &routes{
-		in: s.in, dir: of.dir, changed: maps.Clone(of.names), takes: map[string]bool{}, returns: map[string]bool{}, calls: map[string][]string{}, procedures: map[string]bool{}, types: map[string]map[string]bool{}, interfaces: map[string]bool{}, enums: map[string]bool{},
+		in: s.in, tree: shared.tree, dir: of.dir, changed: maps.Clone(of.names), takes: map[string]bool{}, returns: map[string]bool{}, calls: map[string][]string{}, procedures: map[string]bool{}, types: map[string]map[string]bool{}, interfaces: map[string]bool{}, enums: map[string]bool{},
 		uses: s.dataUses(of), ways: map[string]bool{"Messages": true, "Enums": true, "RangeMessages": true, "RangeEnums": true},
 		visible: map[string]map[string]bool{}, differs: p.changed, funcs: map[string]map[string]*routeFunc{}, named: map[string]bool{}, methods: map[string]map[string]bool{},
 	}
@@ -608,7 +604,7 @@ func (r *routes) methodOf(dir, name string, tests bool) (typed, found bool) {
 	if dir == "" {
 		return false, false
 	}
-	files := r.in.Source.GoFiles(dir)
+	files := r.goFiles(dir)
 	if tests {
 		files = append(files, r.in.Source.TestFiles(dir)...)
 	}
@@ -618,6 +614,12 @@ func (r *routes) methodOf(dir, name string, tests bool) (typed, found bool) {
 		}
 	}
 	return typed, found
+}
+
+// goFiles returns the Go files directly in dir, no test files, without those
+// that a build left in the working tree.
+func (r *routes) goFiles(dir string) []string {
+	return slices.DeleteFunc(slices.Clone(r.in.Source.GoFiles(dir)), func(file string) bool { return !r.tree[file] })
 }
 
 // methodsIn returns the names of the methods and of the fields that hold a
@@ -1254,7 +1256,7 @@ func (r *routes) function(dir, name string) *routeFunc {
 	funcs := map[string]*routeFunc{}
 	r.funcs[dir] = funcs
 	n := newcomers{inner: r.in.Config.PackageDir, routes: r}
-	for _, file := range r.in.Source.GoFiles(dir) {
+	for _, file := range r.goFiles(dir) {
 		parsed, err := parser.ParseFile(token.NewFileSet(), "", r.in.Source.New(file), parser.SkipObjectResolution)
 		if err != nil {
 			continue

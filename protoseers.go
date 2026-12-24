@@ -729,14 +729,7 @@ func (s *selection) protoSeers() *protoSeen {
 	if seen.problem = s.landedSight(p); seen.problem != "" {
 		return seen
 	}
-	// A selection of its own, in which no proto file answers for a descriptor:
-	// what it cannot tell reaches every test. The code a build left in the
-	// working tree is asked for nothing, as where there is none.
-	if p.apart == nil {
-		p.apart = s.read.withoutProtos()
-	}
-	o := p.apart.selection(s.in)
-	o.landings, o.left = s.landings, func(file string) bool { return !p.tree[file] }
+	o := s.withoutProtos()
 	packages := slices.Sorted(maps.Keys(s.in.Map.Packages))
 	held := map[string]bool{}
 	for _, dir := range packages {
@@ -781,6 +774,20 @@ func (s *selection) protoSeers() *protoSeen {
 		seen.withheld[at] = true
 	}
 	return seen
+}
+
+// withoutProtos returns a selection of its own at the levels of s, in which no
+// proto file answers for a descriptor: what it cannot tell reaches every test.
+// The code a build left in the working tree is asked for nothing, as where there
+// is none.
+func (s *selection) withoutProtos() *selection {
+	p := s.protoSources()
+	if p.apart == nil {
+		p.apart = s.read.withoutProtos()
+	}
+	o := p.apart.selection(s.in)
+	o.landings, o.left = s.landings, func(file string) bool { return !p.tree[file] }
+	return o
 }
 
 // generatedDirs notes the directories generated code stands in

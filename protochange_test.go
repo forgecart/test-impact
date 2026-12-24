@@ -172,7 +172,68 @@ type deskCase struct {
 	change func(in *testimpact.Input)
 }
 
+// deskBuilt are files that a build leaves in the working tree, where git
+// ignores them: code of the generators, and of others that use it.
+var deskBuilt = map[string]string{
+	deskGen + "/desk.pb.go": `package deskv1
+
+type Order struct{ Sku string }
+
+func (x *Order) ProtoReflect() protoreflect.Message { return nil }
+
+func (x *Order) GetSku() string { return x.Sku }
+
+type Way int32
+
+const (
+	Way_WAY_UNSPECIFIED Way = 0
+	Way_WAY_SEA Way = 1
+)
+
+var Way_name = map[int32]string{0: "WAY_UNSPECIFIED", 1: "WAY_SEA"}
+
+var File_desk_v1_desk_proto protoreflect.FileDescriptor
+
+func init() { file_desk_v1_desk_proto_init() }
+
+func file_desk_v1_desk_proto_init() {}
+`,
+	deskGen + "/desk.pb.notes.go": `package deskv1
+
+const ShelfNotes = "Shelf has a name."
+
+func Describe(d protoreflect.Descriptor) string { return string(d.FullName()) }
+
+type Sink struct{}
+
+func (Sink) Handle(d protoreflect.Descriptor) {}
+
+func (Sink) Take(d protoreflect.FileDescriptor) { d.Messages().Len() }
+`,
+	"gen/docs/docs.go": `package docs
+
+import deskv1 "example.com/repo/gen/desk/v1"
+
+var pages = []any{(*deskv1.Order)(nil), deskv1.Way_name, deskv1.ShelfNotes}
+
+func Pages() string { return fmt.Sprint(pages, deskv1.File_desk_v1_desk_proto.Messages().Get(0)) }
+`,
+	"gen/billing/v1/billing.pb.go": `package billingv1
+
+import deskv1 "example.com/repo/gen/desk/v1"
+
+type Rate struct{ Id string }
+
+func (x *Rate) GetId() string { return deskv1.ShelfNotes }
+
+type Invoice struct{ Order *deskv1.Order }
+
+func (x *Invoice) GetOrder() *deskv1.Order { return x.Order }
+`,
+}
+
 // plan plans the case, and returns the names of the tests of e2e/a it picks.
+// Where a build left its files in the working tree, the plan is the same.
 func (c deskCase) plan(t *testing.T) (picked []string, reasons map[string]string, plan testimpact.Plan) {
 	t.Helper()
 	cfg := fixtureConfig(t)
@@ -227,6 +288,14 @@ func (c deskCase) plan(t *testing.T) (picked []string, reasons map[string]string
 	}
 	plan = selectPlan(t, in)
 	picked, reasons = picksOf(t, plan)
+	if trees, ok := in.Source.(source); ok {
+		built := maps.Clone(deskBuilt)
+		maps.DeleteFunc(built, func(file, _ string) bool { return trees.old[file]+trees.updated[file] != "" })
+		in.Source = builtSource{trees, built}
+		if _, left := picksOf(t, selectPlan(t, in)); !maps.Equal(left, reasons) {
+			t.Errorf("behind a build the plan picks %q, want %q", left, reasons)
+		}
+	}
 	for i, id := range picked {
 		picked[i] = strings.TrimPrefix(id, "e2e/a ")
 	}
@@ -401,32 +470,49 @@ func TestAProtoFileThatChangedAsAWholeReachesEveryTestOfItsCode(t *testing.T) {
 	}
 }
 
-// A file that a landing changed before the change's base did is judged by both:
-// the records are of the map's commit, and what the change took back differs
-// from the base alone.
+// A file that a landing changed too is held against the map's commit's version,
+// which the records are of, and against the base's, from which alone what the
+// change took back differs. Where the change took back all that landed, the tree
+// is the one of the map's commit.
 func TestAProtoFileThatALandingChangedTooIsJudgedFromItsBaseAsWell(t *testing.T) {
 	t.Parallel()
 	const shelf, row, card, name = "string name = 1;", "string name = 1;\n  string row = 2;", "string number = 1;", "string number = 1;\n  string name = 2;"
 	holders := []string{"TestBills", "TestCard", "TestInvoice", "TestOrder", "TestPlace", "TestRaw", "TestVoucher"}
 	for _, c := range []struct {
 		name, base, desk string
-		want             []string
+		// landed is another file that a landing changed, and that the change leaves.
+		landed string
+		want   []string
 	}{
-		{"the change does more", deskEdit(shelf, row), deskEdit(shelf, row, card, name), append([]string{"TestShelf"}, holders...)},
-		{"the change takes the landing back", deskEdit(shelf, row), deskProto, []string{"TestRaw", "TestShelf"}},
-		{"the change takes the landing back and does something else", deskEdit(shelf, row), deskEdit(card, name), append([]string{"TestShelf"}, holders...)},
-		{"the landing wrote a comment", deskEdit("// Place places one.", "// Place."), deskEdit("// Place places one.", "// Place.", card, name), holders},
-		{"the change writes a comment", deskEdit(shelf, row), deskEdit(shelf, row, "// Place places one.", "// Place."), []string{"TestRaw", "TestShelf"}},
-		{"the base cannot be read", deskEdit(shelf, "string"), deskEdit(shelf, row), ranDeskCode},
-		{"the base says something of the whole file", deskEdit("package desk.v1;", "package desk.v2;"), deskEdit(shelf, row), ranDeskCode},
+		{"the change does more", deskEdit(shelf, row), deskEdit(shelf, row, card, name), "", append([]string{"TestShelf"}, holders...)},
+		{"the change takes back all that landed", deskEdit(shelf, row), deskProto, "", nil},
+		{"the change takes the landing back, and another stays", deskEdit(shelf, row), deskProto, "docs/plan.md", []string{"TestRaw", "TestShelf"}},
+		{
+			// No recording ran the old code by the new versions of the modules: each
+			// record of the file's code is older than that.
+			"the change takes the landing back, and a landing of the module's file stays", deskEdit(shelf, row), deskProto, "e2e/go.mod",
+			append([]string{"TestRaw", "TestShelf"}, ranDeskCode...),
+		},
+		{"the change takes back the landing that took the file", "", deskProto, "docs/plan.md", ranDeskCode},
+		{"the change takes the landing back and does something else", deskEdit(shelf, row), deskEdit(card, name), "", append([]string{"TestShelf"}, holders...)},
+		{"the landing wrote a comment", deskEdit("// Place places one.", "// Place."), deskEdit("// Place places one.", "// Place.", card, name), "", holders},
+		{"the change writes a comment", deskEdit(shelf, row), deskEdit(shelf, row, "// Place places one.", "// Place."), "", []string{"TestRaw", "TestShelf"}},
+		{"the base cannot be read", deskEdit(shelf, "string"), deskEdit(shelf, row), "", ranDeskCode},
+		{"the base says something of the whole file", deskEdit("package desk.v1;", "package desk.v2;"), deskEdit(shelf, row), "", ranDeskCode},
 	} {
-		got, reasons, plan := deskCase{desk: c.desk, changed: map[string]fileEdit{}, change: func(in *testimpact.Input) {
+		landed := map[string]fileEdit{}
+		if c.landed != "" {
+			landed[c.landed] = fileEdit{"old", "new"}
+		}
+		got, reasons, plan := deskCase{desk: c.desk, changed: map[string]fileEdit{}, landed: landed, change: func(in *testimpact.Input) {
 			trees := in.Source.(source)
 			base := maps.Clone(trees.old)
-			base[deskFile] = c.base
-			in.Source, in.Since = baseSource{trees, base}, in.Changes
+			if base[deskFile] = c.base; c.base == "" {
+				delete(base, deskFile)
+			}
+			in.Source, in.Since = baseSource{trees, base}, append(in.Since, in.Changes...)
 		}}.plan(t)
-		if want := slices.Sorted(slices.Values(c.want)); !slices.Equal(got, want) {
+		if want := slices.Compact(slices.Sorted(slices.Values(c.want))); !slices.Equal(got, want) {
 			t.Errorf("%s: picked %q, want %q (reasons %q, notes %q)", c.name, got, want, reasons, plan.Notes)
 		}
 	}
@@ -457,6 +543,54 @@ func TestALandingOfAProtoFileMarksTheRecordsOfItsCode(t *testing.T) {
 			if !strings.HasPrefix(reason, "its record is older than the code it runs (executed "+deskGen) {
 				t.Errorf("%s: %s runs for %q", c.name, test, reason)
 			}
+		}
+	}
+}
+
+// What a test meets of a proto file is read off the functions that it executed,
+// and a record that is older than its code does not say which these are by now.
+// A test with such a record that is not seen to meet what changed runs as before,
+// but at the level that trusts it, and where nothing but comments changed. What
+// landed is read for no other change.
+func TestAnOlderRecordDoesNotSayWhatATestMeetsOfAProtoFile(t *testing.T) {
+	t.Parallel()
+	shelf := deskEdit("string name = 1;", "string name = 1;\n  string row = 2;")
+	const older = "its record is older than the code it runs (executed " + seeFile + " See, which changed, since the map's commit), and the change touches " + deskFile +
+		", in a part that the record does not show its test to meet: the test may come to that through a function its record does not hold"
+	helper := map[string]string{"e2e/a/a_test.go": "package a\n\nimport deskv1 \"example.com/repo/gen/desk/v1\"\n\nfunc path() string { return deskv1.File_desk_v1_desk_proto.Path() }\n\nfunc TestIdle(t *testing.T) { _ = path() }\n"}
+	came := testimpact.Levels{Stale: "came"}
+	for _, c := range []struct {
+		name string
+		deskCase
+		// sees is what the code that landed does, want are the tests that run,
+		// those of old for their record's age, and read says that what landed was
+		// read for that.
+		sees      string
+		want, old []string
+		read      bool
+	}{
+		{"a field", deskCase{desk: shelf}, "", []string{"TestRaw", "TestSees", "TestShelf"}, []string{"TestSees"}, true},
+		{"a field, at the level that trusts such a record", deskCase{desk: shelf, levels: came}, "", []string{"TestRaw", "TestShelf"}, nil, false},
+		// It executed no code generated from the file.
+		{"a field, beside a helper that reads the descriptor", deskCase{desk: shelf, more: helper}, "", []string{"TestApart", "TestIdle", "TestRaw", "TestSees", "TestShelf"}, []string{"TestApart", "TestSees"}, true},
+		{"a field of the message that the test made", deskCase{desk: deskEdit("message Rest {}", "message Rest {\n  string name = 1;\n}")}, "", []string{"TestIdle", "TestRaw", "TestSees"}, nil, true},
+		{"a comment", deskCase{desk: deskEdit("// Place places one.", "// Place.")}, "", nil, nil, false},
+		{"all of the file", deskCase{desk: deskEdit("package desk.v1;", "package desk.v2;")}, "", ranDeskCode, nil, false},
+		// Every test that would be asked runs for what landed already.
+		{"a field that the code that landed may see", deskCase{desk: shelf}, "Shelf", ranDeskCode, nil, false},
+	} {
+		c.landed = map[string]fileEdit{seeFile: {"package see\n\nfunc See() {}\n", "package see\n\nfunc See() { println(" + c.sees + ") }\n"}}
+		got, reasons, plan := c.plan(t)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, c.want, reasons)
+		}
+		for test, reason := range reasons {
+			if old := slices.Contains(c.old, strings.TrimPrefix(test, "e2e/a ")); old != (reason == older) {
+				t.Errorf("%s: %s runs for %q", c.name, test, reason)
+			}
+		}
+		if read := testimpact.SinceRead(plan) != nil; read != c.read {
+			t.Errorf("%s: what landed was read: %t, want %t", c.name, read, c.read)
 		}
 	}
 }

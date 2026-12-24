@@ -732,6 +732,9 @@ A test can meet what changed without executing its code where it executed a func
 
 and where it opened a `go.mod` file, a file or a directory the tree does not hold, or executed generated code the plan cannot read.
 
+All of this is read off the test's record. Where a landing since the map's commit changed the code that the test runs, the test may come to what changed through a function that its record does not hold.
+So such a test runs too if it executed any code generated from the file, or is of a package with such a helper, unless the level is `stale=came` ([levels](levels.md)).
+
 A change of comments and spacing picks only the tests that read files: those that opened the `.proto` file, and of those that executed code generated from it the ones that opened a file the tree does not hold, or executed or used what another generator wrote, which may copy a comment into a text.
 
 Every test that executed code generated from the file runs, and every test of a package with a helper that names the variable, and the plan's notes say why, where
@@ -1083,7 +1086,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | rule | ladder, widest first | the narrower level |
 |---|---|---|
 | `sometimes` | `package`, `function` | a changed function that a test executes only sometimes picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came`, `came` | an older record is picked again only for a change that takes back what landed since the map's commit (a revert, or an edit that ends at the old text), for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles, nor for a keyed file of which any key came or went |
+| `stale` | `db+came`, `came` | an older record is picked again only for a change that takes back what landed since the map's commit (a revert, or an edit that ends at the old text), for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles, nor for a keyed file of which any key came or went, nor for a [`.proto` file](#generated) of which the record does not show the test to meet what changed |
 | `registration` | `readers+probe`, `readers` | an init function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker`, `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive`, `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |

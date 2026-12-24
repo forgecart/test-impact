@@ -658,7 +658,8 @@ func TestARecordThatMayHoldWhatChangedKeepsItsTest(t *testing.T) {
 }
 
 // Code that landed since the map's commit was executed by no recording: where
-// it can meet what changed, no record says which test does.
+// it can meet what changed, no record says which test does, at the level that
+// trusts a record older than its code too.
 func TestCodeThatLandedAndCanMeetWhatChangedKeepsEveryTest(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -677,7 +678,7 @@ func TestCodeThatLandedAndCanMeetWhatChangedKeepsEveryTest(t *testing.T) {
 		{"it does nothing of the kind", response, seeing("fmt.Sprint(1)"), ""},
 		{"it does not parse", response, "package see\n\nfunc See() { file.Messages()\n", seeFile + ", which landed since the map's commit, does not parse"},
 	} {
-		got, reasons, _ := deskCase{desk: c.desk, landed: map[string]fileEdit{seeFile: {"package see\n\nfunc See() {}\n", c.landed}}}.plan(t)
+		got, reasons, _ := deskCase{desk: c.desk, levels: testimpact.Levels{Stale: "came"}, landed: map[string]fileEdit{seeFile: {"package see\n\nfunc See() {}\n", c.landed}}}.plan(t)
 		picked := slices.Contains(got, "TestIdle")
 		if picked != (c.why != "") || !strings.Contains(reasons["e2e/a TestIdle"], c.why) {
 			t.Errorf("%s: TestIdle is picked = %v for %q, want %q", c.name, picked, reasons["e2e/a TestIdle"], c.why)

@@ -139,7 +139,8 @@ func (m Message) Text() string {
 
 // A change of one message of a proto file breaks tests that ran its code, or
 // that read its descriptor without it. Those are picked, and of the others that
-// ran code of the file none is, and none breaks.
+// ran code of the file none is, and none breaks. But one whose record is older
+// than the code it runs may have come to the message since, and is picked.
 func TestAChangedMessagePicksTheTestsItBreaks(t *testing.T) {
 	t.Parallel()
 	files := reachedModule("generated:\n  dirs: [gen]\n  proto: {root: proto}\n")
@@ -180,6 +181,10 @@ func All() (all []string) {
 }
 
 func Many() int { return deskv1.File_desk_v1_desk_proto.Messages().Len() }
+
+func Oak() string { return Shelf() }
+
+func Sold() string { return Card() }
 `
 	files["libs/desk/desk_test.go"] = `package desk
 
@@ -202,6 +207,12 @@ func TestShelf(t *testing.T) { same(t, Shelf(), "1:oak") }
 func TestCard(t *testing.T) { same(t, Card(), "1:7") }
 
 func TestPlaced(t *testing.T) { same(t, Placed(), "1:1") }
+
+func TestSold(t *testing.T) {
+	if sold := Sold(); !strings.HasPrefix(sold, "1:") {
+		t.Fatal(sold)
+	}
+}
 
 // Each of the others makes a card too, and so runs code of the file.
 
@@ -257,8 +268,14 @@ func TestApart(t *testing.T) {}
 		{"a field's number", deskFiles("Takes orders.", []string{"Place"}, place, placed, deskMessage{"Shelf", []string{"name 2"}}, card), tests("TestAll", "TestContract", "TestShelf"), tests("TestAll", "TestContract", "TestShelf")},
 		{"a field of what an rpc returns", deskFiles("Takes orders.", []string{"Place"}, place, deskMessage{"PlaceResponse", []string{"id 1", "note 2"}}, shelf, card), tests("TestAll", "TestAnswer"), tests("TestAll", "TestAnswer", "TestContract", "TestPlaced")},
 		{"a message that came", deskFiles("Takes orders.", []string{"Place"}, place, placed, shelf, card, deskMessage{"Lamp", []string{"watt 1"}}), tests("TestAll"), tests("TestAll", "TestContract", "TestMany")},
-		{"a message every test but one makes", deskFiles("Takes orders.", []string{"Place"}, place, placed, shelf, deskMessage{"Card", []string{"number 3"}}), tests("TestAll", "TestCard"), tests("TestAll", "TestAnswer", "TestAnswers", "TestCard", "TestContract", "TestMany")},
+		{"a message every test but one makes", deskFiles("Takes orders.", []string{"Place"}, place, placed, shelf, deskMessage{"Card", []string{"number 3"}}), tests("TestAll", "TestCard", "TestSold"), tests("TestAll", "TestAnswer", "TestAnswers", "TestCard", "TestContract", "TestMany", "TestSold")},
 	} {
 		w.holds(c.name, c.change, before, recorded, base, c.breaks, c.picks)
 	}
+	// A landing has Sold ask for a shelf, by a function that stood already.
+	landed := deskFiles("Takes orders.", []string{"Place"}, place, placed, shelf, card)
+	landed["libs/desk/desk.go"] = strings.Replace(files["libs/desk/desk.go"], "Sold() string { return Card() }", "Sold() string { return Oak() }", 1)
+	base = w.commit(landed)
+	w.holds("a message that a test came to since", deskFiles("Takes orders.", []string{"Place"}, place, placed, deskMessage{"Shelf", []string{"name 2"}}, card), w.results(), recorded, base,
+		tests("TestAll", "TestContract", "TestShelf", "TestSold"), tests("TestAll", "TestContract", "TestShelf", "TestSold"))
 }

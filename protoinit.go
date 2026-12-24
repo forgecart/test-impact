@@ -72,10 +72,9 @@ import (
 // levels share it (judgeLevels).
 type protoSources struct {
 	read bool
-	// changes are the changed proto files as protochange.go reads them, code
-	// what the workspace's declarations say of descriptors, read when the first
-	// of them asks, and queries the packages of typed queries.
-	changes map[string]*protoChange
+	// code is what the workspace's declarations say of descriptors, read when
+	// the first changed proto file asks (protochange.go), and queries are the
+	// packages of typed queries.
 	code    *descriptorCode
 	queries map[string]bool
 	// problem says why no proto file answers; "" where they do.

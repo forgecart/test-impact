@@ -200,6 +200,10 @@ type generatedUses struct {
 // is read without executing anything of the generated code, so no record says
 // who did, as one does of a function.
 func (s *selection) dataUses(of *protoChange) []generatedUses {
+	return once(s, "names of generated code", Change{Path: of.file}, func() []generatedUses { return s.readDataUses(of) })
+}
+
+func (s *selection) readDataUses(of *protoChange) []generatedUses {
 	p := s.protoSources()
 	var out []generatedUses
 	for _, dir := range slices.Sorted(maps.Keys(s.in.Map.Packages)) {
@@ -245,6 +249,9 @@ func (s *selection) dataUses(of *protoChange) []generatedUses {
 		}
 		for _, user := range s.ix.importers[dir] {
 			for _, file := range slices.Concat(s.in.Source.GoFiles(user), s.in.Source.TestFiles(user)) {
+				if !p.tree[file] {
+					continue
+				}
 				takenFrom(s.in.Source.New(file), s.in.Config.ImportPath(dir), pkg, func(name string) {
 					if !same[name] && !strings.HasPrefix(name, "File_") && !strings.HasPrefix(name, "E_") {
 						used[name] = true

@@ -34,7 +34,9 @@ import (
 //   - of the other tests that executed code generated from it, and of those
 //     of a package where a helper of the test files reads its descriptor, the
 //     ones that can meet what changed without executing its code
-//     (protoreach.go);
+//     (protoreach.go), and those whose record is older than the code they run,
+//     which does not say what they execute by now (stale; at the level
+//     stale=came such a record is trusted, as for a key of a keyed file);
 //   - where none of a binary runs that may not be built any more, one test
 //     that shows whether it is (compileProtos).
 //
@@ -131,7 +133,7 @@ type descriptorTests struct {
 // makes, and every test runs. judged is false where the map holds no code
 // generated from it, so that nothing says who uses it.
 func (s *selection) protoFile(c Change, plan *Plan) (reached, judged bool) {
-	src := s.in.Source.New(c.Path)
+	src := s.judged(c.Path)
 	if src == nil {
 		src = s.in.Source.Old(c.Path)
 	}
@@ -185,33 +187,26 @@ func (s *selection) protoFile(c Change, plan *Plan) (reached, judged bool) {
 // protoChange works out what a changed proto file does to the code generated
 // from it, once for all the levels of a plan. The selection of stale, which
 // asks which records are older than their code, asks at the widest: every
-// record that holds code of the file is, unless comments alone changed. It asks
-// for no file that the change touches too (selectSince).
+// record that holds code of the file is, unless comments alone landed.
 func (s *selection) protoChange(file, dir, pkg string) *protoChange {
-	p := s.protoSources()
-	of := p.changes[file]
-	if of == nil {
-		of = &protoChange{file: file, dir: dir, pkg: pkg, names: map[string]bool{}, files: map[string][]protofile.File{}, dirs: map[string]string{}, holds: map[string]string{}, funcs: map[int]string{}}
+	return once(s, "proto file", Change{Path: file}, func() *protoChange {
+		of := &protoChange{file: file, dir: dir, pkg: pkg, names: map[string]bool{}, files: map[string][]protofile.File{}, dirs: map[string]string{}, holds: map[string]string{}, funcs: map[int]string{}}
 		of.whole = s.readProtoChange(of)
-		if s.sinceBase {
+		switch {
+		case s.sinceBase:
 			of.whole = "a record that holds code of it is older than that code"
+		case of.whole != "":
+			s.note(file + " changed: every test that executed code generated from it runs: " + of.whole)
 		}
-		if p.changes == nil {
-			p.changes = map[string]*protoChange{}
-		}
-		p.changes[file] = of
-	}
-	if of.whole != "" && !s.sinceBase {
-		s.note(file + " changed: every test that executed code generated from it runs: " + of.whole)
-	}
-	return of
+		return of
+	})
 }
 
 // readProtoChange reads the versions of a changed proto file into of, and says
 // why every test that executed code generated from it runs, "" where only
 // those that what changed reaches do.
 func (s *selection) readProtoChange(of *protoChange) (whole string) {
-	old, updated := s.in.Source.Old(of.file), s.in.Source.New(of.file)
+	old, updated := s.in.Source.Old(of.file), s.judged(of.file)
 	switch {
 	case old == nil:
 		return "it is new since the map's commit"
@@ -222,18 +217,14 @@ func (s *selection) readProtoChange(of *protoChange) (whole string) {
 	if !ok {
 		return "it cannot be read"
 	}
+	if !s.sinceBase && !s.twice[of.file] && slices.ContainsFunc(s.in.Since, func(c Change) bool { return c.Path == of.file }) {
+		return "it changed before the change too, and the change's base cannot be read"
+	}
 	versions := []protofile.File{is}
+	of.change = protofile.NewComparison()
 	// What a landing changed since the map's commit and the change took back is
 	// the change's too: it differs from the base, and not from the map's commit.
-	before := [][]byte{old}
-	if !s.sinceBase && slices.ContainsFunc(s.in.Since, func(c Change) bool { return c.Path == of.file }) {
-		if !s.twice[of.file] {
-			return "it changed before the change too, and the change's base cannot be read"
-		}
-		before = append(before, s.in.Source.(BaseSource).Base(of.file))
-	}
-	of.change = protofile.NewComparison()
-	for _, src := range before {
+	for _, src := range s.former(of.file) {
 		was, ok := protofile.Parse(src)
 		if src == nil || !ok {
 			return "a version of it cannot be read"
@@ -395,22 +386,37 @@ func (s *selection) textReaders(of *protoChange, every []int) bool {
 		}
 	}
 	for _, at := range slices.Sorted(maps.Keys(executed)) {
-		t := s.in.Map.Tests[at]
-		for _, file := range t.Read {
+		for _, file := range s.in.Map.Tests[at].Read {
 			if s.madeByABuild(p, file) {
 				reached = s.pick(at, s.ix.opened(at, file)+", which the tree does not hold and may be generated from "+of.file+", a comment of which changed") || reached
 				break
 			}
 		}
-		for _, f := range t.Executed {
-			if file, _ := splitKey(s.in.Map.Funcs[f]); s.unreadable(p, file) {
-				reached = s.pick(at, "executed "+show(s.in.Map.Funcs[f])+", generated code the tree does not hold, which may hold a comment of "+of.file+", which changed") || reached
-				break
+	}
+	// By the file, for one test may have executed thousands of functions.
+	for _, file := range slices.Sorted(maps.Keys(s.ix.byFile)) {
+		if !s.unreadable(p, file) {
+			continue
+		}
+		for _, f := range s.ix.byFile[file] {
+			for _, at := range s.ix.byFunc[f] {
+				if executed[at] {
+					delete(executed, at)
+					reached = s.pick(at, "executed "+show(s.in.Map.Funcs[f])+", generated code the tree does not hold, which may hold a comment of "+of.file+", which changed") || reached
+				}
 			}
 		}
 	}
+	o := s.withoutProtos()
 	for _, uses := range s.dataUses(of) {
-		reached = s.users(uses.dir, uses.pkg, uses.names, nil, of.file) || reached
+		o.users(uses.dir, uses.pkg, uses.names, nil, of.file)
+	}
+	for _, at := range slices.Sorted(maps.Keys(o.codeReached)) {
+		if pick := o.picks[at]; pick != nil {
+			reached = s.pick(at, pick.Reason) || reached
+		} else {
+			s.withhold(func() bool { return s.pick(at, of.file+" changed") })
+		}
 	}
 	return reached
 }
