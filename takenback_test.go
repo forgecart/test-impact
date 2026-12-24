@@ -491,14 +491,24 @@ func TestAChangeThatTakesBackAllThatLandedIsJudgedFromTheMapAlone(t *testing.T) 
 	for file := range landed {
 		change[file] = tree[file]
 	}
-	for stays, want := range map[string][]string{
-		"":    {"e2e/team TestTask"},
-		notes: {"e2e/host TestHold", "e2e/team TestBoot", "e2e/team TestTask"},
+	for _, c := range []struct {
+		name, stays string
+		// mode is a file of which the landing changed the mode alone.
+		mode string
+		want []string
+	}{
+		{"nothing", "", "", []string{"e2e/team TestTask"}},
+		{"a document", notes, "", []string{"e2e/host TestHold", "e2e/team TestBoot", "e2e/team TestTask"}},
+		{"the mode of a file", "", "libs/host/api/api.go", []string{"e2e/host TestHold", "e2e/team TestBoot", "e2e/team TestTask"}},
 	} {
 		back := maps.Clone(change)
-		delete(back, stays)
-		if got := names(selectPlan(t, landing{landed, back}.input(t, m, tests, tree))); !slices.Equal(got, want) {
-			t.Errorf("where %q of the landing stays: picked %q, want %q", stays, got, want)
+		delete(back, c.stays)
+		in := landing{landed, back}.input(t, m, tests, tree)
+		if c.mode != "" {
+			in.Since = append(in.Since, testimpact.Change{Path: c.mode, Status: 'M'})
+		}
+		if got := names(selectPlan(t, in)); !slices.Equal(got, c.want) {
+			t.Errorf("where %s of the landing stays: picked %q, want %q", c.name, got, c.want)
 		}
 	}
 }
