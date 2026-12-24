@@ -946,10 +946,12 @@ A map is often a few landings old, in a merge queue always.
 Where a landing changed the code that a test runs, the test's record says what it used of its database before that landing, not what it uses now.
 A changed migration, fixture or roles file picks such a test
 
-- where its record says that it used what the file touches, as for every test, and
-- where its code, as it is in the tree under test, can come to a use of what the file touches.
+- where its record says that it used what the file touches, as for every test,
+- where its code, as it is in the tree under test, can come to a use of what the file touches, and
+- where its code can come to what the change changes beside such files: a declaration, a typed query, or a file that lies with a package and that the code embeds or names.
 
-So a migration of the table `invoices` picks no test that cannot come to `invoices`, however much has landed since the map.
+So a migration of the table `invoices` alone picks no test that cannot come to `invoices`, however much has landed since the map.
+A migration and the code that goes with it come in one change, and an older record does not say whether its test runs that code now.
 At the level `stale=came` the record alone counts ([levels](levels.md)).
 
 **What a test can come to.** Its own function, `TestMain`, and every declaration that these name, in their package or in another of the workspace, and so on to the end.
@@ -995,6 +997,8 @@ For what it does in some tests alone, a test is picked that can
 - by code that a generator other than sqlc writes, that the tree under test does not hold, and that no recorded test executed;
 - by an option of the `setupCode` that is a field, or a method that sends nothing itself, and that no recorded test used, or by a method of it that is handed on as a value and has the name of a field;
 - by a program that something else than the test starts.
+
+For any other file of the change, such as a proto file, or one that the test's code has come to open by a name that is put together, an older record is trusted, as it is for every change.
 
 ### `kit`
 

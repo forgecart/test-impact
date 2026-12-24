@@ -20,8 +20,8 @@ type oldUse struct {
 	// does.
 	imports []string
 	body    string
-	// files are the other files of the tree, landed those that came since the
-	// map's commit, and change those that the change adds: where it names
+	// files are the other files of the tree, landed those that came or changed
+	// since the map's commit, and change those of the change: where it names
 	// none, a migration that touches the table tasks.
 	files, landed, change map[string]string
 	// use is what the record says TestOld used of its database.
@@ -129,11 +129,20 @@ func (c oldUse) input(t *testing.T) testimpact.Input {
 	if change == nil {
 		change = map[string]string{oldMigration: touchesTasks}
 	}
+	base, twice := maps.Clone(updated), false
 	for _, file := range slices.Sorted(maps.Keys(change)) {
-		updated[file] = change[file]
-		in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: 'A'})
+		status := byte('A')
+		if _, ok := old[file]; ok {
+			status = 'M'
+		}
+		_, landed := c.landed[file]
+		twice, updated[file] = twice || landed, change[file]
+		in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: status})
 	}
 	in.Source = source{old: old, updated: updated}
+	if twice {
+		in.Source = baseSource{source: source{old: old, updated: updated}, base: base}
+	}
 	if c.edit != nil {
 		c.edit(&in)
 	}
@@ -990,6 +999,50 @@ func TestTheTestsThatRanAFunctionOfTheKitAnswerForIt(t *testing.T) {
 	})
 }
 
+// A change with a migration ran every test with an older record, whatever part of
+// it breaks one. So the code counts too that the change changes beside.
+func TestAnOldRecordRunsForWhatTheChangeDoesBesideItsMigration(t *testing.T) {
+	t.Parallel()
+	const (
+		too     = ", which the change changes too"
+		none    = "ALTER TABLE accounts ADD COLUMN note text;\n"
+		store   = "package store\n\n"
+		queries = "libs/team/store/queries/tasks.sql"
+		list    = "-- name: ListSlots :many\nSELECT id FROM slots;\n\n-- name: ListHolds :many\nSELECT id FROM holds;\n"
+	)
+	// Beside is the change of a file, and a migration of a table of nobody.
+	beside := func(file, text string) map[string]string {
+		return map[string]string{oldMigration: none, file: text}
+	}
+	golden := map[string]string{storeFile: store + restsIt, "libs/store/want.golden": "one"}
+	gen, page := []string{`"` + mp + `libs/team/store/gen"`}, store+"import _ \"embed\"\n\n//go:embed pages/*.txt\nvar Text string\n\n//go:embed about.txt\nvar About string\n"
+	holdAll(t, []oldUse{
+		{name: "nothing", imports: []string{storePath}, body: "store.Rests()", files: map[string]string{storeFile: store + restsIt}, change: map[string]string{oldMigration: none}},
+		{name: "a function that the test comes to", imports: []string{storePath}, body: "store.Rests()", files: map[string]string{storeFile: store + "func Rests() {}\n"}, change: beside(storeFile, store+restsIt), want: storeFile + " Rests" + too},
+		{name: "a function that calls another one", imports: []string{storePath}, body: "store.Runs()", files: map[string]string{storeFile: store + "func Runs() { rests() }\n\nfunc rests() {}\n"}, change: beside(storeFile, store+"func Runs() { rests() }\n\nfunc rests() { println() }\n"), want: storeFile + " rests" + too},
+		{name: "a function beside the one that the test comes to", imports: []string{storePath}, body: "store.Rests()", files: map[string]string{storeFile: store + restsIt + "\nfunc More() {}\n"}, change: beside(storeFile, store+restsIt+"\nfunc More() { println() }\n")},
+		{name: "a function beside, in a file that a landing changed too", imports: []string{storePath}, body: "store.Rests()", files: map[string]string{storeFile: store + "func Rests() {}\n\nfunc More() {}\n"}, landed: map[string]string{storeFile: store + restsIt + "\nfunc More() {}\n"}, change: beside(storeFile, store+restsIt+"\nfunc More() { println() }\n")},
+		{name: "a function that a landing changed too", imports: []string{storePath}, body: "store.Rests()", files: map[string]string{storeFile: store + "func Rests() {}\n"}, landed: map[string]string{storeFile: store + restsIt}, change: beside(storeFile, store+"func Rests() { println() }\n"), want: storeFile + " Rests" + too},
+		{name: "a method that came", imports: []string{storePath}, body: "var _ any = store.Rows{}", files: map[string]string{storeFile: store + "type Rows struct{}\n"}, change: beside("libs/store/more.go", store+"func (Rows) String() string { return \"\" }\n"), want: "libs/store/more.go Rows.String" + too},
+		{name: "a constant", imports: []string{storePath}, body: "_ = store.Limit", files: map[string]string{storeFile: store + "const Limit = 1\n"}, change: beside(storeFile, store+"const Limit = 2\n"), want: storeFile + " Limit" + too},
+		{name: "a function of its test files", body: "help()", files: map[string]string{"e2e/a/more_test.go": "package a\n\nfunc help() { helps() }\n", "e2e/a/helps.go": "package a\n\nfunc helps() {}\n"}, change: beside("e2e/a/helps.go", "package a\n\nfunc helps() { println() }\n"), want: "e2e/a/helps.go helps" + too},
+		{name: "a typed query", imports: gen, body: "gen.New(nil).ListSlots(t.Context())", files: map[string]string{queries: list}, change: beside(queries, strings.Replace(list, "FROM slots", "FROM slots ORDER BY id", 1)), want: queries + " ListSlots" + too},
+		{name: "a typed query beside the one that the test sends", imports: gen, body: "gen.New(nil).ListSlots(t.Context())", files: map[string]string{queries: list}, change: beside(queries, strings.Replace(list, "FROM holds", "FROM holds ORDER BY id", 1))},
+		{name: "a file that is embedded", imports: []string{storePath}, body: "_ = store.About", files: map[string]string{storeFile: page, "libs/store/about.txt": "one", "libs/store/pages/a.txt": "one"}, change: beside("libs/store/about.txt", "two"), want: storeFile + " About" + too},
+		{name: "a file that is embedded by a pattern, and that came", imports: []string{storePath}, body: "_ = store.Text", files: map[string]string{storeFile: page, "libs/store/about.txt": "one", "libs/store/pages/a.txt": "one"}, change: beside("libs/store/pages/b.txt", "two"), want: storeFile + " Text" + too},
+		{name: "a file that another variable embeds", imports: []string{storePath}, body: "_ = store.Text", files: map[string]string{storeFile: page, "libs/store/about.txt": "one", "libs/store/pages/a.txt": "one"}, change: beside("libs/store/about.txt", "two")},
+		{name: "a file that the test opens", imports: []string{`"os"`}, body: "os.ReadFile(\"../../libs/store/want.golden\")", files: golden, change: beside("libs/store/want.golden", "two"), want: "e2e/a/a_test.go TestOld" + too},
+		{name: "a file that the change takes away and the test opens", imports: []string{`"os"`}, body: "os.ReadFile(\"../../libs/store/want.golden\")", files: golden, change: map[string]string{oldMigration: none}, edit: func(in *testimpact.Input) {
+			delete(in.Source.(source).updated, "libs/store/want.golden")
+			in.Changes = append(in.Changes, testimpact.Change{Path: "libs/store/want.golden", Status: 'D'})
+		}, want: "e2e/a/a_test.go TestOld" + too},
+		{name: "a file beside the one that the test opens", imports: []string{`"os"`}, body: "os.ReadFile(\"../../libs/store/want.golden\")", files: golden, change: beside("libs/store/more.golden", "two")},
+		{name: "a file that lies with no package and that the test names", body: "_ = \"as docs/rules.md says\"", files: map[string]string{"docs/rules.md": "one"}, change: beside("docs/rules.md", "two")},
+		{name: "a Go file that the test names", body: "_ = \"libs/store/store.go\"", files: map[string]string{storeFile: store + restsIt}, change: beside(storeFile, store+"func Rests() {}\n")},
+		{name: "a file that nothing embeds", imports: []string{storePath}, body: "_ = store.Text", files: map[string]string{storeFile: page, "libs/store/about.txt": "one", "libs/store/pages/a.txt": "one"}, change: beside("libs/store/more/pages/b.txt", "two")},
+	})
+}
+
 // Where what a test's code can come to is not known, it runs as before.
 func TestAnOldRecordRunsWhereItsCodeCannotBeRead(t *testing.T) {
 	t.Parallel()
@@ -1009,6 +1062,7 @@ func TestAnOldRecordRunsWhereItsCodeCannotBeRead(t *testing.T) {
 		{name: "a file ties a function to one of the runtime", body: "now()", files: map[string]string{
 			"e2e/a/link.go": "package a\n\nimport _ \"unsafe\"\n\n// " + mp + "libs/store.Now\n//\n//go:linkname now runtime.nanotime\nfunc now() int64\n\n//go:linkname later\nfunc later() {}\n",
 		}},
+		{name: "a file imports the package at the root", imports: []string{`"` + strings.TrimSuffix(mp, "/") + `"`}, body: "_ = repo.About", files: map[string]string{"root.go": "package repo\n\nvar About string\n"}, want: notKnown + "e2e/a/a_test.go imports the package at the root of the workspace, which is not read"},
 		{name: "the tree lacks a package", imports: []string{storePath}, body: "store.Rests()", want: notKnown + "the tree under test holds no Go file of the package libs/store"},
 		{name: "a generated package, which the tree lacks, where no proto files say so", imports: []string{`"` + mp + `libs/team/api/gen/v1"`}, body: "v1.File()", edit: func(in *testimpact.Input) { in.Config.Generated.Proto.Root = "" }, want: notKnown + "the tree under test holds no Go file of the package libs/team/api/gen/v1"},
 		{name: "a package of proto code, which the tree lacks", imports: []string{`"` + mp + `libs/team/api/gen/v1"`}, body: "v1.File()", edit: ran("libs/team/api/gen/v1/a.pb.go#File")},
@@ -1101,6 +1155,8 @@ func TestNamesThatDoNotShowARecordedUseAreNotBelieved(t *testing.T) {
 		{name: "rows inserted that no text shows", edit: counted("", &testimpact.DBUse{Inserted: []string{"public.tasks"}}), want: unseen},
 		{name: "rows changed that no text shows", edit: counted("", &testimpact.DBUse{Changed: []string{"public.tasks"}}), want: unseen},
 		{name: "a sequence read that no text shows", change: map[string]string{oldMigration: "ALTER SEQUENCE task_numbers RESTART;\n"}, edit: counted("", &testimpact.DBUse{Sequences: []string{"public.task_numbers"}}), want: unseen},
+		{name: "a use that no text shows, of a test that comes to what the change changes too", files: map[string]string{storeFile: "package store\n\nfunc Rests() {}\n"}, change: map[string]string{oldMigration: touchesTasks, storeFile: "package store\n\n" + restsIt},
+			edit: countedIn("e2e/b", "package b\n\nimport (\n\t\"testing\"\n\n\t"+storePath+"\n)\n\nfunc TestCounted(t *testing.T) { store.Rests() }\n", scanned), want: unseen},
 		{name: "a use that a text shows", edit: counted("_ = \"SELECT 1 FROM tasks\"", scanned)},
 		{name: "a use that a text shows, of the second of two files", edit: func(in *testimpact.Input) {
 			counted("_ = \"SELECT 1 FROM tasks\"", scanned)(in)

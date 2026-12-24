@@ -1000,8 +1000,8 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 // of the change says what no record can answer: a migration, a fixture or
 // the roles (dbKind), which reach a test by what its record says it used of
 // its database, where the test's code can come to a use of what the file
-// touches now, or does not say whether it can (olduse.go; but at the level
-// stale=came), a file of the task runner whose
+// touches now or to code that the change changes too, or does not say whether
+// it can (olduse.go; but at the level stale=came), a file of the task runner whose
 // targets run as before (asBefore; one that is not the module's own, where a
 // recorded test opened it; toldSince asks the other files a test opened), or a
 // data file that a test file of the test's package embeds (pickTestEmbedded),

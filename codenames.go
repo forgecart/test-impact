@@ -51,8 +51,10 @@ type codeUnit struct {
 	kind       byte
 	// setup is set for the code that sets every test's database up alike
 	// (Config.setupCode), test for a declaration of a test file, and came for one
-	// of the first that is not as it was when the map was recorded.
-	setup, test, came bool
+	// of the first that is not as it was when the map was recorded. changed is set
+	// for one that the change itself made or changed, or that names or embeds a
+	// file of it (codeIndex.before).
+	setup, test, came, changed bool
 	// mentions are the names it names, until they are resolved; next is what
 	// they stand for, runs those of them it calls itself and hands those it
 	// hands to code outside the workspace.
@@ -143,6 +145,11 @@ type codeIndex struct {
 	// generated returns a file of a package that the tree does not hold
 	// (selection.generated).
 	generated func(dir string) string
+	// before are the files of the change as they were before it, but for those of a
+	// database, and changedData the names of those of them that hold no Go code and
+	// lie with a package (owner).
+	before      map[string][]byte
+	changedData []string
 	// linked are the packages each test binary links, begun what each unit of
 	// start code does (startOf), and startRoots what of it counts as run by
 	// every test of a binary (started).
@@ -426,7 +433,7 @@ func newCodeIndex(cfg *Config, src Source, files []string, want *sought) *codeIn
 	ix := &codeIndex{
 		cfg: cfg, src: src, want: want, dirs: map[string][]string{}, pkgs: map[string]*codePkg{}, tests: map[string]*codePkg{},
 		clauses: map[string]string{}, kept: map[string][]byte{}, queries: map[string][]*codeUnit{}, outs: map[string][]string{}, applies: map[string]bool{}, trees: map[string]bool{},
-		kit: map[string]map[string][]kitFunc{}, kitUnits: map[string][]*codeUnit{}, does: map[string]*kitWork{}, landed: map[string]bool{}, asked: map[string]bool{}, fields: map[string]bool{}, lying: map[string][]string{},
+		kit: map[string]map[string][]kitFunc{}, kitUnits: map[string][]*codeUnit{}, does: map[string]*kitWork{}, landed: map[string]bool{}, asked: map[string]bool{}, fields: map[string]bool{}, lying: map[string][]string{}, before: map[string][]byte{},
 		linked: map[string]map[string]bool{}, begun: map[*codeUnit]*codeStart{}, startRoots: map[string][]*codeUnit{},
 	}
 	for _, file := range files {
@@ -529,9 +536,13 @@ func (ix *codeIndex) pkg(dir string) *codePkg {
 	}
 	ix.settle(p, p)
 	for _, file := range ix.outs[dir] {
-		queries := Queries(ix.src.New(file))
+		queries, before := Queries(ix.src.New(file)), map[string]string{}
+		was, changed := ix.before[file]
+		if changed {
+			before = Queries(was)
+		}
 		for _, name := range slices.Sorted(maps.Keys(queries)) {
-			u := ix.add(p, &codeUnit{file: file, name: name, kind: unitQuery})
+			u := ix.add(p, &codeUnit{file: file, name: name, kind: unitQuery, changed: changed && before[name] != queries[name]})
 			ix.want.text(&u.text, queries[name])
 			ix.queries[name] = append(ix.queries[name], u)
 		}
@@ -629,10 +640,17 @@ func (ix *codeIndex) file(p *codePkg, name string) {
 	if f.setup && ix.landed[name] {
 		f.was = declTexts(ix.src.Old(name))
 	}
+	if before, ok := ix.before[name]; ok {
+		f.before = declTexts(before)
+	}
 	for _, imp := range file.Imports {
 		target, _ := strconv.Unquote(imp.Path.Value)
 		if target == "C" {
 			p.unread = first(p.unread, name+" holds C code")
+			continue
+		}
+		if target+"/" == ix.cfg.ModulePrefix {
+			p.unread = first(p.unread, name+" imports the package at the root of the workspace, which is not read")
 			continue
 		}
 		local := ix.importName(imp, target)
@@ -707,8 +725,9 @@ type codeFile struct {
 	imports, outside map[string]string
 	dots             []string
 	// was are the texts of the declarations that a file of the code that sets a
-	// database up held when the map was recorded; nil where it is as it was.
-	was map[string]bool
+	// database up held when the map was recorded, and before those that a file of
+	// the change held before it; nil where it is as it was.
+	was, before map[string]bool
 }
 
 // declTexts returns the texts of the declarations of a Go file, by which a
@@ -814,6 +833,10 @@ func (f *codeFile) linkname(file *ast.File) string {
 // roles file are left out: who reads the embedded ones the config says
 // (FilesMap).
 func (f *codeFile) embeds(u *codeUnit, patterns []string) {
+	for file := range f.ix.before {
+		rel, below := strings.CutPrefix(file, f.pkg.dir+"/")
+		u.changed = u.changed || below && slices.ContainsFunc(patterns, func(p string) bool { return patternTakes(p, rel) })
+	}
 	for dir, files := range f.ix.dirs {
 		if dir != f.pkg.dir && !strings.HasPrefix(dir, f.pkg.dir+"/") {
 			continue
@@ -836,7 +859,11 @@ var notStatements = []string{".js", ".mjs", ".css", ".map", ".svg", ".png", ".jp
 
 // unit reads a declaration.
 func (f *codeFile) unit(node ast.Node, name string, kind byte) *codeUnit {
-	u := f.ix.add(f.pkg, &codeUnit{file: f.name, name: name, kind: kind, setup: f.setup, test: strings.HasSuffix(f.name, "_test.go"), came: f.was != nil && !f.was[nodeText(f.src, node)]})
+	text := nodeText(f.src, node)
+	u := f.ix.add(f.pkg, &codeUnit{
+		file: f.name, name: name, kind: kind, setup: f.setup, test: strings.HasSuffix(f.name, "_test.go"),
+		came: f.was != nil && !f.was[text], changed: f.before != nil && !f.before[text],
+	})
 	if f.setup {
 		f.ix.kitUnits[f.name+"#"+name] = append(f.ix.kitUnits[f.name+"#"+name], u)
 	}
@@ -1007,6 +1034,7 @@ func (r *unitReader) Visit(n ast.Node) ast.Visitor {
 			r.ix.want.text(&r.u.text, text)
 		}
 		r.ix.want.opened(&r.u.text, r.pkg.dir, text)
+		r.u.changed = r.u.changed || slices.ContainsFunc(r.ix.changedData, func(name string) bool { return strings.Contains(text, name) })
 		if strings.Contains(text, "/") {
 			r.ix.want.path(&r.u.text, text)
 		}

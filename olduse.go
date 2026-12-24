@@ -31,6 +31,11 @@ import (
 // objects whose tests they pick are the names to look for (dbReach), and the
 // texts of the code tell which declarations hold one (codetext.go).
 //
+// A migration and the code that goes with it come in one change. So such a test
+// also runs where it can come to what the change changes too (changedWith): a
+// declaration, a typed query, or a file that lies with a package and that the code
+// embeds or names.
+//
 // Where the code does not say what it uses the test runs, with the place in
 // its reason (oldEvidence, codeText). And the records hold the reading to
 // account: every test that runs the code it was recorded with, and that the
@@ -472,6 +477,16 @@ func (s *selection) codeOf(tests []int) *oldCode {
 	for _, c := range slices.Concat(s.in.Since, s.in.Changes) {
 		ix.landed[c.Path] = true
 	}
+	for _, c := range s.in.Changes {
+		if s.in.Config.dbKind(c.Path) != "" {
+			continue
+		}
+		versions := s.former(c.Path)
+		ix.before[c.Path] = versions[len(versions)-1]
+		if !strings.HasSuffix(c.Path, ".go") && ix.owner(c.Path) != "" {
+			ix.changedData = append(ix.changedData, path.Base(c.Path))
+		}
+	}
 	for _, name := range append([]string{""}, s.in.Config.Database.KindNames()...) {
 		if fm := s.in.Config.forDatabase(name).Database.FilesMap; fm != nil {
 			for _, fn := range []string{fm.EmbeddedOpen, fm.EmbeddedRoles, fm.Migrate} {
@@ -617,25 +632,26 @@ func (s *selection) usesNow(c Change) map[int]string {
 	if code.problem != "" {
 		return all(notKnown + code.problem)
 	}
-	uses := s.judge(c, r, used, code.ix)
+	uses := s.judge(s.evidence(c, r, used, code.ix), code.ix)
 	for _, at := range counted {
 		if uses(at) == "" {
 			return all(notKnown + "the record of " + s.in.Map.Tests[at].ID() + " says that it used what the file touches, and no text of its code does")
 		}
 	}
+	changed := s.judge(changedWith(code.ix), code.ix)
 	for _, at := range tests {
-		out[at] = uses(at)
+		if out[at] = uses(at); out[at] == "" {
+			out[at] = changed(at)
+		}
 	}
 	return out
 }
 
 const notKnown = "what its code can come to now is not known: "
 
-// judge returns what says of a test why the changed file c may reach it by
-// what its code can come to now; "" where it cannot. used are the tests that
-// used what the file touches (countedUses).
-func (s *selection) judge(c Change, r *dbReach, used map[int]bool, ix *codeIndex) func(at int) string {
-	e := s.evidence(c, r, used, ix)
+// judge returns what says of a test which of the units of e its code can come to
+// now, or why that is not known; "" for none.
+func (s *selection) judge(e *oldEvidence, ix *codeIndex) func(at int) string {
 	const comes = "its code can come to "
 	// binary is a package's test binary: every says why each of its tests may be
 	// reached, "" where uses says it of the roots of one.
@@ -685,7 +701,21 @@ type oldEvidence struct {
 	reach       *dbReach
 }
 
-// evidence returns the units that tell of a use of what the file touches.
+// changedWith returns the units that the change made or changed beside its files of
+// a database. An older record does not say whether its test runs them now. For a
+// change without such a file it is trusted all the same.
+func changedWith(ix *codeIndex) *oldEvidence {
+	e := &oldEvidence{named: map[*codeUnit]string{}, reach: &dbReach{}}
+	for _, u := range ix.units {
+		if u.changed {
+			e.named[u] = "the change changes too"
+		}
+	}
+	return e
+}
+
+// evidence returns the units that tell of a use of what the changed file c touches,
+// by r. used are the tests that used that (countedUses).
 func (s *selection) evidence(c Change, r *dbReach, used map[int]bool, ix *codeIndex) *oldEvidence {
 	e := &oldEvidence{named: map[*codeUnit]string{}, read: map[*codeUnit]string{}, reach: r}
 	readers := map[string]string{}
