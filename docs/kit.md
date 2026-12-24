@@ -180,7 +180,7 @@ The plan then picks every test that took a number of any kind, that of an order 
   - relies on the row not being there, as a test of "no counter yet" does;
   - meets the row through a trigger, a view, a foreign key or a policy;
   - passes a name that its code puts together as it runs.
-- **It is rare.** In the workspace that showed this, fewer than one landing in a hundred added such a row. A rule could have saved well under one percent of the time of all its tests.
+- **It is rare.** Few changes add such a row, so the most that a rule could save is a small part of the time that all tests take.
 
 ### What to do instead
 
