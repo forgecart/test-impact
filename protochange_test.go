@@ -207,8 +207,6 @@ func Describe(d protoreflect.Descriptor) string { return string(d.FullName()) }
 type Sink struct{}
 
 func (Sink) Handle(d protoreflect.Descriptor) {}
-
-func (Sink) Take(d protoreflect.FileDescriptor) { d.Messages().Len() }
 `,
 	"gen/docs/docs.go": `package docs
 
@@ -688,20 +686,24 @@ func TestACommentReachesTheTestsThatReadGeneratedCodeAsAText(t *testing.T) {
 		if c.see != "" {
 			c.executed = seeFile + "#See"
 		}
-		got, reasons, _ := deskCase{desk: deskEdit("// Place places one.", "// Place."), more: map[string]string{seeFile: seeing(c.see)}, landed: c.landed, change: func(in *testimpact.Input) {
+		got, reasons, plan := deskCase{desk: deskEdit("// Place places one.", "// Place."), more: map[string]string{seeFile: seeing(c.see)}, landed: c.landed, change: func(in *testimpact.Input) {
 			at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestIdle" })
 			if c.opened != "" {
 				in.Map.Tests[at].Read = []string{c.opened}
 			}
 			if c.executed != "" {
-				in.Map.Funcs = append(in.Map.Funcs, c.executed, "gen/queries/orders.sql.go#Queries.Get")
-				in.Map.Tests[at].Executed = append(in.Map.Tests[at].Executed, len(in.Map.Funcs)-2)
+				in.Map.Funcs = append(in.Map.Funcs, "gen/queries/orders.sql.go#Queries.Get", c.executed, c.executed+"More")
+				in.Map.Tests[at].Executed = append(in.Map.Tests[at].Executed, len(in.Map.Funcs)-2, len(in.Map.Funcs)-1)
 			}
 		}}.plan(t)
 		// The function See is executed by two others too.
 		got = slices.DeleteFunc(got, func(name string) bool { return c.see != "" && (name == "TestApart" || name == "TestSees") })
 		if want := map[bool][]string{true: {"TestIdle"}}[c.want]; !slices.Equal(got, want) {
 			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, want, reasons)
+		}
+		// One function of a file says it, however many the test executed.
+		if c.want && len(plan.Picks[len(plan.Picks)-1].All) != 1 {
+			t.Errorf("%s: picked for %+v of %q", c.name, plan.Picks, plan.PickReasons)
 		}
 	}
 }
