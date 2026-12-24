@@ -73,8 +73,10 @@ type reading struct {
 	// selection asked.
 	since *sinceRead
 	came  map[string]bool
-	// syntax keeps the Go files parsed last.
-	syntax *syntaxes
+	// syntax keeps the Go files parsed last, and keySyntax those that were
+	// read for the keys of a keyed file.
+	syntax    *syntaxes
+	keySyntax keySyntax
 	// nameUses are the names of each database as a map of tests that used
 	// them (usesOfNames), and dbReaches what each changed file of a database
 	// reaches a test by (reachOf).
@@ -101,7 +103,7 @@ type reading struct {
 func newReading(in Input) *reading {
 	r := &reading{
 		ix: newIndex(in.Map, in.Config), head: map[string]bool{}, held: make([]bool, len(in.Map.Tests)), place: map[string]int{}, twice: map[string]bool{},
-		start: newStartState(), protos: &protoSources{}, syntax: &syntaxes{},
+		start: newStartState(), protos: &protoSources{}, syntax: &syntaxes{}, keySyntax: keySyntax{},
 		dbs: map[string]*dbState{}, bodies: map[string][2]*bodies{},
 		structs: map[string]map[string]bool{}, declared: map[string]map[string]bool{}, interfaces: map[string]map[string]bool{},
 		clauses: map[string]string{}, pure: map[string]pureDecls{}, embedded: map[string]*embedSource{}, testDecls: map[string]*testRefs{},
