@@ -139,9 +139,6 @@ type codeIndex struct {
 	// up without knowing it. fields are the names of the fields of the structs:
 	// what is selected by one of these and not called is taken for the field.
 	asked, fields map[string]bool
-	// lying are the files that lie with a package (owner) and name one of the
-	// names sought (sought.files), by its directory.
-	lying map[string][]string
 	// generated returns a file of a package that the tree does not hold
 	// (selection.generated).
 	generated func(dir string) string
@@ -433,7 +430,7 @@ func newCodeIndex(cfg *Config, src Source, files []string, want *sought) *codeIn
 	ix := &codeIndex{
 		cfg: cfg, src: src, want: want, dirs: map[string][]string{}, pkgs: map[string]*codePkg{}, tests: map[string]*codePkg{},
 		clauses: map[string]string{}, kept: map[string][]byte{}, queries: map[string][]*codeUnit{}, outs: map[string][]string{}, applies: map[string]bool{}, trees: map[string]bool{},
-		kit: map[string]map[string][]kitFunc{}, kitUnits: map[string][]*codeUnit{}, does: map[string]*kitWork{}, landed: map[string]bool{}, asked: map[string]bool{}, fields: map[string]bool{}, lying: map[string][]string{}, before: map[string][]byte{},
+		kit: map[string]map[string][]kitFunc{}, kitUnits: map[string][]*codeUnit{}, does: map[string]*kitWork{}, landed: map[string]bool{}, asked: map[string]bool{}, fields: map[string]bool{}, before: map[string][]byte{},
 		linked: map[string]map[string]bool{}, begun: map[*codeUnit]*codeStart{}, startRoots: map[string][]*codeUnit{},
 	}
 	for _, file := range files {
@@ -1033,7 +1030,7 @@ func (r *unitReader) Visit(n ast.Node) ast.Visitor {
 		if !r.parts[x] {
 			r.ix.want.text(&r.u.text, text)
 		}
-		r.ix.want.opened(&r.u.text, r.pkg.dir, text)
+		r.ix.want.opened(&r.u.text, text)
 		r.u.changed = r.u.changed || slices.ContainsFunc(r.ix.changedData, func(name string) bool { return strings.Contains(text, name) })
 		if strings.Contains(text, "/") {
 			r.ix.want.path(&r.u.text, text)
@@ -1364,7 +1361,7 @@ func (ix *codeIndex) resolve() {
 		u.calls = slices.DeleteFunc(u.calls, func(call kitCall) bool {
 			_, name := splitKey(call.key)
 			name = name[strings.LastIndexByte(name, '.')+1:]
-			return call.value && call.dir == "." && ix.fields[name] || !ix.holdsKit(u.pkg) && (call.value || !ix.asked[name])
+			return call.value && call.dir == "." && ix.fields[name] || !ix.holdsKit(u.pkg) && !ix.asked[name]
 		})
 		for _, call := range u.calls {
 			if does := ix.kitDoes(call.key); does.open && (call.told.names || call.told.typed && does.looks) {

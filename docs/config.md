@@ -972,7 +972,7 @@ A file of another kind that the code names and that lies with a package, such as
 - a statement whose table is put in when it is made (`"DELETE FROM " + table`, `FROM %s`, `FROM {{.Table}}`), or that a library makes of Go values or of files of rows, where the tool knows it for one by its import path (gorm, ent, bun, sqlboiler, squirrel, testfixtures and the like);
 - a read of the system catalog (`pg_class`, `information_schema`);
 - a path to the folder of the changed file, or a function of `filesMap`;
-- the opening of a file by a name that is put together (`name + ".sql"`), or of all files of a folder, where such a file lies with the test's package, is no query file of sqlc, and names one of the tables;
+- the opening of a file by a name that is put together (`name + ".sql"`), or of all files of a folder, where such a file lies with the test's package or beside the code that opens it, and names one of the tables or does not say its table;
 - the start of another program;
 - a package that holds C or assembler code, a Go file that does not parse, or one that ties a function to another package of the workspace (`go:linkname`);
 - a package that lacks generated code in the tree under test, as the functions of the map show, but for that of sqlc and of proto files;

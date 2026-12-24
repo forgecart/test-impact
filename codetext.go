@@ -35,11 +35,11 @@ type sought struct {
 	// stand behind.
 	relations, functions, others, schemas map[string]bool
 	odd                                   []string
-	// files are the files of the tree that no database is made from and that
-	// name one of the names, each with those names (queryFiles), and holders the
-	// names of the folders that hold one; changed are the changed files of a
-	// database, and folders the folders they lie in.
-	files            map[string]map[string]bool
+	// files are the files of the tree that no database is made from and whose text
+	// uses one of the names, or may (usingFiles), and holders the names of the
+	// folders that hold one; changed are the changed files of a database, and
+	// folders the folders they lie in.
+	files            []*usingFile
 	holders, folders map[string]bool
 	changed          []string
 	// linked are the packages that some test binary of the module linked when
@@ -82,6 +82,15 @@ func (t *codeText) unmade() string {
 		return t.loose
 	}
 	return t.open
+}
+
+// unread says why what the text does with a database cannot be read off it; "" where
+// it can.
+func (t *codeText) unread() string {
+	if t.blind == "" && t.unmade() != "" {
+		return "has a statement that takes a name when it is made (" + t.unmade() + ")"
+	}
+	return t.blind
 }
 
 // sendingMethods are the methods and functions by which the libraries of a database
@@ -518,37 +527,45 @@ func spells(word, name string) bool {
 // rows of a test are read.
 var dataFiles = []string{".yaml", ".yml", ".json", ".csv", ".tsv", ".toml", ".xml", ".txt"}
 
-// opened reads a text of a unit of the package in dir as the path of a file that
-// names one of the names: by its base name, or below dir by a pattern of it or
-// by a folder that holds it.
-func (w *sought) opened(t *codeText, dir, s string) {
-	base := path.Base(s)
-	if !w.holders[base] && !strings.Contains(s, ".sql") && !slices.Contains(dataFiles, path.Ext(base)) {
-		return
-	}
-	t.paths = append(t.paths, s)
-	for file, names := range w.files {
-		taken := false
-		if strings.HasPrefix(file, dir+"/") {
-			taken, _ = path.Match(base, path.Base(file))
-		}
-		if taken || strings.Contains(s, path.Base(file)) || strings.HasPrefix(file, path.Join(dir, s)+"/") {
-			for name, removes := range names {
-				t.note(name, removes)
-			}
-		}
-	}
+// usingFile is a file, but for one of Go, by whose text a test may use a database.
+// owner is the package that it lies with (codeIndex.owner), and typed is set for one
+// of typed queries.
+type usingFile struct {
+	path, owner string
+	typed       bool
+	text        codeText
 }
 
-// takesFile reports whether a text of codeText.paths may be of a file that a test
-// of the package in dir opens: a folder of it, a pattern, or the end of its name.
-func takesFile(dir, s, file string) bool {
+// takenBy reports whether a text of codeText.paths may be of the file, for code that
+// opens files below the directory from: a folder that holds it, or, for a file that
+// lies with the package there, a pattern or the end of its name.
+func (f *usingFile) takenBy(from, s string) bool {
 	base := path.Base(s)
 	ext := path.Ext(base)
 	if strings.ContainsAny(base, "*%") {
 		base = ext
 	}
-	return strings.HasPrefix(file, path.Join(dir, s)+"/") || ext != "" && strings.HasSuffix(file, base)
+	return strings.HasPrefix(f.path, path.Join(from, s)+"/") || f.owner == from && ext != "" && strings.HasSuffix(f.path, base)
+}
+
+// opened reads a text of a unit as the path of a file: one whose name it holds
+// whole says what it says. Which other files it may open the package of the test
+// decides (oldEvidence.opens).
+func (w *sought) opened(t *codeText, s string) {
+	base := path.Base(s)
+	if !w.holders[base] && !strings.Contains(s, ".sql") && !slices.Contains(dataFiles, path.Ext(base)) {
+		return
+	}
+	t.paths = append(t.paths, s)
+	for _, file := range w.files {
+		if !strings.Contains(s, path.Base(file.path)) {
+			continue
+		}
+		for name, removes := range file.text.named {
+			t.note(name, removes)
+		}
+		t.open, t.blind = first(t.open, file.text.unmade()), first(t.blind, file.text.blind)
+	}
 }
 
 // path reads a text as a path of the repository: of a changed file of a

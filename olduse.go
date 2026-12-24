@@ -511,7 +511,7 @@ func (s *selection) codeOf(tests []int) *oldCode {
 			}
 		}
 	}
-	s.queryFiles(ix, files)
+	s.usingFiles(ix, files)
 	for _, dir := range sortedKeys(of) {
 		ix.link(dir)
 	}
@@ -524,7 +524,7 @@ func (s *selection) codeOf(tests []int) *oldCode {
 func (s *selection) soughtNames() *sought {
 	w := &sought{
 		relations: map[string]bool{}, functions: map[string]bool{}, others: map[string]bool{}, schemas: map[string]bool{},
-		files: map[string]map[string]bool{}, holders: map[string]bool{}, folders: map[string]bool{}, linked: map[string]bool{},
+		holders: map[string]bool{}, folders: map[string]bool{}, linked: map[string]bool{},
 	}
 	for _, p := range s.in.Map.Paths {
 		w.linked[p] = true
@@ -562,12 +562,12 @@ func (s *selection) soughtNames() *sought {
 	return w
 }
 
-// queryFiles notes the files of typed queries of each package that sqlc
-// generates, and the files that name a name sought: the SQL files of the tree, but
+// usingFiles notes the files of typed queries of each package that sqlc generates,
+// and the files whose text uses a name sought, or may: the SQL files of the tree, but
 // for those of a database, and any other file, but for one of Go, that lies with a
 // package and came or changed since the map's commit, for a row of it may name a
 // table. (A config of sqlc that does not read runs every test: typedQueries.)
-func (s *selection) queryFiles(ix *codeIndex, files []string) {
+func (s *selection) usingFiles(ix *codeIndex, files []string) {
 	cfg := s.in.Config
 	for _, file := range files {
 		sql := strings.HasSuffix(file, ".sql")
@@ -588,22 +588,18 @@ func (s *selection) queryFiles(ix *codeIndex, files []string) {
 		for _, out := range outs {
 			ix.outs[out] = append(ix.outs[out], file)
 		}
-		var t codeText
+		f := &usingFile{path: file, owner: ix.owner(file), typed: len(outs) > 0}
 		if sql {
-			ix.want.text(&t, string(s.in.Source.New(file)))
+			ix.want.text(&f.text, string(s.in.Source.New(file)))
 		} else {
-			t.named = ix.want.words(path.Base(file) + " " + string(s.in.Source.New(file)))
+			f.text.named = ix.want.words(path.Base(file) + " " + string(s.in.Source.New(file)))
 		}
-		dir := ix.owner(file)
-		if len(t.named) == 0 || !sql && dir == "" {
+		if len(f.text.named) == 0 && f.text.blind == "" && f.text.unmade() == "" || !sql && f.owner == "" {
 			continue
 		}
-		ix.want.files[file] = t.named
+		ix.want.files = append(ix.want.files, f)
 		for _, folder := range strings.Split(path.Dir(file), "/") {
 			ix.want.holders[folder] = folder != "."
-		}
-		if len(outs) == 0 {
-			ix.lying[dir] = append(ix.lying[dir], file)
 		}
 	}
 }
@@ -714,14 +710,16 @@ type oldEvidence struct {
 	// the cheapest tests that hold a database answer, as for every changed file
 	// (dbChange), and the records for what it does in some of them (kitCalls).
 	named, read map[*codeUnit]string
-	reach       *dbReach
+	// using are the files whose text names it, and unsure those whose text does
+	// not say what it uses.
+	using, unsure map[*usingFile]string
 }
 
 // changedWith returns the units that the change made or changed beside its files of
 // a database. An older record does not say whether its test runs them now. For a
 // change without such a file it is trusted all the same.
 func changedWith(ix *codeIndex) *oldEvidence {
-	e := &oldEvidence{named: map[*codeUnit]string{}, reach: &dbReach{}}
+	e := &oldEvidence{named: map[*codeUnit]string{}}
 	for _, u := range ix.units {
 		if u.changed {
 			e.named[u] = "the change changes too"
@@ -733,7 +731,15 @@ func changedWith(ix *codeIndex) *oldEvidence {
 // evidence returns the units that tell of a use of what the changed file c touches,
 // by r. used are the tests that used that (countedUses).
 func (s *selection) evidence(c Change, r *dbReach, used map[int]bool, ix *codeIndex) *oldEvidence {
-	e := &oldEvidence{named: map[*codeUnit]string{}, read: map[*codeUnit]string{}, reach: r}
+	e := &oldEvidence{named: map[*codeUnit]string{}, read: map[*codeUnit]string{}, using: map[*usingFile]string{}, unsure: map[*usingFile]string{}}
+	for _, f := range ix.want.files {
+		if why := r.uses(f.text.named); why != "" {
+			e.using[f] = "names " + why
+		}
+		if why := f.text.unread(); why != "" {
+			e.unsure[f] = why
+		}
+	}
 	readers := map[string]string{}
 	if fm := s.in.Config.forDatabase(s.in.Config.dbOf(c.Path)).Database.FilesMap; fm != nil && s.in.Config.dbKind(c.Path) == "migration" {
 		readers[fm.EmbeddedOpen], readers[fm.Migrate] = "reads the embedded migrations", "applies migrations"
@@ -750,21 +756,33 @@ func (s *selection) evidence(c Change, r *dbReach, used map[int]bool, ix *codeIn
 		if why := r.handed(u); why != "" {
 			e.named[u] = first(e.named[u], "may hand the name of "+why+" to the code that sets a database up")
 		}
-		calls, reads := s.kitCalls(ix, u, r, used), readers[u.file+"#"+u.name]
-		switch {
-		case t.blind != "":
-			e.read[u] = t.blind
-		case t.unmade() != "":
-			e.read[u] = "has a statement that takes a name when it is made (" + t.unmade() + ")"
-		case calls != "":
-			e.read[u] = calls
-		case t.folder != "":
-			e.read[u] = "names " + t.folder
-		case reads != "":
-			e.read[u] = reads
+		if why := u.opens(u.dir, ix.want.files, e.using); why != "" {
+			e.named[u] = first(e.named[u], why)
+		}
+		why := first(t.unread(), s.kitCalls(ix, u, r, used))
+		if t.folder != "" {
+			why = first(why, "names "+t.folder)
+		}
+		if why = first(first(why, readers[u.file+"#"+u.name]), u.opens(u.dir, ix.want.files, e.unsure)); why != "" {
+			e.read[u] = why
 		}
 	}
 	return e
+}
+
+// opens says which of the files the unit may open below the directory from, by a name
+// that no text shows whole, of those that are in of, each with what its text does; ""
+// for none. A file of typed queries is read as a file only by code of its own package.
+func (u *codeUnit) opens(from string, files []*usingFile, of map[*usingFile]string) string {
+	if len(u.text.paths) == 0 {
+		return ""
+	}
+	for _, f := range files {
+		if of[f] != "" && (from == u.dir || !f.typed) && slices.ContainsFunc(u.text.paths, func(s string) bool { return f.takenBy(from, s) }) {
+			return "may open " + f.path + ", which " + of[f]
+		}
+	}
+	return ""
 }
 
 // handed returns an object that the file touches and whose name the unit holds
@@ -832,21 +850,14 @@ func (s *selection) kitCalls(ix *codeIndex, u *codeUnit, r *dbReach, used map[in
 	return ""
 }
 
-// lying returns the units that may open a file that lies with the package in dir
-// and names an object that the changed file touches: a test runs in the folder of
-// its package, so code elsewhere may open such a one for it, by a name that no text
-// shows whole.
+// lying returns the units that may open a file below dir that uses what the changed
+// file touches, or may: a test runs in the folder of its package, so code elsewhere
+// may open such a one for it.
 func (e *oldEvidence) lying(ix *codeIndex, dir string) map[*codeUnit]string {
 	found := map[*codeUnit]string{}
-	for _, file := range ix.lying[dir] {
-		why := e.reach.uses(ix.want.files[file])
-		if why == "" {
-			continue
-		}
-		for _, u := range ix.units {
-			if slices.ContainsFunc(u.text.paths, func(s string) bool { return takesFile(dir, s, file) }) {
-				found[u] = "may open " + file + ", which names " + why
-			}
+	for _, u := range ix.units {
+		if why := first(u.opens(dir, ix.want.files, e.using), u.opens(dir, ix.want.files, e.unsure)); why != "" {
+			found[u] = why
 		}
 	}
 	return found
