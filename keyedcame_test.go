@@ -269,7 +269,7 @@ func TestAKeyThatCameAsksEveryPackageThatTheBinaryMayHold(t *testing.T) {
 		{name: "one that a landing had it import", stood: map[string]string{list: lists}, landed: map[string]string{"libs/app/more.go": importing("libs/list")}, want: both, reason: holds + list + " List"},
 		{name: "one that a test file of the package imports", stood: map[string]string{list: lists, "libs/web/more_test.go": strings.Replace(importing("libs/list"), "app", "web_test", 1)}, want: both, reason: holds + list + " List"},
 		{name: "one that a test file of another package imports", stood: map[string]string{list: lists, "libs/app/more_test.go": importing("libs/list")}},
-		{name: "a file of one that does not parse", stood: map[string]string{list: "package list\n\nfunc {\n", "libs/app/more_windows.go": importing("libs/list")}, want: both, reason: cameBlind + ", for " + list + " does not parse"},
+		{name: "a file of one that does not parse", stood: map[string]string{list: "package list\n\nfunc {\n", "libs/app/more_windows.go": importing("libs/list")}, want: both, reason: holds + list + ", which does not parse"},
 
 		// Code generated before the tests are built is in no tree.
 		{name: "a generated one that the map does not know", landed: map[string]string{"libs/app/more.go": importing(gen)}, want: both, reason: holds + lacks(gen)},

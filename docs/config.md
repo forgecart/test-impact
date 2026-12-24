@@ -613,20 +613,19 @@ The tests of the embedding package, for their part, have to read every file thro
 #### A key that came, and an older record
 
 A landing after the map's commit may have brought a test to functions that its record does not hold.
-Where all that a change does to a keyed file is to add keys, such a test that executed a reader runs only where its test binary may hold code that names a changed key, or that uses a function of `every`.
+Where all that a change does to a keyed file is to add keys, such a test that executed a reader runs only where its test binary may hold code that names a changed key, that uses a function of `every`, or that does not parse.
 So the tests whose binary holds code that names the key stay picked, whether they come to that code or not.
 
-That code is looked for by name, in every package that the binary linked when the map was recorded or that the tree under test has it import, in any build.
+That code is looked for by name, in every package that the binary linked when the map was recorded or that the tree under test has it import, in any build; of the test files of the test's own package, only what the test comes to by name counts.
+A method counts wherever its name stands after a dot, but for a field of a parameter or a receiver.
 A package of which the tree lacks generated code stands for the use of each function that its imports led to.
-A method is taken for used wherever its name stands after a dot, but for a field of a parameter or a receiver.
-Of the test files of the test's own package, only what the test comes to by name counts.
 
-Where names do not tell, every such test that executed a reader runs, as for a key that went: the tree under test has no such function of `every`, or it is an `init` function; a recorded test came to one and executed nothing that names it; or a Go file that has to be read does not parse.
+Where names do not tell, every such test runs, as for a key that went: the tree under test has no such function of `every`, or it is an `init` function; or a recorded test came to one and executed nothing that names it.
 
 A test with an older record is missed where a landing has it read the file by its name, start another program that sees the key, or come to
 
 - code that sees every key and that `every` does not list;
-- a function of `every` without its name (by reflection, in a template, or as a method that a library or generated code calls through an interface), where no recorded test did.
+- a function of `every` without its name (by reflection, in a template, or as a method that a library or generated code calls), where no recorded test did.
 
 ### `build`
 

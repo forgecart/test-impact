@@ -1009,8 +1009,8 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 // files at the map's commit (heldGo); and a keyed file of which such a
 // package, or a function that a landing added to another, names a changed
 // key (namedSince), or of which a key came or went, for the tests that read
-// it (keysSince; but at the level stale=came). A file of the change that
-// picks one is reached. Which records are old is judged at every rule's
+// it and may ask for that (keysSince; but at the level stale=came). A file of the
+// change that picks one is reached. Which records are old is judged at every rule's
 // widest level. For any other file of the change an older record is trusted
 // as it stands: its test runs where the record reaches the file by the rules
 // of a change, as every test does, and that its binary links the file's

@@ -418,28 +418,29 @@ func (s *selection) namedSince(file string, came map[string]bool) string {
 // for it all the same where their record is older than the code they run, each with
 // the reason. What a test asks for is read off the functions it executed: such a
 // test may ask for the key through a function that stood already, and that its record
-// does not hold (stale). Where the change only adds keys to the file, the code that
-// may see one is looked for (newKeySeen).
+// does not hold (stale). Where the change only adds keys to the file, and names tell
+// which code may see one (unnamed), that code is looked for (newKeySeen).
 func (s *selection) keysSince(file string) map[int]string {
 	asks := map[int]string{}
 	for _, of := range sortedKeys(mapKeys(s.keyed)) {
 		if !strings.HasSuffix(of, " "+file) {
 			continue
 		}
-		r := s.keyed[of]
-		left, blind := slices.Sorted(maps.Keys(r.left)), ""
+		r, wide := s.keyed[of], "it may ask for that through a function its record does not hold"
+		left := slices.Sorted(maps.Keys(r.left))
 		if r.added {
-			for _, at := range left {
-				if why := s.newKeySeen(of, r, at); why != "" {
-					firstReason(asks, []int{at}, why)
+			blind := once(s, "unnamed "+of, Change{Path: file}, func() string { return s.unnamed(r.entry) })
+			if blind == "" {
+				for _, at := range left {
+					if why := s.newKeySeen(of, r, at); why != "" {
+						firstReason(asks, []int{at}, why)
+					}
 				}
-			}
-			if blind = cmp.Or(s.unnamed(r.entry), r.names.problem); blind == "" {
 				continue
 			}
-			blind = ", for " + blind
+			wide += ", for " + blind
 		}
-		firstReason(asks, left, "it may ask for that through a function its record does not hold"+blind)
+		firstReason(asks, left, wide)
 	}
 	return asks
 }
@@ -692,6 +693,8 @@ type keyDir struct {
 	// external test package has a clause of its own.
 	clauses []string
 	files   []*keyFile
+	// broken is a file of it that does not parse, "" for none.
+	broken string
 	// consts are the declarations of the package's constants by name, each
 	// with its file and the expression of its value; those of its test files
 	// are in testConsts. values holds what those of consts asked for may be.
@@ -773,6 +776,7 @@ func (k *keyNames) dir(p string, tests bool) *keyDir {
 			}
 			parsed, ok := parseForEmbeds(name, body)
 			if !ok {
+				d.broken = name
 				if k.problem == "" {
 					k.problem = name + " does not parse"
 					if k.old {

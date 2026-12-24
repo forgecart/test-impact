@@ -19,9 +19,9 @@ import (
 // through a function that sees every key (KeyedEmbed.Every), and by its name. So
 // where all that a change does to the file is to add keys, such a test runs only
 // where its binary may hold code that uses such a function, or that names a key
-// that came. That is read by name off the tree under test, every file of every
-// build, and errs wide. Of the test files of the test's own package only what the
-// test comes to by name counts (testReaders).
+// that came (newKeySeen). That is read by name off the tree under test, every file
+// of every build, and errs wide. Of the test files of the test's own package only
+// what the test comes to by name counts (testReaders).
 //
 // A test that breaks in one of these ways is left out. A landing has it come to a
 // function of Every that runs without its name, and no recorded test did (unnamed),
@@ -45,7 +45,8 @@ func (s *selection) onlyAdds(base, after map[string][]byte) bool {
 }
 
 // newKeySeen says how the test at place at may see a key that came to the file of
-// r, which of names, "" for no way.
+// r, which of names, "" for no way: through code of its binary that uses a function
+// of Every, that names the key, or that does not parse.
 func (s *selection) newKeySeen(of string, r *keyReach, at int) string {
 	for _, key := range r.entry.Every {
 		// What comes to another function of Every names that one.
@@ -58,6 +59,9 @@ func (s *selection) newKeySeen(of string, r *keyReach, at int) string {
 			why := ""
 			r.names.namers(p, func(key, named string) { why = cmp.Or(why, show(key)+", which names "+named) },
 				func(file, what, named string) { why = cmp.Or(why, "the "+what+" in "+file+", which names "+named) })
+			if broken := r.names.dir(p, false).broken; broken != "" {
+				why = cmp.Or(why, broken+", which does not parse")
+			}
 			return why
 		})
 		if why != "" {
