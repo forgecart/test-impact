@@ -224,6 +224,42 @@ service Billing {
 	}
 }
 
+// The text of an option names what it asks for, and no word of the file does.
+func TestTheTextOfAnOptionNamesAMessage(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, value string
+		// holds is whether what it stands in holds Way, and says whether the
+		// texts of the file have the name shop.v1.Way, or may have.
+		holds, says bool
+	}{
+		{"an expression", `"this != shop.v1.Way.WAY_SEA"`, true, true},
+		{"one in the other quotes", `'this != shop.v1.Way.WAY_SEA'`, true, true},
+		{"a text of two strings", `"this != shop.v1." 'Way.WAY_SEA'`, true, true},
+		{"a name of two strings", `"this != shop.v1.W" "ay.WAY_SEA"`, true, true},
+		{"two texts", `{ id: "shop.v1.W" text: "ay" }`, false, false},
+		{"the second of two texts", `{ id: "way" text: "shop.v1.Way" }`, true, true},
+		{"a name behind a new line", `"this !=\nWay.WAY_SEA"`, true, false},
+		{"a name in quotes", `"{\"type\": \"Way\"}"`, true, false},
+		{"a word of a sentence", `"The Way it goes."`, true, false},
+		{"a longer word", `"shop.v1.Ways"`, false, true},
+		{"a letter by its number", `"shop.v1.W\x61y"`, true, true},
+		{"one by its number in eights", `"\127ay"`, true, true},
+		{"a pattern", `"^\\w+\\.[0-9]\\u$"`, false, false},
+		{"other signs", `"\a\b\f\r\t\v\'\"\?ä"`, false, false},
+		{"a letter of another alphabet", `"ŁWay"`, true, false},
+		{"no text", "WAY_SEA", false, false},
+	} {
+		file := parse(t, "message Rule { int32 of = 1 [(rule) = "+c.value+"]; }")
+		if got := protofile.Holders(map[string][]protofile.File{"a": {file}}, map[string]bool{"Way": true})["a"]["Rule"]; got != c.holds {
+			t.Errorf("%s: its message holds Way = %v, want %v", c.name, got, c.holds)
+		}
+		if texts := file.Texts(); (strings.Contains(texts, "shop.v1.Way") || strings.Contains(texts, `\`)) != c.says {
+			t.Errorf("%s: the texts of its file are %q, want the full name in them = %v", c.name, texts, c.says)
+		}
+	}
+}
+
 func TestWhatAFileSaysOfItsNamesIsRead(t *testing.T) {
 	t.Parallel()
 	file := parse(t, ordersFile+`

@@ -205,6 +205,14 @@ func (s *selection) dataUses(of *protoChange) []generatedUses {
 
 func (s *selection) readDataUses(of *protoChange) []generatedUses {
 	p := s.protoSources()
+	// A package a landing changed may import one that it did not at the map's
+	// commit.
+	landed := map[string]bool{}
+	for _, c := range s.in.Since {
+		if strings.HasSuffix(c.Path, ".go") {
+			landed[path.Dir(c.Path)] = true
+		}
+	}
 	var out []generatedUses
 	for _, dir := range slices.Sorted(maps.Keys(s.in.Map.Packages)) {
 		same, pkg := s.namesIn(of, dir)
@@ -247,7 +255,7 @@ func (s *selection) readDataUses(of *protoChange) []generatedUses {
 				}
 			})
 		}
-		for _, user := range s.ix.importers[dir] {
+		for _, user := range slices.Concat(s.ix.importers[dir], sortedKeys(landed)) {
 			for _, file := range slices.Concat(s.in.Source.GoFiles(user), s.in.Source.TestFiles(user)) {
 				if !p.tree[file] {
 					continue

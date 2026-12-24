@@ -216,6 +216,10 @@ var pages = []any{(*deskv1.Order)(nil), deskv1.Way_name, deskv1.ShelfNotes}
 
 func Pages() string { return fmt.Sprint(pages, deskv1.File_desk_v1_desk_proto.Messages().Get(0)) }
 `,
+	"gen/notes-v1/notes.go": `package notes
+
+func Write(d protoreflect.Descriptor) string { return string(d.FullName()) }
+`,
 	"gen/billing/v1/billing.pb.go": `package billingv1
 
 import deskv1 "example.com/repo/gen/desk/v1"
@@ -797,6 +801,48 @@ func TestAMessageIsHeldThroughFilesAndFiles(t *testing.T) {
 	}}.plan(t)
 	if want := []string{"TestBills", "TestCard", "TestInvoice", "TestOrder", "TestPlace", "TestRate", "TestRaw", "TestVoucher"}; !slices.Equal(got, want) {
 		t.Errorf("picked %q, want %q (reasons %q, notes %q)", got, want, reasons, plan.Notes)
+	}
+}
+
+// A rule in the text of an option asks for a value of an enum by its full name:
+// the message it is a rule for holds the enum, in a file that does not import
+// that of the enum too, and so does what holds the message.
+func TestAMessageIsHeldByTheRuleOfAnother(t *testing.T) {
+	t.Parallel()
+	const box, report = "gen/stock/v1/stock.pb.go#Box.GetWay", "gen/report/v1/report.pb.go#Report.GetBox"
+	stock := func(rule string) string {
+		return "syntax = \"proto3\";\npackage stock.v1;\noption go_package = \"example.com/repo/gen/stock/v1;stockv1\";\nmessage Box { int32 way = 1 [(rule) = \"" + rule + "\"]; }\n"
+	}
+	ruled := deskEdit("string name = 1;", "string name = 1 [(rule) = \"this != 'desk.v1.Speed'\"];")
+	speed := []string{"SPEED_UNSPECIFIED = 0;", "SPEED_UNSPECIFIED = 0;\n  SPEED_FAST = 1;"}
+	for _, c := range []struct {
+		name             string
+		file, stock, ran string
+		edit, want       []string
+	}{
+		{"a message of the file", ruled, "", box, speed, []string{"TestRaw", "TestShelf", "TestSpeed"}},
+		{"one of a file that does not import it", deskProto, stock("this != desk.v1.Speed.SPEED_FAST"), box, speed, []string{"TestRate", "TestRaw", "TestSpeed"}},
+		{"one whose rule has a letter by its number", deskProto, stock(`this != desk.v1.Sp\x65ed.SPEED_FAST`), box, speed, []string{"TestRate", "TestRaw", "TestSpeed"}},
+		{"what holds that one", deskProto, stock("this != desk.v1.Speed.SPEED_FAST"), report, speed, []string{"TestRate", "TestRaw", "TestSpeed"}},
+		{"a rule that asks for what went", deskProto, stock("this != desk.v1.Speed.SPEED_FAST"), box, []string{"enum Speed {\n  SPEED_UNSPECIFIED = 0;\n}\n", ""}, []string{"TestRate", "TestRaw", "TestSpeed"}},
+		{"a rule that asks for another one", deskProto, stock("this != desk.v1.Way.WAY_SEA"), box, speed, []string{"TestRaw", "TestSpeed"}},
+		{"one that asks for what holds it", deskProto, stock("billing.v1.Invoice{}.order.sku == ''"), box, []string{"string sku = 1;", "bytes sku = 1;"}, []string{"TestBills", "TestInvoice", "TestOrder", "TestPlace", "TestRate", "TestRaw", "TestVoucher"}},
+	} {
+		more := map[string]string{
+			deskFile:                       c.file,
+			"proto/report/v1/report.proto": "syntax = \"proto3\";\npackage report.v1;\nimport \"stock/v1/stock.proto\";\noption go_package = \"example.com/repo/gen/report/v1;reportv1\";\nmessage Report { stock.v1.Box box = 1; }\n",
+		}
+		if c.stock != "" {
+			more["proto/stock/v1/stock.proto"] = c.stock
+		}
+		got, reasons, plan := deskCase{desk: edited(c.file, c.edit[0], c.edit[1]), more: more, change: func(in *testimpact.Input) {
+			at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestRate" })
+			in.Map.Funcs = append(in.Map.Funcs, c.ran)
+			in.Map.Tests[at].Executed = append(in.Map.Tests[at].Executed, len(in.Map.Funcs)-1)
+		}}.plan(t)
+		if !slices.Equal(got, c.want) || len(plan.Notes) > 0 {
+			t.Errorf("%s: picked %q, want %q (reasons %q, notes %q)", c.name, got, c.want, reasons, plan.Notes)
+		}
 	}
 }
 

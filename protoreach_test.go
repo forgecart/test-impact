@@ -250,6 +250,7 @@ func TestCodeThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 		{"it hands it to one of two, of which the first takes anything", shelf, seeing("to.Publish(file)", "func (book) Publish(of ...any) { docs.Write(of) }", "func (page) Publish(of protoreflect.FileDescriptor) {}"), "hands a descriptor to the method Publish"},
 		{"it hands it to one of two that takes anything", shelf, seeing("to.Publish(file)", "func (page) Publish(of protoreflect.FileDescriptor) {}", "func (book) Publish(of ...any) { docs.Write(of) }"), "hands a descriptor to the method Publish"},
 		{"it asks protobuf's first module", shelf, strings.Replace(seeing("proto.MessageType(string(name))"), `"example.com/other/docs"`, `"github.com/golang/protobuf/proto"`, 1), "hands descriptors to github.com/golang/protobuf/proto"},
+		{"it lets an expression name any type of a message's file", shelf, strings.Replace(seeing("docs.Types(to.Card)"), `"example.com/other/docs"`, `docs "cel.dev/cel-go/cel"`, 1), "hands descriptors to cel.dev/cel-go/cel"},
 		{"it renders a template", shelf, seeing("to.Execute(nil, names.All)"), "renders a template (Execute)"},
 		{"it runs the go command", shelf, seeing(`exec.Command("go", "vet", "./...")`), "runs the go command"},
 		{"it reads a generated file", shelf, seeing(`read("gen/desk/v1/desk.pb.go")`), "holds the name .pb in a text"},
@@ -263,6 +264,11 @@ func TestCodeThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 		{"it holds the message's name in a sentence", shelf, seeing(`fmt.Sprint("a Shelf of books")`), ""},
 		{"it holds its full name in one", shelf, seeing(`fmt.Sprint("no desk.v1.Shelf here")`), "holds the name Shelf in a text"},
 		{"it names the message's type", shelf, seeing("fmt.Sprint(deskv1.Shelf{})"), "names Shelf, generated for what changed or holds it"},
+		{"it names the type of the field of a oneof", card, seeing("fmt.Sprint(deskv1.Order_Voucher{})"), "names Order_Voucher, generated for what changed or holds it"},
+		{"it names one that has another's name", card, seeing("fmt.Sprint(deskv1.Order_Card_{})"), "names Order_Card_, generated for what changed or holds it"},
+		{"it names the type that makes one", card, seeing("fmt.Sprint(deskv1.Order_builder{})"), "names Order_builder, generated for what changed or holds it"},
+		{"it names that of another's field", shelf, seeing("fmt.Sprint(deskv1.Order_Voucher{})"), ""},
+		{"it does so where the import does not say the package's name", shelf, strings.Replace(seeing("fmt.Sprint(deskv1.Shelf{})"), "deskv1 ", "", 1), "names Shelf, generated for what changed or holds it"},
 		{"it does so by an import of all names of the package", shelf, strings.Replace(seeing("fmt.Sprint(Shelf{})"), "deskv1 ", ". ", 1), "names Shelf, generated for what changed or holds it"},
 		{"it names another's", shelf, seeing("fmt.Sprint(deskv1.Card{})"), ""},
 		{"it names the type of one that holds it", card, seeing("fmt.Sprint(deskv1.PlaceRequest{})"), "names PlaceRequest, generated for what changed or holds it"},
@@ -338,17 +344,67 @@ func TestADeclarationThatCanMeetWhatChangedReachesTheTestsThatNameIt(t *testing.
 		{"an interface and a function's type that take one", "type racks interface{ Put(deskv1.Shelf) }\n\ntype put func(deskv1.Shelf)", "var r racks; var p put; _, _ = r, p", nil},
 		{"a type of a message that did not change", "type Rack = deskv1.Card", "_ = Rack{}", nil},
 		{"a variable that is never named", "var _ = deskv1.Shelf{}", "_ = 1", nil},
+		{"one that says what the type has", "var _ labels = (*deskv1.Shelf)(nil)", "_ = 1", nil},
+		{"one whose value a function is handed", "var _ = keep(&deskv1.Shelf{})", "_ = 1", []string{"TestIdle", "TestSees"}},
+		{"one whose type a function is given", "var _ = keep[deskv1.Shelf]()", "_ = 1", []string{"TestIdle", "TestSees"}},
+		{"one whose value a function hands back", "func made(of any) any { return of }\n\nvar _ = made(&deskv1.Shelf{})", "_ = 1", nil},
+		{"one that new makes", "var _ = []proto.Message{new(deskv1.Shelf), (*deskv1.Card)(nil)}", "_ = 1", nil},
+		{"one beside a call that looks like that", "var _ = []any{deskv1.Shelf{}, (*names.Keep)(nil)}", "_ = 1", []string{"TestIdle", "TestSees"}},
+		{"one that new makes of what a function returns", "var _ = new(keep(deskv1.Shelf{}))", "_ = 1", []string{"TestIdle", "TestSees"}},
+		{"one that a channel hands over", "var _ = <-shelves(deskv1.Shelf{})", "_ = 1", []string{"TestIdle", "TestSees"}},
+		{"one that a channel in it hands over", "var _ = []any{deskv1.Shelf{}, <-shelves}", "_ = 1", []string{"TestIdle", "TestSees"}},
+		{"one that a function in it keeps, which nobody called", "var _ = func() { keep(deskv1.Shelf{}) }", "_ = 1", nil},
+		{"one beside what a function is handed", "var (\n\t_ = deskv1.Shelf{}\n\t_ = keep(1)\n)", "_ = 1", nil},
+		{"one beside another whose value a function is handed", "var (\n\t_ = keep(1)\n\t_ = keep(deskv1.Shelf{})\n)", "_ = 1", []string{"TestIdle", "TestSees"}},
 		{"a name in a text of a constant", `const shelf = "desk.v1.Shelf"`, "_ = 1", []string{"TestIdle", "TestSees"}},
 		{"a function that asks the registry, in a variable", "var find = func() { t, _ := types.FindMessageByName(name); t.Descriptor().Fields() }", "_ = 1", []string{"TestIdle", "TestSees"}},
 		{"a variable set to what lists a descriptor", "var all = deskv1.File_desk_v1_desk_proto.Messages()", "_ = 1", []string{"TestIdle", "TestSees"}},
 	} {
 		got, reasons, _ := deskCase{desk: shelf, more: map[string]string{
 			seeFile: "package see\n\nfunc See() { " + c.see + " }\n",
-			holder:  "package see\n\nimport deskv1 \"example.com/repo/gen/desk/v1\"\n\n" + c.holds + "\n",
+			holder:  "package see\n\nimport (\n\tdeskv1 \"example.com/repo/gen/desk/v1\"\n\t\"example.com/repo/libs/names\"\n)\n\n" + c.holds + "\n",
 		}}.plan(t)
 		got = slices.DeleteFunc(got, func(name string) bool { return name != "TestIdle" && name != "TestSees" })
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, c.want, reasons)
+		}
+	}
+}
+
+// What a variable does as the process starts is the same in every test of a
+// binary. Where one of them answers for it, it is one of those that are asked: a
+// cheaper one that has nothing to do with the file does not run.
+func TestATestThatIsAskedAnswersForWhatAVariableDoesAtStart(t *testing.T) {
+	t.Parallel()
+	const holder = "libs/see/holder.go"
+	probe := testimpact.Levels{Startup: "probe"}
+	const cheapest = "the cheapest test of its binary"
+	for _, c := range []struct {
+		name, desk, holds, how string
+		levels                 testimpact.Levels
+		// executes is set where TestCancel executed a function of a variable.
+		executes bool
+	}{
+		{"a function is handed its value", shelf, "var _ = keep(&deskv1.Shelf{})", cheapest, probe, false},
+		{"it is made with what may fail", shelf, "func pair(of, by any) any { return []any{of, by} }\n\nvar _ = pair(&deskv1.Shelf{}, regexp.MustCompile(\"a\"))", cheapest, testimpact.Levels{}, false},
+		{"a function is handed a value of an enum", renumbered, "var _ = keep(deskv1.Way_WAY_SEA)", cheapest, probe, false},
+		{"a function in it is one a test executed", shelf, "var name = func() string { return reflect.TypeFor[deskv1.Shelf]().Field(1).Name }", "executed a function of a package-level variable of " + holder + ", which names Shelf", testimpact.Levels{}, true},
+	} {
+		plan := func(holds string) map[string]string {
+			_, reasons, _ := deskCase{desk: c.desk, levels: c.levels, more: map[string]string{
+				holder: "package see\n\nimport (\n\t\"reflect\"\n\t\"regexp\"\n\n\tdeskv1 \"example.com/repo/gen/desk/v1\"\n)\n\n" + holds + "\n",
+			}, change: func(in *testimpact.Input) {
+				if at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestCancel" }); c.executes {
+					in.Map.Funcs = append(in.Map.Funcs, holder+"#(vars)")
+					in.Map.Tests[at].Executed = append(in.Map.Tests[at].Executed, len(in.Map.Funcs)-1)
+				}
+			}}.plan(t)
+			return reasons
+		}
+		// TestCancel is the cheapest of the tests that executed code of the file.
+		before, got := plan("var _ = 1"), plan(c.holds)
+		if before["e2e/a TestCancel"] != "" || !strings.Contains(got["e2e/a TestCancel"], c.how) || len(got) != len(before)+1 {
+			t.Errorf("%s: picked %q, and without that %q", c.name, got, before)
 		}
 	}
 }
@@ -397,6 +453,9 @@ func TestAWayIsFoundByItsWordsAlone(t *testing.T) {
 		{name: "nothing", imports: `"fmt"`, body: "fmt.Sprint(1)"},
 		{name: "a list", body: "of.Messages().Get(0)", how: "(Messages)"},
 		{name: "a list that is handed on", imports: `"google.golang.org/protobuf/reflect/protoreflect"`, body: "defer ask(of.Messages)", how: "(Messages)"},
+		{name: "one whose dot ends the line above", body: "of.\n\t\tMessages().\n\t\tGet(0)", how: "(Messages)"},
+		{name: "one behind a comment", body: "of. // the file\n\t\tMessages().Get(0)", how: "(Messages)"},
+		{name: "one behind a comment on its line", body: "of. /* the file */ Messages().Get(0)", how: "(Messages)"},
 		{name: "a field of that name", imports: `"fmt"`, body: "fmt.Sprint(of.Messages == nil)"},
 		{name: "a finder", body: "of.FindMessageByName(name).Descriptor().Fields()", how: "(FindMessageByName)"},
 		{name: "a template", body: "of.Execute(nil, name)", how: "renders a template (Execute)"},
@@ -412,6 +471,11 @@ func TestAWayIsFoundByItsWordsAlone(t *testing.T) {
 		{name: "one that reads descriptors", imports: `"connectrpc.com/grpcreflect"`, body: "grpcreflect.NewStaticReflector(name)", how: "hands descriptors to connectrpc.com/grpcreflect"},
 		{name: "one below a comment that has a line as code has", before: "/*\nPackage see sees\ntype by type.\n*/\n", imports: `"connectrpc.com/grpcreflect"`, body: "grpcreflect.NewStaticReflector(name)", how: "hands descriptors to connectrpc.com/grpcreflect"},
 		{name: "protobuf's first module", imports: `"github.com/golang/protobuf/proto"`, body: "proto.MessageType(name)", how: "hands descriptors to github.com/golang/protobuf/proto"},
+		{name: "a fork of it", imports: `"github.com/gogo/protobuf/proto"`, body: "proto.MessageType(name)", how: "hands descriptors to github.com/gogo/protobuf/proto"},
+		{name: "a fork of that", imports: `"github.com/cosmos/gogoproto/proto"`, body: "proto.MessageType(name)", how: "hands descriptors to github.com/cosmos/gogoproto/proto"},
+		{name: "one whose expressions name types", imports: `"github.com/google/cel-go/common/types"`, body: "types.NewRegistry(of)", how: "hands descriptors to github.com/google/cel-go/common/types"},
+		{name: "one that writes for a schema registry", imports: `"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/serde/protobuf"`, body: "protobuf.NewSerializer(of)", how: "hands descriptors to github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/serde/protobuf"},
+		{name: "protobuf itself", imports: `"google.golang.org/protobuf/proto"`, body: "proto.Marshal(of)"},
 		{name: "a directory of generated code", body: `ask("gen/desk")`, how: "holds the name gen/desk"},
 		{name: "a package of generated code by the end of its path", body: `ask("../desk/v1")`, how: "holds the name desk/v1"},
 		{name: "a file of a service's code", body: `ask("desk.connect.go")`, how: "holds the name .connect.go"},
@@ -422,6 +486,7 @@ func TestAWayIsFoundByItsWordsAlone(t *testing.T) {
 		{name: "a field that holds one", imports: `"fmt"`, body: "fmt.Sprint(of.layout)", how: "hands a descriptor to fmt"},
 		{name: "one before a comment", imports: `"fmt"`, body: "fmt.Sprint(of.layout /* its file */)", how: "hands a descriptor to fmt"},
 		{name: "one that is taken for another type", imports: `"fmt"`, body: "fmt.Sprint(of.layout.(file))", how: "hands a descriptor to fmt"},
+		{name: "one that is, on the next line", imports: `"fmt"`, body: "fmt.Sprint(of.layout.\n\t\t(file))", how: "hands a descriptor to fmt"},
 		{name: "a field that holds some", imports: `"fmt"`, body: "fmt.Sprint(of.layouts...)", how: "hands a descriptor to fmt"},
 		{name: "a list of one that is handed on, where no package of protobuf's is named", body: "defer ask(of.layout.Messages)", how: "(Messages)"},
 		{name: "the registry itself", imports: "\"fmt\"\n\t\"google.golang.org/protobuf/reflect/protoregistry\"", body: "fmt.Sprint(protoregistry.GlobalFiles)", how: "hands a descriptor to fmt"},
@@ -434,6 +499,26 @@ func TestAWayIsFoundByItsWordsAlone(t *testing.T) {
 			see += "import (\n\t" + c.imports + "\n)\n\n"
 		}
 		_, reasons, _ := deskCase{desk: edited(file, "string wood = 1;", "string wood = 1;\n    string row = 2;"), more: map[string]string{deskFile: file, seeFile: see + "func See() { " + c.body + " }\n", kept: keeps[kept], names: keeps[names]}}.plan(t)
+		if reason := reasons["e2e/a TestSees"]; (reason != "") != (c.how != "") || !strings.Contains(reason, c.how) {
+			t.Errorf("%s: TestSees is picked for %q, want %q", c.name, reason, c.how)
+		}
+	}
+}
+
+// An import that gives a package no name stands for the one in its clause,
+// which its path need not say: a proto file has it, or a Go file of the tree.
+func TestAPackageIsCalledByTheNameInItsClause(t *testing.T) {
+	t.Parallel()
+	const labels = "package labels\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nvar Schema protoreflect.FileDescriptor\n\nfunc Write(of protoreflect.FileDescriptor) {}\n"
+	for _, c := range []struct{ name, imports, body, how string }{
+		{"a type of a proto file's", `"example.com/repo/gen/desk/v1"`, "fmt.Sprint(deskv1.Shelf{})", "names Shelf"},
+		{"a variable of one of the tree", `"example.com/repo/libs/names"`, "fmt.Sprint(labels.Schema)", "hands a descriptor to fmt"},
+		{"a function of it", `"example.com/repo/libs/names"`, "labels.Write(file)", ""},
+		{"one of a package that a build makes", `"example.com/repo/gen/notes-v1"`, "notes.Write(file)", "hands a descriptor to the method Write"},
+		{"one of a package of another name", `labels "example.com/repo/gen/notes-v1"`, "labels.Write(file)", ""},
+	} {
+		see := "package see\n\nimport (\n\t\"fmt\"\n\n\t" + c.imports + "\n\t\"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(file protoreflect.FileDescriptor) { " + c.body + " }\n"
+		_, reasons, _ := deskCase{desk: shelf, more: map[string]string{seeFile: see, "libs/names/names.go": labels}}.plan(t)
 		if reason := reasons["e2e/a TestSees"]; (reason != "") != (c.how != "") || !strings.Contains(reason, c.how) {
 			t.Errorf("%s: TestSees is picked for %q, want %q", c.name, reason, c.how)
 		}
@@ -752,6 +837,28 @@ func TestCodeThatLandedAndCanMeetWhatChangedKeepsEveryTest(t *testing.T) {
 		picked := slices.Contains(got, "TestIdle")
 		if picked != (c.why != "") || !strings.Contains(reasons["e2e/a TestIdle"], c.why) {
 			t.Errorf("%s: TestIdle is picked = %v for %q, want %q", c.name, picked, reasons["e2e/a TestIdle"], c.why)
+		}
+	}
+}
+
+// What landed may import a package that its own did not at the map's commit, and
+// use a descriptor that one keeps.
+func TestCodeThatLandedCanMeetWhatChangedThroughAPackageItImportsNow(t *testing.T) {
+	t.Parallel()
+	const reflects = "\"google.golang.org/protobuf/reflect/protoreflect\"\n"
+	for _, c := range []struct{ name, desk, landed, why string }{
+		{"a value of an enum that has another number", renumbered, "package see\n\nimport (\n\t\"fmt\"\n\n\tdeskv1 \"example.com/repo/gen/desk/v1\"\n)\n\nfunc See() { fmt.Sprint(deskv1.Way_WAY_SEA) }\n", "names Way_WAY_SEA of the generated code"},
+		{"a variable of it", shelf, "package see\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/repo/libs/names\"\n)\n\nfunc See() { fmt.Sprint(names.Schema) }\n", "hands a descriptor to fmt"},
+		{"a field of a type of it", shelf, "package see\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/repo/libs/names\"\n)\n\nfunc See(one names.Page) { fmt.Sprint(one.Of) }\n", "hands a descriptor to fmt"},
+		{"a name it keeps to itself", shelf, "package see\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/repo/libs/names\"\n)\n\nfunc See(one names.Page) { fmt.Sprint(one.text) }\n", ""},
+	} {
+		_, reasons, _ := deskCase{desk: c.desk, levels: testimpact.Levels{Stale: "came"}, landed: map[string]fileEdit{seeFile: {"package see\n\nfunc See() {}\n", c.landed}}, more: map[string]string{
+			"libs/names/names.go": "package names\n\nimport " + reflects + "\nvar Schema protoreflect.FileDescriptor\n\ntype Page struct{ Of, text protoreflect.FileDescriptor }\n",
+		}, change: func(in *testimpact.Input) {
+			in.Map.Packages["libs/see"], in.Map.Packages["e2e/a"] = testimpact.Package{}, testimpact.Package{Imports: []string{"libs/see"}}
+		}}.plan(t)
+		if reason := reasons["e2e/a TestIdle"]; (reason != "") != (c.why != "") || !strings.Contains(reason, c.why) {
+			t.Errorf("%s: TestIdle is picked for %q, want %q", c.name, reason, c.why)
 		}
 	}
 }

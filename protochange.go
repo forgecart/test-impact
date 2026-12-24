@@ -26,8 +26,9 @@ import (
 //   - the tests that executed code generated for a message, an enum or a
 //     service that changed, came or went, or for one that holds such a one, to
 //     the end: a message with a field, a oneof or a map of it, or in which it
-//     is declared, in this file or in one that imports it, and an rpc that
-//     takes or returns it (protofile.Holders). A message is handled by its
+//     is declared, in this file or in one that imports it, an rpc that takes
+//     or returns it, and either of them whose option names it in a text, as the
+//     rule of a validator does (protofile.Holders). A message is handled by its
 //     holder's code too, and an enum's values are read through the message
 //     that holds them, without a call of the enum's own code;
 //   - the tests that read its descriptor by its variable (descriptorReaders);
@@ -279,11 +280,11 @@ func (s *selection) readProtoChange(of *protoChange) (whole string) {
 	return ""
 }
 
-// readImporters reads the proto files that import the changed one, directly or
-// through others, in the tree under test: what one held before, and no more, is
-// a change of its own. It says why what changed cannot be followed: one that
-// does not parse, or a name that came (is against before) that another file has
-// too.
+// readImporters reads the proto files that import the changed one, or name what
+// it declares in the text of an option, directly or through others, in the tree
+// under test: what one held before, and no more, is a change of its own. It says
+// why what changed cannot be followed: one that does not parse, or a name that
+// came (is against before) that another file has too.
 func (s *selection) readImporters(of *protoChange, is protofile.File, before []protofile.File) (whole string) {
 	lister, ok := s.in.Source.(ListSource)
 	var listed []string
@@ -303,6 +304,7 @@ func (s *selection) readImporters(of *protoChange, is protofile.File, before []p
 		}
 	}
 	of.every, of.dirs[of.file] = map[string][]protofile.File{of.file: of.files[of.file]}, of.dir
+	texts := map[string]string{}
 	for _, file := range slices.Sorted(slices.Values(listed)) {
 		if file == of.file || !s.in.Config.ProtoSource(file) {
 			continue
@@ -312,7 +314,7 @@ func (s *selection) readImporters(of *protoChange, is protofile.File, before []p
 		if !ok {
 			return file + " cannot be read"
 		}
-		of.every[file] = []protofile.File{f}
+		of.every[file], texts[file] = []protofile.File{f}, f.Texts()
 		if dir, _, ok := goPackage(src, s.in.Config); ok {
 			of.dirs[file] = dir
 		}
@@ -323,15 +325,20 @@ func (s *selection) readImporters(of *protoChange, is protofile.File, before []p
 		}
 	}
 	for queue := []string{of.file}; len(queue) > 0; queue = queue[1:] {
+		// A text with a letter that is written by its number may have any name.
+		names := []string{`\`}
+		for _, f := range of.every[queue[0]] {
+			names = append(names, f.Registers()...)
+		}
 		for _, file := range slices.Sorted(maps.Keys(of.every)) {
 			f := of.every[file][0]
 			// A file is imported by its path from one of the directories the
 			// generator was given.
 			at := slices.IndexFunc(f.Imports, func(name string) bool { return strings.HasSuffix("/"+queue[0], "/"+name) })
-			if at < 0 {
+			switch {
+			case at < 0 && !slices.ContainsFunc(names, func(name string) bool { return strings.Contains(texts[file], name) }):
 				continue
-			}
-			if f.PassesOn(f.Imports[at]) {
+			case at >= 0 && f.PassesOn(f.Imports[at]):
 				return file + " declares all of it again (import public)"
 			}
 			if of.files[file] == nil {

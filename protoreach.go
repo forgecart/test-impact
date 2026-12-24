@@ -37,9 +37,9 @@ import (
 //     such a message or such a service, for the one it stands in (Parent);
 //   - what is handed a descriptor and cannot be asked what it does with it: a
 //     library outside the workspace, a template, and the packages whose work
-//     is to read descriptors, as for a newcomer (protoseers.go), with those of
-//     protobuf's first module for Go (oldProtobuf) and with the registry that
-//     makes messages of every type of a file (NewTypes);
+//     is to read descriptors, as for a newcomer (protoseers.go), with those
+//     that go from any message to the file it is of (fileReaders) and with the
+//     registry that makes messages of every type of a file (NewTypes);
 //   - its name in a text, to ask one of these for it;
 //   - its Go type, or that of a message that holds it, in code that names one
 //     and may read its fields by reflection, and the constants and variables
@@ -66,15 +66,19 @@ import (
 // As for a newcomer, the code asked is that of the map's commit, which the
 // tests were recorded with, each test answers for the functions it executed,
 // and what a text does not show is what protoseers.go lists: a library that
-// reads the registry of its own accord, and a name that is read from a file or
-// put together from parts.
+// reads the registry of its own accord, or the file of a message it is handed,
+// and is none of fileReaders, and a name that is read from a file or put together
+// from parts.
 
 // routes are the ways that lead to what changed in a proto file, whose Go code
 // goes to dir, in the files of the tree under test.
 type routes struct {
-	in   Input
-	tree map[string]bool
-	dir  string
+	in    Input
+	tree  map[string]bool
+	dir   string
+	inner func(importPath string) (dir, clause string, ok bool)
+	// generated are the directories that the code of proto files goes to.
+	generated map[string]bool
 	// changed are the names of the messages and the enums that changed or hold
 	// one that did, of the values, the services and the rpcs that did, and
 	// takes and returns the rpcs that take, or return, such a message.
@@ -86,9 +90,9 @@ type routes struct {
 	// ways are the names of the methods that can lead to it.
 	ways map[string]bool
 	// types are the names that generated Go code gives the messages that
-	// changed or hold one that did, by the package's directory, interfaces
-	// those of a service that changed, in dir or below it, and enums those of
-	// the enums that did.
+	// changed or hold one that did, and the types made for them, by the
+	// package's directory, interfaces those of a service that changed, in dir
+	// or below it, and enums those of the enums that did.
 	types             map[string]map[string]bool
 	interfaces, enums map[string]bool
 	// uses are what code of the workspace reads of the generated constants and
@@ -99,11 +103,13 @@ type routes struct {
 	// letter: most words of a file are none by that. places are the names of
 	// the generated code and of its directories, which count outside the
 	// imports, and visible the names that stand for a descriptor behind a dot,
-	// by the package that would name them.
-	marks   map[string]mark
-	starts  [256]uint32
-	places  []string
-	visible map[string]map[string]bool
+	// by the package that would name them: for code that landed those of every
+	// package, for the map does not say what it imports.
+	marks        map[string]mark
+	starts       [256]uint32
+	places       []string
+	visible      map[string]map[string]bool
+	importsEvery bool
 	// differs are the files that changed since the map's commit, funcs the
 	// functions of a package that a descriptor was handed to, named what is
 	// known of their parameters, and methods the names of the methods in a file.
@@ -256,8 +262,9 @@ func (s *selection) protoMeeting(of *protoChange, left map[int]string) *protoSee
 	for at := range left {
 		binaries[s.in.Map.Tests[at].Package] = true
 	}
+	o.ix = s.ix.among(left)
 	for _, dir := range slices.Sorted(maps.Keys(s.in.Map.Packages)) {
-		if !slices.ContainsFunc(s.ix.linkers[dir], func(at int) bool { return left[at] != "" }) {
+		if len(o.ix.linkers[dir]) == 0 {
 			continue
 		}
 		for _, file := range s.in.Source.GoFiles(dir) {
@@ -314,11 +321,11 @@ func (s *selection) meetingSources(of *protoChange) *protoSources {
 		p.changed[c.Path] = true
 	}
 	r := &routes{
-		in: s.in, tree: shared.tree, dir: of.dir, changed: maps.Clone(of.names), takes: map[string]bool{}, returns: map[string]bool{}, calls: map[string][]string{}, procedures: map[string]bool{}, types: map[string]map[string]bool{}, interfaces: map[string]bool{}, enums: map[string]bool{},
+		in: s.in, tree: shared.tree, dir: of.dir, inner: s.packageAt, generated: map[string]bool{}, changed: maps.Clone(of.names), takes: map[string]bool{}, returns: map[string]bool{}, calls: map[string][]string{}, procedures: map[string]bool{}, types: map[string]map[string]bool{}, interfaces: map[string]bool{}, enums: map[string]bool{},
 		uses: s.dataUses(of), ways: map[string]bool{"Messages": true, "Enums": true, "RangeMessages": true, "RangeEnums": true},
 		visible: map[string]map[string]bool{}, differs: p.changed, funcs: map[string]map[string]*routeFunc{}, named: map[string]bool{}, methods: map[string]map[string]bool{},
 	}
-	n := newcomersOf(p.gained, s.in.Config.PackageDir)
+	n := newcomersOf(p.gained, s.packageAt)
 	n.came, n.routes = true, r
 	list := func(kinds ...string) {
 		for _, kind := range kinds {
@@ -326,6 +333,9 @@ func (s *selection) meetingSources(of *protoChange) *protoSources {
 				n.lists[name] = true
 			}
 		}
+	}
+	for _, dir := range of.dirs {
+		r.generated[dir] = true
 	}
 	for file, versions := range of.files {
 		for _, f := range versions {
@@ -403,7 +413,14 @@ func (r *routes) read(d protofile.Declared, file string, of *protoChange) {
 			if r.types[dir] == nil {
 				r.types[dir] = map[string]bool{}
 			}
-			r.types[dir][goTypeName(d.Path)] = true
+			typ := goTypeName(d.Path)
+			r.types[dir][typ], r.types[dir][typ+"_builder"] = true, true
+			for _, member := range d.Members() {
+				// The field of a oneof has a type of its own, with a "_" where
+				// another one has the name.
+				field := typ + "_" + goTypeName([]string{member})
+				r.types[dir][field], r.types[dir][field+"_"] = true, true
+			}
 		case changed && d.Kind == "enum":
 			r.enums[goTypeName(d.Path)] = true
 			// The registry finds a value by its own name.
@@ -454,6 +471,7 @@ func (r *routes) gatherMarks(n newcomers) {
 // of the rpcs that take or return it count there too.
 func (r *routes) landed(n newcomers) newcomers {
 	more := *r
+	more.visible, more.importsEvery = map[string]map[string]bool{}, true
 	n.routes, n.idents = &more, maps.Clone(n.idents)
 	for _, names := range append(slices.Collect(maps.Values(r.types)), r.interfaces, r.enums) {
 		for name := range names {
@@ -493,7 +511,8 @@ func (r *routes) near(n newcomers, dir string, src []byte) bool {
 		if r.starts[word[0]]&(1<<min(len(word), 31)) == 0 && !(len(word) > 9 && descriptorEnds[word[len(word)-1]]) {
 			continue
 		}
-		dotted, as := start > 0 && src[start-1] == '.', r.marks[string(word)]
+		as := r.marks[string(word)]
+		dotted := as != 0 && behindDot(src[:start])
 		switch {
 		case as&markWord != 0, as&markSelected != 0 && dotted, len(word) > 5 && namesDescriptor(string(word)):
 			return true
@@ -518,12 +537,30 @@ var wordBytes, descriptorEnds = func() (words, ends [256]bool) {
 	return words, ends
 }()
 
+// behindDot reports whether a name that follows a text in a Go file may be
+// selected of something: the dot may end a line above, and a comment may stand
+// between the two.
+func behindDot(text []byte) bool {
+	before := bytes.TrimRight(text, " \t\r\n")
+	switch {
+	case bytes.HasSuffix(before, []byte(".")), bytes.HasSuffix(before, []byte("*/")):
+		return true
+	case len(before) == len(text):
+		return false
+	}
+	return bytes.Contains(before[bytes.LastIndexByte(before, '\n')+1:], []byte("//"))
+}
+
 // handsOn reports whether what follows a name in a Go file may hand on the
 // value it stands for: not where the name is compared, set or declared, nor
 // where something is selected of it, which is asked by its own name.
 func handsOn(rest []byte) bool {
 	rest = bytes.TrimLeft(rest, " \t\r")
-	return len(rest) == 0 || strings.IndexByte("\n,;:()[]{}/", rest[0]) >= 0 || bytes.HasPrefix(rest, []byte("..")) || bytes.HasPrefix(rest, []byte(".("))
+	if after, dot := bytes.CutPrefix(rest, []byte(".")); dot {
+		after = bytes.TrimLeft(after, " \t\r\n")
+		return len(after) == 0 || !wordBytes[after[0]]
+	}
+	return len(rest) == 0 || strings.IndexByte("\n,;:()[]{}/", rest[0]) >= 0
 }
 
 // importsReader reports whether the imports of a Go file name a package whose
@@ -535,7 +572,7 @@ func importsReader(imports []byte) bool {
 			return true
 		}
 	}
-	for _, part := range append([]string{oldProtobuf}, descriptorPackages...) {
+	for _, part := range slices.Concat(fileReaders, descriptorPackages) {
 		for rest := imports; ; {
 			at := bytes.Index(rest, []byte(part))
 			if at < 0 {
@@ -551,9 +588,13 @@ func importsReader(imports []byte) bool {
 	return false
 }
 
-// oldProtobuf starts the import paths of protobuf's first module for Go, whose
-// functions ask the registry too, under other names.
-const oldProtobuf = "github.com/golang/protobuf/"
+// fileReaders are what the import path of a package holds that asks the registry
+// by functions of its own, or that is handed a message and reads the file it is
+// of, with all that stands there: protobuf's first module for Go and the forks of
+// it; CEL, whose expressions may name any type of such a file; and what writes
+// messages for a schema registry, which is given the file, and with each message
+// its place there.
+var fileReaders = []string{"golang/protobuf/", "gogo/protobuf/", "gogoproto/", "cel-go/", "schemaregistry"}
 
 // knownReflection are the import paths with "reflect" in them whose lists are
 // known by name (descriptorPackages).
@@ -596,6 +637,9 @@ func (r *routes) visibleIn(code descriptorCode, dir string) map[string]bool {
 	}
 	names := map[string]bool{}
 	maps.Copy(names, code.members[dir])
+	if r.importsEvery {
+		maps.Copy(names, code.shown)
+	}
 	for _, imported := range r.in.Map.Packages[dir].Imports {
 		for _, of := range []map[string]bool{code.members[imported], code.kept[imported]} {
 			for name := range of {
@@ -823,6 +867,88 @@ func (r *routes) meets(decl ast.Decl, imports descriptorImports, names bindings,
 	}
 	ast.Inspect(decl, visit)
 	return how, given
+}
+
+// starting are the variables of a declaration in which meets found something, and
+// whose initialisers run something as the process starts, with the imports of
+// their file.
+type starting struct {
+	vars    []*ast.ValueSpec
+	imports []*ast.ImportSpec
+}
+
+// starting returns those of a declaration; nil for one of no variables.
+func (r *routes) starting(decl ast.Decl, imports descriptorImports, names bindings, file *ast.File) *starting {
+	d, _ := decl.(*ast.GenDecl)
+	if d == nil || d.Tok != token.VAR {
+		return nil
+	}
+	generated := nilConversions{qualifiers: map[string]bool{}, isStruct: func(string) bool { return true }}
+	for name, dir := range imports.packages {
+		generated.qualifiers[name] = r.generated[dir]
+	}
+	out := &starting{imports: file.Imports}
+	for _, spec := range d.Specs {
+		of := spec.(*ast.ValueSpec)
+		if how, _ := r.meets(&ast.GenDecl{Tok: d.Tok, Specs: []ast.Spec{of}}, imports, names, reflects(file)); how != "" && !makes(of, generated) {
+			out.vars = append(out.vars, of)
+		}
+	}
+	return out
+}
+
+// makes reports whether the initialiser of a variable only makes values: it calls
+// nothing but new, and converts nil to a pointer to a type of generated code.
+func makes(spec *ast.ValueSpec, generated nilConversions) (only bool) {
+	only = true
+	for _, value := range spec.Values {
+		ast.Inspect(value, func(node ast.Node) bool {
+			switch x := node.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.CallExpr:
+				call, ok := x.Fun.(*ast.Ident)
+				only = only && (ok && call.Name == "new" || generated.runsNothing(x))
+			case *ast.UnaryExpr:
+				only = only && x.Op != token.ARROW
+			}
+			return only
+		})
+	}
+	return only
+}
+
+// among returns the index as if the binaries that link each package had no other
+// tests than those: one test of a binary answers for what the binary runs as it
+// starts, and has to be one that is asked.
+func (ix *index) among(tests map[int]string) *index {
+	few := *ix
+	few.linkers = map[string][]int{}
+	for dir, every := range ix.linkers {
+		few.linkers[dir] = slices.DeleteFunc(slices.Clone(every), func(at int) bool { return tests[at] == "" })
+	}
+	return &few
+}
+
+// startsSeeing picks the tests for what the variables of a sighting do beside
+// taking a value, which those that name them read: a function that one holds,
+// for the tests that executed it, and an initialiser, which may keep the value
+// where no name leads to it, or fail (pickInitialisers).
+func (s *selection) startsSeeing(p *protoSources, dir, file string, sight sighting) {
+	if sight.starts == nil {
+		return
+	}
+	what := "a function of a package-level variable of " + file
+	s.pickKeyAs(FuncKey(file, VarsFunc), "executed "+what+", which "+sight.how, what+", which a test executes in one run and not in another, "+sight.how)
+	known := s.resolver(dir, p.changed[file])
+	scope := newInitScope(sight.starts.imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
+	for _, spec := range sight.starts.vars {
+		impure, fails := pureInit(spec, scope)
+		if impure != "" {
+			impure = "it is not pure: " + impure
+		}
+		s.pickInitialisers(dir, "its binary links the package "+dir+", and the initialiser of "+spec.Names[0].Name+" in "+file+" "+sight.how, impure, fails)
+	}
 }
 
 // called returns the rpc of calls whose path a text holds, "" for none:
@@ -1299,7 +1425,7 @@ func (r *routes) function(dir, name string) *routeFunc {
 	}
 	funcs := map[string]*routeFunc{}
 	r.funcs[dir] = funcs
-	n := newcomers{inner: r.in.Config.PackageDir, routes: r}
+	n := newcomers{inner: r.inner, routes: r}
 	for _, file := range r.goFiles(dir) {
 		parsed, err := parser.ParseFile(token.NewFileSet(), "", r.in.Source.New(file), parser.SkipObjectResolution)
 		if err != nil {

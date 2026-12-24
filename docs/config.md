@@ -734,7 +734,7 @@ Generated code and what it is generated from.
 
 **Proto files.** A changed `.proto` file code is generated from is held against its version at the map's commit, declaration by declaration. It picks
 
-- the tests that executed the code generated for a message, an enum or a service that changed, came or went, or for what holds one, directly or through others, in this file or in one that imports it: a message by a field, a `oneof`, a map or a declaration within it, an rpc by its request or its response;
+- the tests that executed the code generated for a message, an enum or a service that changed, came or went, or for what holds one, directly or through others, in this file or in one that imports it: a message by a field, a `oneof`, a map or a declaration within it, an rpc by its request or its response, and either by the text of an option that names it, as a rule of a validator does (`this != shop.v1.Way.WAY_SEA`);
 - the tests that name the variable the generated code declares for the file's descriptor, directly or through a helper of their test files;
 - of the other tests that executed code generated from the file, or from another `.proto` file that the change touches (the package its `go_package` names, the registration every process runs left out), and of the others of a package with such a helper, those that can meet what changed without executing its code;
 - one test more where code may not compile and none runs that would show it: one that links the generated code; and one of each package of which a test executed code of the file, where something of the file went or is another, or a service has other rpcs.
@@ -743,6 +743,7 @@ A test can meet what changed without executing its code where it executed a func
 
 - lists what a descriptor or the registry of them holds, asks the registry for a name, or an rpc for what it takes or returns, and wants more of what it finds than its name;
 - hands a descriptor to a package outside the workspace, or to a method whose package its text does not show, or renders a template;
+- uses a package that reads the whole file of a message it is handed, or that has functions of its own to ask the registry: CEL, a client of a schema registry, protobuf's first module for Go and the forks of it;
 - has the name of what changed or holds it in a text;
 - names its Go type, or a constant or a variable of the generated code that stands for something else now, or that no known generator writes (those of messages, of Connect's services and of gRPC's);
 - calls an rpc that takes or returns it by hand: it holds the path (`shop.v1.OrderService/Place`) in a text, or, in a test file, names the generated constant of it. What answers may be a program that no recording follows;
@@ -767,7 +768,7 @@ Every test that executed code generated from the file runs, and every test of a 
 Where the repository commits the generated code, its Go files change with the `.proto` file and are judged as any others.
 The raw descriptor in them is read as a process starts, so every test whose binary links the package runs, as [`startup`](levels.md) has it.
 
-A test that meets what changed in a way no text shows is left out: through a library that reads the registry of its own accord, by a name that is read from a file or put together from parts, by reflection on a Go value of which no function it executed names the type, or in a program that no recording follows, such as a container.
+A test that meets what changed in a way no text shows is left out: through another library that reads the registry, or the file of a message it is handed, of its own accord, by a name that is read from a file or put together from parts, by reflection on a Go value of which no function it executed names the type, or in a program that no recording follows, such as a container.
 
 When its `go_package` names no directory of the workspace, nothing says which code it makes, and every test runs.
 A `.proto` file under a `testdata` directory is a fixture, which the go command leaves out, and so is, with `proto.root` set, a `.proto` file outside the root: no code is generated from either, whatever its `go_package` says.

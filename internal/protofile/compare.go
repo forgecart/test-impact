@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // Declared is a message, an enum, a service or an rpc that a file declares.
@@ -198,9 +199,15 @@ func (s Statement) extends() bool { return s.Block && s.Tokens[0] == "extend" }
 // grouped reports whether one of some statements is a group, or holds one:
 // a field with a body, "[optional|repeated|required] group <name> = <number>".
 func grouped(statements []Statement) bool {
-	return slices.ContainsFunc(statements, func(s Statement) bool {
-		return s.Block && slices.Contains(s.Tokens[:min(2, len(s.Tokens))], "group") && slices.Contains(s.Tokens, "=") || grouped(s.Body)
+	return anyOf(statements, func(s Statement) bool {
+		return s.Block && slices.Contains(s.Tokens[:min(2, len(s.Tokens))], "group") && slices.Contains(s.Tokens, "=")
 	})
+}
+
+// anyOf reports whether one of some statements, or of those in their bodies, is
+// one that is asked for.
+func anyOf(statements []Statement, is func(Statement) bool) bool {
+	return slices.ContainsFunc(statements, func(s Statement) bool { return is(s) || anyOf(s.Body, is) })
 }
 
 // compare notes what differs between two versions of the declarations of a
@@ -340,9 +347,10 @@ func without(statements, others []Statement) []string {
 // names grows by the name of every message that is a holder.
 //
 // A name counts wherever it stands as a word: as the type of a field or of a
-// map's values, in a longer name, in an option. What it means there is not
-// asked: a message of another package that has the name of a changed one is
-// taken for it, and what holds it is a holder too many, never one too few.
+// map's values, in a longer name, in an option, in the text of one. What it
+// means there is not asked: a message of another package that has the name of a
+// changed one is taken for it, and what holds it is a holder too many, never one
+// too few.
 func Holders(files map[string][]File, names map[string]bool) map[string]map[string]bool {
 	out := map[string]map[string]bool{}
 	declared := map[string][]Declared{}
@@ -370,11 +378,50 @@ func Holders(files map[string][]File, names map[string]bool) map[string]map[stri
 }
 
 // holds reports whether a statement, or one in its body, has one of the names
-// as a word.
+// as a word, or as one of a text: a rule for a message is an expression in the
+// text of an option, and may ask for a value of an enum or make a message.
+//
+//	int32 way = 1 [(buf.validate.field).cel.expression = "this != shop.v1.Way.WAY_SEA"];
 func (s Statement) holds(names map[string]bool) bool {
-	return slices.ContainsFunc(s.Tokens, func(token string) bool { return names[token] }) ||
-		slices.ContainsFunc(s.Body, func(inner Statement) bool { return inner.holds(names) })
+	named := func(word string) bool { return names[word] }
+	between := func(r rune) bool { return r >= utf8.RuneSelf || !wordByte(byte(r)) }
+	return anyOf([]Statement{s}, func(s Statement) bool {
+		text := s.quoted()
+		return slices.ContainsFunc(s.Tokens, named) || slices.ContainsFunc(strings.FieldsFunc(text, between), named) || strings.Contains(text, `\`)
+	})
 }
+
+// Texts is what the strings of the file say (quoted): that of an option may name
+// what stands in a file that this one does not import, for no compiler reads it.
+func (f File) Texts() string {
+	var all strings.Builder
+	anyOf(f.Statements, func(s Statement) bool {
+		all.WriteString(s.quoted())
+		return false
+	})
+	return all.String()
+}
+
+// quoted is what the strings of a statement say, a blank before each: those
+// that stand side by side are one. A "\" in it starts a letter that is written
+// by its number, and such a text may have any name.
+func (s Statement) quoted() string {
+	text, beside := "", false
+	for _, token := range s.Tokens {
+		is := token[0] == '"' || token[0] == '\''
+		if is && !beside {
+			text += " "
+		}
+		if beside = is; is {
+			text += token[1 : len(token)-1]
+		}
+	}
+	return escapes.Replace(text)
+}
+
+// escapes are the signs a text may have behind a "\", but for the numbers of
+// letters.
+var escapes = strings.NewReplacer(`\a`, " ", `\b`, " ", `\f`, " ", `\n`, " ", `\r`, " ", `\t`, " ", `\v`, " ", `\\`, " ", `\'`, " ", `\"`, " ", `\?`, " ")
 
 // Extends reports whether an extension of the file has one of the names as a
 // word: what it extends, or the type of a field it adds.

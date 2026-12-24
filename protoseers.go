@@ -131,9 +131,9 @@ type newcomers struct {
 	// where they are not followed to their users (landedSight).
 	idents map[string]string
 	// inner returns the directory of a package of the workspace by its
-	// import path, and code what the workspace's declarations say of
-	// descriptors.
-	inner func(importPath string) (dir string, ok bool)
+	// import path, with the name in its clause (packageAt), and code is what
+	// the workspace's declarations say of descriptors.
+	inner func(importPath string) (dir, clause string, ok bool)
 	code  descriptorCode
 	// routes are the ways to what was there and changed, which is asked for
 	// beside a newcomer or in its place (protoreach.go); nil for newcomers
@@ -143,7 +143,7 @@ type newcomers struct {
 
 // newcomersOf gathers what the proto files gained. What the workspace's own
 // files say, dirs and code, it leaves to protoSeers.
-func newcomersOf(gained []gainedProto, inner func(importPath string) (string, bool)) newcomers {
+func newcomersOf(gained []gainedProto, inner func(importPath string) (dir, clause string, ok bool)) newcomers {
 	n := newcomers{inner: inner, lists: map[string]bool{}, words: map[string]bool{}, fields: map[string]bool{}, places: []string{connectFile}, dirs: map[string]bool{}, idents: map[string]string{}}
 	list := func(kind string) {
 		for _, name := range memberLists[kind] {
@@ -207,11 +207,13 @@ func (g gainedProto) grownTypes() (messages, services []string) {
 
 // sighting is a declaration of a Go file that can see a newcomer, how, and
 // its text. given is set where those that name what it declares can, and not
-// what links it (routes.meets).
+// what links it (routes.meets), and starts are the variables among that whose
+// initialisers run something (routes.starting).
 type sighting struct {
 	decl      ast.Decl
 	how, text string
 	given     bool
+	starts    *starting
 }
 
 // sighted is what sightings said of a Go file.
@@ -233,7 +235,7 @@ func (n newcomers) near(dir string, src []byte) bool {
 		if _, field := n.fields[word]; field || n.words[word] || n.idents[word] != "" || kept[word] || namesDescriptor(word) || word == "protoregistry" || descriptorGetters[word] || word == "Execute" || word == "ExecuteTemplate" {
 			return true
 		}
-		dotted := start > 0 && text[start-1] == '.'
+		dotted := behindDot(src[:start])
 		if dotted && (generatedFiles[word] || members[word]) {
 			return true
 		}
@@ -335,9 +337,14 @@ func (n newcomers) sightings(name string, src []byte) ([]sighting, bool) {
 		if how == "" && n.routes != nil {
 			how, given = n.routes.meets(decl, imports, bound, reflects(file))
 		}
-		if how != "" {
-			out = append(out, sighting{decl, how, string(text), given})
+		if how == "" {
+			continue
 		}
+		seen := sighting{decl: decl, how: how, text: string(text), given: given}
+		if given {
+			seen.starts = n.routes.starting(decl, imports, bound, file)
+		}
+		out = append(out, seen)
 	}
 	return out, true
 }
@@ -636,10 +643,13 @@ func (n newcomers) importsOf(dir string, file *ast.File) descriptorImports {
 			continue
 		}
 		names := packageNamesOf(importPath)
-		if spec.Name != nil {
+		inner, clause, ok := n.inner(importPath)
+		switch {
+		case spec.Name != nil:
 			names = []string{spec.Name.Name}
+		case clause != "":
+			names = []string{clause}
 		}
-		inner, ok := n.inner(importPath)
 		for _, name := range names {
 			out.packages[name] = inner
 			if name == "." && ok {
@@ -650,10 +660,11 @@ func (n newcomers) importsOf(dir string, file *ast.File) descriptorImports {
 			continue
 		}
 		protobuf := strings.HasPrefix(importPath, "google.golang.org/protobuf/")
+		holds := func(part string) bool { return strings.Contains(importPath, part) }
 		out.descriptors = out.descriptors || protobuf
 		kind := out.others
 		switch {
-		case goReaders[importPath], n.routes != nil && strings.HasPrefix(importPath, oldProtobuf), !slices.Contains([]string{"reflect", protoreflectPath, protoregistryPath}, importPath) && slices.ContainsFunc(descriptorPackages, func(part string) bool { return strings.Contains(importPath, part) }):
+		case goReaders[importPath], n.routes != nil && slices.ContainsFunc(fileReaders, holds), !slices.Contains([]string{"reflect", protoreflectPath, protoregistryPath}, importPath) && slices.ContainsFunc(descriptorPackages, holds):
 			kind = out.readers
 		case n.routes != nil && quietStd(importPath):
 			for _, name := range names {
@@ -675,6 +686,20 @@ func (n newcomers) importsOf(dir string, file *ast.File) descriptorImports {
 		})
 	}
 	return out
+}
+
+// packageAt returns the directory of a package of the workspace by its import
+// path, and the name in its clause: what a proto file says of the code generated
+// from it, or what the Go files of the tree say; "" where neither does.
+func (s *selection) packageAt(importPath string) (dir, clause string, ok bool) {
+	p := s.protoSources()
+	if dir, ok = s.in.Config.PackageDir(importPath); !ok {
+		return "", "", false
+	}
+	if clause = p.clauses[dir]; clause == "" && slices.ContainsFunc(s.in.Source.GoFiles(dir), func(file string) bool { return p.tree[file] }) {
+		clause = s.clauseOf(dir, false)
+	}
+	return dir, clause, true
 }
 
 // versionless is an import path without the "/v2" of a module's version.
@@ -722,7 +747,7 @@ func (s *selection) protoSeers() *protoSeen {
 		return seen
 	}
 	if p.newcomers.lists == nil {
-		p.newcomers = newcomersOf(p.gained, s.in.Config.PackageDir)
+		p.newcomers = newcomersOf(p.gained, s.packageAt)
 		s.generatedDirs(p)
 		s.readDescriptorCode(p, func(string) bool { return true })
 	}
@@ -897,6 +922,7 @@ func (s *selection) seesIn(p *protoSources, dir, file string) {
 		if sight.given {
 			named := slices.DeleteFunc(declaredKeys(sight.decl), func(name string) bool { return name == "_" })
 			s.users(dir, s.clauseOf(dir, false), named, nil, p.gained[0].file+" ("+file+" "+sight.how+")")
+			s.startsSeeing(p, dir, file, sight)
 			continue
 		}
 		if !ok {
