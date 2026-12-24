@@ -54,6 +54,11 @@ import (
 //     types are given away (codeReader.convert);
 //   - an interface type embeds one that is not known, or a type parameter
 //     stands for one: it may ask for a method of any name (anyMethod);
+//   - code from outside imports a package of the workspace: it comes to what
+//     the package exports, and no function of the workspace gave it away. So
+//     that is given away for every test that links the package
+//     (typeReader.builds), and a map that does not say of which packages this
+//     holds tells nothing (selection.fieldReaders);
 //   - a function literal that the checker passed over, and a function that may
 //     run code in another process, which no recording holds: they count for
 //     every type (typeFacts.wide);
@@ -499,7 +504,7 @@ func (r *typeReader) readTests(dir string) {
 // declare is what the first one says, and a name is missing that none of them
 // declares.
 func (r *typeReader) builds(pkg *workPackage, dir, importPath string, files, read []*goSource) {
-	builds := map[string]bool{"": true}
+	builds, known := map[string]bool{"": true}, slices.Contains(r.s.in.Map.Outside, dir)
 	for _, f := range files {
 		builds[f.build] = true
 		for _, imported := range f.file.Imports {
@@ -516,7 +521,12 @@ func (r *typeReader) builds(pkg *workPackage, dir, importPath string, files, rea
 		checked, info := r.check(importPath, files)
 		r.code(checked, info, read)
 		for _, name := range checked.Scope().Names() {
-			parts(checked.Scope().Lookup(name).Type(), func(part types.Type) { add(r.names, dir, nameAt(part)) })
+			of := checked.Scope().Lookup(name)
+			parts(of.Type(), func(part types.Type) { add(r.names, dir, nameAt(part)) })
+			if known && of.Exported() {
+				// Who imports it may be code from outside.
+				r.give(of.Type(), codeAt{file: r.fset.File(of.Pos()).Name()})
+			}
 		}
 		if build == "" {
 			pkg.base = checked

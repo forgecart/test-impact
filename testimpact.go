@@ -386,6 +386,11 @@ type Map struct {
 	// ones its test binary links, by their place in Paths.
 	Paths  []string         `json:"paths,omitempty"`
 	Linked map[string][]int `json:"linked,omitempty"`
+	// Outside are the packages of the workspace, by directory, that a
+	// package from outside of it imports which some test binary links,
+	// sorted: code that is not read here knows what they declare. Nil in a
+	// map recorded before this was noted.
+	Outside []string `json:"outside,omitzero"`
 	// Sometimes are the functions, by their place in Funcs, that one
 	// recording of a test showed executed and another of the same test did
 	// not, both of which passed (Carry): a background pass that fired or
@@ -1059,10 +1064,19 @@ func Merge(shards []*Map) (*Map, error) {
 	}
 	m := BuildBlocks(first.Commit, first.Module, known, tests, packages, layouts)
 	m.CoverVersion = first.CoverVersion
+	m.Outside = []string{}
 	for _, shard := range shards {
 		m.Imported = m.Imported || shard.Imported
 		m.CoverVersion = min(m.CoverVersion, shard.CoverVersion)
+		switch {
+		case shard.Outside == nil && len(shard.Packages) > 0:
+			m.Outside = nil
+		case m.Outside != nil:
+			m.Outside = append(m.Outside, shard.Outside...)
+		}
 	}
+	slices.Sort(m.Outside)
+	m.Outside = slices.Compact(m.Outside)
 	if len(variants) > 0 {
 		m.Variants = sortedKeys(variants)
 	}
@@ -1390,9 +1404,9 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		tests = append(tests, rec)
 	}
 	tests = append(tests, carryHolders(previous, fresh, all, head, kept)...)
-	packages, links := fresh.Packages, fresh.links()
+	packages, outside, links := fresh.Packages, fresh.Outside, fresh.links()
 	if len(packages) == 0 {
-		packages = previous.Packages
+		packages, outside = previous.Packages, previous.Outside
 	}
 	if len(links) == 0 {
 		links = previous.links()
@@ -1427,6 +1441,7 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		layouts[key] = layout
 	}
 	m := BuildBlocks(fresh.Commit, fresh.Module, known, tests, packages, layouts)
+	m.Outside = outside
 	m.FullCommit, m.FullAt = previous.FullCommit, previous.FullAt
 	m.RanCommit = previous.RanCommit
 	m.Imported = fresh.Imported || previous.Imported

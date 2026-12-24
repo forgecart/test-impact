@@ -546,8 +546,9 @@ So do the tests that executed a function which selects the name of the field on 
 And one test runs of each package that the type reaches: a literal without keys may compile no more.
 
 Which functions give a value away is read from the source of the packages that the test binaries link, by its types. **What cannot be judged counts as a value that is read whole:** all that code gives to a call, a literal or a generic type in which something is from outside the workspace. A file that the plain pass does not build, for a build tag, for cgo or by the name of another system, is read where the map holds a function or a test of it.
+Code from outside may import a package of the workspace, as a plugin does. It comes to whatever that package exports with no function giving it away, so there every test counts that links the package.
 
-Every test that the type reaches is picked, and the plan says why, where the tree does not hold code that may have a value of the type, such as generated code, or where a file does not parse. Any other change is one of the type, as before: its first field or its last one, a type that it embeds, a blank field, another order, or as many fields that came as went where one that stayed moves (a literal without keys gives that one another value).
+Every test that the type reaches is picked, and the plan says why, where the tree does not hold code that may have a value of the type, such as generated code, where a file does not parse, or where the map is of an older version, which did not note which packages code from outside imports: the next recording does. Any other change is one of the type, as before: its first field or its last one, a type that it embeds, a blank field, another order, or as many fields that came as went where one that stayed moves (a literal without keys gives that one another value).
 
 What may still be missed:
 

@@ -612,21 +612,15 @@ func (r *codeReader) unknown(of ast.Node) {
 
 // infers gives away what a value of the type t may lead code of the workspace
 // to that the checker could give no type, for something from outside stands
-// beside it: what the types that t is made of are instances for, and what
-// their methods take and return.
+// beside it: what the methods of the types that t is made of take and return.
 func (r *codeReader) infers(t types.Type) {
 	if t == nil {
 		return
 	}
 	parts(t, func(part types.Type) {
 		of := part
-		if named, ok := part.(*types.Named); ok {
-			for arg := range named.TypeArgs().Types() {
-				r.give(arg, nil)
-			}
-			if !types.IsInterface(named) {
-				of = types.NewPointer(named)
-			}
+		if named, ok := part.(*types.Named); ok && !types.IsInterface(named) {
+			of = types.NewPointer(named)
 		}
 		for method := range types.NewMethodSet(of).Methods() {
 			r.give(method.Type(), nil)

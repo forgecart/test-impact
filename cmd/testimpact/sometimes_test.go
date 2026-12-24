@@ -88,3 +88,41 @@ func TestARecordingSaysItsCoverVersion(t *testing.T) {
 		t.Errorf("the shard: %+v, %q, want the coverage version %d", m, problem, testimpact.CoverVersion)
 	}
 }
+
+// A recording says which packages of the workspace a package from outside
+// imports, of those that a test binary links: one that a program alone links
+// says nothing to a test.
+func TestARecordingSaysWhichPackagesCodeFromOutsideImports(t *testing.T) {
+	t.Parallel()
+	r := newClone(t)
+	r.commits = []string{firstCommit}
+	r.write("e2e/lib/lib.go", routeLibrary)
+	r.write("e2e/host/host_test.go", "package host\n\nfunc TestMint(t *testing.T) {}\n")
+	r.tracked = "e2e/lib/lib.go\x00e2e/host/host_test.go\x00"
+	host := `{"ImportPath": "` + fixturePrefix + `e2e/host", "Name": "host", "Dir": "` + filepath.Join(r.root, "e2e", "host") + `", "Imports": ["` + fixturePrefix + `libs/own"], "TestGoFiles": ["host_test.go"]}
+{"ImportPath": "example.org/none", "Name": "none", "Dir": "/mod/none", "Imports": ["fmt"]}
+`
+	plugs := `{"ImportPath": "example.org/plug [` + fixturePrefix + `e2e/host.test]", "Name": "plug", "Dir": "/mod/plug", "Imports": ["fmt", "` + fixturePrefix + `libs/show", "` + fixturePrefix + `libs/box [` + fixturePrefix + `e2e/host.test]"]}
+{"ImportPath": "example.org/more", "Name": "more", "Dir": "/mod/more", "Imports": ["` + fixturePrefix + `libs/box"]}
+{"ImportPath": "example.org/far", "Name": "far", "Dir": "/mod/far", "Imports": ["` + fixturePrefix + `libs/far"]}
+{"ImportPath": "` + fixturePrefix + `e2e/host.test", "Name": "main", "Dir": "/tmp", "Deps": ["example.org/more", "example.org/plug [` + fixturePrefix + `e2e/host.test]", "fmt", "` + fixturePrefix + `libs/box"]}
+`
+	r.binary = map[string]testRun{"TestMint": {profile: fixturePrefix + "e2e/lib/lib.go:4.2,4.11 1 1\n", prints: "=== RUN   TestMint\n--- PASS: TestMint (0.00s)\nPASS\n"}}
+	for name, c := range map[string]struct {
+		listed string
+		want   []string
+	}{
+		"nobody": {host, []string{}},
+		"two":    {host + plugs, []string{"libs/box", "libs/show"}},
+	} {
+		r.listed = c.listed
+		out := filepath.Join(t.TempDir(), "shard.json.gz")
+		var stdout bytes.Buffer
+		if err := r.do(&stdout, "record", "-root", r.root, "-module", "e2e", "-out", out); err != nil {
+			t.Fatalf("%s: record: %v\n%s", name, err, stdout.String())
+		}
+		if m, problem := readMap(out); m == nil || m.Outside == nil || !slices.Equal(m.Outside, c.want) {
+			t.Errorf("%s: the shard: %+v, %q, want one that names %q", name, m, problem, c.want)
+		}
+	}
+}

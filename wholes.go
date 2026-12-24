@@ -147,8 +147,11 @@ func (s *selection) aside() *selection {
 // name, each with the names of these fields. open says why the tests cannot be
 // told, "" where they can.
 func (s *selection) fieldReaders(fields map[string][]string, origin string) (readers map[int]bool, open string) {
-	if s.in.Map.Imported {
+	switch {
+	case s.in.Map.Imported:
 		return nil, "the map holds no Go tests"
+	case s.in.Map.Outside == nil:
+		return nil, "the map does not say which packages code from outside the workspace imports"
 	}
 	facts := s.typeFacts(path.Dir(origin))
 	if open := facts.unreadable(); open != "" {
@@ -275,7 +278,7 @@ func (s *selection) testsOf(dir string) []int {
 // the names that their code holds, directly or through other declarations of
 // the test files (testRefs.reach); every test of the package for a function
 // that is no test itself where names do not tell, as they do of none where
-// other files use what the test files declare (typeFacts.lent).
+// other files use what the test files declare (testRefs.lent).
 func (s *selection) testsNaming(dir string, fn codeAt) []int {
 	every := s.testsOf(dir)
 	var naming []int

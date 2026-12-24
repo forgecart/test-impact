@@ -196,7 +196,7 @@ func wholeInput(t *testing.T, see string, more map[string]string, left ...string
 	}
 	return testimpact.Input{
 		Config: fixtureConfig(t),
-		Map: testimpact.Build("c0", "e2e", functionsOf(t, updated, nil, code...), []testimpact.Recorded{
+		Map: mapOf(functionsOf(t, updated, nil, code...), []testimpact.Recorded{
 			rec("TestNames", 1, "libs/see/see.go#Names"),
 			rec("TestUses", 50, "libs/see/see.go#Names"),
 			rec("TestSee", 50, functionsOf(t, updated, append(left, "Names"), files...)...),
@@ -206,6 +206,14 @@ func wholeInput(t *testing.T, see string, more map[string]string, left ...string
 		Source:  source{old: old, updated: updated},
 		Changes: []testimpact.Change{{Path: "libs/box/box.go", Status: 'M'}},
 	}
+}
+
+// mapOf is the map of a recording that saw no code from outside import the
+// workspace.
+func mapOf(funcs []string, tests []testimpact.Recorded, packages map[string]testimpact.Package) *testimpact.Map {
+	m := testimpact.Build("c0", "e2e", funcs, tests, packages)
+	m.Outside = []string{}
+	return m
 }
 
 // wholePicks are the tests that wholeInput picks, with the plan.
@@ -695,7 +703,7 @@ func TestAFieldReachesWhoMayTakeAnotherWayToTheCodeThatReadsAValue(t *testing.T)
 		rec := func(pkg, name string, millis int64, funcs ...string) testimpact.Recorded {
 			return testimpact.Recorded{Test: testimpact.Test{Package: pkg, Name: name, Passed: true, Millis: millis}, Funcs: funcs}
 		}
-		in.Map = testimpact.Build("c0", "e2e", in.Map.Funcs, []testimpact.Recorded{
+		in.Map = mapOf(in.Map.Funcs, []testimpact.Recorded{
 			rec("e2e/x", "TestNames", 50, see, turn), rec("e2e/x", "TestUses", 1, see), rec("e2e/x", "TestOther", 1, turn), rec("e2e/y", "TestSee", 1, deep),
 		}, packages)
 		in.Tests = map[string][]string{"e2e/x": {"TestNames", "TestUses", "TestOther"}, "e2e/y": {"TestSee"}}
@@ -771,6 +779,44 @@ func TestAFieldReachesWhomCodeOfAnotherProcessServes(t *testing.T) {
 	}
 }
 
+// Code from outside that imports a package of the workspace comes to what the
+// package exports, and no function of the workspace gave it away: every test
+// that links the package may run such code. Nobody else reads a value whole.
+func TestAFieldReachesWhoLinksWhatCodeFromOutsideImports(t *testing.T) {
+	t.Parallel()
+	const hands = "type Hand interface{ Take(b box.Box) string }\n\nfunc Give(h Hand) string { return h.Take(" + boxed + ") }\n"
+	for name, c := range map[string]struct {
+		gen     string
+		outside []string
+		every   bool
+	}{
+		"the type":                                  {"", []string{"libs/box"}, true},
+		"an interface type that asks for one":       {hands, []string{"libs/gen"}, true},
+		"one, where nobody from outside knows it":   {hands, []string{}, false},
+		"one, where somebody knows another":         {hands, []string{"libs/show"}, false},
+		"a function that returns one":               {"func Make() (n int, b *box.Box) { return 1, nil }\n", []string{"libs/gen"}, true},
+		"a function that calls one with it":         {"func Each(do func(box.Box)) { do(" + boxed + ") }\n", []string{"libs/gen"}, true},
+		"a variable of a type that holds one":       {"type row struct{ box box.Box }\n\nvar Last row\n", []string{"libs/gen"}, true},
+		"a type with a method that returns one":     {"type Shelf struct{ n int }\n\nfunc (Shelf) Top() box.Box { return " + boxed + " }\n", []string{"libs/gen"}, true},
+		"another name of the type":                  {"type Crate = box.Box\n", []string{"libs/gen"}, true},
+		"a generic function that stands for one":    {"func Each[E any](list []E, do func(E)) { do(list[0]) }\n\nfunc name() { Each([]box.Box{}, func(b box.Box) { _ = b.Name }) }\n", []string{"libs/gen"}, true},
+		"names of which it can use none":            {"type shelf struct{ n int }\n\nfunc (shelf) Top() box.Box { return " + boxed + " }\n\nfunc top() box.Box { return shelf{}.Top() }\n\nvar last = top()\n", []string{"libs/gen"}, false},
+		"a function that only takes its name of it": {"func Name(name string) string { return box.Box{Name: name}.Name }\n", []string{"libs/gen"}, false},
+	} {
+		in := wholeInput(t, "func See(b box.Box) string { return b.Name }\n", map[string]string{"libs/gen/gen.go": withImports("gen", c.gen)})
+		in.Map.Packages["libs/gen"] = testimpact.Package{Imports: []string{"libs/box"}}
+		in.Map.Packages["libs/see"] = testimpact.Package{Imports: []string{"libs/box", "libs/gen", "libs/show"}}
+		in.Map.Outside = c.outside
+		want := []string{"TestNames"}
+		if c.every {
+			want = []string{"TestNames", "TestSee", "TestUses"}
+		}
+		if got, plan := wholePicks(t, in); !slices.Equal(got, want) {
+			t.Errorf("%s: picked %q, want %q; the plan says %q", name, got, want, plan.Notes)
+		}
+	}
+}
+
 // Where the tree does not show all the code that may hold a value of the
 // type, every test that a change of it reaches is picked, and the plan says
 // why. What does not know the type says nothing of it.
@@ -800,7 +846,7 @@ func TestAFieldReachesEveryUserWhereTheSourceDoesNotTell(t *testing.T) {
 			}
 			tests = append(tests, rec)
 		}
-		in.Map = testimpact.Build("c0", "e2e", known, tests, in.Map.Packages)
+		in.Map = mapOf(known, tests, in.Map.Packages)
 	}
 	cases := []struct {
 		name string
@@ -870,6 +916,10 @@ func TestAFieldReachesEveryUserWhereTheSourceDoesNotTell(t *testing.T) {
 		{"a method of a generated type", func(in *testimpact.Input) {
 			held(in, "libs/box/kind.go", "package box\n\nfunc (k Kind) Text() string { return \"\" }\n")
 		}, "the tree does not hold what declares Kind in libs/box, which may hold a value of it"},
+		{"a name that only a test file declares", func(in *testimpact.Input) {
+			held(in, "libs/see/row.go", "package see\n\nfunc row() string { return text() }\n")
+			held(in, "libs/see/row_test.go", "package see\n\nfunc text() string { return \"\" }\n")
+		}, "the tree does not hold what declares text in libs/see, which may hold a value of it"},
 		{"generated names of a package that imports the type's since the map", func(in *testimpact.Input) {
 			held(in, "libs/far/far.go", "package far\n\nimport \"example.com/repo/libs/box\"\n\nfunc size() int { return len(rows[box.Box{}.Name]) }\n")
 			in.Map.Packages["libs/far"] = testimpact.Package{}
@@ -913,6 +963,7 @@ func TestAFieldReachesEveryUserWhereTheSourceDoesNotTell(t *testing.T) {
 			recorded(in)
 		}, "no test binary holds the declaration of Box"},
 		{"a map of tests of another kind", func(in *testimpact.Input) { in.Map.Imported = true }, "the map holds no Go tests"},
+		{"a map that an older version recorded", func(in *testimpact.Input) { in.Map.Outside = nil }, "the map does not say which packages code from outside the workspace imports"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1038,7 +1089,7 @@ func TestAFieldLeavesOneTestOfEachPackageToCompileIt(t *testing.T) {
 		return testimpact.Recorded{Test: testimpact.Test{Package: pkg, Name: name, Passed: true, Millis: millis}, Funcs: funcs}
 	}
 	in.Map.Packages["e2e/y"] = testimpact.Package{Imports: []string{"libs/see"}}
-	in.Map = testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+	in.Map = mapOf(nil, []testimpact.Recorded{
 		rec("e2e/x", "TestNames", 1, names), rec("e2e/x", "TestSee", 50, []string{"libs/see/see.go#See"}), rec("e2e/x", "TestOther", 1, nil), rec("e2e/x", "TestUses", 1, names),
 		rec("e2e/y", "TestLong", 60, names), rec("e2e/y", "TestShort", 20, names), rec("e2e/y", "TestFree", 1, nil),
 	}, in.Map.Packages)
@@ -1072,7 +1123,7 @@ func TestAFieldLeavesNoTestToCompileAPackageOfWhichAnotherRuns(t *testing.T) {
 		return testimpact.Recorded{Test: testimpact.Test{Package: pkg, Name: name, Passed: true, Millis: millis}, Funcs: funcs}
 	}
 	in.Map.Packages["e2e/y"] = testimpact.Package{Imports: []string{"libs/see"}}
-	in.Map = testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+	in.Map = mapOf(nil, []testimpact.Recorded{
 		rec("e2e/x", "TestNames", 1, names, label), rec("e2e/x", "TestUses", 1, names, label), rec("e2e/x", "TestSee", 50, count), rec("e2e/x", "TestOther", 1),
 		rec("e2e/y", "TestLong", 60, names, label), rec("e2e/y", "TestMid", 40, names, label), rec("e2e/y", "TestShort", 20, names),
 	}, in.Map.Packages)
@@ -1105,7 +1156,7 @@ func TestAFieldLeavesNoTestToCompileAPackageWhereALevelNeedsNone(t *testing.T) {
 	}
 	in.Map.Packages["e2e/y"] = testimpact.Package{Imports: []string{"libs/see"}}
 	in.Map.Packages["e2e/z"] = testimpact.Package{Imports: []string{"libs/see"}}
-	in.Map = testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+	in.Map = mapOf(nil, []testimpact.Recorded{
 		rec("e2e/x", "TestNames", 1, "Names"), rec("e2e/x", "TestUses", 50, "Far"), rec("e2e/y", "TestLong", 60, "Far"), rec("e2e/y", "TestShort", 20, "Far"),
 		rec("e2e/z", "TestNear", 60, "Whole"), rec("e2e/z", "TestFar", 20, "FarWhole"),
 	}, in.Map.Packages)

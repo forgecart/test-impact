@@ -172,7 +172,7 @@ func withoutFunctions(m *testimpact.Map, file string) *testimpact.Map {
 		}
 		tests = append(tests, rec)
 	}
-	return testimpact.Build("c0", "e2e", slices.DeleteFunc(slices.Clone(m.Funcs), of), tests, m.Packages)
+	return mapOf(slices.DeleteFunc(slices.Clone(m.Funcs), of), tests, m.Packages)
 }
 
 // A tree that does not compile, for a type holds itself, packages import each

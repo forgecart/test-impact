@@ -75,6 +75,7 @@ func TestAFieldReachesWhoGivesAValueToCodeThatIsNotKnown(t *testing.T) {
 		{"a function that is one", "type handler lru.Handler\n\nfunc See(h handler, b box.Box) { h(b) }\n", nil},
 		{"a conversion to one", "type value lru.Value\n\nfunc See(b box.Box) { _ = lru.Show(value(b)) }\n", nil},
 		{"a type parameter of a constraint that is not known", "func See(b box.Box) string { return text(b) }\n\nfunc text[E lru.Constraint](e E) string { return fmt.Sprint(e) }\n", nil},
+		{"a method of a type of the standard library that is not written down", "func See(p *atomic.Pointer[box.Box]) { p.Newer() }\n", nil},
 		{"a type of the standard library", "type value = driver.Value\n\nfunc (r row) Value() (value, error) { return r.b, nil }\n\ntype row struct{ b box.Box }\n\nfunc See(r row) (value, error) { return r.Value() }\n", nil},
 
 		// A generic function from outside is taken for one that takes a Box.
@@ -132,7 +133,7 @@ func TestAFieldReachesWhoGivesAValueToCodeThatIsNotKnown(t *testing.T) {
 		{"one of a type parameter", "func See() string { return first[box.Box]() }\n\nfunc first[E any]() string {\n\te, _ := lru.First().(E)\n\treturn fmt.Sprint(e)\n}\n", nil},
 		{"a program beside a key that is not known", "func See(b box.Box) map[string]any { return map[string]any{lru.Name: exec.Command(b.Name)} }\n", nil},
 		{"a function beside a key that is not known", "func See(b box.Box) string {\n\ttexts := map[string]func(box.Box) string{lru.Name: func(b box.Box) string { return fmt.Sprint(b) }}\n\treturn texts[\"b\"](b)\n}\n", nil},
-		{"one with something that is not known", "func See(b box.Box) string {\n\ttexts := map[string]func(box.Box) string{lru.Name: func(b box.Box) string {\n\t\tc := b\n\t\t_ = lru.Size\n\t\treturn fmt.Sprint(c)\n\t}}\n\treturn texts[\"b\"](b)\n}\n", nil},
+		{"one with something that is not known", "func See(b box.Box) string {\n\ttexts := map[string]func(box.Box) string{lru.Name: func(b box.Box) string {\n\t\t_ = lru.Size\n\t\tc := b\n\t\treturn fmt.Sprint(c)\n\t}}\n\treturn texts[\"b\"](b)\n}\n", nil},
 		{"a key that is deleted of a map that is not known", "func See(b box.Box) { delete(lru.Cache, b) }\n", nil},
 		{"a value of the bytes of a file", "func See() string {\n\tdata, _ := os.ReadFile(\"b\")\n\treturn (*box.Box)(unsafe.Pointer(&data[0])).Name\n}\n", nil},
 		{"a call of a function that is not known", "func See(f lru.Func, b box.Box) { f(b) }\n", nil},
