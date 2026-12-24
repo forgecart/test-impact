@@ -610,10 +610,11 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 // its own modules to say none of them moved. Where a module file landed after
 // the map's commit, the versions of the change's base are held against the
 // tree under test as well: one that the landing moved and the change moved
-// back is the map's.
+// back is the map's. Not so where nothing that landed stays, for the tree under
+// test is the recorded one then, but for what the change does beside.
 func selectorBuildList(g *git, src *trees, w world, changes []testimpact.Change) *testimpact.BuildList {
 	list := buildList(g, src, changes)
-	if list != nil && list.Problem == "" && slices.ContainsFunc(src.since, saysVersions) {
+	if list != nil && list.Problem == "" && slices.ContainsFunc(src.since, saysVersions) && slices.ContainsFunc(src.since, src.stays) {
 		from := *src
 		from.base = src.changeBase
 		since := buildList(g, &from, changes)
@@ -2225,6 +2226,12 @@ type trees struct {
 	// since are the files that landed between the map's commit and the
 	// change's base (testimpact.Input.Since). selectorBuildList asks them.
 	since []testimpact.Change
+}
+
+// stays reports whether the tree under test has a file that landed otherwise
+// than the map's commit does.
+func (t *trees) stays(c testimpact.Change) bool {
+	return !bytes.Equal(t.Old(c.Path), t.New(c.Path))
 }
 
 func (t *trees) Old(file string) []byte { return t.git.show(t.base, file) }

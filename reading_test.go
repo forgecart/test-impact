@@ -292,6 +292,8 @@ func TestWhatLandedIsReadOnlyForAChangeThatAsksForIt(t *testing.T) {
 	gives := func(n int) map[string]string {
 		return map[string]string{"libs/q/q.go": fmt.Sprintf("package q\n\nfunc G() int { return %d }\n", n)}
 	}
+	// gave is the file that landed in every case, as the map's commit has it.
+	gave := map[string]string{"libs/p/p.go": "package p\n\nfunc F(any) int { return 1 }\n"}
 	fresh := map[string]string{"libs/n/n.go": "package n\n\nfunc N() int { return 1 }\n"}
 	names := map[string]string{"libs/n/n.go": "package n\n\nfunc N() string { return \"app.late\" }\n"}
 	inN := " in libs/n, a package that came after the map's commit"
@@ -350,7 +352,8 @@ func TestWhatLandedIsReadOnlyForAChangeThatAsksForIt(t *testing.T) {
 			name: "a type that landed too, changed again", landed: map[string]string{"libs/queue/fast.go": edit(t, fastWith, "struct{}", "struct{ N int }")},
 			change: map[string]string{"libs/queue/fast.go": edit(t, fastWith, "struct{}", "struct{ N, M int }")},
 		},
-		{name: "all that landed, taken back", change: map[string]string{"libs/p/p.go": "package p\n\nfunc F(any) int { return 1 }\n"}},
+		{name: "all that landed, taken back", change: gave},
+		{name: "all that landed, taken back, and a migration", change: treeWith(gave, map[string]string{"db/migrations/team/2.sql": "CREATE TABLE marks (id int PRIMARY KEY);\n"})},
 		{
 			name: "a constant that landed, changed again", landed: map[string]string{"libs/queue/fast.go": fastWith + "\nconst Extra = 1\n", "libs/p/p.go": "package p\n\nimport \"example.com/repo/libs/queue\"\n\nfunc F(any) int { return queue.Extra }\n"},
 			change: map[string]string{"libs/queue/fast.go": fastWith + "\nconst Extra = 2\n"},

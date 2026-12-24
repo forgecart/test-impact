@@ -349,10 +349,11 @@ func TestPlanJudgesModuleFilesByTheResolvedBuildList(t *testing.T) {
 // A landing after the map's commit moved versions, and the change moves them
 // back, or on: what moved since the change's base counts as what moved since
 // the map's commit does. The base's versions are asked for only where a module
-// file landed.
+// file landed, and not where the change takes back all that did: the tree under
+// test is the recorded one then.
 func TestPlanJudgesTheVersionsThatAChangeMovesBackToThoseOfTheMap(t *testing.T) {
 	t.Parallel()
-	const m, n, y = "libs/m/go.mod", "libs/n/go.mod", "libs/n/y/y.go"
+	const m, n, keep = "libs/m/go.mod", "libs/n/go.mod", "libs/m/testdata/keep"
 	raised := func(version string) string { return strings.Replace(modOfM, "v1.0.0", version, 1) }
 	went := func(from, to string) string {
 		return "its binary links the module example.com/driver, and its version went from " + from + " to " + to
@@ -366,12 +367,14 @@ func TestPlanJudgesTheVersionsThatAChangeMovesBackToThoseOfTheMap(t *testing.T) 
 		mode, said string
 		asked      int
 	}{
-		{"a version that the landing raised", files{m: raised("v1.3.0")}, files{m: modOfM}, testimpact.ModePicked, went("v1.3.0", "v1.1.0"), 4},
+		{"a version that the landing raised", files{m: raised("v1.3.0"), keep: "1"}, files{m: modOfM}, testimpact.ModePicked, went("v1.3.0", "v1.1.0"), 4},
+		{"a version that the landing raised, and all else of it", files{m: raised("v1.3.0"), keep: "1"}, files{m: modOfM, keep: ""}, testimpact.ModeEmpty, "", 2},
 		{"a version that the landing lowered in another file", files{n: strings.Replace(modOfN, "v1.1.0", "v0.9.0", 1)}, files{m: raised("v1.1.0")}, testimpact.ModePicked, went("v1.0.0", "v1.1.0"), 4},
 		{"a version that the landing raised, raised again", files{m: raised("v1.3.0")}, files{m: raised("v1.4.0")}, testimpact.ModePicked, went("v1.1.0", "v1.4.0"), 4},
-		{"the go line", files{m: strings.Replace(modOfM, "go 1.27", "go 1.28", 1)}, files{m: modOfM}, testimpact.ModeFull, "libs/m/go.mod changed: more than its requirements", 2},
+		{"the go line", files{m: strings.Replace(modOfM, "go 1.27", "go 1.28", 1), keep: "1"}, files{m: modOfM}, testimpact.ModeFull, "libs/m/go.mod changed: more than its requirements", 2},
+		{"the go line, and all else of the landing", files{m: strings.Replace(modOfM, "go 1.27", "go 1.28", 1), keep: "1"}, files{m: modOfM, keep: ""}, testimpact.ModeEmpty, "", 2},
 		{"the go line that the landing changed", files{m: strings.Replace(modOfM, "go 1.27", "go 1.28", 1)}, files{m: strings.Replace(raised("v1.3.0"), "go 1.27", "go 1.28", 1)}, testimpact.ModeFull, "libs/m/go.mod changed: more than its requirements", 0},
-		{"a version of the change alone", files{y: "package y\n"}, files{m: raised("v1.3.0")}, testimpact.ModePicked, went("v1.1.0", "v1.3.0"), 2},
+		{"a version of the change alone", files{keep: "1"}, files{m: raised("v1.3.0")}, testimpact.ModePicked, went("v1.1.0", "v1.3.0"), 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -380,7 +383,7 @@ func TestPlanJudgesTheVersionsThatAChangeMovesBackToThoseOfTheMap(t *testing.T) 
 				r.blobs[secondCommit+strings.TrimPrefix(name, firstCommit)] = body
 			}
 			var landed, change, both string
-			for _, name := range []string{m, n, y} {
+			for _, name := range []string{m, n, keep} {
 				if body, ok := c.landed[name]; ok {
 					r.blobs[secondCommit+":"+name] = body
 					r.write(name, body)
@@ -401,11 +404,10 @@ func TestPlanJudgesTheVersionsThatAChangeMovesBackToThoseOfTheMap(t *testing.T) 
 			if p.Mode != c.mode {
 				t.Fatalf("mode = %s (%q), want %s", p.Mode, p.Full, c.mode)
 			}
-			if c.mode == testimpact.ModeFull {
-				if !strings.HasPrefix(strings.Join(p.Full, "\n"), c.said) {
-					t.Errorf("every test runs for %q, want %q", p.Full, c.said)
-				}
-			} else if !slices.Equal(names(p.Picks), []string{"TestN"}) || p.Picks[0].Reason != c.said || p.Picks[0].More != 0 {
+			switch {
+			case c.mode == testimpact.ModeFull && !strings.HasPrefix(strings.Join(p.Full, "\n"), c.said):
+				t.Errorf("every test runs for %q, want %q", p.Full, c.said)
+			case c.mode == testimpact.ModePicked && (!slices.Equal(names(p.Picks), []string{"TestN"}) || p.Picks[0].Reason != c.said || p.Picks[0].More != 0):
 				t.Errorf("picked %+v, want TestN for %q alone", p.Picks, c.said)
 			}
 			asked := 0
@@ -430,14 +432,16 @@ func TestALandingPlannedAgainPicksWhatLinksAVersionItMovesBack(t *testing.T) {
 	r := newFullRun(t, shadowNarrows)
 	replannable(r)
 	r.before.SetLinked(map[string][]string{"e2e/a": {"example.com/driver/pq"}})
-	const file = "e2e/go.mod"
+	// The document landed before too, and stays.
+	const file, stays = "e2e/go.mod", "docs/plan.md"
 	c, base := r.clone, landingOne+"^"
-	c.tracked += file + "\x00go.work\x00"
+	c.tracked += file + "\x00go.work\x00" + stays + "\x00"
+	c.blobs[firstCommit+":"+stays], c.blobs[base+":"+stays], c.blobs[landingOne+":"+stays] = "a", "b", "b"
 	for commit, version := range map[string]string{firstCommit: "v1.0.0", base: "v1.3.0", landingOne: "v1.0.0"} {
 		c.blobs[commit+":go.work"] = c.blobs[landingOne+":go.work"]
 		c.blobs[commit+":"+file] = "module " + fixturePrefix + "e2e\n\ngo 1.27\n\nrequire example.com/driver " + version + "\n"
 	}
-	c.diffs[firstCommit+" "+base] = "M\x00" + file + "\x00"
+	c.diffs[firstCommit+" "+base] = "M\x00" + file + "\x00M\x00" + stays + "\x00"
 	c.diffs[base+" "+landingOne] = "M\x00" + file + "\x00M\x00libs/p/p.go\x00"
 	printed, data, err := r.levels(filepath.Join(t.TempDir(), "e2e.levels.json"))
 	if err != nil {

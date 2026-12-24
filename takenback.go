@@ -34,7 +34,7 @@ import (
 // decides how every test runs, as a module's version or a workflow, makes
 // none older either: a test that comes to the code taken back by that alone
 // is not known. Where all that landed is as at the map's commit again, no
-// test rests on any of it, and none of this applies (allBack).
+// test rests on any of it, and no record is older than its code (allBack).
 //
 // A test file's code is in no record: what of it was taken back reaches the
 // tests that name it, as a change to the base's version of the file does
@@ -123,7 +123,7 @@ func became(before, after []byte) byte {
 // tree under test has it byte for byte as the map's commit does, or neither has
 // a byte of it.
 func (s *selection) wholeBack(file string) bool {
-	return s.againstBase(file) && bytes.Equal(s.in.Source.Old(file), s.in.Source.New(file))
+	return s.twice[file] && bytes.Equal(s.in.Source.Old(file), s.in.Source.New(file))
 }
 
 // stillLanded returns the files that landed since the map's commit without

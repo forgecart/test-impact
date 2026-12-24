@@ -922,7 +922,7 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 	plan.Notes = append(plan.Notes, s.notes...)
 
 	s.older = func() *selection { return &selection{} }
-	if len(in.Since) > 0 {
+	if len(in.Since) > 0 && !s.read.undone {
 		// As the change's own rules leave the files that a landing changed
 		// too: a rule that asks may read one more of them first (addedHere).
 		landings := maps.Clone(s.landings)
