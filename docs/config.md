@@ -552,10 +552,11 @@ Every test that the type reaches is picked, and the plan says why, where the tre
 
 What may still be missed:
 
-- a test that asserts the line number of code below the field;
+- a test that asserts the line number of code below the field, or the arguments that a stack trace shows;
 - one that starts a program of the workspace by a library from outside, or that speaks to one which runs already, as a server or in a container;
 - one that measures memory in another way, such as by the size of its process;
 - one that breaks for how much room `append` leaves in a list, which depends on the size of an element, where no code asks for its `cap`;
+- one that compares pointers to two values of a type that took no room, or takes none now: such pointers may be equal;
 - on a 32-bit system, one that breaks for a 64-bit counter that moves to where `sync/atomic` refuses it;
 - one that takes a way it took in no recording, where nothing on that way was seen to run only sometimes.
 
