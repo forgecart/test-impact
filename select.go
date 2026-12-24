@@ -16,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Change is one file that differs between the map's commit and the tree
@@ -576,12 +577,14 @@ type selection struct {
 	// with what Seed's writes reach through what the file touches (the
 	// stale pass's are noted in the plan where it left tests out).
 	answered []answeredSeed
-	// stale is what the stale pass's own selection decided of Seed and
-	// what its other rules picked (stale).
-	staleReached  map[int]bool
-	staleStandIns []int
-	staleDropped  map[int]bool
-	staleAnswered []answeredSeed
+	// older is what the files since the map's commit reach, by a selection of
+	// their own (readSince): its picks are the tests whose record is older than
+	// the code they run. The first that asks has it read. Behind many landings
+	// that costs more than all the rest of a plan, and most changes ask for
+	// nothing of it (stale). staleDropped are the tests that a stand-in of the
+	// landings answered for and that a rule of stale would have picked.
+	older        func() *selection
+	staleDropped map[int]bool
 	// withholding is set while what a rule's widest level picks runs
 	// where a narrower level leaves it out (withhold).
 	withholding bool
@@ -606,6 +609,9 @@ type selection struct {
 	// compiles are the packages of which one test has to run, for they may
 	// compile no more, by directory (compile).
 	compiles map[string]compiling
+	// asBefore are the changed files of the task runner that run no test by
+	// themselves, for the targets run as before (onlyGrew, sameRuns).
+	asBefore map[string]bool
 }
 
 // recentNames are the members of types that went from the package pkg in dir
@@ -754,7 +760,17 @@ func (s *selection) seedNote(plan *Plan, note string) {
 // picked, of this selection and of the stale pass's.
 func (s *selection) seedAnswers(plan *Plan) {
 	standIns, dropped := map[string]bool{}, map[string]bool{}
-	for _, at := range append(append([]int(nil), s.standIns...), s.staleStandIns...) {
+	chosen := s.standIns
+	for at := range s.picks {
+		if !s.codeReached[at] {
+			// A test that the change reaches by code is no stand-in of the
+			// stale pass either (selectSince): where every pick is one, none
+			// is among them.
+			chosen = slices.Concat(chosen, s.older().standIns)
+			break
+		}
+	}
+	for _, at := range chosen {
 		if _, picked := s.picks[at]; picked {
 			standIns[s.in.Map.Tests[at].ID()] = true
 		}
@@ -771,7 +787,7 @@ func (s *selection) seedAnswers(plan *Plan) {
 	// A test the stale pass's stand-in answered for that the plan leaves
 	// out is not stale: the plan says why.
 	if stale {
-		for _, a := range s.staleAnswered {
+		for _, a := range s.older().answered {
 			s.seedNote(plan, a.file+" "+a.did+" since the map's commit: a test that seeds its database by the fixtures' rows and used none of "+strings.Join(a.objects, ", ")+" is not stale for it: Seed writes the same rows into every such test, and the landing's own "+s.in.Config.GateName()+" ran Seed after it (seedDropped).")
 		}
 	}
@@ -789,11 +805,11 @@ func Select(in Input) Plan {
 	return plan
 }
 
-// selectReached is Select, and returns too the tests any rule but the
-// database's reached by code, in the selection or in its stale pass
-// (codeReached, staleReached), by "<package> <name>": the tests no stand-in
-// for Seed may be.
-func selectReached(in Input) (Plan, map[string]bool) {
+// selectReached is Select, and returns too what tells, when it is asked, the
+// tests any rule but the database's reached by code, in the selection or in
+// its stale pass (codeReached), by "<package> <name>": the tests no stand-in
+// for Seed may be. It is nil for a plan without a config or a map.
+func selectReached(in Input) (Plan, func() map[string]bool) {
 	plan := Plan{Module: in.Module, Changed: len(in.Changes), Notes: in.Proven.Notes()}
 	for _, names := range in.Tests {
 		plan.Tests += len(names)
@@ -878,13 +894,14 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			continue
 		}
 		if why := cfg.ProjectOf(c.Path, in.Map.Module); why != "" {
-			if !s.sameRuns(c) {
+			if !s.marksAsBefore(c.Path, s.sameRuns(c)) {
 				plan.Full = append(plan.Full, c.Path+" changed: "+why)
 				continue
 			}
-			s.notes = append(s.notes, c.Path+" changed, but not how its targets run (the inputs of test or lint, or a comment alone): it runs no test by itself")
 		}
-		if s.unlisted(c.Path) {
+		if s.asBefore[c.Path] {
+			s.notes = append(s.notes, c.Path+" changed, but not how its targets run (the inputs of test or lint, inputs that only grew, or a comment alone): it runs no test by itself")
+		} else if s.unlisted(c.Path) {
 			plan.Full = append(plan.Full, c.Path+" changed: no rule of the config says what it reaches (otherFiles: full)")
 			continue
 		}
@@ -914,12 +931,17 @@ func selectReached(in Input) (Plan, map[string]bool) {
 	s.compile()
 	plan.Notes = append(plan.Notes, s.notes...)
 
+	s.older = func() *selection { return &selection{} }
 	if len(in.Since) > 0 {
+		// As the change's own rules leave the files that a landing changed
+		// too: a rule that asks may read one more of them first (addedHere).
+		landings := maps.Clone(s.landings)
+		s.older = sync.OnceValue(func() *selection { return s.readSince(changes, landings) })
 		s.stale(changes, &plan)
 	}
 	// Seed's stand-in is chosen once every other rule has picked: one a
 	// later file or the stale pass picks is no stand-in.
-	s.resolveSeeds(func(at int) bool { return s.codeReached[at] || s.staleReached[at] }, &plan)
+	s.resolveSeeds(func(at int) bool { return s.codeReached[at] || s.older().codeReached[at] }, &plan)
 	s.seedAnswers(&plan)
 	s.relink(&plan)
 
@@ -958,13 +980,15 @@ func selectReached(in Input) (Plan, map[string]bool) {
 		plan.Stead()
 		plan.Mode = ModeFull
 	}
-	reached := map[string]bool{}
-	for _, set := range []map[int]bool{s.codeReached, s.staleReached} {
-		for at := range set {
-			reached[in.Map.Tests[at].ID()] = true
+	return plan, func() map[string]bool {
+		reached := map[string]bool{}
+		for _, set := range []map[int]bool{s.codeReached, s.older().codeReached} {
+			for at := range set {
+				reached[in.Map.Tests[at].ID()] = true
+			}
 		}
+		return reached
 	}
-	return plan, reached
 }
 
 // stale picks the tests whose record is older than the code they now run:
@@ -977,11 +1001,12 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // change's base. Such a test is picked for that only where a file
 // of the change says what no record can answer: a migration, a fixture or
 // the roles (dbKind), which reach a test by what its record says it used of
-// its database (but at the level stale=came), a project file of the module
-// whose targets run as before (sameRuns), or a data file that a test file of the
-// test's package embeds (pickTestEmbedded), which reach a test by what its
-// record says it opened, or a file in or under a package that came after
-// the map's commit, which no record knows: one the
+// its database (but at the level stale=came), a file of the task runner whose
+// targets run as before (asBefore; one that is not the module's own, where a
+// recorded test opened it; toldSince asks the other files a test opened), or a
+// data file that a test file of the test's package embeds (pickTestEmbedded),
+// which reach a test by what its record says it opened, or a file in or under a
+// package that came after the map's commit, which no record knows: one the
 // map does not know and of which the repository held no Go file but test
 // files at the map's commit (heldGo); and a keyed file of which such a
 // package, or a function that a landing added to another, names a changed
@@ -1000,45 +1025,17 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // The members of a type that went with the change (GoChange.Gone) are
 // followed by name to these tests, and to no other: whether one can have
 // held a value of the type, an old record does not say. So are the types that
-// gained or lost fields (GoChange.Fields), but at the level stale=came.
+// gained or lost fields (GoChange.Fields): whether one can have come to code
+// that reads a value whole.
+//
+// Which records are old is read only where one of these rules asks for it
+// (selection.older).
 func (s *selection) stale(changes []Change, plan *Plan) {
-	since := s.readSince(changes)
-	old, came := since.old, since.came
-	s.staleReached, s.staleStandIns = old.codeReached, old.standIns
-	if len(old.picks) == 0 {
-		return
-	}
-	stale := make([]int, 0, len(old.picks))
-	for at := range old.picks {
-		stale = append(stale, at)
-	}
-	sort.Ints(stale)
-	// dropped are the tests a stand-in answered for in the stale pass, which
-	// it would have picked otherwise: those the rules below would then have
-	// picked here are the ones the stand-in answered for in this plan
-	// (Plan.SeedDropped).
-	var dropped []int
-	for at := range old.dropped {
-		if _, picked := old.picks[at]; !picked {
-			dropped = append(dropped, at)
-		}
-	}
-	sort.Ints(dropped)
+	came := s.cameSince()
 	s.staleDropped = map[int]bool{}
-	relay := func(cond func(at int) bool) {
-		for _, at := range dropped {
-			if cond(at) {
-				s.staleDropped[at] = true
-			}
-		}
-	}
-	// The plan says why the tests the stale pass's stand-in answered for
-	// are not stale, where it leaves one out (seedAnswers): its own notes
-	// are the scratch's.
-	s.staleAnswered = old.answered
 	// What follows repeats what the stale pass picked: whether a rule other
 	// than the database's picked a test there is in its own record
-	// (staleReached), so these picks are none such here.
+	// (codeReached), so these picks are none such here.
 	s.inDB = true
 	defer func() { s.inDB = false }()
 	reached := map[string]bool{}
@@ -1053,13 +1050,38 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		}
 		if !merged[at] {
 			merged[at] = true
-			p := s.picks[at]
+			p, old := s.picks[at], s.older()
 			for _, inner := range old.picks[at].All {
 				p.Stale = append(p.Stale, s.intern(old.texts[inner]))
 			}
 		}
 		return true
 	}
+	stale := sync.OnceValue(func() []int { return slices.Sorted(maps.Keys(s.older().picks)) })
+	// ask picks, for a changed file, those of the tests with an older record
+	// that of takes; why says what of the file no record can answer. Where of
+	// takes no recorded test at all, nothing is read.
+	ask := func(file, why string, of func(at int) bool) {
+		if !s.anyHeld(of) {
+			return
+		}
+		old := s.older()
+		for _, at := range stale() {
+			if of(at) {
+				reached[file] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+file+why) || reached[file]
+			}
+		}
+		// The tests a stand-in answered for in the stale pass, which it would
+		// have picked otherwise: those this rule would then have picked here
+		// are the ones the stand-in answered for in this plan, but for those
+		// it picks (Plan.SeedDropped).
+		for at := range old.dropped {
+			if of(at) {
+				s.staleDropped[at] = true
+			}
+		}
+	}
+	every := func(int) bool { return true }
 	for _, c := range changes {
 		if s.in.Config.dbKind(c.Path) != "" && s.narrowed(RuleStale, levelCame) {
 			// At the level stale=came an older record is trusted for a
@@ -1075,18 +1097,18 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 			// package: an older record says nothing of what the test uses
 			// now.
 			said = "used of its database"
-		case s.in.Config.ProjectOf(c.Path, s.in.Map.Module) != "" && s.sameRuns(c):
-			// A project file of the module that runs no test by itself, for
-			// its targets run as before, reaches the tests that opened it,
-			// and an older record does not say what the test opens now. At
+		case s.asBefore[c.Path] && (len(s.ix.readers[c.Path]) > 0 || s.in.Config.ProjectOf(c.Path, s.in.Map.Module) != ""):
+			// A file of the task runner that runs no test by itself, for the
+			// targets run as before, reaches the tests that opened it, and
+			// an older record does not say what the test opens now. At
 			// stale=came too: any other change of the file runs every test.
+			// But nx.json, and the file of a project the module is none of,
+			// are of every module: where no recorded test of this one opened
+			// the file, an older record is trusted as for any other.
 			said = "opened"
 		}
 		if said != "" {
-			for _, at := range stale {
-				reached[c.Path] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+c.Path+", which reaches a test by what its record says it "+said) || reached[c.Path]
-			}
-			relay(func(int) bool { return true })
+			ask(c.Path, ", which reaches a test by what its record says it "+said, every)
 			continue
 		}
 		// A file in or under a package that came after the map's commit is
@@ -1094,34 +1116,20 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		// it. A package the map knows is answered by the records themselves.
 		for dir := path.Dir(c.Path); dir != "." && dir != "/"; dir = path.Dir(dir) {
 			if came[dir] {
-				for _, at := range stale {
-					if s.foreignTestFile(c.Path, at) {
-						continue
-					}
-					reached[c.Path] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+c.Path+" in "+dir+", a package that came after the map's commit") || reached[c.Path]
-				}
-				relay(func(at int) bool { return !s.foreignTestFile(c.Path, at) })
+				ask(c.Path, " in "+dir+", a package that came after the map's commit", func(at int) bool { return !s.foreignTestFile(c.Path, at) })
 				break
 			}
 		}
 		// So may such a package, or a function that landed since, ask for a
 		// changed key of a keyed file.
 		if asks := once(s, "asked for since", c, func() string { return s.namedSince(c.Path, came) }); asks != "" {
-			for _, at := range stale {
-				reached[c.Path] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+c.Path+", "+asks) || reached[c.Path]
-			}
-			relay(func(int) bool { return true })
+			ask(c.Path, ", "+asks, every)
 		}
 		// Which test asks for a key is read off what its record says it
 		// executed, as what a test uses of its database is: at the same
 		// level an older record is trusted for a key that came or went.
-		if left := s.keysSince(c.Path); len(left) > 0 && !s.narrowed(RuleStale, levelCame) {
-			for _, at := range stale {
-				if left[at] {
-					reached[c.Path] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+c.Path+", which it read and of which a key came or went: it may ask for that through a function its record does not hold") || reached[c.Path]
-				}
-			}
-			relay(func(at int) bool { return left[at] })
+		if left := s.keysSince(c.Path); !s.narrowed(RuleStale, levelCame) {
+			ask(c.Path, ", which it read and of which a key came or went: it may ask for that through a function its record does not hold", func(at int) bool { return left[at] })
 		}
 	}
 	// A data file that a test file embeds reaches the tests of the package that
@@ -1130,24 +1138,20 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	// do not tell who reads the variable, every test of the package runs. One file
 	// stands for all of the package.
 	for _, dir := range slices.Sorted(maps.Keys(s.testData)) {
-		of := func(at int) bool { return s.in.Map.Tests[at].Package == dir }
-		for _, at := range stale {
-			if of(at) {
-				pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+s.testData[dir]+", which reaches a test by what its record says it opened")
-			}
-		}
-		relay(of)
+		ask(s.testData[dir], ", which reaches a test by what its record says it opened", func(at int) bool { return s.in.Map.Tests[at].Package == dir })
 	}
 	// Which code can have held a value of a type that went, and calls
 	// another type's method now, a record says that is no older than that
 	// code (GoChange.Gone). A test with an old one is reached by the name.
 	// So is one that may read a value whole by code it did not execute then
 	// (GoChange.Fields), at every level: it can break by nothing but that.
-	s.only = old.picks
-	for _, r := range s.recent {
-		reached[r.file] = s.users(r.dir, r.pkg, r.types, r.members, r.file) || reached[r.file]
+	if len(s.recent) > 0 && len(stale()) > 0 {
+		s.only = s.older().picks
+		for _, r := range s.recent {
+			reached[r.file] = s.users(r.dir, r.pkg, r.types, r.members, r.file) || reached[r.file]
+		}
+		s.only = nil
 	}
-	s.only = nil
 	unreached := plan.Unreached[:0]
 	for _, file := range plan.Unreached {
 		if !reached[file] {
@@ -1157,17 +1161,51 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	plan.Unreached = unreached
 }
 
+// anyHeld reports whether of takes a recorded test that the tree under test
+// still has.
+func (s *selection) anyHeld(of func(at int) bool) bool {
+	for at, held := range s.held {
+		if held && of(at) {
+			return true
+		}
+	}
+	return false
+}
+
+// cameSince returns the directories of the Go packages that came after the
+// map's commit: a Go file was added to the directory since, the map does not
+// know its package, and the repository held no Go file of it, test files left
+// out, at the map's commit (heldGo). That the map does not know a package says
+// nothing of when it came: the map's packages are those the module's tests
+// build with, and a package of the repository that no test of the module
+// builds with, as an application package beside a library module, is one the
+// map does not know however long it stood. They are read once for a plan.
+func (s *selection) cameSince() map[string]bool {
+	if s.read.came != nil {
+		return s.read.came
+	}
+	came := map[string]bool{}
+	for _, c := range s.in.Since {
+		if dir := path.Dir(c.Path); c.Status == 'A' && strings.HasSuffix(c.Path, ".go") && len(s.ix.linkers[dir]) == 0 && !came[dir] {
+			if _, known := s.in.Map.Packages[dir]; !known && !s.heldGo(dir) {
+				came[dir] = true
+			}
+		}
+	}
+	s.read.came = came
+	return came
+}
+
 // selectSince makes the selection of the stale pass: what the files since
-// the map's commit reach, by the rules of a change, and the directories of the
-// packages that came after that commit. It is the same at every level of the
-// plan (readSince).
-func (s *selection) selectSince(changes []Change) (old *selection, came map[string]bool) {
+// the map's commit reach, by the rules of a change. It is the same at every
+// level of the plan (readSince).
+func (s *selection) selectSince(changes []Change, landings map[string]*landing) *selection {
 	touched := map[string]bool{}
 	for _, c := range changes {
 		touched[c.Path] = true
 	}
-	old = s.read.selection(s.in)
-	old.landings, old.sinceBase = s.landings, true
+	old := s.read.selection(s.in)
+	old.landings, old.sinceBase = landings, true
 	// A record is older than its code by the function, as before: which
 	// tests the landings since the map reach is not narrowed by blocks, nor
 	// by levels.
@@ -1175,23 +1213,9 @@ func (s *selection) selectSince(changes []Change) (old *selection, came map[stri
 	old.in.Levels = Levels{}
 	since := append([]Change(nil), s.in.Since...)
 	sort.Slice(since, func(i, j int) bool { return since[i].Path < since[j].Path })
-	// came are the directories of Go packages that came after the map's
-	// commit: a Go file was added to the directory since, the map does not
-	// know its package, and the repository held no Go file of it, test
-	// files left out, at the map's commit (heldGo). That the map does not know a package says
-	// nothing of when it came: the map's packages are those the module's
-	// tests build with, and a package of the repository that no test of
-	// the module builds with, as an application package beside a library
-	// module, is one the map does not know however long it stood.
-	came = map[string]bool{}
 	var scratch Plan
 	for _, c := range since {
-		if dir := path.Dir(c.Path); c.Status == 'A' && strings.HasSuffix(c.Path, ".go") && len(s.ix.linkers[dir]) == 0 && !came[dir] {
-			if _, known := s.in.Map.Packages[dir]; !known && !s.heldGo(dir) {
-				came[dir] = true
-			}
-		}
-		if touched[c.Path] && s.landings[c.Path] == nil {
+		if touched[c.Path] && landings[c.Path] == nil {
 			// The change's own file, judged from the map's commit already,
 			// what landed in it with the change. One the change judged by
 			// what it did to it alone (landedOf) is judged here by what
@@ -1218,7 +1242,7 @@ func (s *selection) selectSince(changes []Change) (old *selection, came map[stri
 	// Seed's stand-in of the landings since the map is chosen once their
 	// every other rule, and the change's, has picked.
 	old.resolveSeeds(func(at int) bool { return s.codeReached[at] || old.codeReached[at] }, &scratch)
-	return old, came
+	return old
 }
 
 // heldGo reports whether the map's commit has a Go file, test files left
@@ -1476,6 +1500,9 @@ func (s *selection) change(c Change, plan *Plan) bool {
 	for _, at := range s.ix.readers[c.Path] {
 		reached = s.pick(at, s.ix.opened(at, c.Path)+", which changed") || reached
 	}
+	if s.asBefore[c.Path] {
+		reached = s.toldSince(c) || reached
+	}
 	if c.Status != 'M' {
 		// A test that listed a directory finds what was added to it or
 		// under it: the nearest directory a test opened answers for a new
@@ -1542,9 +1569,11 @@ func (s *selection) change(c Change, plan *Plan) bool {
 			break
 		}
 	}
-	// A project file gets here only where its targets run as before
-	// (sameRuns). Outside testdata it is the task runner's and no test data:
-	// it reaches the tests that opened it alone.
+	// A project file of the module, or under a rule of every test, gets here
+	// only where its targets run as before (asBefore), where another run of the
+	// change answers for it (Input.Proven), or where the gate alone reads it
+	// (Rule.GateOnly). Outside testdata it is the task runner's and no test
+	// data: it reaches the tests that opened it alone.
 	projectFile := s.in.Config.IsProjectFile(c.Path) && !inTestdata(c.Path)
 	if !strings.HasSuffix(c.Path, ".go") && inModule && !reached && !s.in.Map.Imported && !moduleFile(c.Path) && !projectFile {
 		// A file under a test package that no recorded test opened: test

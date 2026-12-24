@@ -4,6 +4,7 @@
 package testimpact_test
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -52,8 +53,11 @@ func (s countedSource) TestFiles(dir string) []string {
 // since the map's commit, each a body and a constant that a package beside it
 // names; the change edits libs/a, whose constant twenty packages name, libs/b,
 // which a landing changed too, libs/c with a file that only its test file
-// embeds, a helper of e2e/b's test file, a test function of e2e/c's, and a key
-// of an embedded file, which libs/w names and, since the landing, libs/b.
+// embeds, a helper of e2e/b's test file, a test function of e2e/c's, a key of an
+// embedded file, which libs/w names and, since the landing, libs/b, and libs/n,
+// a package that came with a landing. For the last two alone the plan asks what
+// the landings reach (stale). It also gives a list of nx.json, which runs every
+// test for any other change, one more input.
 func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 	t.Helper()
 	old, base, updated := map[string]string{}, map[string]string{}, map[string]string{}
@@ -100,12 +104,17 @@ func readingFixture(t *testing.T) (testimpact.Input, map[string]int) {
 	put("libs/text/text.go", text, text, text)
 	put("libs/w/w.go", late, late, late)
 	put("libs/text/data/app.json", `{"app.late": "Late."}`, `{"app.late": "Late."}`, `{"app.late": "Too late."}`)
+	put("nx.json", workspaceText, workspaceText, edit(t, workspaceText, `tools/check.sh"]`, `tools/check.sh", "{workspaceRoot}/libs/u0"]`))
+	in.Config.FullRun = append(in.Config.FullRun, testimpact.Rule{Pattern: "nx.json", Why: "how every task runs"})
 	for _, file := range []string{
 		"libs/a/a.go", "libs/b/b.go", "libs/c/c.go", "libs/c/c.txt",
-		"e2e/b/b_test.go", "e2e/c/c_test.go", "libs/text/data/app.json",
+		"e2e/b/b_test.go", "e2e/c/c_test.go", "libs/text/data/app.json", "nx.json",
 	} {
 		in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: 'M'})
 	}
+	base["libs/n/n.go"], updated["libs/n/n.go"] = "package n\n\nfunc N() int { return 1 }\n", "package n\n\nfunc N() int { return 2 }\n"
+	came := testimpact.Change{Path: "libs/n/n.go", Status: 'A'}
+	in.Changes, in.Since = append(in.Changes, came), append(in.Since, came)
 	funcs = append(funcs, "libs/a/a.go#A", "libs/b/b.go#First", "libs/b/b.go#Second")
 	const load = "libs/text/text.go#Load"
 	recorded := []testimpact.Recorded{
@@ -150,14 +159,17 @@ func TestTheSelectionsAtTheLevelsReadNothingAgain(t *testing.T) {
 	clear(asked)
 	one := testimpact.SelectAfter(testimpact.Plan{}, in)
 	first := maps.Clone(asked)
-	if got := first["new libs/u7/u.go"]; got == 0 {
-		t.Fatal("a selection does not read the users of a changed name")
+	if first["new libs/u7/u.go"] == 0 || first["old nx.json"] == 0 {
+		t.Fatal("a selection does not read the users of a changed name, or what nx.json said")
 	}
 	levels, err := testimpact.ParseLevels("sometimes=function")
 	if err != nil {
 		t.Fatalf("levels: %v", err)
 	}
 	since := testimpact.SinceRead(one)
+	if since == nil || first["old libs/l7/l.go"] == 0 {
+		t.Fatal("a selection does not read what landed since the map's commit for a change of a package that came since")
+	}
 	pl, selections := testimpact.ShadowLevels(in, one, levels, "", nil)
 	if selections != 5 || len(pl.Next) != 4 {
 		t.Fatalf("%d selections and %d next levels, want 5 (the effective levels and each rule's next one) and 4", selections, len(pl.Next))
@@ -181,6 +193,230 @@ func TestTheSelectionsAtTheLevelsReadNothingAgain(t *testing.T) {
 		if asked[what] == 0 || asked[what] != first[what] {
 			t.Errorf("%s: a selection by itself asks %d times, the first of a plan %d times", what, asked[what], first[what])
 		}
+	}
+}
+
+// askCase is a change behind a landing that changed libs/p's F, which TestOld
+// executed: TestOld's record is older than its code.
+type askCase struct {
+	name string
+	// landed are other files as the landing left them, and change the files of
+	// the change as the tree under test has them, "" for one that is gone.
+	landed, change map[string]string
+	// edit changes the map.
+	edit func(m *testimpact.Map)
+	// asks is part of the reason for which TestOld runs, and asksAtCame the
+	// same at the level stale=came: "" where nothing asks which records are
+	// old, and what landed is not read.
+	asks, asksAtCame string
+}
+
+// input is the change of c over the map's commit, which holds TestOld and
+// TestRules; TestGone went from the tree.
+func (c askCase) input(t *testing.T) testimpact.Input {
+	t.Helper()
+	const landed = "libs/p/p.go"
+	cfg := exampleConfig(t)
+	cfg.KeyedEmbeds = keyedConfig(t).KeyedEmbeds
+	embeds := func(pkg, test string) string {
+		return fmt.Sprintf("package %s\n\nimport _ \"embed\"\n\n//go:embed data.txt\nvar data string\n\nfunc %s(t *testing.T) { _ = data }\n\nfunc jobs(q interface{ Jobs() int }) int { return q.Jobs() }\n", pkg, test)
+	}
+	old := map[string]string{
+		landed:                "package p\n\nfunc F(any) int { return 1 }\n",
+		"libs/q/q.go":         "package q\n\nfunc G() int { return 1 }\n",
+		"libs/queue/fast.go":  fastWith,
+		"libs/stood/stood.go": "package stood\n",
+		"db/roles.sql":        "CREATE ROLE app_runtime;\n",
+		"e2e/project.json":    projectText,
+		"nx.json":             workspaceText,
+		"e2e/a/a_test.go":     embeds("a", "TestOld"),
+		"e2e/a/data.txt":      "one\n",
+		"e2e/b/b_test.go":     embeds("b", "TestNew"),
+		"e2e/b/data.txt":      "one\n",
+	}
+	for file, body := range keyedTree(appGo) {
+		if strings.HasPrefix(file, "libs/text/") {
+			old[file] = body
+		}
+	}
+	m := testimpact.Build("c0", "e2e", []string{"libs/text/text.go#Keys"}, []testimpact.Recorded{
+		passedTest("e2e/a", "TestOld", 10, []string{landed + "#F", "libs/text/text.go#Load"}),
+		passedTest("e2e/b", "TestGone", 10, []string{landed + "#F"}),
+	}, map[string]testimpact.Package{
+		"e2e/a": {Imports: []string{"libs/p", "libs/text"}, Patterns: []string{"data.txt"}}, "e2e/b": {Imports: []string{"libs/p"}, Patterns: []string{"data.txt"}},
+		"libs/p": {Imports: []string{"libs/queue"}}, "libs/q": {}, "libs/queue": {},
+		"libs/text": {Embeds: []string{"libs/text/data/app.json"}, Patterns: []string{"data"}},
+	})
+	if c.edit != nil {
+		c.edit(m)
+	}
+	base := maps.Clone(old)
+	base[landed] = "package p\n\nfunc F(q interface{ Jobs() int }) int { return q.Jobs() }\n"
+	maps.Copy(base, c.landed)
+	updated := maps.Clone(base)
+	in := testimpact.Input{Config: cfg, Map: m, Tests: map[string][]string{"e2e/a": {"TestOld"}, "e2e/b": {"TestNew"}}, Since: []testimpact.Change{{Path: landed, Status: 'M'}}}
+	status := func(file, body string) byte {
+		_, stood := old[file]
+		switch {
+		case body == "":
+			return 'D'
+		case !stood:
+			return 'A'
+		}
+		return 'M'
+	}
+	for _, file := range slices.Sorted(maps.Keys(c.landed)) {
+		if file != landed {
+			in.Since = append(in.Since, testimpact.Change{Path: file, Status: status(file, base[file])})
+		}
+	}
+	for _, file := range slices.Sorted(maps.Keys(c.change)) {
+		in.Changes = append(in.Changes, testimpact.Change{Path: file, Status: status(file, c.change[file])})
+		if updated[file] = c.change[file]; updated[file] == "" {
+			delete(updated, file)
+		}
+	}
+	in.Source = baseSource{source: source{old: old, updated: updated}, base: base}
+	return in
+}
+
+// What the files since the map's commit reach is read only where a rule asks
+// for it, for it costs a plan behind many landings more than all the rest of
+// it. Each such rule asks, and nothing else does: neither a rule that takes no
+// test the map and the tree both have.
+func TestWhatLandedIsReadOnlyForAChangeThatAsksForIt(t *testing.T) {
+	t.Parallel()
+	const (
+		older  = "its record is older than the code it runs (executed libs/p/p.go F, which changed, since the map's commit), and the change touches "
+		opened = ", which reaches a test by what its record says it opened"
+		used   = ", which reaches a test by what its record says it used of its database"
+		data   = "libs/text/data/app.json"
+	)
+	fresh := map[string]string{"libs/n/n.go": "package n\n\nfunc N() int { return 1 }\n"}
+	names := map[string]string{"libs/n/n.go": "package n\n\nfunc N() string { return \"app.late\" }\n"}
+	inN := " in libs/n, a package that came after the map's commit"
+	text := keyedTree(appGo)
+	later := edit(t, text[data], "Too late.", "Later.")
+	grown := edit(t, workspaceText, `tools/check.sh"]`, `tools/check.sh", {"runtime": "go version"}]`)
+	cases := []askCase{
+		{name: "a Go file of a package the map knows", change: map[string]string{"libs/q/q.go": "package q\n\nfunc G() int { return 2 }\n"}},
+		{name: "a function its record executed", change: map[string]string{"libs/text/text.go": edit(t, text["libs/text/text.go"], "return b\n", "return b[:len(b)]\n")}},
+		{
+			name: "a type that went with its method", change: map[string]string{"libs/queue/fast.go": ""},
+			asks: "executed libs/p/p.go F, which uses Jobs, changed in libs/queue/fast.go", asksAtCame: "executed libs/p/p.go F, which uses Jobs, changed in libs/queue/fast.go",
+		},
+		{name: "a migration", change: map[string]string{"db/migrations/team/2.sql": "CREATE TABLE marks (id int PRIMARY KEY);\n"}, asks: older + "db/migrations/team/2.sql" + used},
+		{name: "a fixture", change: map[string]string{"db/fixtures/team/2.sql": "INSERT INTO marks VALUES (1);\n"}, asks: older + "db/fixtures/team/2.sql" + used},
+		{name: "the roles", change: map[string]string{"db/roles.sql": "CREATE ROLE app_more;\n"}, asks: older + "db/roles.sql" + used},
+		{
+			name: "a project file whose targets run as before", change: map[string]string{"e2e/project.json": edit(t, projectText, `"lint": {}`, `"lint": {"inputs": ["source"]}`)},
+			asks: older + "e2e/project.json" + opened, asksAtCame: older + "e2e/project.json" + opened,
+		},
+		{name: "a project file whose targets run otherwise", change: map[string]string{"e2e/project.json": edit(t, projectText, `"-short"`, `"-long"`)}},
+		{
+			name: "nx.json whose inputs only grew, which a test opened", change: map[string]string{"nx.json": grown},
+			edit: func(m *testimpact.Map) { m.Tests[0].Read = []string{"nx.json"} },
+			asks: older + "nx.json" + opened, asksAtCame: older + "nx.json" + opened,
+		},
+		{name: "nx.json whose inputs only grew, which no test opened", change: map[string]string{"nx.json": grown}},
+		{
+			name: "a file of a package that came", landed: fresh, change: map[string]string{"libs/n/m.go": "package n\n"},
+			asks: older + "libs/n/m.go" + inN, asksAtCame: older + "libs/n/m.go" + inN,
+		},
+		{
+			name: "a file below a package that came", landed: fresh, change: map[string]string{"libs/n/data/x.txt": "x\n"},
+			asks: older + "libs/n/data/x.txt" + inN, asksAtCame: older + "libs/n/data/x.txt" + inN,
+		},
+		{name: "a test file of a package that came", landed: fresh, change: map[string]string{"libs/n/n_test.go": "package n\n"}},
+		{
+			name: "a test file of a package that came, beside a test that opens Go files", landed: fresh, change: map[string]string{"libs/n/n_test.go": "package n\n"},
+			edit: func(m *testimpact.Map) { m.Tests[0].Read = []string{"libs/q/q.go"} },
+			asks: older + "libs/n/n_test.go" + inN, asksAtCame: older + "libs/n/n_test.go" + inN,
+		},
+		{
+			name: "a file of a package that the map does not know, and that gained a file", landed: map[string]string{"libs/stood/more.go": "package stood\n"},
+			change: map[string]string{"libs/stood/stood.go": "package stood\n\nconst Stood = 1\n"},
+		},
+		{name: "a keyed file, of which a value changed", change: map[string]string{data: later}},
+		{
+			name: "a keyed file, of which a value changed whose key a landing names", landed: names, change: map[string]string{data: later},
+			asks: older + data + ", of which libs/n/n.go N, in a package that came after the map's commit, names \"app.late\"", asksAtCame: older + data + ", of which libs/n/n.go N",
+		},
+		{
+			name: "a keyed file, of which a key came", change: map[string]string{data: edit(t, text[data], "{\n", "{\n  \"app.new\": \"New.\",\n")},
+			asks: older + data + ", which it read and of which a key came or went",
+		},
+		{
+			name: "a data file that a test file embeds", change: map[string]string{"e2e/a/data.txt": "two\n"},
+			asks: older + "e2e/a/data.txt" + opened, asksAtCame: older + "e2e/a/data.txt" + opened,
+		},
+		{name: "a data file that a test file embeds, of whose package no recorded test is left", change: map[string]string{"e2e/b/data.txt": "two\n"}},
+	}
+	for _, c := range cases {
+		for level, asks := range map[string]string{"": c.asks, "stale=came": c.asksAtCame} {
+			t.Run(cmp.Or(level, "widest")+": "+c.name, func(t *testing.T) {
+				t.Parallel()
+				in := c.input(t)
+				levels, err := testimpact.ParseLevels(level)
+				if err != nil {
+					t.Fatalf("levels: %v", err)
+				}
+				in.Levels = levels
+				plan := selectPlan(t, in)
+				if read := testimpact.SinceRead(plan) != nil; read != (asks != "") {
+					t.Errorf("what landed is read: %v, want %v", read, asks != "")
+				}
+				reasons := attributed(t, plan)["e2e/a TestOld"][0]
+				old := slices.ContainsFunc(reasons, func(reason string) bool { return strings.HasPrefix(reason, asks) })
+				if asks == "" {
+					old = !slices.ContainsFunc(reasons, func(reason string) bool { return strings.HasPrefix(reason, older) })
+				}
+				if !old {
+					t.Errorf("TestOld runs because %q, want a reason that starts with %q (none by its older record where that is empty)", reasons, asks)
+				}
+			})
+		}
+	}
+}
+
+// A landing that reaches no test leaves no record older than its code: a type
+// that went with its method reaches none by the method's name then, though a
+// test file has a helper that names it.
+func TestATypeThatWentReachesNoTestWhereNoRecordIsOld(t *testing.T) {
+	t.Parallel()
+	in := askCase{landed: map[string]string{"libs/p/p.go": "package p\n\nfunc F(any) int { return 1 }\n"}, change: map[string]string{"libs/queue/fast.go": ""}}.input(t)
+	plan := selectPlan(t, in)
+	if len(plan.Picks) != 1 || plan.Picks[0].Name != "TestNew" || !slices.Equal(plan.Unreached, []string{"libs/queue/fast.go"}) {
+		t.Errorf("picks %+v, unreached %q, want TestNew alone, which the map does not hold, and the type's file unreached", plan.Picks, plan.Unreached)
+	}
+}
+
+// What landed is read as the change's own rules left the files that a landing
+// changed too, whatever a rule that asks for it reads of them first. A file
+// that stands behind a package (Tool) is the change's own, with all that landed
+// in it, though the rule of the keyed file looks there for what names the key.
+func TestWhatLandedIsReadAsTheChangesOwnRulesLeftIt(t *testing.T) {
+	t.Parallel()
+	const tool, data = "tools/kit/kit.go", "libs/text/data/app.json"
+	kit := func(n int, more string) string {
+		return fmt.Sprintf("package kit\n\nfunc Kit() int { return %d }\n%s", n, more)
+	}
+	const late = "\nfunc Late() string { return \"app.late\" }\n"
+	in := askCase{
+		change: map[string]string{data: edit(t, keyedTree(appGo)[data], "Too late.", "Later.")},
+		edit:   func(m *testimpact.Map) { addFunc(m, "libs/kit/kit.go#Use", "TestOld") },
+	}.input(t)
+	in.Config.Tooling = []testimpact.Tool{{Path: "tools/kit/", Package: "libs/kit", Why: "the kit"}}
+	src := in.Source.(baseSource)
+	src.old[tool], src.base[tool], src.updated[tool] = kit(1, ""), kit(1, late), kit(2, late)
+	both := testimpact.Change{Path: tool, Status: 'M'}
+	in.Changes, in.Since = append(in.Changes, both), append(in.Since, both)
+	got := attributed(t, selectPlan(t, in))["e2e/a TestOld"]
+	if want := "its record is older than the code it runs (executed libs/p/p.go F, which changed, since the map's commit), and the change touches " + data + ", of which " + tool + " Late, which the map does not hold, names \"app.late\""; !slices.Contains(got[0], want) {
+		t.Errorf("TestOld runs because %q, want %q among them", got[0], want)
+	}
+	if want := []string{"executed libs/p/p.go F, which changed"}; !slices.Equal(got[1], want) {
+		t.Errorf("TestOld's record is older than its code because %q, want %q", got[1], want)
 	}
 }
 

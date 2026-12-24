@@ -40,9 +40,11 @@
 // than the code they now run, and such a test is picked for that only
 // where a file of the change says what no record can answer: a migration,
 // a fixture or the roles, which reach a test by what its record says it
-// used of its database, a project file of the module whose targets run as
-// before (SameRuns), or a data file that a test file of the test's package
-// embeds (embedreaders.go), which reach one by what its record says it opened,
+// used of its database, a file of the task runner that would run every test did
+// its targets not run as before (SameRuns, onlyGrew; nx.json, or the file of a
+// project the module is none of, only where a recorded test of the module opened
+// it), or a data file that a test file of the test's package embeds
+// (embedreaders.go), which reach one by what its record says it opened,
 // or a file in or under a package that came between
 // M and B, which the map does not know and of which M holds no Go file but
 // test files (a file of the change in such a package is reached through
@@ -59,7 +61,10 @@
 // binary links nearly every package). What such a record misses is named
 // after the landing: a recording of every test after every push to the
 // trunk, held against what the gate selected (testimpact backstop
-// -selections), names a failed test the selection left out. Without a base (B = M) the change is everything since the map's
+// -selections), names a failed test the selection left out. But a file of the
+// task runner such as the above picks every test that opened another file
+// that differs between M and B too, for that one may lead the test to it
+// (toldSince). Without a base (B = M) the change is everything since the map's
 // commit, as the recording after a landing reads it. A test runs only for
 // a reason that names it:
 //
@@ -230,7 +235,10 @@
 // they run as it was (SameRuns), as a new input of its target test does.
 // Where no test opened such a file, it does not reach the tests of the
 // package it stands in either, as another file does; one in testdata does.
-// A project file the config lists under fullRun runs every test everywhere.
+// A project file the config lists under fullRun runs every test everywhere,
+// as nx.json there does, but where the change is in comments and in inputs
+// that only grew, where the new ones name files that the change does not touch
+// and no generator has the file itself among its inputs by name (onlyGrew).
 //
 // For a file that decides merely how the tests run, one green run of every
 // test is enough (Rule.Once): where an earlier commit of the change was tested
