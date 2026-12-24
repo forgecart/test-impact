@@ -190,6 +190,11 @@ So does code that a landing changed between the map's commit and the change's ba
 Where the code stands does not count: a comment or a blank line that comes or goes moves the code below it, and no rule picks a test that asserts a line number of that code (`runtime.Caller`, a stack trace, the `file:line` of a log).
 A test file is left out because an example's `// Output:` comment is what the test asserts; a new or a removed file under a rule still runs every test.
 
+With the [`nx`](#nx) section, no `fullRun` rule takes a change of `nx.json` or of a project file that is in comments (keys that start with `//`) and in inputs that only grew ([which those are](nx.md#changes-to-nxs-own-files)).
+Nx then takes an older result less often, and a target that runs, runs as before.
+An input that came with the file it names is none of these, nor is one that names no file: such a change still runs every test, and so does any change of a file that a code generator has among its inputs by name.
+Such a file picks the tests that opened it; `prune` keeps every job for it all the same.
+
 ```yaml
 fullRun:
   - path: Makefile
@@ -1010,6 +1015,7 @@ The section is absent by default: a project file is then an ordinary file, and `
 
 - `projectFile`: the base name of a project's file, usually `project.json`.
   A changed project file runs every test of the planned module when it is the root's, the module's own, one of a directory the module lies under, or one inside the module, unless only its comments (keys that start with `//`) or the `inputs` of a `test` or `lint` target that leaves no files ([Nx](nx.md#changes-to-nxs-own-files)) changed.
+  One that `fullRun` lists runs every test of every module, unless the change is in its comments and in inputs that only grew.
 - `jobInputs`: files that every Go job reads beside the code, such as Nx's named inputs. For `prune`, a change to one keeps every job.
   The `.proto` files code is generated from are judged by who builds with that code, once the config names what that takes ([`generated`](#generated)). List them here until it does, and when a Go job reads them otherwise, such as a linter that opens them.
   Do list what that code is generated with, here or under `fullRun`: the generator's configuration outside `generated.proto.root`, the versions of its plugins, a second root of `.proto` files.
@@ -1063,7 +1069,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | rule | ladder, widest first | the narrower level |
 |---|---|---|
 | `sometimes` | `package`, `function` | a changed function that a test executes only sometimes picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came`, `came` | an older record is picked again only for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles, nor for a keyed file of which any key came or went |
+| `stale` | `db+came`, `came` | an older record is picked again only for a change that takes back what landed since the map's commit (a revert, or an edit that ends at the old text), for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles, nor for a keyed file of which any key came or went |
 | `registration` | `readers+probe`, `readers` | an init function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker`, `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive`, `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |

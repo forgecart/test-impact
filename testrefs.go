@@ -444,7 +444,7 @@ type testChange struct {
 func changedTestDecls(c testChange) ([]changedDecl, string) {
 	before, ok := readGo(c.old, nil)
 	if !ok {
-		return nil, "its version at the map's commit does not parse"
+		return nil, "its version before the change does not parse"
 	}
 	after, ok := readGo(c.updated, nil)
 	if !ok {
@@ -867,9 +867,9 @@ func (r *testRefs) way(reach testReach, at int) string {
 // calls or receives, a method of a type the non-test code declares, an
 // import that may act as the test binary starts, a //go: directive, a build
 // constraint, a predeclared name) reaches every test of the package, as for
-// any change.
-func (s *selection) testFileDecls(c Change, dir string) (reached bool, why string) {
-	read := once(s, "declarations", c, func() testFileRead { return s.readTestFile(c, dir) })
+// any change. With base set, the change is the one from its base.
+func (s *selection) testFileDecls(c Change, dir string, base bool) (reached bool, why string) {
+	read := once(s, fromBase("declarations", base), c, func() testFileRead { return s.readTestFile(c, dir, base) })
 	if read.why != "" {
 		return false, read.why
 	}
@@ -914,9 +914,9 @@ type testFileRead struct {
 }
 
 // readTestFile reads a changed test file of the package in dir
-// (testFileRead).
-func (s *selection) readTestFile(c Change, dir string) testFileRead {
-	old, updated := s.in.Source.Old(c.Path), s.in.Source.New(c.Path)
+// (testFileRead), with base set by the change from its base.
+func (s *selection) readTestFile(c Change, dir string, base bool) testFileRead {
+	old, updated := s.from(c.Path, base), s.judged(c.Path)
 	var status string
 	switch c.Status {
 	case 'A':
@@ -930,10 +930,10 @@ func (s *selection) readTestFile(c Change, dir string) testFileRead {
 	case 'D':
 		status = "it is gone: "
 		if old == nil {
-			return testFileRead{why: "it is gone, and its version at the map's commit cannot be read"}
+			return testFileRead{why: "it is gone, and its version before the change cannot be read"}
 		}
 		if updated = clauseOf(old); updated == nil {
-			return testFileRead{why: "it is gone, and its version at the map's commit does not parse"}
+			return testFileRead{why: "it is gone, and its version before the change does not parse"}
 		}
 	}
 	if old == nil || updated == nil {

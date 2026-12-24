@@ -88,6 +88,10 @@ func (c *Config) onlyOnce(file string) bool {
 // (Input.Proven): the plan notes a file that no rule takes for either.
 func (s *selection) everyTest(c Change, butModuleFiles bool) (Rule, bool) {
 	rule, ok := s.in.Config.fullRuleBut(c.Path, butModuleFiles, s.in.Blocks, false)
+	if ok && s.marksAsBefore(c.Path, keep(s, s.read.grew, c.Path, func() bool { return s.onlyGrew(c) })) {
+		// Nor does one take a file of the task runner whose inputs only grew.
+		return Rule{}, false
+	}
 	if !ok || s.commentsOnly(c) {
 		return Rule{}, false
 	}
@@ -107,10 +111,11 @@ func (s *selection) everyTest(c Change, butModuleFiles bool) (Rule, bool) {
 // change by this config one of every test, whatever the map holds: a rule of
 // every test takes the file, and no tool does, which is read before it
 // (Tooling). The built-in rules of a module's go.mod and go.sum do not count,
-// for the versions of the two trees may answer for these. src reads the
-// trees the changes lie between.
+// for the versions of the two trees may answer for these. changes are all of
+// the change, for a file may count for what else changed (onlyGrew); src reads
+// the trees they lie between.
 func (c *Config) EveryTest(changes []Change, src Source) map[string]bool {
-	s := &selection{in: Input{Config: c, Source: src, Blocks: true}}
+	s := &selection{in: Input{Config: c, Source: src, Changes: changes, Blocks: true}, read: &reading{grew: map[string]kept[bool]{}}}
 	files := map[string]bool{}
 	for _, change := range changes {
 		if _, tool := c.toolOf(change.Path); tool {
