@@ -34,6 +34,10 @@ func TestWhatAChangeTakesBackOfAFile(t *testing.T) {
 	declared := func(value, field string) string {
 		return p + "const c = " + value + "\n\nvar v = " + value + "\n\nvar _ = " + value + "\n\ntype T struct{ a " + field + " }\n"
 	}
+	embedding := func(first, second string) string {
+		return p + "import \"embed\"\n\n//go:embed " + first + "\nvar x embed.FS\n\n//go:embed " + second + "\nvar y embed.FS\n"
+	}
+	link := func(name string) string { return "//go:linkname " + name + " q." + name + "\n\n" }
 	cgo := func(comment, body string) string { return p + "// " + comment + "\nimport \"C\"\n\n" + fn("A", body) }
 	for name, c := range map[string]struct {
 		// A version that is none is not there.
@@ -50,6 +54,14 @@ func TestWhatAChangeTakesBackOfAFile(t *testing.T) {
 		"a method":                                      {code, p + "type T int\n", p + "type T int\n\nfunc (T) String() string { return \"\" }\n", p + "type T int\n", "T.String"},
 		"an import":                                     {code, p, p + "import _ \"os\"\n", p, `import _ "os"`},
 		"a //go: directive":                             {code, p + fn("A", "return 1"), p + "//go:noinline\n" + fn("A", "return 1"), p + fn("A", "return 1"), "its //go: directives"},
+		"one of two //go: directives":                   {code, embedding("a", "b"), embedding("c", "d"), embedding("a", "d"), "a //go: directive"},
+		"one of two, and the other changed again":       {code, embedding("a", "b"), embedding("c", "d"), embedding("e", "b"), "a //go: directive"},
+		"two //go: directives changed again":            {code, embedding("a", "b"), embedding("c", "d"), embedding("e", "f"), nothing},
+		"the place of a //go: directive":                {code, embedding("a", "b"), embedding("b", "a"), embedding("a", "a"), "a //go: directive"},
+		"a link name that the landing took":             {code, p + link("a") + link("b"), p, p + link("b"), "a //go: directive"},
+		"a link name that the landing brought":          {code, p + link("a"), p + link("a") + link("b") + link("c"), p + link("a") + link("b"), "a //go: directive"},
+		"a link name beside one that the landing took":  {code, p + link("a"), p, p + link("b"), nothing},
+		"a generator's call that the landing brought":   {code, p, p + "//go:generate a\n\n//go:generate b\n", p + "//go:generate a\n", nothing},
 		"a build constraint":                            {code, p, "// +build linux\n\n" + p, p, "its build constraints"},
 		"the package clause":                            {code, p, "package q\n", p, "its package clause"},
 		"the package clause changed again":              {code, p, "package q\n", "package r\n", nothing},
@@ -63,6 +75,7 @@ func TestWhatAChangeTakesBackOfAFile(t *testing.T) {
 		"a function beside a comment that cgo reads":    {code, cgo("int a;", "return 1"), cgo("int a;", "return 2"), cgo("int c;", "return 1"), "A"},
 		"a comment that cgo reads, changed again":       {code, cgo("int a;", "return 1"), cgo("int b;", "return 1"), cgo("int c;", "return 1"), nothing},
 		"a comment of a Go file that is test data":      {"p/testdata/p.go", p + "// a\n", p + "// b\n", p + "// a\n", whole},
+		"a comment of a Go file that is in no package":  {"p/_old/p.go", p + "// a\n", p + "// b\n", p + "// a\n", whole},
 		"a comment of a text that holds Go code":        {text, p + "// a\n", p + "// b\n", p + "// a\n", whole},
 		"a text":                                        {text, "a\nb\n", "b\nb\n", "a\nb\n", whole},
 		"a text of which only the mode came back":       {text, "a\n", "a\n", "a\n", whole},
@@ -142,12 +155,15 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 		selector, kit       = "tools/selector/select.go", "e2e/host/kit.go"
 		showTest, show      = "e2e/host/show_test.go", "e2e/host ExampleHold"
 		came, plan          = "libs/pay/pay.go", "apps/plan.md"
+		sample              = "e2e/team/testdata/in_test.go"
 		hold, task, boot    = "e2e/host TestHold", "e2e/team TestTask", "e2e/team TestBoot"
 
 		ranDecide, ranBoard = "executed " + decider + " Decide, which changed", "executed " + board + " Board, which changed"
-		unread              = "its binary links the package libs/host/gate, whose file " + decider + " changed and does not parse"
 		starting            = "its binary links the package libs/host/gate, which gets a new init function in " + starts
 		noInit              = "the test file " + moreTest + " of its package changed outside its test functions: it is gone: an init function of it changed, which runs as every test's process starts"
+		driver              = "the test file " + teamTest + " of its package changed outside its test functions: the import of example.com/driver "
+		driverCame          = driver + "came, and no other file of the package imports it: what it runs at start is new to every test (the map does not say what the test binary of e2e/team links)"
+		driverWent          = driver + "went, and no other file of the package imports it: what it ran at start is gone from every test"
 		listed              = "opened the directory db/fixtures/, under which db/fixtures/new.sql was added or removed"
 		output              = "the output its example checks changed in " + showTest
 		decide, starter     = decider + " (Decide)", starts + " (init)"
@@ -175,17 +191,26 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 	shows := func(output string) string {
 		return "package host\n\nfunc ExampleHold() {\n\t// Output: " + output + "\n}\n"
 	}
+	driven := of(teamTest, "package team\n", "package team\n\nimport _ \"example.com/driver\"\n")
 	type files = map[string]string
 	for _, c := range []struct {
 		name string
 		// was are the files of the map's commit that are not the fixture's.
 		was, landed, change files
-		// want holds the reasons of each test that runs, one to a line.
-		want files
+		// want holds the reasons of each test that runs, one to a line. Each
+		// file of the change reaches one of them but silent, or none does.
+		want   files
+		silent string
 	}{
 		{
-			name: "a function", landed: files{decider: decides, board: asks}, change: files{decider: tree[decider]},
-			want: files{hold: older(ranDecide, decide), task: older(ranBoard, decide)},
+			name: "a function, beside one that landed too", landed: files{decider: edit(t, decides, "Never() {}", "Never() { println() }"), board: asks},
+			change: files{decider: of(decider, "Never() {}", "Never() { println() }")}, want: files{hold: older(ranDecide, decide), task: older(ranBoard, decide)},
+		},
+		{
+			// The file is as at the map's commit again: what TestHold executed of
+			// it, its record says.
+			name: "a file", landed: files{decider: decides, board: asks}, change: files{decider: tree[decider]},
+			want: files{task: older(ranBoard, decide)},
 		},
 		{
 			name: "a function changed again", landed: files{decider: decides, board: asks}, change: files{decider: of(decider, "api.Limit", "api.Limit + 2")},
@@ -193,7 +218,7 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 		},
 		{
 			name: "a file that the landing took", landed: files{decider: "", board: asks}, change: files{decider: tree[decider]},
-			want: files{hold: older(ranDecide, whole), task: older(ranBoard, whole)},
+			want: files{task: older(ranBoard, whole)},
 		},
 		{
 			name: "four declarations", landed: files{api: tree[api] + four, board: asks}, change: files{api: tree[api]},
@@ -204,16 +229,18 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 			want: files{task: older(ranBoard, api+" (A, B, C, 3 more)")},
 		},
 		{
-			name: "a file that the landing brought", landed: files{starts: "package gate\n\nfunc init() { println() }\n"}, change: files{starts: ""},
+			name: "an init function that the landing brought", landed: files{starts: "package gate\n\nfunc init() { println() }\n\nfunc start() {}\n"}, change: files{starts: "package gate\n\nfunc start() {}\n"},
 			want: files{hold: older(starting, starter), task: older(starting, starter), boot: older(starting, starter)},
 		},
-		{
-			name: "a file that the landing broke", landed: files{decider: "package gate\n\nfunc {"}, change: files{decider: tree[decider]},
-			want: files{hold: older("executed "+decider+" Decide, whose file changed and does not parse", decider), task: older(unread, decider), boot: older(unread, decider)},
-		},
+		{name: "a file that the landing brought", landed: files{starts: "package gate\n\nfunc init() { println() }\n"}, change: files{starts: ""}},
+		{name: "a file that the landing broke", landed: files{decider: "package gate\n\nfunc {"}, change: files{decider: tree[decider]}},
 		{
 			name: "a text", landed: files{notes: "another plan", board: asks}, change: files{notes: tree[notes]},
 			want: files{task: older(ranBoard, notes)},
+		},
+		{
+			name: "a data file that is named like a test", was: files{sample: "package in\n"}, landed: files{sample: "package other\n", board: asks}, change: files{sample: "package in\n"},
+			want: files{task: older(ranBoard, sample)},
 		},
 		{name: "a text changed again", landed: files{notes: "another plan", board: asks}, change: files{notes: "a third"}},
 		{
@@ -222,8 +249,9 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 		},
 		{
 			// Every test ran for the landing of the selector's code, and
-			// TestBoot, which executed it, came to rest on the landing too.
-			name: "a function, where code that runs every test landed", landed: files{selector: picks, decider: decides},
+			// TestBoot, which executed it, came to rest on the landing too. No
+			// test ran the decider as it was with that code.
+			name: "a file, where code that runs every test landed", landed: files{selector: picks, decider: decides},
 			change: files{decider: tree[decider]}, want: files{hold: older(ranDecide, decide), boot: older("executed "+selector+" Pick, which changed", decide)},
 		},
 		{
@@ -238,8 +266,12 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 
 		// What a rule reaches from the base's version, with no older record.
 		{
-			name: "a file that the landing brought to a directory, and a text", was: files{plan: "a"}, landed: files{plan: "b", "db/fixtures/new.sql": "INSERT;"}, change: files{plan: "a", "db/fixtures/new.sql": ""},
-			want: files{task: listed + "\n" + older(listed, plan) + "\n" + older(listed, "db/fixtures/new.sql")},
+			name: "a file that the landing brought to a directory", landed: files{"db/fixtures/new.sql": "INSERT;"}, change: files{"db/fixtures/new.sql": ""},
+			want: files{task: listed},
+		},
+		{
+			name: "a text, and a file came to a directory", was: files{plan: "a"}, landed: files{plan: "b", "db/fixtures/new.sql": "INSERT;"}, change: files{plan: "a"},
+			want: files{task: older(listed, plan)},
 		},
 		{
 			// The record of TestTask is older too: no test of another package
@@ -258,8 +290,12 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 			want:   files{hold: "references helper of " + hostTest + ", which changed", task: older(ranBoard, notes)},
 		},
 		{
-			name: "an example's output, and a text", was: files{showTest: shows("1")}, landed: files{showTest: shows("2"), notes: "another plan"}, change: files{showTest: shows("1"), notes: tree[notes]},
-			want: files{show: output + "\n" + older(output, notes)},
+			name: "an example's output", was: files{showTest: shows("1")}, landed: files{showTest: shows("2")}, change: files{showTest: shows("1")},
+			want: files{show: output},
+		},
+		{
+			name: "a text, and an example's output changed", was: files{showTest: shows("1")}, landed: files{showTest: shows("2"), notes: "another plan"}, change: files{notes: tree[notes]},
+			want: files{show: older(output, notes)},
 		},
 		{
 			name: "a test function", landed: files{teamTest: of(teamTest, "TestTask(t *testing.T) {}", "TestTask(t *testing.T) { t.Log() }")}, change: files{teamTest: tree[teamTest]},
@@ -272,6 +308,26 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 		{
 			name: "a test file that the landing took", landed: files{teamTest: ""}, change: files{teamTest: tree[teamTest]},
 			want: files{task: "its test function is new in " + teamTest, boot: "its test function is new in " + teamTest},
+		},
+
+		// What landed in a file is what the change's base has of it, whatever
+		// the change made of that.
+		{
+			// No test names more.
+			name: "a test file that the landing brought, and a file, where code that runs every test landed", landed: files{moreTest: "package team\n\nfunc more() {}\n", selector: picks, decider: decides},
+			change: files{moreTest: "", decider: tree[decider]}, want: files{hold: older(ranDecide, decide), boot: older("executed "+selector+" Pick, which changed", decide)},
+			silent: moreTest,
+		},
+		{
+			name: "a text, and a test function that the landing changed moved", landed: files{teamTest: of(teamTest, "TestTask(t *testing.T) {}", "TestTask(t *testing.T) { t.Log() }"), notes: "another plan"},
+			change: files{teamTest: of(teamTest, "func TestTask(t *testing.T) {}\n\n", ""), moreTest: "package team\n\nfunc TestTask(t *testing.T) { t.Log() }\n", notes: tree[notes]},
+			want:   files{task: "its test function is new in " + moreTest + "\n" + older("its test function changed in "+teamTest, notes)},
+			silent: teamTest,
+		},
+		{
+			name: "a text, and an import that the landing took", was: files{teamTest: driven}, landed: files{teamTest: tree[teamTest], notes: "another plan"},
+			change: files{teamTest: edit(t, driven, "TestBoot(t *testing.T) {}", "TestBoot(t *testing.T) { t.Log() }"), notes: tree[notes]},
+			want:   files{task: driverCame + "\n" + older(driverWent, notes), boot: "its test function changed in " + teamTest + "\n" + driverCame + "\n" + older(driverWent, notes)},
 		},
 
 		// A declaration that the landing brought is new from the map's commit,
@@ -318,11 +374,72 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 				if !maps.Equal(got, c.want) {
 					t.Errorf("at the level %q: picked %q, want %q", level, got, c.want)
 				}
-				if len(c.want) > 0 && len(plan.Unreached) > 0 {
-					t.Errorf("at the level %q: %q are said to reach no test", level, plan.Unreached)
+				var silent []string
+				for _, file := range slices.Sorted(maps.Keys(c.change)) {
+					if len(c.want) == 0 || file == c.silent {
+						silent = append(silent, file)
+					}
+				}
+				if !slices.Equal(plan.Unreached, silent) {
+					t.Errorf("at the level %q: %q are said to reach no test, want %q", level, plan.Unreached, silent)
 				}
 			}
 		})
+	}
+}
+
+// A file that is back as a whole makes no record older: each says what the tree
+// under test has of it. Not so where a file stays that decides how every test
+// runs, for which no record is older: that code ran in no recording made that
+// way, and the tests that executed it are all that is known of who does.
+func TestAFileThatIsBackMakesRecordsOlderWhereWhatRunsEveryTestStays(t *testing.T) {
+	t.Parallel()
+	const decider, module = "libs/host/gate/decider.go", "libs/host/go.mod"
+	for name, c := range map[string]struct {
+		// file landed too, its mode alone where mode is set, and the change takes
+		// it back where back is set. Where other is set, a file that no rule knows
+		// runs every test.
+		file              string
+		mode, back, other bool
+		older             bool
+	}{
+		"nothing else":                   {},
+		"a document":                     {file: "docs/notes.md"},
+		"the mode of a file it opened":   {file: "db/fixtures/host.sql", mode: true, older: true},
+		"a module file":                  {file: module, older: true},
+		"a module file that is back too": {file: module, back: true},
+		"code that runs every test":      {file: "tools/selector/select.go", older: true},
+		"a tool behind one package":      {file: "tools/pins/kubeenv/version"},
+		"a project's targets":            {file: "e2e/project.json", older: true},
+		"a file no rule knows":           {file: "scripts/up.sh"},
+		"one that runs every test":       {file: "scripts/up.sh", other: true, older: true},
+	} {
+		m, tests, tree := fixture()
+		l := landing{map[string]string{decider: edit(t, tree[decider], "api.Limit", "api.Limit + 1")}, map[string]string{decider: tree[decider]}}
+		if c.file != "" {
+			tree[c.file] = "package a\n"
+		}
+		if c.file != "" && !c.mode {
+			l.landed[c.file] = "package b\n"
+		}
+		if c.back {
+			l.change[c.file] = tree[c.file]
+		}
+		in := l.input(t, m, tests, tree)
+		in.BuildList = &testimpact.BuildList{}
+		if c.mode {
+			in.Since = append(in.Since, testimpact.Change{Path: c.file, Status: 'M'})
+		}
+		if c.other {
+			in.Config.OtherFiles = testimpact.OtherFilesFull
+		}
+		var want []string
+		if c.older {
+			want = []string{"e2e/host TestHold"}
+		}
+		if got := names(selectPlan(t, in)); !slices.Equal(got, want) {
+			t.Errorf("%s landed too: picked %q, want %q", name, got, want)
+		}
 	}
 }
 
@@ -346,12 +463,29 @@ func TestAFileOfWhichAChangeTookNothingBackMakesNoRecordOlder(t *testing.T) {
 	}
 }
 
+// An init function that a landing brought and that only registers makes the
+// records of the reader's tests older, and one of each binary's. So it does
+// where the change takes it away again and leaves its file.
+func TestAnInitFunctionThatOnlyALandingHoldsIsReadThere(t *testing.T) {
+	t.Parallel()
+	const file, own = "libs/i/w.go", "func own() {}\n"
+	in := landing{
+		map[string]string{file: registering("", own+"\n", pass)}, map[string]string{file: "package i\n\n" + own},
+	}.input(t, registryMap(t, true, false), map[string][]string{"e2e/a": {"TestA", "TestB", "TestD"}, "e2e/b": {"TestC", "TestE"}}, registryTree(nil))
+	if got := names(selectPlan(t, in)); !slices.Equal(got, narrowed) {
+		t.Errorf("picked %q, want %q, the reader's test and the cheapest of each binary", got, narrowed)
+	}
+}
+
 // What the change took back of a file is read once for a plan: not again for
 // each test that runs for it, nor for the selections at other levels.
 func TestAPlanReadsAFileTakenBackOnce(t *testing.T) {
 	t.Parallel()
 	const file, came = "libs/host/gate/count.go", "libs/host/gate/more.go"
-	counts := func(n string) string { return "package gate\n\nfunc Count() int { return " + n + " }\n" }
+	// The change leaves More as the landing wrote it.
+	counts := func(n, more string) string {
+		return "package gate\n\nfunc Count() int { return " + n + " }\n\nfunc More() int { return " + more + " }\n"
+	}
 	read := func(count int) map[string]int {
 		m, tests, tree := fixture()
 		var counting []string
@@ -361,8 +495,8 @@ func TestAPlanReadsAFileTakenBackOnce(t *testing.T) {
 		}
 		addFunc(m, file+"#Count", counting...)
 		in := landing{
-			map[string]string{file: counts("2"), came: "package gate\n\nfunc More() {}\n"}, map[string]string{file: counts("1"), came: ""},
-		}.input(t, m, tests, treeWith(tree, map[string]string{file: counts("1")}))
+			map[string]string{file: counts("2", "2"), came: "package gate\n\nfunc Came() {}\n"}, map[string]string{file: counts("1", "2"), came: ""},
+		}.input(t, m, tests, treeWith(tree, map[string]string{file: counts("1", "1")}))
 		trees, asked := in.Source.(landedSource), map[string]int{}
 		in.Source = countedSource{source: trees.source, base: trees.base, asked: asked}
 		in = withTrust(in, map[testimpact.RuleID][]string{testimpact.RuleStale: {"db+came", "came"}})

@@ -29,9 +29,11 @@ import (
 // fails for what is gone came after that commit, and runs in any case, or a
 // landing changed what it executes: what is taken back itself, or what leads
 // to it by now, which its record does not say. All of these run
-// (selection.stale), at every level. What landed and decides how every test
-// runs, as a module's version or a workflow, makes no record older there: a
-// test that comes to the code taken back by that alone is not known.
+// (selection.stale), at every level. A file that is as at the map's commit
+// again makes no record older by itself (stillLanded). What landed and
+// decides how every test runs, as a module's version or a workflow, makes
+// none older either: a test that comes to the code taken back by that alone
+// is not known.
 //
 // A test file's code is in no record: what of it was taken back reaches the
 // tests that name it, as a change to the base's version of the file does
@@ -101,6 +103,37 @@ func became(before, after []byte) byte {
 	return 'M'
 }
 
+// wholeBack reports whether the change took back all that landed in a file: the
+// tree under test has it byte for byte as the map's commit does, or neither has
+// a byte of it.
+func (s *selection) wholeBack(file string) bool {
+	return s.againstBase(file) && bytes.Equal(s.in.Source.Old(file), s.in.Source.New(file))
+}
+
+// stillLanded returns the files that landed since the map's commit without
+// those the change took back as a whole: every record says what the tree under
+// test has of these. Where another one decides how every test runs, it returns
+// all of them. No recording ran the code that is taken back that way, and the
+// tests that executed it are all that is known of who does.
+func (s *selection) stillLanded() []Change {
+	left := slices.DeleteFunc(slices.Clone(s.in.Since), func(c Change) bool { return s.wholeBack(c.Path) })
+	if slices.ContainsFunc(left, func(c Change) bool { return s.forEveryTest(c.Path) }) {
+		return slices.Clone(s.in.Since)
+	}
+	return left
+}
+
+// forEveryTest reports whether a file decides how every test runs, or no rule
+// says which tests it reaches. One that landed makes no record older than the
+// code its test runs.
+func (s *selection) forEveryTest(file string) bool {
+	if _, tool := s.in.Config.toolOf(file); tool {
+		return false
+	}
+	_, rule := s.in.Config.FullRule(file)
+	return rule || s.in.Config.IsProjectFile(file) || s.unlisted(file)
+}
+
 // takenBack says what the change took back of a file that a landing changed
 // after the map's commit: what the tree under test has as the map's commit
 // does and the change's base does not, by the grain in which a change to such
@@ -126,10 +159,11 @@ func (s *selection) takenBack(file string) string {
 	return what
 }
 
-// takesBack reports whether the change took something back of a changed file,
-// no test file, for which every test with an older record runs (stale).
+// takesBack reports whether the change took something back of a changed file
+// for which every test with an older record runs (stale): of any file but one
+// that the go command builds into a test binary, whose tests testFile picks.
 func (s *selection) takesBack(c Change) bool {
-	return !strings.HasSuffix(c.Path, "_test.go") && s.takenBack(c.Path) != ""
+	return !packageTestFile(c.Path) && s.takenBack(c.Path) != ""
 }
 
 // tookBack says what a change took back of a file by the versions of it that
@@ -137,7 +171,8 @@ func (s *selection) takesBack(c Change) bool {
 // have, which differ from the first to the second and from that to the third:
 // the names of what it took back of a Go file or of a query file, or the whole
 // of any other. Of a Go file, comments and where a declaration stands do not
-// count, unless cgo reads them or the file is test data.
+// count, unless cgo reads them or the go command builds the file into no
+// package (unbuilt).
 func tookBack(file string, old, base, updated []byte) (names []string, whole bool) {
 	whole = base == nil || bytes.Equal(old, updated)
 	if strings.HasSuffix(file, ".sql") {
@@ -147,14 +182,31 @@ func tookBack(file string, old, base, updated []byte) (names []string, whole boo
 		return names, whole
 	}
 	was, ok := goVersion(old)
-	if _, parses := goVersion(base); !ok || !parses || !strings.HasSuffix(file, ".go") || inTestdata(file) {
+	landed, parses := goVersion(base)
+	if !ok || !parses || !strings.HasSuffix(file, ".go") || unbuilt(file) {
 		return nil, whole
 	}
 	names = landedOnly(base, updated, was)
 	if clause := clauseOf(updated); len(names) == 0 && bytes.Equal(clauseOf(old), clause) && !bytes.Equal(clauseOf(base), clause) {
 		names = []string{"its package clause"}
 	}
+	if now, parses := goVersion(updated); len(names) == 0 && parses && directiveBack(was, landed, now) {
+		names = []string{"a //go: directive"}
+	}
 	return names, whole && slices.Contains(was.imports, ` "C"`)
+}
+
+// directiveBack reports whether a change took back one of the //go: directives
+// of a file by its versions at the map's commit (was), at the change's base
+// (landed) and in the tree under test (now), whatever became of the others:
+// what one declaration has before it, or a link name, which acts wherever it
+// stands.
+func directiveBack(was, landed, now *goFile) bool {
+	link := func(line string) bool {
+		has := slices.Contains(now.directives, line)
+		return strings.HasPrefix(line, "//go:linkname") && slices.Contains(landed.directives, line) != has && slices.Contains(was.directives, line) == has
+	}
+	return len(likeBase(landed.actsOn, now.actsOn, was.actsOn)) > 0 || slices.ContainsFunc(slices.Concat(landed.directives, now.directives), link)
 }
 
 // goVersion reads a version of a Go file (readGo), one that is not there as a

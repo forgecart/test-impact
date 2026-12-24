@@ -1581,7 +1581,7 @@ func (s *selection) initChange(c Change, change GoChange) bool {
 // needs each to say that it executes them, and is not narrowed.
 func (s *selection) registryOnly(c Change, change GoChange) (touched []Registry, why string, ok bool) {
 	dir := path.Dir(c.Path)
-	oldSrc, newSrc := s.in.Source.Old(c.Path), s.in.Source.New(c.Path)
+	oldSrc, newSrc := s.in.Source.Old(c.Path), s.judged(c.Path)
 	if newSrc == nil || change.Unreadable || change.Directives || change.Live || change.LiveStrict || change.File || !change.InitChanged {
 		return nil, "", false
 	}

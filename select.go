@@ -968,7 +968,8 @@ func selectReached(in Input) (Plan, map[string]bool) {
 // the map's commit already, what landed in it with the change, unless the
 // change was judged by what it did to the file alone (landedOf), or took
 // something of the file back (takenBack): then the file reaches them by what
-// landed in it, from the map's commit to the change's base. All of them are
+// landed in it, from the map's commit to the change's base, but one that is
+// back as a whole reaches none (stillLanded). All of them are
 // picked where the change takes something back of a file that is no test file
 // (takesBack), and those that the code of the files left out else reaches
 // are among them then. Else such a test is picked for that only where a file
@@ -1181,7 +1182,7 @@ func (s *selection) selectSince(changes []Change) (old *selection, came map[stri
 	// by levels.
 	old.in.Blocks = false
 	old.in.Levels = Levels{}
-	since := append([]Change(nil), s.in.Since...)
+	since := s.stillLanded()
 	sort.Slice(since, func(i, j int) bool { return since[i].Path < since[j].Path })
 	// came are the directories of Go packages that came after the map's
 	// commit: a Go file was added to the directory since, the map does not
@@ -1211,7 +1212,7 @@ func (s *selection) selectSince(changes []Change) (old *selection, came map[stri
 			old.pickFuncs(s.ix.packageFuncs(tool.Package), func(string) string { return "executed the package " + tool.Package + ", and " + c.Path + " changed" })
 			continue
 		}
-		if _, ok := s.in.Config.FullRule(c.Path); !back && (ok || s.in.Config.IsProjectFile(c.Path) || s.unlisted(c.Path)) {
+		if !back && s.forEveryTest(c.Path) {
 			continue
 		}
 		full := len(scratch.Full)
@@ -1298,15 +1299,16 @@ func (p *Plan) Stead() {
 // out, testdata and those whose name starts with "." or "_", and not itself
 // so named (go help packages, go help test).
 func packageTestFile(file string) bool {
-	if !strings.HasSuffix(file, "_test.go") {
-		return false
-	}
-	for _, part := range strings.Split(file, "/") {
-		if part == "testdata" || strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_") {
-			return false
-		}
-	}
-	return true
+	return strings.HasSuffix(file, "_test.go") && !unbuilt(file)
+}
+
+// unbuilt reports whether the go command builds file into no package: one in a
+// directory testdata, or named, or in a directory named, with a leading "." or
+// "_" (go help packages). Its use only what reads it as text knows.
+func unbuilt(file string) bool {
+	return slices.ContainsFunc(strings.Split(file, "/"), func(part string) bool {
+		return part == "testdata" || strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_")
+	})
 }
 
 // pick selects the recorded test at place at, if the tree under test still
@@ -1582,13 +1584,8 @@ func (s *selection) change(c Change, plan *Plan) bool {
 // that the change takes back to the text of the map's commit is code it
 // changed, and a test the landing edited with it may now fail.
 func (s *selection) commentsOnly(c Change) bool {
-	if c.Status != 'M' || !strings.HasSuffix(c.Path, ".go") || strings.HasSuffix(c.Path, "_test.go") {
+	if c.Status != 'M' || !strings.HasSuffix(c.Path, ".go") || strings.HasSuffix(c.Path, "_test.go") || unbuilt(c.Path) {
 		return false
-	}
-	for _, part := range strings.Split(c.Path, "/") {
-		if part == "testdata" || strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_") {
-			return false
-		}
 	}
 	updated := s.in.Source.New(c.Path)
 	if s.twice[c.Path] && !CommentsOnly(s.in.Source.(BaseSource).Base(c.Path), updated) {
@@ -1620,7 +1617,7 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 // file that a landing changed too is held against the change's base as well:
 // what the change took back of it is as the map's commit has it.
 func (s *selection) testFile(c Change) bool {
-	old, updated := s.in.Source.Old(c.Path), s.in.Source.New(c.Path)
+	old, updated := s.in.Source.Old(c.Path), s.judged(c.Path)
 	held := old
 	if l := s.landedOf(c.Path); l != nil && !s.sinceBase {
 		held = l.src
@@ -1663,7 +1660,7 @@ func (s *selection) changedChecks(c Change) []string {
 // its imports or its package did (headChanged).
 func (s *selection) testFileCode(c Change, old []byte, change GoChange, head bool) bool {
 	dir := path.Dir(c.Path)
-	updated := s.in.Source.New(c.Path)
+	updated := s.judged(c.Path)
 	if change.Empty() && !head {
 		return false
 	}

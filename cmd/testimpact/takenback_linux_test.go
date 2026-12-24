@@ -7,6 +7,7 @@ package main
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -77,7 +78,7 @@ func TestWhatAChangeTakesBackOfALandingPicksTheTestsItBreaks(t *testing.T) {
 	w := newRealWorkspace(t, files)
 	recorded := maps.Clone(files)
 	file := w.record()
-	base := w.commit(map[string]string{
+	landed := map[string]string{
 		"libs/rate/rate.go":         "package rate\n\nfunc Rate() int { return 2 }\n\nfunc Fee() int { return 1 }\n",
 		"libs/total/total.go":       source("total", "\nfunc Total() int { return 10 / (rate.Rate() - 1) }\n", lib+"rate"),
 		"libs/sum/sum.go":           source("sum", "\nfunc Sum() int { return 3 / (rate.Rate() - 1) }\n", lib+"rate"),
@@ -105,7 +106,8 @@ func TestWhatAChangeTakesBackOfALandingPicksTheTestsItBreaks(t *testing.T) {
 		"libs/data/testdata/came/2": "2", "libs/data/testdata/went/2": "",
 		"libs/data/came_test.go": equal("data", "TestCame", entries("came"), "2"),
 		"libs/data/went_test.go": equal("data", "TestWent", entries("went"), "1"),
-	})
+	}
+	base := w.commit(landed)
 	before := w.results()
 	// back is a change that takes files back to the map's commit: "" for one
 	// that the landing brought.
@@ -131,6 +133,10 @@ func TestWhatAChangeTakesBackOfALandingPicksTheTestsItBreaks(t *testing.T) {
 		[]string{"libs/code ExampleGet", "libs/code TestGet", "libs/code TestHalf"}, []string{"libs/code ExampleGet", "libs/code TestGet", "libs/code TestHalf"})
 	w.holds("one part of a function, and another changed", map[string]string{"libs/code/steps.go": steps("1", "30")}, before, file, base,
 		[]string{"libs/code TestFirst", "libs/code TestSecond"}, reached)
+	// The tree is the recorded one again, so no record is older than its code.
+	// Of the tests reached, the last two are left out: the change holds nothing
+	// of their packages but code that they executed.
+	w.holds("the landing as a whole", back(slices.Collect(maps.Keys(landed))...), before, file, base, nil, reached[:len(reached)-2])
 	// Nothing of the landing is gone, but for a comment: the records are
 	// trusted, and code that names what it brought is followed by name.
 	w.holds("what the landing left alone, and what it brought", map[string]string{
@@ -138,4 +144,27 @@ func TestWhatAChangeTakesBackOfALandingPicksTheTestsItBreaks(t *testing.T) {
 		"libs/code/top.go":   "package code\n\nconst top = 3\n\nfunc Top() int { return top }\n",
 		"libs/code/plain.go": recorded["libs/code/plain.go"],
 	}, before, file, base, []string{"libs/code TestTop", "libs/rate TestFee"}, []string{"libs/code TestTop", "libs/rate TestFee"})
+}
+
+// A landing lowers the module's go line and changes a function with it, for a
+// variable of a loop is one for all of its rounds then. The go line makes no
+// record older. A change that takes the function's file back as a whole breaks
+// its test all the same, which passed with that text when it was recorded.
+func TestAFileThatIsBackUnderAnotherGoLinePicksTheTestItBreaks(t *testing.T) {
+	t.Parallel()
+	const file, module, apart = "libs/loop/loop.go", "libs/go.mod", "libs/apart/apart.go"
+	sum := func(round string) string {
+		return "package loop\n\nfunc Sum() (sum int) {\n\tvar made []func() int\n\tfor i := 0; i < 3; i++ {" + round + "\n\t\tmade = append(made, func() int { return i })\n\t}\n\tfor _, one := range made {\n\t\tsum += one()\n\t}\n\treturn sum\n}\n"
+	}
+	files := reachedModule("")
+	maps.Copy(files, map[string]string{
+		file:                       sum(""),
+		"libs/loop/loop_test.go":   "package loop\n\nimport \"testing\"\n\nfunc TestSum(t *testing.T) {\n\tif got := Sum(); got != 3 {\n\t\tt.Fatal(got)\n\t}\n}\n",
+		apart:                      "package apart\n\nfunc One() int { return 1 }\n",
+		"libs/apart/apart_test.go": "package apart\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) { _ = One() }\n",
+	})
+	w := newRealWorkspace(t, files)
+	recorded := w.record()
+	base := w.commit(map[string]string{file: sum("\n\t\ti := i"), module: strings.Replace(files[module], "go 1.27", "go 1.21", 1)})
+	w.holds("the function alone", map[string]string{file: files[file]}, w.results(), recorded, base, []string{"libs/loop TestSum"}, []string{"libs/loop TestSum"})
 }

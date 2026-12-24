@@ -863,7 +863,7 @@ func (r *testRefs) way(reach testReach, at int) string {
 // constraint, a predeclared name) reaches every test of the package, as for
 // any change.
 func (s *selection) testFileDecls(c Change, dir string, old []byte) (reached bool, why string) {
-	updated := s.in.Source.New(c.Path)
+	updated := s.judged(c.Path)
 	var status string
 	switch c.Status {
 	case 'A':
