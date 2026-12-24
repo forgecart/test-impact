@@ -553,13 +553,6 @@ func ExampleSilent() {
 			want:       []string{"ExampleUnordered"},
 			wantReason: checks,
 		},
-		{
-			name:       "an output a landing changed, which the change takes back",
-			base:       edit(old, "// one\n\t// two", "// one\n\t// three"),
-			updated:    old,
-			want:       []string{"ExampleOrdered"},
-			wantReason: checks,
-		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

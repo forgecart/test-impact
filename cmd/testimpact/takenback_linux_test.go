@@ -133,10 +133,8 @@ func TestWhatAChangeTakesBackOfALandingPicksTheTestsItBreaks(t *testing.T) {
 		[]string{"libs/code ExampleGet", "libs/code TestGet", "libs/code TestHalf"}, []string{"libs/code ExampleGet", "libs/code TestGet", "libs/code TestHalf"})
 	w.holds("one part of a function, and another changed", map[string]string{"libs/code/steps.go": steps("1", "30")}, before, file, base,
 		[]string{"libs/code TestFirst", "libs/code TestSecond"}, reached)
-	// The tree is the recorded one again, so no record is older than its code.
-	// Of the tests reached, the last two are left out: the change holds nothing
-	// of their packages but code that they executed.
-	w.holds("the landing as a whole", back(slices.Collect(maps.Keys(landed))...), before, file, base, nil, reached[:len(reached)-2])
+	// The tree is the recorded one again.
+	w.holds("the landing as a whole", back(slices.Collect(maps.Keys(landed))...), before, file, base, nil, nil)
 	// Nothing of the landing is gone, but for a comment: the records are
 	// trusted, and code that names what it brought is followed by name.
 	w.holds("what the landing left alone, and what it brought", map[string]string{

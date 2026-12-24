@@ -33,7 +33,8 @@ import (
 // again makes no record older by itself (stillLanded). What landed and
 // decides how every test runs, as a module's version or a workflow, makes
 // none older either: a test that comes to the code taken back by that alone
-// is not known.
+// is not known. Where all that landed is as at the map's commit again, no
+// test rests on any of it, and none of this applies (allBack).
 //
 // A test file's code is in no record: what of it was taken back reaches the
 // tests that name it, as a change to the base's version of the file does
@@ -42,11 +43,20 @@ import (
 // (asSince), the statements of a migration (former), and the versions that
 // the binaries are built from (Input.BuildList).
 
+// allBack reports whether each file that landed since the map's commit is as
+// that commit has it. Where the change holds all of them, it took back all that
+// landed: the tree under test is the one the map was recorded at, but for what
+// the change does beside, and is judged from there alone.
+func allBack(in Input) bool {
+	return !slices.ContainsFunc(in.Since, func(c Change) bool { return !bytes.Equal(in.Source.Old(c.Path), in.Source.New(c.Path)) })
+}
+
 // againstBase reports whether a changed file is held against the change's base
-// as well as against the map's commit: a landing changed it too, and it is the
-// change that is judged here, not what landed (sinceBase).
+// as well as against the map's commit: a landing changed it too, of which
+// something is left (allBack), and it is the change that is judged here, not
+// what landed (sinceBase).
 func (s *selection) againstBase(file string) bool {
-	return s.twice[file] && !s.sinceBase
+	return s.twice[file] && !s.read.undone && !s.sinceBase
 }
 
 // former returns the versions of a file that the change is held against,

@@ -42,8 +42,9 @@
 // that is back as a whole makes none older, unless a landed file that decides
 // how every test runs stays. What it takes back of a test file reaches the
 // tests that name it; and a file that came or went, the statements of a
-// migration and the versions of modules are compared from B too
-// (takenback.go). The files
+// migration and the versions of modules are compared from B too. None of
+// that where the change takes back all that landed, for H is M again then,
+// but for what the change does beside (takenback.go). The files
 // that differ between M and B and that the change does not touch
 // (Input.Since) keep the selection honest about the map's age, and pick
 // nothing by themselves: the tests they reach by the rules below (FullRun,

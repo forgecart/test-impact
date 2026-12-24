@@ -30,6 +30,9 @@ type reading struct {
 	head  map[string]bool
 	held  []bool
 	place map[string]int
+	// undone is set where the change took back all that landed since the map's
+	// commit (allBack).
+	undone bool
 	// The rest is as the fields of selection say.
 	twice                         map[string]bool
 	start                         *startState
@@ -98,6 +101,7 @@ func newReading(in Input) *reading {
 				r.twice[c.Path] = true
 			}
 		}
+		r.undone = len(r.twice) == len(since) && allBack(in)
 	}
 	return r
 }

@@ -389,7 +389,10 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 			if c.was[showTest] != "" {
 				addTest(m, tests, testimpact.Test{Package: "e2e/host", Name: "ExampleHold", Passed: true})
 			}
-			in := landing{c.landed, c.change}.input(t, m, tests, treeWith(tree, files{selector: "package selector\n\nfunc Pick() int { return 1 }\n"}, c.was))
+			// Of every landing a document stays, which reaches no test.
+			landed := files{"docs/stays.md": "b"}
+			maps.Copy(landed, c.landed)
+			in := landing{landed, c.change}.input(t, m, tests, treeWith(tree, files{selector: "package selector\n\nfunc Pick() int { return 1 }\n"}, c.was))
 			for _, level := range []string{"", "came"} {
 				if level != "" {
 					in.Levels = testimpact.Levels{}.With(testimpact.RuleStale, level)
@@ -424,15 +427,14 @@ func TestAFileThatIsBackMakesRecordsOlderWhereWhatRunsEveryTestStays(t *testing.
 	t.Parallel()
 	const decider, module = "libs/host/gate/decider.go", "libs/host/go.mod"
 	for name, c := range map[string]struct {
-		// file landed too, its mode alone where mode is set, and the change takes
-		// it back where back is set. Where other is set, a file that no rule knows
-		// runs every test.
+		// file landed too, beside a document that stays, its mode alone where mode
+		// is set, and the change takes it back where back is set. Where other is
+		// set, a file that no rule knows runs every test.
 		file              string
 		mode, back, other bool
 		older             bool
 	}{
 		"nothing else":                   {},
-		"a document":                     {file: "docs/notes.md"},
 		"the mode of a file it opened":   {file: "db/fixtures/host.sql", mode: true, older: true},
 		"a module file":                  {file: module, older: true},
 		"a module file that is back too": {file: module, back: true},
@@ -443,7 +445,7 @@ func TestAFileThatIsBackMakesRecordsOlderWhereWhatRunsEveryTestStays(t *testing.
 		"one that runs every test":       {file: "scripts/up.sh", other: true, older: true},
 	} {
 		m, tests, tree := fixture()
-		l := landing{map[string]string{decider: edit(t, tree[decider], "api.Limit", "api.Limit + 1")}, map[string]string{decider: tree[decider]}}
+		l := landing{map[string]string{decider: edit(t, tree[decider], "api.Limit", "api.Limit + 1"), "docs/notes.md": "b"}, map[string]string{decider: tree[decider]}}
 		if c.file != "" {
 			tree[c.file] = "package a\n"
 		}
@@ -467,6 +469,36 @@ func TestAFileThatIsBackMakesRecordsOlderWhereWhatRunsEveryTestStays(t *testing.
 		}
 		if got := names(selectPlan(t, in)); !slices.Equal(got, want) {
 			t.Errorf("%s landed too: picked %q, want %q", name, got, want)
+		}
+	}
+}
+
+// A change that takes back all that landed leaves the tree that the map was
+// recorded at, but for what it does beside: only that picks tests. Where
+// anything of the landing stays, what is taken back counts.
+func TestAChangeThatTakesBackAllThatLandedIsJudgedFromTheMapAlone(t *testing.T) {
+	t.Parallel()
+	const (
+		decider, board, notes = "libs/host/gate/decider.go", "libs/team/board/board.go", "docs/notes.md"
+		hostTest, teamTest    = "e2e/host/host_test.go", "e2e/team/team_test.go"
+	)
+	m, tests, tree := fixture()
+	landed := map[string]string{
+		decider: edit(t, tree[decider], "api.Limit", "api.Limit + 1"), hostTest: edit(t, tree[hostTest], "helper() {}", "helper() { println() }"),
+		teamTest: edit(t, tree[teamTest], "TestBoot(t *testing.T) {}", "TestBoot(t *testing.T) { t.Log() }"), notes: "b",
+	}
+	change := map[string]string{board: edit(t, tree[board], "return h.ID", "return h.ID + 1")}
+	for file := range landed {
+		change[file] = tree[file]
+	}
+	for stays, want := range map[string][]string{
+		"":    {"e2e/team TestTask"},
+		notes: {"e2e/host TestHold", "e2e/team TestBoot", "e2e/team TestTask"},
+	} {
+		back := maps.Clone(change)
+		delete(back, stays)
+		if got := names(selectPlan(t, landing{landed, back}.input(t, m, tests, tree))); !slices.Equal(got, want) {
+			t.Errorf("where %q of the landing stays: picked %q, want %q", stays, got, want)
 		}
 	}
 }
@@ -554,7 +586,7 @@ func TestAMigrationThatTheChangeTakesBackReachesTheTestsThatUsedWhatItTouched(t 
 	const file, marks = "db/migrations/team/2.sql", "CREATE TABLE marks (id int PRIMARY KEY);\n"
 	for name, updated := range map[string]string{"the file": "", "a statement of it": marks} {
 		m, tests := dbFixture()
-		in := landing{map[string]string{file: renameHolds + marks}, map[string]string{file: updated}}.input(t, m, tests, map[string]string{})
+		in := landing{map[string]string{file: renameHolds + marks, "docs/notes.md": "b"}, map[string]string{file: updated}}.input(t, m, tests, map[string]string{})
 		if got, want := names(selectPlan(t, in)), with(migrationAlways, "TestHolds"); !slices.Equal(got, want) {
 			t.Errorf("%s: picked %q, want %q", name, got, want)
 		}
