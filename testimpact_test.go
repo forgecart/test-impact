@@ -312,6 +312,17 @@ func TestAFieldThatHasTheNameOfAnothersTypeCounts(t *testing.T) {
 	}
 }
 
+// An embedded member is known by the name of its type, however it is embedded:
+// that is how code names it.
+func TestAnEmbeddedMemberThatChangedIsNamedByItsType(t *testing.T) {
+	t.Parallel()
+	const old = "package p\n\ntype B struct{ Y int }\n\ntype A struct {\n\tB\n\tX int\n}\n"
+	change := testimpact.DiffGo([]byte(old), []byte(strings.Replace(old, "\tB\n", "\t*B\n", 1)))
+	if !slices.Equal(change.Names, []string{"A"}) || !slices.Equal(change.Members, []string{"B"}) {
+		t.Errorf("an embedded type that became a pointer to it: %+v, want the type A and the member B", change)
+	}
+}
+
 func TestANewFileReachesTestsOnlyThroughWhatRunsWhenAProcessStarts(t *testing.T) {
 	t.Parallel()
 	plain := testimpact.DiffGo(nil, []byte("package p\n\nfunc Added() {}\n"))

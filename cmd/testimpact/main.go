@@ -2066,7 +2066,8 @@ type git struct {
 	ctx      context.Context
 	root     string
 	programs programs
-	// failed is the first time git gave no answer about a file (show, files).
+	// failed is the first time git gave no answer about a file (show,
+	// listCommit).
 	failed error
 }
 
@@ -2198,8 +2199,8 @@ type trees struct {
 	base, head string
 	// changeBase is the change's base (plan -base); empty without one.
 	changeBase string
-	// listed are the files directly in each directory listed so far (files):
-	// of the commit head all of them, once the first is asked for.
+	// listed is what stands directly in each directory listed so far (files):
+	// of the commit head in all of them, once the first is asked for.
 	listed map[string][]string
 	// texts are the files of the commit head read so far: a selection asks
 	// for the files of a package once for every change that may reach it.
@@ -2284,36 +2285,52 @@ func (t *trees) FixturesIn(dir string) ([]string, bool) {
 	return files, true
 }
 
-// files lists the files directly in dir of the tree under test. A selection
-// may ask for the directory of every package: git, a process of its own each
-// time, is started once for all those of a commit. Where it gives no answer,
-// a directory reads as empty, and failed says so (show).
+// files lists the files directly in dir of the tree under test. Of a commit
+// it is what git ls-tree says of the directory, which names the directories in
+// it beside the files. A selection may ask for the directory of every package:
+// git, a process of its own each time, is started once for all those of a
+// commit. Where it gives no answer, a directory reads as empty, and failed
+// says so (show).
 func (t *trees) files(dir string) []string {
-	if t.listed == nil {
-		t.listed = map[string][]string{}
-		if t.head != "" {
-			every, ok := t.List()
-			if !ok && t.git.failed == nil {
-				t.git.failed = fail.New(codeGit, "list the files of "+t.head)
-			}
-			for _, file := range every {
-				in := path.Dir(file)
-				t.listed[in] = append(t.listed[in], file)
-			}
+	if t.head != "" {
+		if t.listed == nil {
+			t.listCommit()
 		}
+		return t.listed[path.Clean(dir+"/")]
 	}
-	files, listed := t.listed[dir]
-	if listed || t.head != "" {
+	if files, ok := t.listed[dir]; ok {
 		return files
 	}
+	var files []string
 	entries, _ := os.ReadDir(filepath.Join(t.root, filepath.FromSlash(dir)))
 	for _, e := range entries {
 		if !e.IsDir() {
 			files = append(files, dir+"/"+e.Name())
 		}
 	}
+	if t.listed == nil {
+		t.listed = map[string][]string{}
+	}
 	t.listed[dir] = files
 	return files
+}
+
+// listCommit fills in what is listed of every directory of the commit head,
+// from its files in the order git has them.
+func (t *trees) listCommit() {
+	files, ok := t.List()
+	if !ok && t.git.failed == nil {
+		t.git.failed = fail.New(codeGit, "list the files of "+t.head)
+	}
+	t.listed = map[string][]string{}
+	for _, name := range files {
+		// A directory is named in the one above it with its first file.
+		for came := true; came; name = path.Dir(name) {
+			in := path.Dir(name)
+			came = t.listed[in] == nil && in != "."
+			t.listed[in] = append(t.listed[in], name)
+		}
+	}
 }
 
 // Files lists the files directly in dir of the tree under test

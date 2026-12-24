@@ -509,6 +509,39 @@ func TestATestFilesImportAfterALandingPicksTheTestsItBreaks(t *testing.T) {
 		[]string{"libs/cart TestMore", "libs/cart TestOnce", "libs/desk TestOut", "libs/desk TestSeen", "libs/fair TestMore", "libs/fair TestWord"})
 }
 
+// Two landings, each of which moves the pin of a tool, whose module is none of
+// the workspace. The first tool is the selector, marked once: a test file's new
+// import after it picks no test, for what it brings does nothing at start. The
+// second generates code, and its new version writes its first file, into
+// libs/alfa: no map knows it, and the repository does not hold it. It brings
+// libs/late into the binary of libs/desk, and with the same import libs/desk
+// starts after libs/late, where it started before: that breaks TestSeen.
+func TestATestFilesImportAfterALandedPinPicksTheTestsItBreaks(t *testing.T) {
+	t.Parallel()
+	const lib, selector, plug = fixturePrefix + "libs/", "tools/pins/selector/go.mod", "tools/pins/plug/go.mod"
+	version := func(v string) string {
+		return "module example.com/pins/tool\n\ngo 1.27\n\nrequire example.com/tool " + v + "\n"
+	}
+	files := reachedModule("fullRun:\n  - {path: " + selector + ", why: \"it decides which tests run\", once: true}\n")
+	maps.Copy(files, map[string]string{
+		".gitignore": "*_gen.go\n", selector: version("v1.0.0"), plug: version("v1.0.0"),
+		"libs/late/late.go":      "package late\n\nimport (\n\t\"testing\"\n\n\t\"" + lib + "reg\"\n)\n\nfunc init() { reg.Add(\"late\") }\n\nfunc Kit(testing.TB) {}\n",
+		"libs/zest/zest.go":      "package zest\n\nimport \"testing\"\n\nfunc Kit(testing.TB) {}\n",
+		"libs/alfa/alfa.go":      "package alfa\n\nfunc Alfa() int { return 1 }\n",
+		"libs/desk/desk.go":      "package desk\n\nimport \"" + lib + "reg\"\n\nvar seen int\n\nfunc init() { seen = len(reg.Names()) }\n\nfunc Seen() int { return seen }\n",
+		"libs/desk/desk_test.go": "package desk\n\nimport \"testing\"\n\nfunc TestSeen(t *testing.T) {\n\tif Seen() != 0 {\n\t\tt.Fatal(Seen())\n\t}\n}\n",
+		"libs/desk/help_test.go": "package desk\n",
+		"libs/desk/out_test.go":  "package desk_test\n\nimport (\n\t\"testing\"\n\n\t\"" + lib + "alfa\"\n\t\"" + lib + "desk\"\n)\n\nfunc TestOut(t *testing.T) { _, _ = desk.Seen(), alfa.Alfa() }\n",
+	})
+	w := newRealWorkspace(t, files)
+	recorded := w.record()
+	gains := map[string]string{"libs/desk/help_test.go": "package desk\n\nimport _ \"" + lib + "zest\"\n"}
+	landed := w.commit(map[string]string{selector: version("v1.1.0")})
+	w.holds("an import after the selector's pin moved", gains, w.results(), recorded, landed, nil, nil)
+	landed = w.commit(map[string]string{plug: version("v1.1.0"), "libs/alfa/plug_gen.go": "package alfa\n\nimport _ \"" + lib + "late\"\n\nfunc Plugged() int { return 1 }\n"})
+	w.holds("an import after a generator's pin moved", gains, w.results(), recorded, landed, []string{"libs/desk TestSeen"}, []string{"libs/desk TestOut", "libs/desk TestSeen"})
+}
+
 // Two landings, one after the other. The first brings a package that does
 // nothing at start into test binaries, and its plan leaves their tests out:
 // the next map carries their records. The second has that package act as a

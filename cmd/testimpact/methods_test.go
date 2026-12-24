@@ -201,7 +201,7 @@ func TestAPlanOfACommitListsItsFilesOnce(t *testing.T) {
 	// What the commit does not hold is not read from the disk.
 	c.write("libs/gone/gone.go", "package gone\n")
 	src := &trees{git: &git{ctx: t.Context(), root: c.root, programs: c}, root: c.root, head: secondCommit}
-	for dir, want := range map[string][]string{"libs/p": {"libs/p/p.go"}, "libs/p/testdata": {"libs/p/testdata/p.go"}, "libs/gone": nil} {
+	for dir, want := range map[string][]string{"libs/p": {"libs/p/p.go", "libs/p/testdata"}, "libs/p/testdata": {"libs/p/testdata/p.go"}, "libs/gone": nil} {
 		if got := src.Files(dir); !slices.Equal(got, want) {
 			t.Errorf("the commit holds %q in %s, want %q", got, dir, want)
 		}

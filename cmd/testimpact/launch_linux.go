@@ -6,11 +6,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -25,6 +28,29 @@ import (
 func leadsItsSession(pid int) bool {
 	session, _, errno := syscall.RawSyscall(syscall.SYS_GETSID, 0, 0, 0)
 	return errno == 0 && int(session) == pid
+}
+
+// exiting is the kernel's mark of a process that is ending (PF_EXITING),
+// among the flags of its /proc/<pid>/stat. It is set before the process's
+// files are closed, and stays until the process is reaped.
+const exiting = 0x4
+
+// ending reports whether the kernel is ending a process, or has ended it and
+// nobody has reaped it yet. One that is not there, or of which the kernel
+// shows nothing, is not said to be ending.
+func ending(pid int) bool {
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	// "<pid> (<name>) <state> <parent> <group> <session> <terminal> <its
+	// group> <flags> ...", counted from the name's end as in sessionOf.
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) < 7 {
+		return false
+	}
+	flags, err := strconv.ParseUint(fields[6], 10, 64)
+	return err == nil && flags&exiting != 0
 }
 
 // launch is the launcher: it runs the binary with the launcher's own
@@ -46,9 +72,10 @@ func leadsItsSession(pid int) bool {
 // and a binary the launcher passed the signal on to may have ended before
 // that moment, or one may have ended on its own as the recorder did (a
 // holder, whose input ends with the recorder). A launcher that passed on a
-// signal to end was told, and one whose parent is no longer the process
-// that started it has outlived its recorder, told yet or not: the kernel
-// hands a process to its new parent before it sends the word.
+// signal to end was told, and one whose recorder is ending or is no longer
+// its parent has outlived it, told yet or not: the kernel marks a process
+// that ends, then closes its files, which ends a holder's input, then hands
+// its children to a new parent, and sends them the word last.
 func launch(ctx context.Context, args []string, stderr io.Writer) error {
 	if len(args) < 2 {
 		return fail.New(entry.CodeUsage, "launch takes the file of its report and a binary with its arguments; a recording starts it, nobody else")
@@ -114,10 +141,12 @@ func launch(ctx context.Context, args []string, stderr io.Writer) error {
 	signal.Stop(asked)
 	close(asked)
 	passing.Wait()
-	if own := os.Getpid(); (told || ctx.Err() != nil || os.Getppid() != recorder) && leadsItsSession(own) {
-		// Told to end, or the recorder is gone: what the binary left running
-		// in the launcher's session is ended here, since the recorder will
-		// not come to it. The launcher lives, so the session's id is no
+	// Whether the recorder is ending is asked before whether it is the parent
+	// still: one that was gone when it was asked has handed the launcher on.
+	if own := os.Getpid(); (told || ctx.Err() != nil || ending(recorder) || os.Getppid() != recorder) && leadsItsSession(own) {
+		// Told to end, or the recorder is gone or going: what the binary left
+		// running in the launcher's session is ended here, since the recorder
+		// will not come to it. The launcher lives, so the session's id is no
 		// other session's.
 		endSession(own)
 	}
