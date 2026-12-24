@@ -85,6 +85,8 @@ func fixture() (*testimpact.Map, map[string][]string, map[string]string) {
 		"e2e/team/team_test.go":             "package team\n\nfunc TestTask(t *testing.T) {}\n\nfunc TestBoot(t *testing.T) {}\n",
 		"e2e/team/testdata/case.json":       "{}",
 		"docs/notes.md":                     "plan",
+		"db/migrations/0001.sql":            "CREATE TABLE holds ();",
+		"db/fixtures/host.sql":              "INSERT INTO holds DEFAULT VALUES;",
 	}
 	return m, tests, tree
 }

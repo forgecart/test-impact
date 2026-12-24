@@ -53,10 +53,14 @@ func namesDescriptor(name string) bool {
 }
 
 // readDescriptorCode reads what the packages of the workspace declare in the
-// tree under test into p.
+// tree under test into p, once.
 func (s *selection) readDescriptorCode(p *protoSources) {
+	if p.code != nil {
+		p.newcomers.code = *p.code
+		return
+	}
 	code := descriptorCode{kept: map[string]map[string]bool{}, members: map[string]map[string]bool{}, shown: map[string]bool{}, takers: map[string]bool{}}
-	p.newcomers.code = code
+	p.newcomers.code, p.code = code, &code
 	// vars are the declarations of variables, with the imports of their files.
 	type fileVars struct {
 		imports descriptorImports

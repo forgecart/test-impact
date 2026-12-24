@@ -60,6 +60,10 @@ import (
 // file's, from a file or puts it together from parts; and where it asks what
 // methods a type has that embeds one the generated code gives a method for
 // each rpc (Unimplemented<Service>Handler).
+//
+// All of this is asked for a lookup that came or changed. For a declaration
+// that came by itself, less is (protoSources.listing): protolisters.go says
+// what.
 
 // serviceTypes are what the generators of Go code add to a service's name to
 // name the interfaces of its client and of what serves it, which hold a
@@ -78,6 +82,9 @@ var memberLists = map[string][]string{
 	"field":   {"Fields", "Oneofs", "NumField", "VisibleFields", "NumMethod"},
 	"":        {"RangeFiles", "RangeFilesByPackage", "Index"},
 }
+
+// typeLists are those of memberLists that list or count what a Go type holds.
+var typeLists = map[string]bool{"NumField": true, "NumMethod": true, "VisibleFields": true}
 
 // listFields are those of memberLists that gRPC's own descriptor of a
 // service (grpc.ServiceDesc) has as fields: they are read without a call, in
@@ -113,6 +120,10 @@ type newcomers struct {
 	// came is set where a declaration did: with a comment or the like alone,
 	// what was generated differs as a text, and no descriptor does.
 	came bool
+	// listing is set where only code that lists a descriptor or hands one on,
+	// or reads generated files, is asked for (protolisters.go): words, fields
+	// and idents are empty then, and lists holds none of typeLists.
+	listing bool
 	// lists are the names of what lists it (memberLists), and words the names
 	// of messages, enums, services and rpcs. fields are those of fields, as
 	// the generated Go code has them, and, set to true, as the proto file and
@@ -139,11 +150,13 @@ type newcomers struct {
 
 // newcomersOf gathers what the proto files gained. What the workspace's own
 // files say, dirs and code, it leaves to protoSeers.
-func newcomersOf(gained []gainedProto, inner func(importPath string) (string, bool)) newcomers {
-	n := newcomers{inner: inner, lists: map[string]bool{}, words: map[string]bool{}, fields: map[string]bool{}, places: []string{connectFile}, dirs: map[string]bool{}, idents: map[string]string{}}
+func newcomersOf(gained []gainedProto, listing bool, inner func(importPath string) (string, bool)) newcomers {
+	n := newcomers{listing: listing, inner: inner, lists: map[string]bool{}, words: map[string]bool{}, fields: map[string]bool{}, places: []string{connectFile}, dirs: map[string]bool{}, idents: map[string]string{}}
 	list := func(kind string) {
 		for _, name := range memberLists[kind] {
-			n.lists[name] = true
+			if !listing || !typeLists[name] {
+				n.lists[name] = true
+			}
 		}
 	}
 	for _, g := range gained {
@@ -152,6 +165,9 @@ func newcomersOf(gained []gainedProto, inner func(importPath string) (string, bo
 			n.came = true
 			list("")
 			list(a.Kind)
+			if listing {
+				continue
+			}
 			if a.Kind != "field" {
 				n.words[a.Name], n.words[camelCase(a.Name, true)] = true, true
 				continue
@@ -312,7 +328,11 @@ func (n newcomers) sightings(dir string, src []byte) ([]sighting, bool) {
 	imports := n.importsOf(dir, file)
 	names := imports.bindings()
 	var out []sighting
-	for _, decl := range file.Decls {
+	decls := file.Decls
+	if n.listing {
+		decls = ungrouped(decls)
+	}
+	for _, decl := range decls {
 		if d, ok := decl.(*ast.GenDecl); ok && d.Tok == token.IMPORT {
 			continue
 		}
@@ -321,6 +341,22 @@ func (n newcomers) sightings(dir string, src []byte) ([]sighting, bool) {
 		}
 	}
 	return out, true
+}
+
+// ungrouped returns the declarations of a file with each constant, variable
+// and type of a group in a declaration of its own.
+func ungrouped(decls []ast.Decl) (out []ast.Decl) {
+	for _, decl := range decls {
+		group, ok := decl.(*ast.GenDecl)
+		if !ok || len(group.Specs) < 2 {
+			out = append(out, decl)
+			continue
+		}
+		for _, spec := range group.Specs {
+			out = append(out, &ast.GenDecl{TokPos: spec.Pos(), Tok: group.Tok, Specs: []ast.Spec{spec}})
+		}
+	}
+	return out
 }
 
 // seenIn says how a declaration of a file with those imports can see a
@@ -646,15 +682,15 @@ type protoSeen struct {
 	withheld map[int]bool
 }
 
-// protoSeers returns the tests that can see what the proto files gained
-// since the map's commit, at the levels of s.
+// protoSeers returns the tests that can see what the proto files of p gained
+// since the map's commit, at the levels of s: in every way of this file, or,
+// where p is listing, in those protolisters.go keeps.
 //
 // A function that can see a newcomer reaches the tests that executed it.
 // What stands outside the functions of a package, a variable's initialiser
 // or a constant, reaches every test whose binary links the package. In a
 // test file, a declaration reaches the tests that can run it (testsSee).
-func (s *selection) protoSeers() *protoSeen {
-	p := s.protoSources()
+func (s *selection) protoSeers(p *protoSources) *protoSeen {
 	if seen := p.seen[s.in.Levels]; seen != nil {
 		return seen
 	}
@@ -664,12 +700,14 @@ func (s *selection) protoSeers() *protoSeen {
 		return seen
 	}
 	if p.newcomers.lists == nil {
-		p.newcomers = newcomersOf(p.gained, s.in.Config.PackageDir)
+		p.newcomers = newcomersOf(p.gained, p.listing, s.in.Config.PackageDir)
 		s.generatedDirs(p)
 		s.readDescriptorCode(p)
 	}
-	if seen.problem = s.landedSight(p); seen.problem != "" {
-		return seen
+	if !p.listing {
+		if seen.problem = s.landedSight(p); seen.problem != "" {
+			return seen
+		}
 	}
 	// A selection of its own, in which no proto file answers for a descriptor:
 	// what it cannot tell reaches every test. The code a build left in the
@@ -688,31 +726,16 @@ func (s *selection) protoSeers() *protoSeen {
 			}
 		}
 	}
-	if p.newcomers.came {
+	if p.newcomers.came && !p.listing {
 		o.unread(p, held)
 	}
 	o.readAsFiles(p)
 	for _, dir := range slices.Sorted(maps.Keys(s.in.Tests)) {
 		o.testsSee(p, dir)
 	}
-	for _, g := range p.gained {
-		messages, services := g.grownTypes()
-		for _, dir := range packages {
-			// The package of the messages, and those of the services, under it.
-			switch origin := g.file + ", from which it is generated,"; {
-			case dir == g.dir:
-				o.users(dir, g.pkg, append(messages, services...), nil, origin)
-			case path.Dir(dir) == g.dir:
-				o.users(dir, path.Base(dir), services, nil, origin)
-			}
-		}
-		if len(messages) == 0 {
-			continue
-		}
-		for _, importer := range g.importers {
-			if seen.problem = o.importerSees(importer, g.file); seen.problem != "" {
-				return seen
-			}
+	if !p.listing {
+		if seen.problem = o.grownSeen(p, packages); seen.problem != "" {
+			return seen
 		}
 	}
 	for at := range o.codeReached {
@@ -723,6 +746,34 @@ func (s *selection) protoSeers() *protoSeen {
 		seen.withheld[at] = true
 	}
 	return seen
+}
+
+// grownSeen picks the tests that executed code which names a Go type that
+// grew, and those that executed code generated from a proto file that imports
+// the one of a message that did; it says why these cannot be told. packages
+// are the directories of the map's.
+func (s *selection) grownSeen(p *protoSources, packages []string) (problem string) {
+	for _, g := range p.gained {
+		messages, services := g.grownTypes()
+		for _, dir := range packages {
+			// The package of the messages, and those of the services, under it.
+			switch origin := g.file + ", from which it is generated,"; {
+			case dir == g.dir:
+				s.users(dir, g.pkg, append(messages, services...), nil, origin)
+			case path.Dir(dir) == g.dir:
+				s.users(dir, path.Base(dir), services, nil, origin)
+			}
+		}
+		if len(messages) == 0 {
+			continue
+		}
+		for _, importer := range g.importers {
+			if problem = s.importerSees(importer, g.file); problem != "" {
+				return problem
+			}
+		}
+	}
+	return ""
 }
 
 // generatedDirs notes the directories generated code stands in
@@ -798,7 +849,10 @@ func (p *protoSources) generates(file string) bool {
 // sightingsIn returns the sightings of a Go file as it was before the change
 // and before what landed since the map's commit: the version the tests were
 // recorded with. Each file is read once. Where nothing changed a file, the
-// tree under test has that version too, and is the cheaper one to ask.
+// tree under test has that version too, and is the cheaper one to ask. Where p
+// is listing, a file that landed since is asked as it is by now too: a test
+// that executed a function which lists only since the landing sees what came
+// as well, and no landedSight says so there.
 func (p *protoSources) sightingsIn(source Source, file string) ([]sighting, bool) {
 	seen, asked := p.sighted[file]
 	if !asked {
@@ -807,6 +861,10 @@ func (p *protoSources) sightingsIn(source Source, file string) ([]sighting, bool
 			src = source.Old
 		}
 		sightings, ok := p.newcomers.sightings(path.Dir(file), src(file))
+		if p.landed[file] {
+			now, _ := p.newcomers.sightings(path.Dir(file), source.New(file))
+			sightings = append(sightings, now...)
+		}
 		seen = sighted{sightings, ok}
 		p.sighted[file] = seen
 	}
@@ -824,8 +882,18 @@ func (s *selection) seesIn(p *protoSources, dir, file string) {
 		s.pickLinks(dir, "its binary links the package "+dir+", whose file "+file+" does not parse at the map's commit")
 		return
 	}
+	if p.listing && len(sightings) > 0 && generatedMark(s.in.Source.New(file)) {
+		// Code of another generator is not asked, as where the tree does not
+		// hold it.
+		return
+	}
 	for _, sight := range sightings {
 		fn, ok := sight.decl.(*ast.FuncDecl)
+		if !ok && p.listing && !calls(sight.decl) {
+			// It runs nothing: what it holds, only what names it can tell.
+			s.users(dir, s.clauseOf(dir, false), declaredKeys(sight.decl), nil, "what is generated: "+file+" "+sight.how)
+			continue
+		}
 		if !ok {
 			s.pickLinks(dir, "its binary links the package "+dir+", and a declaration of "+file+" outside its functions "+sight.how)
 			continue
@@ -1018,6 +1086,16 @@ func declaredKeys(decl ast.Decl) []string {
 		}
 	}
 	return keys
+}
+
+// calls reports whether a declaration holds a call.
+func calls(decl ast.Decl) (found bool) {
+	ast.Inspect(decl, func(node ast.Node) bool {
+		_, call := node.(*ast.CallExpr)
+		found = found || call
+		return !found
+	})
+	return found
 }
 
 // importerSees picks the tests that executed code generated from a proto

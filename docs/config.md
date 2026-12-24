@@ -745,6 +745,14 @@ When its `go_package` names no directory of the workspace, nothing says which co
 A `.proto` file under a `testdata` directory is a fixture, which the go command leaves out, and so is, with `proto.root` set, a `.proto` file outside the root: no code is generated from either, whatever its `go_package` says.
 It is judged like any other file: it picks the tests that opened it, and with `otherFiles: full` a fixture outside the planned module runs every test unless `quiet` lists it.
 
+A file that gained a message, an enum, a service, an rpc or a field also picks tests that executed none of its code, whatever else changed in it. A new file gained all it declares. These are:
+
+- the tests that executed a function, or whose test files hold one, that lists what a descriptor, the registry of them or gRPC's `ServiceDesc` holds, hands a descriptor to a package outside the workspace or to a method whose package its text does not show, or renders a template;
+- the tests that read generated files: that executed code which runs the go command, or names a generated file, its package or a directory of generated code, or that opened a `go.mod` file or a directory the tree does not hold, or executed a package that embeds a file the tree does not hold;
+- for an rpc of a service that was there, the cheapest test of each binary that links the package of the service's interfaces: a hand-written fake of the service lacks the new method, and its binary does not build. That package is the one connect's generator writes (`<name>connect`), where the map knows it, and the one `go_package` names, where it does not or where the map shows other generated code there, such as gRPC's.
+
+A test that sees what came in another way is left out: by code that names the message that grew and may ask its Go type for its fields, that holds the new name in a text, that writes the fields that are not set, or that another generator made. So is one that lists the values of an enum, where one came. Where a lookup in the descriptor comes or changes too, more of these run ([below](#generated), "Lookups in a descriptor").
+
 For `prune`, a changed `.proto` file code is generated from keeps the job of every module that builds with a package generated from it: the one its `go_package` names, at the base or at the head, with its service package, those of the `.proto` files that import it, directly or through others, and those of `proto.importsEvery`.
 A module builds with the packages that lie in it, and with those that they or their tests import, directly or through others, in a file that a build constraint leaves out too.
 The other jobs may be left out.

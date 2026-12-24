@@ -2625,8 +2625,9 @@ func sortedKeys(set map[string]bool) []string {
 // protoFile: a changed proto file code is generated from (ProtoSource)
 // reaches the tests that executed its generated code, the registration
 // every process runs left out, and the tests that read its descriptor
-// (descriptorReaders). Where its go_package names no directory of the
-// workspace, nothing says which code it makes, and every test runs.
+// (descriptorReaders), and, where it gained a declaration, the tests that can
+// see it otherwise (gainedDeclaration). Where its go_package names no directory
+// of the workspace, nothing says which code it makes, and every test runs.
 func (s *selection) protoFile(c Change, plan *Plan) bool {
 	src := s.in.Source.New(c.Path)
 	if src == nil {
@@ -2640,7 +2641,8 @@ func (s *selection) protoFile(c Change, plan *Plan) bool {
 	reached := s.pickFuncs(s.generatedFuncs(c.Path, gen), func(key string) string {
 		return "executed " + show(key) + ", generated from " + c.Path + ", which changed"
 	})
-	return s.descriptorReaders(c.Path, gen, pkg) || reached
+	reached = s.descriptorReaders(c.Path, gen, pkg) || reached
+	return s.gainedDeclaration(c.Path) || reached
 }
 
 // generatedFuncs are the recorded functions generated from a proto file into

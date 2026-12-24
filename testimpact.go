@@ -160,6 +160,10 @@
 //   - it reads the descriptor of a changed .proto file: its test function,
 //     or a test file of its package outside the test functions, names the
 //     variable the generated code declares for it;
+//   - a changed .proto file gained a declaration, and the test executed, or
+//     its test files hold, code that lists what a descriptor holds or hands one
+//     on, or it read generated files; and, for an rpc, it is the cheapest test
+//     of a binary that links the interfaces of its service (protolisters.go);
 //   - it executed a function that names a type which gained an exported
 //     method, as after any change of the type, where code that was there may
 //     see the method: an interface type or a lookup by reflection has its

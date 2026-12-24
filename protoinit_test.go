@@ -185,6 +185,8 @@ type protoCase struct {
 	// where a test executes libs/list/list.go See in one run and not in
 	// another.
 	unlisted, unsteady bool
+	// recorded edits the map of the fixture.
+	recorded func(*testimpact.Map)
 }
 
 // builtSource is a source over a working tree that holds more Go files than
@@ -210,8 +212,27 @@ type unlistedSource struct{ source }
 
 func (unlistedSource) List() ([]string, bool) { return nil, false }
 
-// plan plans the case; the plan picks tests.
+// plan plans the case; the plan picks tests. Those it picks for nothing but
+// the declaration that came to the proto file, lookup or not, are left out:
+// their cases are those of protolisters_test.go.
 func (c protoCase) plan(t *testing.T) (picked []string, reasons map[string]string, notes []string) {
+	t.Helper()
+	plan := c.whole(t)
+	plan.Picks = slices.DeleteFunc(plan.Picks, func(pick testimpact.Pick) bool {
+		return !slices.ContainsFunc(pick.All, func(at int) bool { return !cameAlone(plan.PickReasons[at]) })
+	})
+	picked, reasons = picksOf(t, plan)
+	return picked, reasons, plan.Notes
+}
+
+// cameAlone reports whether a reason is that a proto file gained a
+// declaration by itself.
+func cameAlone(reason string) bool {
+	return strings.Contains(reason, ".proto gained the ") || strings.Contains(reason, "may have gained a declaration")
+}
+
+// whole plans the case.
+func (c protoCase) whole(t *testing.T) testimpact.Plan {
 	t.Helper()
 	cfg := fixtureConfig(t)
 	cfg.Generated.Proto.Root = protoRoot
@@ -250,6 +271,9 @@ func (c protoCase) plan(t *testing.T) (picked []string, reasons map[string]strin
 		},
 		Changes: diff(c.changed), Since: diff(c.landed),
 	}
+	if c.recorded != nil {
+		c.recorded(in.Map)
+	}
 	if c.unsteady {
 		in.Map.Sometimes = []int{slices.Index(in.Map.Funcs, listFile+"#See")}
 	}
@@ -267,9 +291,7 @@ func (c protoCase) plan(t *testing.T) (picked []string, reasons map[string]strin
 	if c.unlisted {
 		in.Source = unlistedSource{source{old: old, updated: updated}}
 	}
-	plan := selectPlan(t, in)
-	picked, reasons = picksOf(t, plan)
-	return picked, reasons, plan.Notes
+	return selectPlan(t, in)
 }
 
 func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {

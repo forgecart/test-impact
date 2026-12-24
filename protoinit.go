@@ -97,21 +97,33 @@ type protoSources struct {
 	newcomers newcomers
 	sighted   map[string]sighted
 	tested    map[string]tested
+	// code is what the workspace's declarations say of descriptors, nil until
+	// it is asked (readDescriptorCode).
+	code *descriptorCode
 	// seen are the tests that can see what was gained, by the levels they
 	// are asked for at (protoSeers), and apart is what the selections that
 	// find them share (reading.withoutProtos).
 	seen  map[Levels]*protoSeen
 	apart *reading
+	// listers is this for what the proto files of the change gained by
+	// themselves, nil until one of them asks (protoListers). There listing is
+	// set, and landed are the files that landed since the map's commit.
+	listers *protoSources
+	listing bool
+	landed  map[string]bool
 }
 
 // gainedProto is a proto file that only gained declarations since the map's
 // commit: the package its code goes to and the name in that package's
 // clause, what the file gained, and the proto files that import it, directly
-// or through others.
+// or through others. For what a file gained by itself (protoListers) more than
+// that may have changed, and importers is not read; unread is set where the
+// file cannot be read, and added then holds one declaration of each kind.
 type gainedProto struct {
 	file, dir, pkg string
 	added          []protofile.Addition
 	importers      []string
+	unread         bool
 }
 
 // protoAnswers counts the variables proto files answered for while one
@@ -357,7 +369,7 @@ func plainGoName(name string) bool {
 func (s *selection) pickLive(dir, reason, impure string, probe, fromProto bool, protos *protoAnswers) bool {
 	refused := protos.refused
 	if impure == "" && fromProto {
-		seen := s.protoSeers()
+		seen := s.protoSeers(s.protoSources())
 		if seen.problem == "" {
 			picked := s.pickCheapest(dir, reason+": it only reads the descriptor of a proto file, whose code is generated anew: the cheapest test of its binary")
 			if s.narrowed(RuleStartup, levelProbe) {
