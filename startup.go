@@ -1053,9 +1053,9 @@ func valued(file *ast.File) []*ast.ValueSpec {
 // besideListed is startWork for a package linked anew that does something at
 // start, but that it leaves out an initialiser that makes its value by
 // listed calls: one that is pure (pure.go) and calls no function of the
-// workspace, so that its calls are those of pureCalls, pureTypeReads and
-// descriptorReads and conversions that cannot fail. probe is set when one of
-// those left out may panic.
+// workspace, so that its calls are those of pureCalls, onceCalls,
+// pureTypeReads and descriptorReads and conversions that cannot fail. probe is
+// set when one of those left out may panic.
 //
 // Such an initialiser writes nothing that another package or a test reads
 // but its variable. The binary did not link the package before, so in it no

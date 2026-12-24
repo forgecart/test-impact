@@ -82,6 +82,18 @@ func TestAFolderOfTestFilesIsNoPackageThatCame(t *testing.T) {
 			[]string{"libs/shop TestShop"},
 		},
 		{
+			"the program is made a package by an edit",
+			map[string]string{"libs/tool/gen.go": one("tool", "1"), "libs/shop/shop.go": calling("tool")},
+			map[string]string{"libs/tool/gen.go": one("tool", "2")},
+			[]string{"libs/shop TestShop"},
+		},
+		{
+			"the program is edited and stays one, beside a landing elsewhere",
+			map[string]string{"libs/tool/gen.go": "//go:build ignore\n\npackage main\n\nfunc main() { println() }\n", "libs/shop/shop.go": "package shop\n\nfunc Price() int { return 3 - 2 }\n"},
+			map[string]string{"libs/tool/gen.go": "//go:build ignore\n\npackage main\n\nfunc main() { print() }\n"},
+			nil,
+		},
+		{
 			"a folder that held a file for another system does",
 			map[string]string{"libs/other/one_linux.go": one("other", "1"), "libs/shop/shop.go": calling("other")},
 			map[string]string{"libs/other/one_linux.go": one("other", "2")},

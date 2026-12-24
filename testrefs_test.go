@@ -724,27 +724,26 @@ func TestAMethodOfWhatWasAnAliasWithoutMethodsIsFollowedByTheNameOfItsType(t *te
 }
 
 // A landing since the map's commit that made an alias a type is judged alike,
-// for which records are older than their code: a migration of the change picks
-// those tests again.
+// for which records are older than their code (probeOlder).
 func TestALandingThatMadeAnAliasATypeLeavesNoRecordOfThePackageNew(t *testing.T) {
 	t.Parallel()
-	const file, migration = "e2e/shop/fake_test.go", "db/migrations/team/2.sql"
+	const file = "e2e/shop/fake_test.go"
 	old := map[string]string{"e2e/shop/shop.go": countShop, "e2e/shop/real_test.go": countTests + countFake, file: "package shop\n\ntype Fake = Real\n"}
 	updated := maps.Clone(old)
-	updated[file], updated[migration] = "package shop\n\ntype Fake struct{}\n", "CREATE TABLE marks (id int PRIMARY KEY);\n"
+	updated[file] = "package shop\n\ntype Fake struct{}\n"
 	var recs []testimpact.Recorded
 	for _, name := range []string{"TestApart", "TestReal"} {
 		recs = append(recs, testimpact.Recorded{Test: testimpact.Test{Package: "e2e/shop", Name: name, Passed: true}})
 	}
-	plan := selectPlan(t, testimpact.Input{
-		Config:  exampleConfig(t),
-		Map:     testimpact.Build("c0", "e2e", nil, recs, map[string]testimpact.Package{"e2e/shop": {}}),
-		Tests:   map[string][]string{"e2e/shop": {"TestApart", "TestReal"}},
-		Source:  source{old: old, updated: updated},
-		Changes: []testimpact.Change{{Path: migration, Status: 'A'}},
-		Since:   []testimpact.Change{{Path: file, Status: 'M'}},
-	})
-	got, reasons := picked(plan)
+	in := testimpact.Input{
+		Config: exampleConfig(t),
+		Map:    testimpact.Build("c0", "e2e", nil, recs, map[string]testimpact.Package{"e2e/shop": {}}),
+		Tests:  map[string][]string{"e2e/shop": {"TestApart", "TestReal"}},
+		Source: source{old: old, updated: updated},
+		Since:  []testimpact.Change{{Path: file, Status: 'M'}},
+	}
+	probeOlder(&in, updated)
+	got, reasons := picked(selectPlan(t, in))
 	slices.Sort(got)
 	if want := []string{"TestApart", "TestReal"}; !slices.Equal(got, want) {
 		t.Errorf("picked %q (%q), want %q", got, reasons, want)

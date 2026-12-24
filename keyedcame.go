@@ -204,12 +204,20 @@ func (s *selection) mayLink(dir string) []string {
 // which is generated before the tests are built: all of it, or a file that the map
 // holds a function of and the map's commit did not have either.
 func (s *selection) notInTree(dir string) bool {
-	src := s.in.Source
-	files := src.GoFiles(dir)
-	return s.in.Config.GeneratedDir(dir) || len(files)+len(src.TestFiles(dir)) == 0 || slices.ContainsFunc(s.ix.byDir[dir], func(at int) bool {
-		file, _ := splitKey(s.in.Map.Funcs[at])
-		return !slices.Contains(files, file) && src.Old(file) == nil
-	})
+	return s.in.Config.GeneratedDir(dir) || len(s.in.Source.GoFiles(dir))+len(s.in.Source.TestFiles(dir)) == 0 || s.generated(dir) != ""
+}
+
+// generated returns a file of the package in dir that the map holds a function of
+// and that neither the tree under test nor the map's commit holds: it is generated
+// before the tests are built. "" for none.
+func (s *selection) generated(dir string) string {
+	files := s.in.Source.GoFiles(dir)
+	for _, at := range s.ix.byDir[dir] {
+		if file, _ := splitKey(s.in.Map.Funcs[at]); !slices.Contains(files, file) && s.in.Source.Old(file) == nil {
+			return file
+		}
+	}
+	return ""
 }
 
 // mayImport reports whether the package in dir imported the one in inner when the
