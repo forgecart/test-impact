@@ -4,6 +4,7 @@
 package testimpact_test
 
 import (
+	"cmp"
 	"go/build"
 	"maps"
 	"os"
@@ -805,6 +806,39 @@ func TestWhatWasThereBeforeAMethodCame(t *testing.T) {
 			Since:  []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}, {Path: "libs/w/port.go", Status: 'D'}, {Path: "libs/x/x.go", Status: 'A'}}, Changes: []testimpact.Change{{Path: "libs/x/x.go", Status: 'A'}},
 		})
 		if want := []string{"libs/h TestNew", "libs/h TestServe", "libs/u TestUse"}; !slices.Equal(got, want) {
+			t.Errorf("picked %q, want %q", got, want)
+		}
+	})
+	t.Run("a landing brought the type, and a test uses it since", func(t *testing.T) {
+		t.Parallel()
+		m, tests, old := gainFixture()
+		base := maps.Clone(old)
+		base["libs/h/zone.go"] = "package h\n\ntype Zone struct{}\n\nfunc (Zone) Serve() {}\n"
+		base["libs/u/u.go"] = strings.Replace(old["libs/u/u.go"], "{ h.NewHandler() }", "{ h.NewHandler(); println(h.Zone{}) }", 1)
+		for _, file := range []string{"libs/h/zone.go", "libs/h/more.go"} {
+			updated := maps.Clone(base)
+			updated[file] = cmp.Or(base[file], "package h\n") + "\nfunc (Zone) Quarter() {}\n"
+			got := pick(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests,
+				Source: baseSource{source: source{old: old, updated: updated}, base: base},
+				Since:  []testimpact.Change{{Path: "libs/h/zone.go", Status: 'A'}, {Path: "libs/u/u.go", Status: 'M'}}, Changes: []testimpact.Change{{Path: file, Status: 'A'}},
+			})
+			if want := []string{"libs/u TestUse"}; !slices.Equal(got, want) {
+				t.Errorf("picked %q for a method in %s, want %q", got, file, want)
+			}
+		}
+	})
+	t.Run("a landing changed the file of the type", func(t *testing.T) {
+		t.Parallel()
+		m, tests, old := gainFixture()
+		base := maps.Clone(old)
+		base["libs/h/h.go"] = strings.Replace(old["libs/h/h.go"], "return &Handler{}", "return &Handler{n: 1}", 1)
+		updated := maps.Clone(base)
+		updated["libs/h/h.go"] += half
+		got := pick(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests,
+			Source: baseSource{source: source{old: old, updated: updated}, base: base},
+			Since:  []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}}, Changes: []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}},
+		})
+		if want := []string{"libs/h TestIdle"}; !slices.Equal(got, want) {
 			t.Errorf("picked %q, want %q", got, want)
 		}
 	})

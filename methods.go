@@ -860,7 +860,9 @@ func (s *selection) methodGain(dir, receiver, method string, pointer bool) strin
 // there is any, means the one it meant, since neither the type nor one that
 // embeds it can have had it from a third; and where code that asks whether a
 // type has any exported method gets the answer it got, since the type, and
-// each that embeds it, had one that the new one leaves it.
+// each that embeds it, had one that the new one leaves it. Of a type that
+// only a landing brought it is one: whoever uses that does so since, and what
+// else such a test does by now, as to list its methods, no record says.
 func (s *selection) readGain(dir, receiver, method string, pointer bool) string {
 	outside := s.askedOutside()
 	switch {
@@ -911,6 +913,8 @@ func (s *selection) readGain(dir, receiver, method string, pointer bool) string 
 	switch {
 	case !g.declared:
 		return "no Go file that was there and that the package is built from declares the type"
+	case !s.sinceBase && slices.ContainsFunc(s.in.Since, func(c Change) bool { return path.Dir(c.Path) == dir }) && !s.declaredIn(dir, true)(receiver):
+		return "a landing since the map's commit brought the type"
 	case len(kept.names) == 0:
 		return "the type had no exported method that a value of its kind has, and code may ask whether it has one"
 	case selects && !plain:
