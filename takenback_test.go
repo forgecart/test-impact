@@ -192,7 +192,7 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 	shows := func(output string) string {
 		return "package host\n\nfunc ExampleHold() {\n\t// Output: " + output + "\n}\n"
 	}
-	driven := of(teamTest, "package team\n", "package team\n\nimport _ \"example.com/driver\"\n")
+	driven := edit(t, of(teamTest, "package team\n", "package team\n\nimport \"example.com/driver\"\n"), "TestTask(t *testing.T) {}", "TestTask(t *testing.T) { driver.Open() }")
 	type files = map[string]string
 	for _, c := range []struct {
 		name string

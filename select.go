@@ -1717,7 +1717,7 @@ func (s *selection) takesName(c Change, dir string) bool {
 func (s *selection) headChanged(file string, base bool) bool {
 	old, updated := s.from(file, base), s.judged(file)
 	landed := old
-	if l := s.landedOf(file); l != nil && !base && !s.sinceBase {
+	if l := s.landedOf(file); l != nil && !s.sinceBase {
 		landed = l.src
 	}
 	if clause := clauseOf(updated); !bytes.Equal(clauseOf(old), clause) && !bytes.Equal(clauseOf(landed), clause) {
