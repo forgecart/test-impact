@@ -36,6 +36,13 @@ import (
 // string constant of the statement counts too. This takes too much rather
 // than too little.
 //
+// What a TRUNCATE names is kept apart (DBUse.Truncates), and so is what a
+// DROP drops and an ALTER alters (DBUse.Alters): PostgreSQL refuses to drop an
+// object to which another refers, and to alter some of it, and no count shows
+// either statement. Both are read in the text that holds the word (altering): a
+// name joined to it from another string constant ("DROP TABLE " + name) is one
+// the code names, and no more is said of it.
+//
 // What it cannot see: a statement whose text is not a Go string constant
 // reachable this way (read from a file the test did not open, sent by
 // another process, built from a struct tag). The counts still hold what
@@ -327,16 +334,16 @@ type textIndex struct {
 }
 
 // textNames are the objects a unit's text names, with those a TRUNCATE
-// names.
+// names and those a DROP or an ALTER names.
 type textNames struct {
-	named, truncated map[string]bool
+	named, truncated, altered map[string]bool
 	// catalog says what of the system catalogs the text reads; empty when
 	// nothing.
 	catalog string
 }
 
 func newTextNames() *textNames {
-	return &textNames{named: map[string]bool{}, truncated: map[string]bool{}}
+	return &textNames{named: map[string]bool{}, truncated: map[string]bool{}, altered: map[string]bool{}}
 }
 
 // add adds what other text names.
@@ -346,6 +353,9 @@ func (n *textNames) add(other *textNames) {
 	}
 	for k := range other.truncated {
 		n.truncated[k] = true
+	}
+	for k := range other.altered {
+		n.altered[k] = true
 	}
 	n.catalog = first(n.catalog, other.catalog)
 }
@@ -677,12 +687,78 @@ func (ix *textIndex) imported(unit *textUnit) []*textUnit {
 	return found
 }
 
-// literal adds the objects one string constant names.
+// altering follows the words of a statement, and says of each whether it is the
+// name of something that a DROP or an ALTER drops or alters.
+type altering struct {
+	// verb is the DROP or the ALTER that the words follow, "" before one, and kind
+	// what it drops or alters, "" before that is said. named is set once an ALTER's
+	// object was, and last is the word before.
+	verb, kind, last string
+	named            bool
+}
+
+// alterable are the kinds of object to which another may refer, as an ALTER names
+// them, and unreferred what a DROP may drop without any that does: a column lies in a
+// table that another statement names, and nothing refers to the others.
+var (
+	alterable = map[string]bool{
+		"table": true, "view": true, "type": true, "domain": true, "sequence": true, "index": true,
+		"function": true, "procedure": true, "routine": true, "aggregate": true,
+	}
+	unreferred = map[string]bool{"column": true, "policy": true, "trigger": true, "rule": true}
+)
+
+// word reports whether the next word names such an object. A DROP names nothing
+// but what it drops. An ALTER names the one object that it alters, and behind it
+// what it adds, takes away or refers to: a column of ALTER TABLE visits ADD COLUMN
+// archive is not the table archive. But the table that it attaches or detaches as a
+// partition counts, for PostgreSQL refuses one to which a foreign key leads.
+//
+// Where a kind of object follows the DROP or the ALTER, a statement starts, whatever
+// was read before: "-- alter it by hand" stands above a DROP TABLE of its own.
+func (a *altering) word(w string) bool {
+	last := a.last
+	a.last = w
+	if (last == "drop" || last == "alter") && (alterable[w] || w == "foreign" || w == "materialized") {
+		*a = altering{verb: last, last: w}
+	}
+	switch {
+	case a.verb == "":
+		if w == "drop" || w == "alter" {
+			a.verb = w
+		}
+	case a.kind == "":
+		if w != "foreign" && w != "materialized" {
+			a.kind = w
+		}
+	case a.verb == "drop":
+		return !unreferred[a.kind]
+	case !alterable[a.kind]:
+	case a.named:
+		return last == "partition"
+	case w != "if" && w != "exists" && w != "only":
+		a.named = true
+		return true
+	}
+	return false
+}
+
+// literal adds the objects one string constant names. Those that a DROP or an
+// ALTER of it, up to the next semicolon, drops or alters (altering) are kept apart:
+// a function among them is named without an opening parenthesis too (DROP FUNCTION
+// f).
 func (ix *textIndex) literal(text string, out *textNames) {
 	var words []string
 	var before []bool // whether the word stands before an opening parenthesis
+	var after []bool  // whether a DROP or an ALTER drops or alters it
+	var alters altering
+	joined := false // whether the next word is of the name of the one before: "public"."archive"
 	for i := 0; i < len(text); {
 		if !wordStart(text[i]) {
+			if text[i] == ';' {
+				alters = altering{}
+			}
+			joined = text[i] == '"' && joined || text[i] == '.' && i > 0 && (text[i-1] == '"' || text[i-1] == '}')
 			i++
 			continue
 		}
@@ -697,11 +773,15 @@ func (ix *textIndex) literal(text string, out *textNames) {
 		// A dotted word counts whole (a name with its schema) and by each
 		// of its parts (a column with its table).
 		whole := strings.ToLower(strings.Trim(text[i:j], "."))
-		call := k < len(text) && text[k] == '('
-		words, before = append(words, whole), append(before, call)
+		call, altered := k < len(text) && text[k] == '(', len(after) > 0 && after[len(after)-1]
+		if !joined {
+			altered = alters.word(whole)
+		}
+		joined = text[j-1] == '.'
+		words, before, after = append(words, whole), append(before, call), append(after, altered)
 		if strings.Contains(whole, ".") {
 			for _, part := range strings.Split(whole, ".") {
-				words, before = append(words, part), append(before, call)
+				words, before, after = append(words, part), append(before, call), append(after, altered)
 			}
 		}
 		i = j
@@ -721,10 +801,13 @@ func (ix *textIndex) literal(text string, out *textNames) {
 	}
 	g := ix.graph
 	for i, word := range words {
-		if before[i] {
+		if before[i] || after[i] {
 			if k, ok := g.functions[word]; ok {
 				out.named[k] = true
-				if why := g.walks[k]; why != "" && out.catalog == "" {
+				if after[i] {
+					out.altered[k] = true
+				}
+				if why := g.walks[k]; before[i] && why != "" && out.catalog == "" {
 					out.catalog = markOfCode + "calls the " + k + ", which " + why
 				}
 			}
@@ -734,6 +817,9 @@ func (ix *textIndex) literal(text string, out *textNames) {
 				out.named[k] = true
 				if truncate {
 					out.truncated[k] = true
+				}
+				if after[i] {
+					out.altered[k] = true
 				}
 			}
 		}
@@ -746,10 +832,11 @@ func (ix *textIndex) literal(text string, out *textNames) {
 // read token by token as a function's body is (dbGraph.namedBy): a
 // relation, a type or an index's table by its name, with its schema or
 // without and a quoted name as written, and a function before an opening
-// parenthesis. A TRUNCATE truncates the tables it names. The text reads
-// the catalogs where it names one of catalogWords, calls a function that
-// reads them or builds its statements, or runs code that a string held,
-// which the mask hid (hidesCode).
+// parenthesis. A TRUNCATE truncates the tables it names, and one that starts
+// with a DROP or an ALTER drops or alters what altering says, a function without
+// its arguments among it. The text reads the catalogs where it names one of
+// catalogWords, calls a function that reads them or builds its statements, or
+// runs code that a string held, which the mask hid (hidesCode).
 func (ix *textIndex) statement(text string) *textNames {
 	if found, ok := ix.sent[text]; ok {
 		return found
@@ -766,8 +853,13 @@ func (ix *textIndex) statement(text string) *textNames {
 		if what := hidesCode(st); what != "" {
 			walks(markOfSent + "runs code that its text masks (" + what + ")")
 		}
-		truncate := st[0].is("truncate")
+		truncate, altered := st[0].is("truncate"), alteredBy(st)
 		for i, tok := range st {
+			if altered[i] {
+				for _, k := range ix.graph.mentionedBy(st, i) {
+					found.named[k], found.altered[k] = true, true
+				}
+			}
 			if tok.name() && catalogWords[tok.text] {
 				walks(markOfSent + "reads the catalog (" + tok.text + ")")
 			}
@@ -784,6 +876,28 @@ func (ix *textIndex) statement(text string) *textNames {
 	}
 	ix.sent[text] = found
 	return found
+}
+
+// alteredBy reports which tokens of a statement that starts with a DROP or an ALTER
+// name something that it drops or alters (altering): a name with its schema as a
+// whole. A quoted name is no key word, whatever it spells.
+func alteredBy(st []sqlToken) []bool {
+	altered := make([]bool, len(st))
+	if !st[0].is("drop") && !st[0].is("alter") {
+		return altered
+	}
+	var alters altering
+	for i, tok := range st {
+		switch {
+		case i > 1 && st[i-1].punct("."):
+			altered[i] = altered[i-2]
+		case tok.kind == tokWord:
+			altered[i] = alters.word(tok.text)
+		case tok.kind == tokQuoted:
+			altered[i] = alters.word("\"" + tok.text)
+		}
+	}
+	return altered
 }
 
 // hidesCode returns what of a statement runs code that a string constant
@@ -804,10 +918,10 @@ func hidesCode(st []sqlToken) string {
 }
 
 // NameUse fills, for every test of the map that holds a database, the
-// objects the statements of its code name (DBUse.Named, DBUse.Truncates),
-// and those of the statements the kit saw it send (UseLine.Statements),
-// reading the code by cfg's module prefix, setup code and default schema.
-// It also lists the functions of the map whose statements read the system
+// objects the statements of its code name (DBUse.Named, DBUse.Truncates,
+// DBUse.Alters), and those of the statements the kit saw it send
+// (UseLine.Statements), reading the code by cfg's module prefix, setup code
+// and default schema. It also lists the functions of the map whose statements read the system
 // catalogs (Catalog.SetupReads, Catalog.CodeReads).
 // It reads each database of the map apart (Map.database): the names of a
 // test's code against the catalog of each database it holds, for its use
@@ -889,7 +1003,7 @@ func nameUse(cfg *Config, m *Map, src TextSource) *textIndex {
 			file, _ := splitKey(m.Funcs[fn])
 			if cfg.setupCode(file) {
 				found := lookup(fn)
-				use.add(&textNames{named: found.named, truncated: found.truncated})
+				use.add(&textNames{named: found.named, truncated: found.truncated, altered: found.altered})
 				continue
 			}
 			use.add(lookup(fn))
@@ -944,7 +1058,7 @@ func nameUse(cfg *Config, m *Map, src TextSource) *textIndex {
 				use.add(found)
 			}
 		}
-		t.DB.Named, t.DB.Truncates, t.DB.Catalog = sortedKeys(use.named), sortedKeys(use.truncated), use.catalog
+		t.DB.Named, t.DB.Truncates, t.DB.Alters, t.DB.Catalog = sortedKeys(use.named), sortedKeys(use.truncated), sortedKeys(use.altered), use.catalog
 	}
 	return ix
 }

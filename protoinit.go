@@ -72,6 +72,11 @@ import (
 // levels share it (judgeLevels).
 type protoSources struct {
 	read bool
+	// code is what the workspace's declarations say of descriptors, read when
+	// the first changed proto file asks (protochange.go), and queries are the
+	// packages of typed queries.
+	code    *descriptorCode
+	queries map[string]bool
 	// problem says why no proto file answers; "" where they do.
 	problem string
 	// declares is the proto file whose generated code declares a
@@ -79,8 +84,10 @@ type protoSources struct {
 	// where two may.
 	declares map[string]string
 	// names are the names of the proto files, without their directories and
-	// their ending.
-	names map[string]bool
+	// their ending, and clauses those in the clauses of the packages that
+	// their code goes to, by the directory.
+	names   map[string]bool
+	clauses map[string]string
 	// changed are the files that differ from the map's commit, and touched
 	// is one of them that is a Go file, no test file, by its directory.
 	changed map[string]bool
@@ -205,7 +212,7 @@ func (s *selection) leftByABuild(dir, name string) bool {
 // protoSources reads the proto files code is generated from, once.
 func (s *selection) protoSources() *protoSources {
 	if p := s.protos; !p.read {
-		*p = protoSources{read: true, declares: map[string]string{}, names: map[string]bool{}, changed: map[string]bool{}, touched: map[string]string{}, tree: map[string]bool{}, sighted: map[string]sighted{}, tested: map[string]tested{}, seen: map[Levels]*protoSeen{}}
+		*p = protoSources{read: true, declares: map[string]string{}, names: map[string]bool{}, clauses: map[string]string{}, changed: map[string]bool{}, touched: map[string]string{}, tree: map[string]bool{}, sighted: map[string]sighted{}, tested: map[string]tested{}, seen: map[Levels]*protoSeen{}}
 		p.problem = s.readProtos(p)
 	}
 	return s.protos
@@ -238,10 +245,11 @@ func (s *selection) readProtos(p *protoSources) (problem string) {
 			problem = cmp.Or(problem, file+" cannot be read")
 		}
 		p.names[strings.TrimSuffix(path.Base(file), ".proto")] = true
-		dir, _, ok := goPackage(src, cfg)
+		dir, clause, ok := goPackage(src, cfg)
 		if !ok {
 			continue
 		}
+		p.clauses[dir] = clause
 		for _, name := range DescriptorVars(file) {
 			key := dir + " " + name
 			if _, twice := p.declares[key]; twice {

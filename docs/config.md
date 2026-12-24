@@ -616,6 +616,8 @@ The tests of the embedding package, for their part, have to read every file thro
 #### A key that came, and an older record
 
 A landing after the map's commit may have brought a test to functions that its record does not hold.
+A key that a landing changed in a file that the change edits too is the landing's, not the change's: it makes the records of the tests that may ask for it older than their code, and where the change edits another value, those of them whose binary may hold code that names its key run (but at the level `stale=came`).
+So does one that the level `sometimes=function` leaves out, where a key came or went or a landing changed the file: an older record does not say what its test executes in every run by now.
 Where all that a change does to a keyed file is to add keys, such a test that executed a reader runs only where its test binary may hold code that names a changed key, that uses a function of `every`, or that does not parse.
 So the tests whose binary holds code that names the key stay picked, whether they come to that code or not.
 
@@ -740,7 +742,50 @@ Generated code and what it is generated from.
   `prune` reads their imports, to learn what the generated packages import and which jobs build with the code of a changed one. It needs the key for that: without it, or with `.`, which counts as not set, a changed `.proto` file keeps every job.
   `proto.importsEvery`: generated packages that import every package of proto code, or that hold code made from any `.proto` file.
 
-**Proto files.** A changed `.proto` file code is generated from picks the tests that executed its generated code (the package its `go_package` names, the registration every process runs left out) and the tests that read its descriptor.
+**Proto files.** A changed `.proto` file code is generated from is held against its version at the map's commit, declaration by declaration. It picks
+
+- the tests that executed the code generated for a message, an enum or a service that changed, came or went, or for what holds one, directly or through others, in this file or in one that imports it: a message by a field, a `oneof`, a map or a declaration within it, an rpc by its request or its response, and either by the text of an option that names it, as a rule of a validator does (`this != shop.v1.Way.WAY_SEA`);
+- the tests that name the variable the generated code declares for the file's descriptor, directly or through a helper of their test files;
+- of the other tests that executed code generated from the file, or from another `.proto` file that the change touches (the package its `go_package` names, the registration every process runs left out), and of the others of a package with such a helper, those that can meet what changed without executing its code;
+- one test more where code may not compile and none runs that would show it: one that links the generated code; and one of each package of which a test executed code of the file, where something of the file went or is another, or a service has other rpcs.
+
+A test can meet what changed without executing its code where it executed a function, or its test files hold one, that
+
+- lists what a descriptor or the registry of them holds, asks the registry for a name, or an rpc for what it takes or returns, and wants more of what it finds than its name; or, where a name came or went, looks one up that its text does not show, if only to ask whether it is there;
+- hands a descriptor to a package outside the workspace, or to a method whose package its text does not show, or renders a template;
+- uses a package that reads the whole file of a message it is handed, or that has functions of its own to ask the registry: CEL, a client of a schema registry, protobuf's first module for Go and the forks of it;
+- has the name of what changed or holds it in a text;
+- names its Go type, or a constant or a variable of the generated code that stands for something else now, or that no known generator writes (those of messages, of Connect's services and of gRPC's);
+- calls an rpc that takes or returns it by hand: it holds the path (`shop.v1.OrderService/Place`) in a text, or, in a test file, names the generated constant of it. What answers may be a program that no recording follows;
+- runs the go command on packages or loads them, or names a generated file, its package or a directory of generated code in a text;
+
+and where it opened a `go.mod` file, a file or a directory the tree does not hold, or executed generated code the plan cannot read.
+
+All of this is read off the test's record. Where a landing since the map's commit changed the code that the test runs, the test may come to what changed through a function that its record does not hold.
+So where one of these tests has such a record, it runs too, unless the level is `stale=came` ([levels](levels.md)).
+
+A change of comments and spacing picks only the tests that read files: those that opened the `.proto` file, and of those that executed code generated from it the ones that opened a file the tree does not hold, or executed or used what another generator wrote, which may copy a comment into a text.
+
+Every test that executed code generated from the file runs, and every test of a package with a helper that names the variable, and the plan's notes say why, where
+
+- the file came, went or does not parse, or the change says something of all of it: its syntax or edition, its package, an import, an option of the file, an extension, or its declarations in another order; or where it holds a group, or a name twice;
+- an extension is of what changed, or holds it, or a name that came is one that another file declares too;
+- another `.proto` file does not parse, or imports this one by an `import public`;
+- a landing changed the file too and the change's base cannot be read, or code that landed since the map's commit can meet what changed;
+- the generated code is [shared](#shared), or some of it that a generator nobody knows wrote runs as the process starts;
+- the map is imported.
+
+Where the repository commits the generated code, its Go files change with the `.proto` file and are judged as any others.
+The raw descriptor in them is read as a process starts, so every test whose binary links the package runs, as [`startup`](levels.md) has it.
+
+A test that meets what changed in a way no text shows is left out:
+
+- through another library that reads the registry, or the file of a message it is handed, of its own accord;
+- by a name that is read from a file or put together from parts;
+- by reflection on a Go value of which no function it executed names the type, or on a type that holds one only as a pointer, a list or a map in a field that is not exported;
+- by a method of a library that has the name of one of the workspace's, where the text does not show whose it is;
+- in a program that no recording follows, such as a container.
+
 When its `go_package` names no directory of the workspace, nothing says which code it makes, and every test runs.
 A `.proto` file under a `testdata` directory is a fixture, which the go command leaves out, and so is, with `proto.root` set, a `.proto` file outside the root: no code is generated from either, whatever its `go_package` says.
 It is judged like any other file: it picks the tests that opened it, and with `otherFiles: full` a fixture outside the planned module runs every test unless `quiet` lists it.
@@ -914,6 +959,7 @@ The files that make the tests' databases. These rules are shaped for PostgreSQL,
   A test that opens the files itself is still picked.
 - `setupCode`: the Go code that sets every test's database up the same way, such as the kit's own package.
   Its reads of the catalog are not taken as a test's own.
+  Code that starts a program of the workspace for the tests to talk to is none of it: what such a program does with the database is asked only where other code starts it ([below](#records-older-than-the-code)).
 - `argumentFunctions`: database functions that a migration calls as a statement of its own, `SELECT f('<table>')`, and that change only the table their argument names.
   The key is the function's name without its schema.
   The value is the digest of its body as reviewed: the first 12 hex digits of the SHA-256 of each of its bodies in the catalog, each followed by a zero byte.
@@ -947,6 +993,74 @@ database:
         # handed, and changes no other.
         create_x: "842979184d4a"
 ```
+
+#### Records older than the code
+
+A map is often a few landings old, in a merge queue always.
+Where a landing changed the code that a test runs, the test's record says what it used of its database before that landing, not what it uses now.
+A changed migration, fixture or roles file picks such a test
+
+- where its record says that it used what the file touches, as for every test,
+- where its code, as it is in the tree under test, can come to a use of what the file touches, and
+- where its code can come to what the change changes beside such files: a declaration, a typed query, or a file that lies with a package and that the code embeds or names.
+
+So a migration of the table `invoices` alone picks no test that cannot come to `invoices`, however much has landed since the map.
+A migration and the code that goes with it come in one change, and an older record does not say whether its test runs that code now.
+At the level `stale=came` the record alone counts ([levels](levels.md)).
+
+**What a test can come to.** Its own function, `TestMain`, and every declaration that these name, in their package or in another of the workspace, and so on to the end.
+A type counts with its exported methods, since an interface or reflection may call them.
+A variable counts with the start code that may have put something into it, as into a registry.
+Start code counts for every test of the binary where it opens a connection to a database, and so does what it hands to code outside the workspace.
+Which branch the code takes does not matter: a landing may have moved the flag, the constant or the row that decides it.
+
+**What uses the file's tables.** A declaration with a text of SQL that names one of them, or a view, a function, an index, a type or a table by which a statement comes to one: through a trigger, a default, a check, a foreign key, a view or a partition that a landing brought.
+A text is a string constant, one put together from constants, a file that `//go:embed` takes, an SQL file that the code names, or a query of sqlc that it calls.
+A fixture is one of these where the code opens it itself, takes it from a variable that embeds it, or hands its name to the `setupCode`.
+A file of another kind that the code names and that lies with a package, such as one of rows in YAML, is read too where it came or changed since the map: a word of it may be the table's name.
+
+**Where the code does not say it.** Then the test is picked too, and the reason names the place:
+
+- a statement whose table is put in when it is made (`"DELETE FROM " + table`, `FROM %s`, `FROM {{.Table}}`, `GRANT SELECT ON %s`, `TRUNCATE orders, %s`), or that a library makes of Go values or of files of rows, where the tool knows it for one by its import path (gorm, ent, bun, sqlboiler, squirrel, testfixtures and the like);
+- a read of the system catalog (`pg_class`, `information_schema`), or a function that is handed the name of a table or a sequence from elsewhere (`nextval($1)`);
+- a path to the folder of the changed file or to one above it, a walk over SQL files from a folder that the call does not name, a function of `filesMap`, or, where that is not `exclusive`, a variable that embeds the changed file;
+- a path by which it may open an SQL file, or a file of rows, that names one of the tables or does not say its table: one that names a folder above that file, wherever the path starts (`"../../ops/seeds/%s.sql"`, `filepath.Join(root, "seeds")`), the file without its end (`"seeds/orders"`), the parts of a path side by side (`repo("ops", "seeds", name+".sql")`), or, where the file lies with the test's package or beside the code that opens it, the end of its name (`name + ".sql"`). For a file in the `testdata` of another package the path has to name that folder, or to leave a folder open;
+- the start of another program;
+- a package that holds C or assembler code, a Go file that does not parse, or one that ties a function to another package of the workspace (`go:linkname`);
+- a package that lacks generated code in the tree under test, as the functions of the map show, but for that of sqlc and of proto files;
+- a package from outside the workspace that no test binary linked when the map was recorded;
+- a landed migration that is not understood;
+- a map without a catalog: every test whose code can open a connection to a database.
+
+And the records hold this reading to account.
+Every test that runs the code it was recorded with, and that the server counted to have used what the file touches, has to come to a name of it as well.
+Where one does not, something uses the table that no text shows, and every test with an older record is picked.
+
+**The code of `setupCode`** counts for the names in its statements like any other, and so does all code elsewhere that it calls.
+What else it does is not read as the test's own: the cheapest tests that hold a database run for every migration, and answer for what it does in every test.
+For what it does in some tests alone, a test is picked that can
+
+- come to a function of it that no recorded test ran as it is now, or with which every recorded test used the changed table, or to start code of it that sends a statement and is not as it was;
+- hand it the name of the table, or a word of which it may make that name (`dbtest.Fill(t, "Invoice")`);
+- hand it a text that does not stand written out in the call, a file of rows, or a value of a type of another package, where a statement of it is not all there;
+- hand a text, a number or the like to a function of it that holds the name of the table (`dbtest.Fill(t, dbtest.Orders)`);
+- come to code of another package that `setupCode` calls, that came or changed since the map, that does not say what it uses, and that not every recorded test ran.
+
+**What is missed.** A test with an older record that comes to a changed table in one of these ways alone, and whose record does not show the use:
+
+- by a statement whose verb is put in too (`fmt.Sprintf("%s %s", verb, table)`) or is written by itself, or one that names no table: by an operator that the database has of its own, or by the type of a column that a query declares (`AS x(was orders)`), or one whose table is put in where only a part of a query stands in parentheses (`FROM (%s)`);
+- by an `UPDATE` of a key that is not named `id` and that other tables follow (`ON UPDATE CASCADE`);
+- by a `DROP` or an `ALTER` of an object that the change does not touch and only refers to, by a new foreign key, view, column or default: the database refuses it from then on (an up-to-date record says what its test drops or alters);
+- by a walk over a folder above the migrations that the call does not name, in code that does not hold the end of an SQL file's name;
+- by an SQL file elsewhere, or by one of typed queries, of which no path in the code shows the name or a folder, or that the code finds by reading one folder after the other (`os.ReadDir`);
+- by a statement whose whole text, or whose table, comes from outside the code: the environment, a row, or a file that is no SQL file and that stood when the map was recorded or lies with no package;
+- by a package outside the workspace that was linked before, that is none of those above, and that makes the statement or names the table itself, where no recorded test of the module shows that use;
+- by code that a generator other than sqlc writes, that the tree under test does not hold, and that no recorded test executed;
+- by an option of the `setupCode` that is a field, or a method that sends nothing itself, and that no recorded test used, or by a method of it that is handed on as a value and has the name of a field;
+- by start code that sets a variable of a package outside the workspace (`http.DefaultTransport`), or that starts a goroutine;
+- by a program that the `setupCode`, or something else than the test, starts.
+
+For any other file of the change, such as a proto file, or one that the test's code has come to open by a name that is put together, an older record is trusted, as it is for every change.
 
 ### `kit`
 
@@ -1107,7 +1221,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | rule | ladder, widest first | the narrower level |
 |---|---|---|
 | `sometimes` | `package`, `function` | a changed function that a test executes only sometimes picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came`, `came` | an older record is picked again only for a change that takes back what landed since the map's commit (a revert, or an edit that ends at the old text), for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit and holds another now, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles, nor for a keyed file of which any key came or went |
+| `stale` | `db+came`, `came` | an older record is picked again only for a change that takes back what landed since the map's commit (a revert, or an edit that ends at the old text), for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit and holds another now, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles by [what the test's code can come to](#records-older-than-the-code), nor for a keyed file of which any key came or went, nor for a [`.proto` file](#generated) of which the record does not show the test to meet what changed |
 | `registration` | `readers+probe`, `readers` | an init function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker`, `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive`, `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |

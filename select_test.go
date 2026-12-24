@@ -157,7 +157,7 @@ func TestATestRunsOnlyForAReasonThatNamesIt(t *testing.T) {
 			"a proto file: its code beyond the registration", "proto/host.proto", "option go_package = \"example.com/repo/libs/host/api/gen/v1;hostv1\";\nmessage Hold { int64 id = 1; }\n", 'M',
 			testimpact.ModePicked,
 			[]string{"e2e/host TestHold"},
-			"executed libs/host/api/gen/v1/host.pb.go Hold.GetID, generated from proto/host.proto, which changed",
+			"executed libs/host/api/gen/v1/host.pb.go Hold.GetID, generated from proto/host.proto, which changed in Hold",
 		},
 		{
 			"a new embedded file", "db/migrations/0002.sql", "CREATE TABLE t ();", 'A',
@@ -735,7 +735,7 @@ func TestAnOlderRecordRunsOnlyForTheDatabaseOrAPackageThatCame(t *testing.T) {
 	const (
 		landed    = "executed libs/p/p.go F, which changed"
 		older     = "its record is older than the code it runs (" + landed + ", since the map's commit), and the change touches "
-		byDB      = ", which reaches a test by what its record says it used of its database"
+		byDB      = ", which reaches a test by what its record says it used of its database, and what its code can come to now is not known: the tree under test holds no Go file of the package e2e/a"
 		executedG = "executed libs/q/q.go G, which changed"
 		migration = "db/migrations/team/2.sql"
 	)
