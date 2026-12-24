@@ -56,7 +56,8 @@ func (s *selection) fieldsChange(dir, pkg string, fields map[string][]string, or
 	reached := all.users(dir, pkg, names, nil, origin)
 	tests := slices.Sorted(maps.Keys(all.codeReached))
 	if len(tests) == 0 {
-		return reached
+		// It reaches nobody: the source is not asked.
+		return s.users(dir, pkg, names, nil, origin)
 	}
 	readers, open := s.fieldReaders(fields, origin)
 	if open != "" {
@@ -110,7 +111,7 @@ type compiling struct {
 // (fieldsChange), once every rule of the change has picked: where one runs
 // anyway, none is added. A level that leaves out what the widest one picks in
 // the package gets one of these, for a narrower level adds no test. So the
-// stale pass is not waited for: what it picks hangs on the level.
+// stale pass is not waited for: what it picks depends on the level.
 func (s *selection) compile() {
 	reached, runs := map[string]int{}, map[string]bool{}
 	for at, t := range s.in.Map.Tests {

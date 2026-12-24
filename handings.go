@@ -1010,7 +1010,7 @@ func (r *codeReader) builtin(e *ast.CallExpr) {
 		}
 	default:
 		// What unsafe does, panic, and how many elements a list has room for,
-		// which hangs on their size.
+		// which depends on their size.
 		r.doubt(e.Args...)
 	}
 }
