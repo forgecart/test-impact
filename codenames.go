@@ -54,6 +54,9 @@ type codeUnit struct {
 	// the change itself made or changed, or that names or embeds a file of it
 	// (codeIndex.before).
 	setup, test, came, changed bool
+	// applies is set for a function that reads or applies the embedded files of a
+	// database (codeIndex.applies).
+	applies bool
 	// mentions are the names it names, until they are resolved; next is what
 	// they stand for, runs those of them it calls itself and hands those it
 	// hands to code outside the workspace.
@@ -921,7 +924,7 @@ func (f *codeFile) unit(node ast.Node, name string, kind byte) *codeUnit {
 	text := nodeText(f.src, node)
 	u := f.ix.add(f.pkg, &codeUnit{
 		file: f.name, name: name, kind: kind, setup: f.setup, test: strings.HasSuffix(f.name, "_test.go"),
-		came: f.was != nil && !f.was[text], changed: f.before != nil && !f.before[text],
+		came: f.was != nil && !f.was[text], changed: f.before != nil && !f.before[text], applies: f.ix.applies[f.name+"#"+name],
 	})
 	if f.setup {
 		f.ix.kitUnits[f.name+"#"+name] = append(f.ix.kitUnits[f.name+"#"+name], u)
@@ -1714,9 +1717,8 @@ func (ix *codeIndex) reached(dir string, targets map[*codeUnit]string, walled, a
 	}
 	for i := 0; i < len(queue); i++ {
 		u := queue[i]
-		applies := ix.applies[u.file+"#"+u.name]
 		for _, by := range ix.named[u.id] {
-			if !applies || !by.setup {
+			if !u.applies || !by.setup {
 				add(by, to[u.id])
 			}
 		}
