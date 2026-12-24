@@ -31,8 +31,10 @@ type codeReader struct {
 	// the workspace by its import path.
 	scope *types.Scope
 	dir   func(importPath string) (string, bool)
-	// results are the types of the results of the function whose body is read.
-	results []types.Type
+	// results are the types of the results of the function whose body is read,
+	// and constant is set while a declaration of constants is.
+	results  []types.Type
+	constant bool
 	// over are the function literals in code that the checker passed over.
 	over map[*ast.FuncLit]bool
 	// bases are the names that nothing declares by which the file selects
@@ -155,11 +157,19 @@ func (r *codeReader) signature(of *ast.FuncType) {
 func (r *codeReader) code(node ast.Node) {
 	ast.Inspect(node, func(n ast.Node) bool {
 		if e, ok := n.(ast.Expr); ok {
-			if _ = r.of(e); r.startsTests(e) {
+			if _ = r.of(e); !r.constant && r.startsTests(e) {
 				r.facts.wide[r.at] = true
 			}
 		}
 		switch e := n.(type) {
+		case *ast.GenDecl:
+			// A constant does nothing: who uses it does.
+			if e.Tok == token.CONST && !r.constant {
+				r.constant = true
+				r.code(e)
+				r.constant = false
+				return false
+			}
 		case *ast.FuncLit:
 			if _, seen := r.info.Types[e]; !seen || r.over[e] {
 				r.facts.wide[r.at] = true
@@ -192,6 +202,10 @@ func (r *codeReader) code(node ast.Node) {
 				}
 			}
 			return false
+		case *ast.StarExpr:
+			// Who has a pointer to a program did not make it.
+			program, ok := e.X.(*ast.SelectorExpr)
+			return !ok || r.from(program)+"."+program.Sel.Name != "os/exec.Cmd"
 		case *ast.ValueSpec:
 			r.each(e.Values, len(e.Names), func(at int) types.Type {
 				switch {
@@ -519,10 +533,7 @@ func embedsUnknown(t types.Type, within []types.Type) bool {
 // give notes that a value of the type from goes where one of the type to is
 // wanted; either is nil where it is not known. Who gets it as an interface
 // that has no name, or as an error, may read it whole. As any other interface
-// it may go on: who gets that is noted there. Two are no such interfaces: one
-// from outside (stored) may be the key of a map, and all of a key is read but
-// of a pointer; and one that a map from outside goes as gives what the map
-// holds away as any value.
+// it may go on: who gets that is noted there.
 func (r *codeReader) give(from, to types.Type) {
 	if from == nil {
 		// A generic function from outside becomes one of the type that it is
@@ -931,7 +942,9 @@ func (r *codeReader) call(e *ast.CallExpr) {
 	callee := r.info.Types[e.Fun]
 	switch {
 	case callee.IsBuiltin():
-		r.builtin(e)
+		if len(e.Args) > 0 {
+			r.builtin(e)
+		}
 		return
 	case callee.IsType() && len(e.Args) == 1:
 		r.convert(r.of(e.Args[0]), valid(callee.Type))
@@ -966,12 +979,14 @@ func (r *codeReader) call(e *ast.CallExpr) {
 // convert reads a conversion. One by unsafe reads a value by where its fields
 // lie, and a value from outside may be a pointer to do that with.
 func (r *codeReader) convert(from, to types.Type) {
-	for _, t := range []types.Type{from, to} {
-		if basic, ok := madeOf(t).(*types.Basic); ok && basic.Kind() == types.UnsafePointer || from == nil {
-			r.give(from, nil)
-			r.give(to, nil)
-			return
-		}
+	untyped := func(t types.Type) bool {
+		basic, ok := madeOf(t).(*types.Basic)
+		return ok && basic.Kind() == types.UnsafePointer
+	}
+	if from == nil || untyped(from) || untyped(to) {
+		r.give(from, nil)
+		r.give(to, nil)
+		return
 	}
 	r.give(from, to)
 }

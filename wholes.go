@@ -30,6 +30,9 @@ import (
 //   - another process, whose functions no recording holds: one that a test
 //     starts to run other tests in, or a program.
 //
+// (Or a test asserts the number of a line below the field. docs/config.md
+// names what else is missed.)
+//
 // What reads a value whole need not know the type. But the value got there
 // from a function of the workspace that did, and that gave it away. The types
 // of the workspace's own source, in the tree under test, tell which functions

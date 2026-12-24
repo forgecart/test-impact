@@ -611,6 +611,10 @@ func TestAFieldReachesTheTestsOfEitherPackageOfADirectory(t *testing.T) {
 	} {
 		in := wholeInput(t, "", more)
 		in.Map.Packages["e2e/x"] = testimpact.Package{Imports: []string{"libs/box", "libs/see"}}
+		if more["libs/pool/pool.go"] != "" {
+			in.Map.Packages["libs/pool"] = testimpact.Package{Imports: []string{"e2e/x"}}
+			in.Map.Packages["e2e/x"] = testimpact.Package{Imports: []string{"libs/box", "libs/pool", "libs/see"}}
+		}
 		if got, plan := wholePicks(t, in); !slices.Equal(got, []string{"TestSee"}) {
 			t.Errorf("%s: picked %q, want TestSee; the plan says %q", name, got, plan.Notes)
 		}
@@ -956,6 +960,11 @@ func TestAFieldReachesWhoReadsAValueWholeInAnyBuild(t *testing.T) {
 			"libs/see/proxy.go": proxied + "package see\n\n" + box + "\ntype held struct{ box box.Box }\n",
 			"libs/see/text.go":  "package see\n\nimport \"fmt\"\n\nfunc text(h held) string { return fmt.Sprint(h) }\n",
 		}},
+		{"a type of a file of a variant that no recording knows", map[string]string{
+			"libs/see/plain.go": plain + "package see\n\ntype held struct{ n int }\n",
+			"libs/see/fresh.go": proxied + "package see\n\n" + box + "\ntype held struct{ box box.Box }\n\nfunc (held) size() int { return 1 }\n",
+			"libs/see/text.go":  "package see\n\nimport \"fmt\"\n\nfunc text(h held) string { return fmt.Sprint(h) }\n",
+		}},
 		{"an import whose name is not that of its path", map[string]string{
 			"libs/see/text.go": "package see\n\nimport (\n\t\"fmt\"\n\n\t\"example.org/lib/crate\"\n)\n\nfunc text() string { return fmt.Sprint(crate(), lru.Size) }\n",
 			"libs/see/make.go": "package see\n\n" + box + "\nfunc crate() box.Box { return box.Box{} }\n",
@@ -975,6 +984,7 @@ func TestAFieldReachesWhoReadsAValueWholeInAnyBuild(t *testing.T) {
 			t.Parallel()
 			in := wholeInput(t, "func See(b box.Box) string { return b.Name }\n", c.more)
 			in.Config.Variants = []testimpact.Variant{{Name: "proxy", Tags: []string{"viaproxy"}}}
+			in.Map = withoutFunctions(in.Map, "libs/see/fresh.go")
 			if got, plan := wholePicks(t, in); !slices.Equal(got, []string{"TestSee"}) {
 				t.Errorf("picked %q, want TestSee; the plan says %q", got, plan.Notes)
 			}

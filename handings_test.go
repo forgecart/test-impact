@@ -45,7 +45,7 @@ func TestAFieldReachesWhoGivesAValueToCodeThatIsNotKnown(t *testing.T) {
 		// An instance by a type from outside has no type.
 		{"an instance by a type that is not known", "type cache[K comparable, E any] struct{ last box.Box; all map[K]E }\n\nfunc See() string { return show.Text(cache[lru.Key, int]{}) }\n", nil},
 		{"a field of an instance by one", "type cache[K comparable, E any] struct{ last box.Box; all map[K]E }\n\nfunc See(c *cache[lru.Key, int]) string { return show.Text(c.last) }\n", nil},
-		{"a field that is an instance by one", "type cache[K comparable, E any] struct{ last box.Box; all map[K]E }\n\ntype held struct{ cache cache[lru.Key, int] }\n\nfunc See(h *held) string { return show.Text(h.cache) }\n", nil},
+		{"a field that is an instance by one", "type cache[K comparable, E any] struct{ last box.Box; all map[K]E }\n\nfunc See() string {\n\ttype held struct{ cache cache[lru.Key, int] }\n\treturn show.Text(held{}.cache)\n}\n", nil},
 		{"what a method returns of an instance by one", "type cache[K comparable, E any] struct{ all map[K]E }\n\nfunc (c cache[K, E]) first() box.Box { return " + boxed + " }\n\nfunc See(c cache[lru.Key, int]) string { return show.Text(c.first()) }\n", nil},
 		{"an instance by a type that is made of one that is not known", "func See(data []byte) { lru.Decode[map[lru.Key]box.Box](data) }\n", nil},
 		{"an instance by a function type that takes one", "func See() { lru.Handle[func(lru.Key, *box.Box) error]() }\n", nil},
@@ -102,6 +102,7 @@ func TestAFieldReachesWhoGivesAValueToCodeThatIsNotKnown(t *testing.T) {
 		{"a value beside a key that is not known", "func See(b box.Box) map[string]any { return map[string]any{lru.Name: b} }\n", nil},
 		{"a value in a value beside a key that is not known", "func See(b box.Box) map[string]any { return map[string]any{lru.Name: []any{1, b}} }\n", nil},
 		{"a call beside a key that is not known", "func See(b box.Box) map[string]string { return map[string]string{lru.Name: fmt.Sprint(b)} }\n", nil},
+		{"a generic function beside a key that is not known", "func See(b box.Box) map[string]string { return map[string]string{lru.Name: show.Print(b)} }\n", []string{"Whole", "Text", "Label", "Count", "Pair.Text", "Pair.First"}},
 		{"what a call returns beside a key that is not known", "func See() map[string]string { return map[string]string{lru.Name: show.Text(first(lru.Size))} }\n\nfunc first(n int) box.Box { return " + boxed + " }\n", others},
 		{"a field of what a call returns beside a key that is not known", "type held struct{ box box.Box }\n\nfunc See() map[string]string { return map[string]string{lru.Name: show.Text(first(lru.Size).box)} }\n\nfunc first(n int) held { return held{} }\n", others},
 		{"a literal with a value that is not known, beside such a key", "func See() map[string]any { return map[string]any{lru.Name: box.Box{Name: lru.Name}} }\n", nil},
@@ -130,7 +131,8 @@ func TestAFieldReachesWhoGivesAValueToCodeThatIsNotKnown(t *testing.T) {
 		{"one that a map without elements gives", "func See() string {\n\tm, _ := lru.First().(map[string]box.Box)\n\treturn fmt.Sprint(m[\"b\"])\n}\n", nil},
 		{"one of a type parameter", "func See() string { return first[box.Box]() }\n\nfunc first[E any]() string {\n\te, _ := lru.First().(E)\n\treturn fmt.Sprint(e)\n}\n", nil},
 		{"a program beside a key that is not known", "func See(b box.Box) map[string]any { return map[string]any{lru.Name: exec.Command(b.Name)} }\n", nil},
-		{"a function beside a key that is not known", "var texts = map[string]func(box.Box) string{lru.Name: func(b box.Box) string { return fmt.Sprint(b, lru.Name) }}\n\nfunc See(b box.Box) string { return texts[\"b\"](b) }\n", others},
+		{"a function beside a key that is not known", "func See(b box.Box) string {\n\ttexts := map[string]func(box.Box) string{lru.Name: func(b box.Box) string { return fmt.Sprint(b) }}\n\treturn texts[\"b\"](b)\n}\n", nil},
+		{"one with something that is not known", "func See(b box.Box) string {\n\ttexts := map[string]func(box.Box) string{lru.Name: func(b box.Box) string {\n\t\tc := b\n\t\t_ = lru.Size\n\t\treturn fmt.Sprint(c)\n\t}}\n\treturn texts[\"b\"](b)\n}\n", nil},
 		{"a key that is deleted of a map that is not known", "func See(b box.Box) { delete(lru.Cache, b) }\n", nil},
 		{"a value of the bytes of a file", "func See() string {\n\tdata, _ := os.ReadFile(\"b\")\n\treturn (*box.Box)(unsafe.Pointer(&data[0])).Name\n}\n", nil},
 		{"a call of a function that is not known", "func See(f lru.Func, b box.Box) { f(b) }\n", nil},
@@ -177,16 +179,16 @@ func TestAFieldReachesWhoGivesAValueToCodeThatIsNotKnown(t *testing.T) {
 		{"one that is made field by field", "func See(b box.Box) error {\n\tvar c exec.Cmd\n\tc.Path = b.Name\n\treturn c.Run()\n}\n", nil},
 		{"one that is made empty", "func See(b box.Box) error {\n\tc := new(exec.Cmd)\n\tc.Path = b.Name\n\treturn c.Run()\n}\n", nil},
 		{"a program that the system starts", "func See(b box.Box) { _, _ = os.StartProcess(b.Name, nil, nil) }\n", nil},
-		{"the function that starts one", "var start = exec.Command\n\nfunc See(b box.Box) error { return start(b.Name).Run() }\n", nil},
+		{"the function that starts one", "func See(b box.Box) error {\n\tstart := exec.Command\n\treturn start(b.Name).Run()\n}\n", nil},
 		{"tests in a child process, by a flag that the code joins", "func See(b box.Box) { lru.Start(\"-test.\" + \"run\", b.Name) }\n", nil},
-		{"tests in a child process, by a constant", "const run = \"-test.run=Child\"\n\nfunc See(b box.Box) { lru.Start(run, b.Name) }\n", nil},
+		{"tests in a child process, by a constant", "func See(b box.Box) {\n\tconst run = \"-test.run=Child\"\n\tlru.Start(run, b.Name)\n}\n", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			got, plan := wholePicks(t, wholeInput(t, c.see, nil, c.left...))
-			if !slices.Contains(got, "TestSee") {
-				t.Errorf("picked %q, want TestSee among them; the plan says %q", got, plan.Notes)
+			if !slices.Equal(got, []string{"TestSee"}) {
+				t.Errorf("picked %q, want TestSee alone; the plan says %q", got, plan.Notes)
 			}
 		})
 	}
@@ -222,6 +224,9 @@ func TestAFieldReachesNobodyBesideCodeThatIsNotKnown(t *testing.T) {
 		{"a method that an interface type has of one", "type store interface {\n\tlru.Store\n\tBox() box.Box\n}\n\nfunc See(s store) string {\n\ts.Touch()\n\treturn s.Box().Name\n}\n", nil},
 		{"a conversion to a type of the same fields", "type view box.Box\n\nfunc See(b box.Box) string { return view(b).Name }\n", nil},
 		{"a list that a type parameter stands for", "func See(list []box.Box, b box.Box) { _ = keep(list, b) }\n\nfunc keep[S ~[]box.Box](list S, b box.Box) S { return append(list, b) }\n", nil},
+		{"a constant with the flag of a child process, which nobody uses", "const run = \"-test.run=Child\"\n\nfunc See(b box.Box) string {\n\tconst again = run + \"$\"\n\treturn b.Name\n}\n", nil},
+		{"a program that somebody else made", "type runner struct{ c *exec.Cmd }\n\nfunc See(c *exec.Cmd, b box.Box) error {\n\tc.Args = append(c.Args, b.Name)\n\treturn runner{c}.c.Run()\n}\n", nil},
+		{"an interface without a name that is given on as what it is", "func See(s interface{ Top() box.Box }) string { return top(s) }\n\nfunc top(s interface{ Top() box.Box }) string { return s.Top().Name }\n", nil},
 		{"a value that is not known, appended to a list of it", "func See(list []box.Box) (all []box.Box) {\n\tall = append(list, box.Box{Name: lru.Name})\n\treturn all\n}\n", nil},
 	}
 	for _, c := range cases {

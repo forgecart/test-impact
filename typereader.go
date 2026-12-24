@@ -241,8 +241,8 @@ type typeReader struct {
 }
 
 // workPackage is a package of the workspace: base as the plain pass of the
-// tests has it, and apart as each other build in which one of its names stands
-// for another thing.
+// tests has it, and apart as each other build that has other files of it, or of
+// a package that it imports.
 type workPackage struct {
 	base  *types.Package
 	apart map[string]*types.Package
@@ -494,10 +494,10 @@ func (r *typeReader) readTests(dir string) {
 // builds checks the files of a package as each of its builds has them, the
 // plain pass of the tests first, and reads the facts of those in read: a file
 // of another build may declare what one of the plain pass declares too, and
-// what the package imports may be another thing in such a build. Every file is
-// there each time, those of the build first, then those of the plain pass:
-// what two declare is what the first one says, and a name is missing that none
-// of them declares.
+// what the package imports is read in that build as well. Every file is there
+// each time, those of the build first, then those of the plain pass: what two
+// declare is what the first one says, and a name is missing that none of them
+// declares.
 func (r *typeReader) builds(pkg *workPackage, dir, importPath string, files, read []*goSource) {
 	builds := map[string]bool{"": true}
 	for _, f := range files {
@@ -520,38 +520,10 @@ func (r *typeReader) builds(pkg *workPackage, dir, importPath string, files, rea
 		}
 		if build == "" {
 			pkg.base = checked
-		} else if r.compare(pkg.base, checked) {
+		} else {
 			pkg.apart[build] = checked
 		}
 	}
-}
-
-// compare notes that a type which two builds of a package declare is one type
-// for whoever names it, and reports whether a name stands for another thing in
-// the other build.
-func (r *typeReader) compare(base, other *types.Package) bool {
-	differs := false
-	for _, name := range base.Scope().Names() {
-		was, is := base.Scope().Lookup(name), other.Scope().Lookup(name)
-		if is == nil {
-			// They hold files of two packages.
-			return true
-		}
-		_, isType := was.(*types.TypeName)
-		if was.Pos() != is.Pos() {
-			at := codeAt{file: r.fset.File(is.Pos()).Name()}
-			if isType {
-				r.lead(was.Type(), is.Pos(), at, false)
-				r.lead(is.Type(), was.Pos(), at, false)
-			}
-			these, those := typeParams(was), typeParams(is)
-			for i := range min(these.Len(), those.Len()) {
-				r.lead(these.At(i), those.At(i).Obj().Pos(), at, false)
-			}
-		}
-		differs = differs || shape(was) != shape(is)
-	}
-	return differs
 }
 
 // typeParams returns the type parameters of a function or a type.
@@ -566,21 +538,6 @@ func typeParams(of types.Object) *types.TypeParamList {
 		return t.Origin().TypeParams()
 	}
 	return nil
-}
-
-// shape is what others may know of a declaration, as a text: its type, and of
-// a type what it is made of and its methods.
-func shape(of types.Object) string {
-	text := types.ObjectString(of, nil)
-	if named, ok := types.Unalias(of.Type()).(*types.Named); ok {
-		if _, isType := of.(*types.TypeName); isType {
-			text += "\n" + types.TypeString(named.Underlying(), nil)
-			for method := range named.Methods() {
-				text += "\n" + types.ObjectString(method, nil)
-			}
-		}
-	}
-	return text
 }
 
 // sources reads those of the Go files that a test binary may hold: those that a
@@ -720,21 +677,13 @@ func (r *typeReader) check(importPath string, files []*goSource) (*types.Package
 			}
 		}
 	}
-	for id, use := range info.Instances {
-		if outsideTypes[info.Uses[id].Pkg().Path()] != "" {
-			// It has no code here that gives one away.
-			continue
-		}
-		params := typeParams(info.Uses[id])
-		for i := range min(params.Len(), use.TypeArgs.Len()) {
-			r.lead(use.TypeArgs.At(i), params.At(i).Obj().Pos(), codeAt{file: r.fset.File(id.Pos()).Name()}, false)
-		}
-	}
 	return pkg, info
 }
 
 // code reads the facts of checked files, but not of those of another build,
-// which stand among them for what they declare.
+// which stand among them for what they declare. What the type parameters of
+// the workspace stand for is known last: the checker may have passed over
+// some of the code (codeReader.of).
 func (r *typeReader) code(pkg *types.Package, info *types.Info, files []*goSource) {
 	for _, f := range files {
 		if f.build != "" && f.build != r.build {
@@ -745,6 +694,17 @@ func (r *typeReader) code(pkg *types.Package, info *types.Info, files []*goSourc
 			over: map[*ast.FuncLit]bool{}, bases: map[string]bool{},
 		}
 		reader.file(f.file)
+	}
+	for id, use := range info.Instances {
+		generic := info.Uses[id]
+		if generic == nil || outsideTypes[generic.Pkg().Path()] != "" {
+			// It has no code here that gives one away.
+			continue
+		}
+		params := typeParams(generic)
+		for i := range min(params.Len(), use.TypeArgs.Len()) {
+			r.lead(use.TypeArgs.At(i), params.At(i).Obj().Pos(), codeAt{file: r.fset.File(id.Pos()).Name()}, false)
+		}
 	}
 }
 

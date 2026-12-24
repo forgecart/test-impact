@@ -94,6 +94,11 @@ func TestAFieldReachesWhoReadsAValueWholeInABuildThatTheConfigDoesNotName(t *tes
 			"libs/see/crate.go": special + "package see\n\n" + box + "\nfunc crate() box.Box { return box.Box{} }\n",
 			"libs/see/text.go":  "//go:build special && more\n\npackage see\n\nimport \"fmt\"\n\nfunc text() string { return fmt.Sprint(crate()) }\n",
 		}, "", "TestSee"},
+		{"a type that a file of another system declares too", map[string]string{
+			"libs/see/held.go":       "//go:build !plan9\n\npackage see\n\ntype held struct{ n int }\n",
+			"libs/see/held_plan9.go": "package see\n\n" + box + "\ntype held struct{ box box.Box }\n",
+			"libs/see/text.go":       "package see\n\nimport \"fmt\"\n\nfunc text(h held) string { return fmt.Sprint(h) }\n",
+		}, "", "TestSee"},
 		{"a type that a file with cgo declares too", map[string]string{
 			"libs/see/held.go":     "//go:build !cgo\n\npackage see\n\ntype held struct{ n int }\n",
 			"libs/see/held_cgo.go": "package see\n\nimport \"C\"\n\n" + box + "\ntype held struct{ box box.Box }\n",
@@ -119,7 +124,7 @@ func TestAFieldReachesWhoReadsAValueWholeInABuildThatTheConfigDoesNotName(t *tes
 		}, "", "TestSee"},
 		{"a test file with helpers alone, of a tag that no binary was built with", map[string]string{
 			"e2e/x/x_test.go":    withImports("x", others),
-			"e2e/x/perf_test.go": special + withImports("x", "const around = 1\n\nfunc TestPerf(t *testing.T) {}\n"),
+			"e2e/x/perf_test.go": special + withImports("x", "const around = 1\n\nvar whole = fmt.Sprint(box.Box{})\n\nfunc TestPerf(t *testing.T) {}\n"),
 			"e2e/x/text_test.go": special + withImports("x", "func text(b box.Box) string { return fmt.Sprint(b, around) }\n"),
 		}, "", "TestNames"},
 		{"a test file with a suite alone", map[string]string{
@@ -182,7 +187,7 @@ func TestAFieldOfATreeThatDoesNotCompileGetsAPlan(t *testing.T) {
 			"libs/see/more.go": "package see\n\nimport \"example.com/repo/libs/a\"\n\nfunc text(a a.A) any { return a }\n",
 		},
 		"a name for two things":    {"libs/see/more.go": withImports("see", "type held struct{ box box.Box }\n\nfunc held() {}\n\nvar held any = held{}\n\nfunc (h held) held() any { return h }\n\nfunc See() {}\n")},
-		"code that no build takes": {"libs/see/more.go": withImports("see", "func (box.Box) Extra() {}\n\nfunc (x none) y() {}\n\nfunc text[E box.Box | ~[]E | interface{ Size() E }](e E) any { goto end; switch e := any(e).(type) { case E, int, box.None: return e }; var f func(E) = text; f(e...); return append(1, box.Box{}...)[box.Box{}] }\n\nvar _, _ = any(box.Box{}).(box.Box), box.Box.(any)\n\nvar x = [...]box.Box{-1: {1, 2, 3}, \"a\": {Lid: nil}}[x]\n\ntype t = u\n\ntype u = t\n")},
+		"code that no build takes": {"libs/see/more.go": withImports("see", "func (box.Box) Extra() {}\n\nfunc (x none) y() {}\n\nfunc text[E box.Box | ~[]E | interface{ Size() E }](e E) any { goto end; append(); _ = unsafe.Offsetof(); delete(); switch e := any(e).(type) { case E, int, box.None: return e }; var f func(E) = text; f(e...); return append(1, box.Box{}...)[box.Box{}] }\n\nvar _, _ = any(box.Box{}).(box.Box), box.Box.(any)\n\nvar x = [...]box.Box{-1: {1, 2, 3}, \"a\": {Lid: nil}}[x]\n\ntype t = u\n\ntype u = t\n")},
 	} {
 		in := wholeInput(t, "", more)
 		for _, pkg := range []string{"a", "b"} {
