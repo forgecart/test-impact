@@ -76,6 +76,7 @@ func TestWhatAChangeTakesBackOfAFile(t *testing.T) {
 		"a comment that cgo reads, changed again":       {code, cgo("int a;", "return 1"), cgo("int b;", "return 1"), cgo("int c;", "return 1"), nothing},
 		"a comment of a Go file that is test data":      {"p/testdata/p.go", p + "// a\n", p + "// b\n", p + "// a\n", whole},
 		"a comment of a Go file that is in no package":  {"p/_old/p.go", p + "// a\n", p + "// b\n", p + "// a\n", whole},
+		"a comment of a Go file in a hidden directory":  {"p/.old/p.go", p + "// a\n", p + "// b\n", p + "// a\n", whole},
 		"a comment of a text that holds Go code":        {text, p + "// a\n", p + "// b\n", p + "// a\n", whole},
 		"a text":                                        {text, "a\nb\n", "b\nb\n", "a\nb\n", whole},
 		"a text of which only the mode came back":       {text, "a\n", "a\n", "a\n", whole},
@@ -594,6 +595,10 @@ func TestAPartOfAFunctionThatAChangeTakesBackRunsTheTestsWithAnOlderRecord(t *te
 		// touched by now: nothing says that the block is as the landing left it.
 		{"no block, and a statement put before the one that holds it", route("mint", "walk"), edit(t, route("mint", "walk"), "\tswitch", "\tn++\n\tswitch"), true, every, byBlock + "\n" + ofRoute},
 		{"one block, in a plan that asks for none", route("coin", "walk"), route("mint", "run"), false, every, byFunction},
+		// What no block of the map can judge from its commit is one function
+		// that differs from there: README.md names it under its limits.
+		{"one block, and the signature changed", route("coin", "step"), edit(t, routeFile, "n int) string", "n int64) string"), true, every, byFunction},
+		{"one block, and a label came", route("coin", "step"), edit(t, routeFile, "\tswitch", "kinds:\n\tswitch"), true, every, byFunction},
 	} {
 		tree := func(text string) map[string]string { return treeWith(map[string]string{routePath: text}) }
 		plan := selectPlan(t, testimpact.Input{
