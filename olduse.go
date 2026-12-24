@@ -65,6 +65,22 @@ func (r *dbReach) touched(name string) string {
 	return first(first(r.relations[name], r.functions[name]), first(r.others[name], r.removed[name]))
 }
 
+// uses returns an object that the file touches and that a text uses with the names
+// given, each with whether it removes rows of the table (codeText.named); "" for
+// none.
+func (r *dbReach) uses(names map[string]bool) string {
+	for _, name := range sortedKeys(names) {
+		why := first(first(r.relations[name], r.functions[name]), r.others[name])
+		if names[name] {
+			why = first(why, r.removed[name])
+		}
+		if why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
 // like returns an object that the file touches and whose name may be made of a
 // word of a text, as "invoices" is of "Invoice"; "" for none.
 func (r *dbReach) like(text string) string {
@@ -728,15 +744,8 @@ func (s *selection) evidence(c Change, r *dbReach, used map[int]bool, ix *codeIn
 			e.named[u] = "opens a connection to a database, and " + r.every
 			continue
 		}
-		for _, name := range sortedKeys(mapKeys(t.named)) {
-			why := first(first(r.relations[name], r.functions[name]), r.others[name])
-			if t.named[name] {
-				why = first(why, r.removed[name])
-			}
-			if why != "" {
-				e.named[u] = "names " + why
-				break
-			}
+		if why := r.uses(t.named); why != "" {
+			e.named[u] = "names " + why
 		}
 		if why := r.handed(u); why != "" {
 			e.named[u] = first(e.named[u], "may hand the name of "+why+" to the code that sets a database up")
@@ -830,10 +839,7 @@ func (s *selection) kitCalls(ix *codeIndex, u *codeUnit, r *dbReach, used map[in
 func (e *oldEvidence) lying(ix *codeIndex, dir string) map[*codeUnit]string {
 	found := map[*codeUnit]string{}
 	for _, file := range ix.lying[dir] {
-		why := ""
-		for _, name := range sortedKeys(mapKeys(ix.want.files[file])) {
-			why = first(why, e.reach.touched(name))
-		}
+		why := e.reach.uses(ix.want.files[file])
 		if why == "" {
 			continue
 		}

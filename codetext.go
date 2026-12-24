@@ -84,8 +84,8 @@ func (t *codeText) unmade() string {
 	return t.open
 }
 
-// sendingMethods are the methods by which the libraries of a database send a
-// statement or open a connection.
+// sendingMethods are the methods and functions by which the libraries of a database
+// send a statement or open a connection.
 var sendingMethods = []string{
 	"Exec", "ExecContext", "Query", "QueryContext", "QueryRow", "QueryRowContext", "Prepare", "PrepareContext", "SendBatch", "CopyFrom",
 	"Begin", "BeginTx", "BeginFunc", "BeginTxFunc", "Acquire", "AcquireFunc", "AcquireAllIdle", "Conn", "Ping", "PingContext", "Connect", "Get", "Select",
@@ -248,12 +248,13 @@ func (w *sought) single(t *codeText, words []textWord) {
 	}
 }
 
-// words returns the names that stand in a text as words, whatever it is of.
+// words returns the names that stand as words in a file of rows. Who reads such a
+// file may remove the rows of a table before it writes them.
 func (w *sought) words(s string) map[string]bool {
-	var found map[string]bool
+	found := map[string]bool{}
 	for _, x := range textWords(s) {
 		if name := w.nameIn(x.text); w.relations[name] || w.functions[name] || w.others[name] {
-			found = with(found, name)
+			found[name] = true
 		}
 	}
 	return found

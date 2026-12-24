@@ -1093,7 +1093,7 @@ func (r *unitReader) call(x *ast.CallExpr) {
 		id, _ := f.X.(*ast.Ident)
 		kit = r.from(f)
 		args.handed = kit == "" || kit == "."
-		r.u.text.sends = r.u.text.sends || kit == "." && slices.Contains(sendingMethods, f.Sel.Name)
+		r.u.text.sends = r.u.text.sends || slices.Contains(sendingMethods, f.Sel.Name)
 		r.kitCalls(kit, f.Sel.Name, x, types)
 		for _, arg := range x.Args {
 			switch {
