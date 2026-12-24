@@ -197,6 +197,14 @@ func TestAPureInitialiserReachesItsReadersAndOneTestOfEachBinary(t *testing.T) {
 				"var names = []string{reflect.TypeFor[*g.Error]().String(), (reflect.TypeFor[g.Code]()).Name()}",
 			note: true,
 		},
+		{
+			name: "functions that run at their first call, which cannot fail",
+			more: "\tonce \"sync\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar table = once.OnceValue(func() int { return g.Register(nil) })",
+			new: "var pattern = regexp.MustCompile(digits)\n\nvar table = once.OnceValue(func() int { return g.Register(nil) + 1 })\n\n" +
+				"var both = once.OnceValues((func() (int, error) { panic(from) }))\n\nvar all = []func(){once.OnceFunc(func() { g.Table[from]++ })}",
+			note: true,
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -263,6 +271,48 @@ func TestAnInitialiserThatIsNotPureReachesEveryLinker(t *testing.T) {
 			old:  "var pattern = regexp.MustCompile(digits)",
 			new:  "var pattern = regexp.MustCompile(digits)\n\nvar _ = func() int { g.Table[\"v\"] = 1; return 0 }()",
 			why:  "the initialiser of _ is not pure: it calls (func() int literal), which is not known to act on its arguments alone",
+		},
+		{
+			name: "a function that runs once, which a call returns",
+			more: "\t\"sync\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar _ = sync.OnceValue[int]",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar once = sync.OnceFunc(hook())",
+			why:  "the initialiser of once is not pure: it calls sync.OnceFunc, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a function that runs once, which is a method of a variable of another package",
+			more: "\t\"sync\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar _ = sync.OnceValue[int]",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar once = sync.OnceFunc(g.Registry.Hold)",
+			why:  "the initialiser of once is not pure: it calls sync.OnceFunc, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a function that runs once, which a variable holds",
+			more: "\t\"sync\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar _ = sync.OnceValue[int]",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar once = sync.OnceFunc(later)",
+			why:  "the initialiser of once is not pure: it calls sync.OnceFunc, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a function that runs once, called",
+			more: "\t\"sync\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar _ = sync.OnceValue[int]",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar once = sync.OnceValue(func() int { return g.Register(nil) })()",
+			why:  "the initialiser of once is not pure: it calls sync.OnceValue((func() int literal)), which is not known to act on its arguments alone",
+		},
+		{
+			name: "another function of sync with a function literal",
+			more: "\t\"sync\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar _ = sync.OnceValue[int]",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar once = sync.NewCond(func() {})",
+			why:  "the initialiser of once is not pure: it calls sync.NewCond, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a workspace package named sync",
+			more: "\t\"example.com/repo/libs/sync\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar _ = sync.OnceValue",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar once = sync.OnceValue(func() int { return 1 })",
+			why:  "the initialiser of once is not pure: it calls sync.OnceValue, which is not known to act on its arguments alone",
 		},
 		{
 			name: "an index",

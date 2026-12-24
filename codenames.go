@@ -59,6 +59,8 @@ type codeUnit struct {
 	// hands to code outside the workspace.
 	mentions          []mention
 	next, runs, hands []*codeUnit
+	// embedded are the patterns of a variable that embeds files, from its package.
+	embedded []string
 	// calls are those of the code that sets a database up, and names is set
 	// where it names a declaration of that code or calls it, so that a name it
 	// holds may go there. pkg is its package.
@@ -887,6 +889,7 @@ func (f *codeFile) linkname(file *ast.File) string {
 // roles file are left out: who reads the embedded ones the config says
 // (FilesMap).
 func (f *codeFile) embeds(u *codeUnit, patterns []string) {
+	u.embedded = append(u.embedded, patterns...)
 	for file := range f.ix.before {
 		rel, below := strings.CutPrefix(file, f.pkg.dir+"/")
 		u.changed = u.changed || below && slices.ContainsFunc(patterns, func(p string) bool { return patternTakes(p, rel) })
@@ -1100,6 +1103,10 @@ func (r *unitReader) Visit(n ast.Node) ast.Visitor {
 	case *ast.BinaryExpr:
 		if !r.parts[x] {
 			r.ix.want.text(&r.u.text, joined(x, r.parts))
+			// "../" + name + ".sql": of a folder alone its own text says as much.
+			if text := r.path(x); strings.HasSuffix(text, ".sql") || strings.Contains(newOpenPath(text).names, "/") {
+				r.leads(text)
+			}
 		}
 	case *ast.BasicLit:
 		text, _ := constantText(x)
@@ -1110,12 +1117,12 @@ func (r *unitReader) Visit(n ast.Node) ast.Visitor {
 		if !r.parts[x] {
 			r.ix.want.text(&r.u.text, text)
 		}
-		r.ix.want.opened(&r.u.text, text)
+		r.leads(text)
 		r.u.changed = r.u.changed || slices.ContainsFunc(r.ix.changedData, func(name string) bool { return strings.Contains(text, name) })
-		if strings.Contains(text, "/") {
-			r.ix.want.path(&r.u.text, text)
-		}
 	case *ast.CompositeLit:
+		if len(x.Elts) > 1 {
+			r.together(x.Elts)
+		}
 		// pgx.Identifier{"schema", "table"}: a relation by its names. In a list or
 		// a map of them each may leave its type out.
 		of := x.Type
@@ -1140,6 +1147,40 @@ func (r *unitReader) Visit(n ast.Node) ast.Visitor {
 		}
 	}
 	return r
+}
+
+// leads reads a text as a path, and where it is a line of words each of those that
+// can be one ("psql -f ../seeds/a.sql").
+func (r *unitReader) leads(text string) {
+	r.ix.want.opened(&r.u.text, text)
+	if !strings.Contains(text, "/") {
+		return
+	}
+	r.ix.want.path(&r.u.text, text)
+	if words := strings.Fields(text); len(words) > 1 {
+		for _, word := range words {
+			if word = strings.Trim(word, "\"'`(),;:"); strings.Contains(word, "/") && !strings.Contains(word, "://") {
+				r.ix.want.opened(&r.u.text, word)
+				r.ix.want.path(&r.u.text, word)
+			}
+		}
+	}
+}
+
+// together reads the parts that a call or a list holds side by side as one path, where
+// two constants in a row can be folders of it: a function of the workspace may join them
+// ("repo.Path("ops", "seeds", name+".sql")").
+func (r *unitReader) together(parts []ast.Expr) {
+	texts := make([]string, len(parts))
+	for i, part := range parts {
+		texts[i] = r.path(part)
+	}
+	text := strings.Join(texts, "/")
+	if p := newOpenPath(text); !strings.Contains(p.names, "/") || strings.ContainsAny(p.names, " \t\n") {
+		return
+	}
+	r.ix.want.opened(&r.u.text, text)
+	r.ix.want.path(&r.u.text, text)
 }
 
 // names reads a list that is the name of one relation, part by part.
@@ -1171,6 +1212,9 @@ func constantText(e ast.Expr) (string, bool) {
 // call reads a call: what it calls, and what it hands to it.
 func (r *unitReader) call(x *ast.CallExpr) {
 	r.puts(x)
+	if len(x.Args) > 1 {
+		r.together(x.Args)
+	}
 	fun := ast.Unparen(x.Fun)
 	var types []ast.Expr
 	switch index := fun.(type) {
@@ -1217,10 +1261,10 @@ func (r *unitReader) call(x *ast.CallExpr) {
 			}
 		}
 		if joinsPath(from, f.Sel.Name) {
-			text := r.path(x)
-			r.ix.want.opened(&r.u.text, text)
-			r.ix.want.path(&r.u.text, text)
+			r.leads(r.path(x))
 		}
+		// conn.LoadType(ctx, name): a type of the database by its name.
+		r.u.text.types = r.u.text.types || f.Sel.Name == "LoadType" || f.Sel.Name == "LoadTypes"
 		if root := r.walked(from, f.Sel.Name, x.Args); root != nil {
 			text := r.path(root)
 			r.u.text.walks = r.u.text.walks || text != "." && newOpenPath(text).names == ""
@@ -1258,21 +1302,12 @@ func joinsPath(from, name string) bool {
 	return name == "Join" && (from == "path" || from == "path/filepath")
 }
 
-// walked returns the folder that a call of a function from outside walks over: of
-// filepath.WalkDir and Walk, and of fs.WalkDir over os.DirFS; nil for another call.
+// walked returns the folder that a call of a function from outside walks over, or
+// makes a file system of that may be walked over: of filepath.WalkDir and Walk, and of
+// os.DirFS; nil for another call.
 func (r *unitReader) walked(from, name string, args []ast.Expr) ast.Expr {
-	switch {
-	case len(args) == 0 || !strings.HasPrefix(name, "Walk"):
-	case from == "path/filepath":
+	if len(args) > 0 && (from == "path/filepath" && strings.HasPrefix(name, "Walk") || from == "os" && name == "DirFS") {
 		return args[0]
-	case from == "io/fs":
-		call, ok := args[0].(*ast.CallExpr)
-		if !ok || len(call.Args) != 1 {
-			return nil
-		}
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "DirFS" {
-			return call.Args[0]
-		}
 	}
 	return nil
 }
@@ -1284,7 +1319,9 @@ func (r *unitReader) path(e ast.Expr) string {
 		text, _ := constantText(x)
 		return text
 	case *ast.BinaryExpr:
-		return r.path(x.X) + r.path(x.Y)
+		if x.Op == token.ADD {
+			return r.path(x.X) + r.path(x.Y)
+		}
 	case *ast.CallExpr:
 		if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
 			if id, ok := sel.X.(*ast.Ident); ok && joinsPath(r.outside[id.Name], sel.Sel.Name) {
@@ -1632,12 +1669,19 @@ func (ix *codeIndex) started(dir string) []*codeUnit {
 	return roots
 }
 
+// embeds reports whether a unit is a variable that embeds the file.
+func (u *codeUnit) embeds(file string) bool {
+	rel, below := strings.CutPrefix(file, u.dir+"/")
+	return below && slices.ContainsFunc(u.embedded, func(p string) bool { return patternTakes(p, rel) })
+}
+
 // reached returns, by the units' ids, one of the units given that each unit
 // can come to in the test binary of the package in dir; nil for none. The
 // code that sets every test's database up alike comes to nothing by the
 // functions that apply a database's files, and with walled none of the units
-// given that is of that code counts.
-func (ix *codeIndex) reached(dir string, targets map[*codeUnit]string, walled bool) []*codeUnit {
+// given that is of that code counts. apart is set where that code comes to none of
+// them at all.
+func (ix *codeIndex) reached(dir string, targets map[*codeUnit]string, walled, apart bool) []*codeUnit {
 	to := make([]*codeUnit, len(ix.units))
 	if len(targets) == 0 {
 		return to
@@ -1645,7 +1689,7 @@ func (ix *codeIndex) reached(dir string, targets map[*codeUnit]string, walled bo
 	linked := ix.link(dir)
 	var queue []*codeUnit
 	add := func(u, target *codeUnit) {
-		if to[u.id] == nil && linked[u.dir] && (!u.test || u.dir == dir) {
+		if to[u.id] == nil && linked[u.dir] && (!u.test || u.dir == dir) && !(apart && u.setup) {
 			to[u.id] = target
 			queue = append(queue, u)
 		}
