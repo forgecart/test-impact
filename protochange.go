@@ -581,9 +581,10 @@ func (s *selection) packagesThatRan(funcs []int) map[string]bool {
 // A narrower level takes a test that the widest one picks, where it picks any.
 func (s *selection) compileProtos(plan *Plan) {
 	for _, c := range s.protoReads {
-		if c.of.same || c.of.whole != "" {
+		if c.of.same {
 			continue
 		}
+		// Of a file that is judged as a whole every one of these runs a test.
 		ran := s.packagesThatRan(c.every)
 		if len(ran) == 0 {
 			continue
