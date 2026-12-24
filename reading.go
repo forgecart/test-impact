@@ -95,6 +95,9 @@ type reading struct {
 	// may open each changed file of the task runner (opensNow).
 	openers  map[string]*openers
 	oldOpens map[string]map[int]string
+	// handed is the code of the tests that may have opened a file that differs and that
+	// some test was handed (handedCode), nil until a selection asked.
+	handed *openers
 }
 
 // newReading reads what every selection of in starts from: the map's index,

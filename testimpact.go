@@ -219,7 +219,10 @@
 //     was added or removed, or the directory of a package a Go file of which,
 //     a test file or another, imports what it did not or no longer imports what
 //     it did: asked what a package or its test files import, the go command
-//     lists the directory and may answer from its index, without opening a file;
+//     lists the directory and may answer from its index, without opening a file.
+//     Where a recording showed that a file was another test's, which ran beside
+//     it (Test.Handed), a change to what the file holds reaches it only where its
+//     code may open the file (handed.go);
 //   - a changed migration or fixture touches what it used of its database
 //     (dbuse.go): what its statements scanned, wrote or name, or what
 //     depends on that. Seed is a use of every test that seeds its database,
@@ -553,10 +556,29 @@ type Test struct {
 	// ReadBeside are those of Read that the test was only ever seen to
 	// open while it ran beside other tests: opened by it or by one of
 	// them. The others it opened itself, alone. The selection reads Read;
-	// this only keeps an SQL file the test was merely handed from standing
-	// for the names of the test's own statements (usetext.go, nameUse),
-	// and a recording sizes a test by what it opened itself. Sorted.
+	// this keeps an SQL file the test was merely handed from standing for
+	// the names of the test's own statements (usetext.go, nameUse), and a
+	// recording sizes a test by what it opened itself. Sorted.
 	ReadBeside []string `json:"readBeside,omitempty"`
+	// Handed are the files of ReadBeside, no directory among them, that a later
+	// recording showed to be another test's (handedReads): it ran the test whole
+	// and saw nobody open them meanwhile, though another test of the package did. They
+	// stay in Read, for a test may open a file in one run and not in another: a change
+	// to what one holds picks the test where its code may open the file (handed.go).
+	// Sorted.
+	Handed []string `json:"handed,omitempty"`
+	// Passes are the passes that the test was recorded in, "" the plain one
+	// (Config.Variants), sorted: what it was not seen to open in one of them it
+	// may open in another. Absent from a map of the plain pass alone, and
+	// from one made before they were kept (Map.passesOf).
+	Passes []string `json:"passes,omitempty"`
+	// Partial is set in the recording of a shard for a test that may open more
+	// than its record says: it was recorded a second time, alone, and what its
+	// first run opened, such as what it then keeps in a cache, is not kept;
+	// and by Merge for one that skipped itself in one pass and not in another.
+	// Such a recording shows no file to be another test's (Handed), and testimpact
+	// merge writes no map that holds the mark.
+	Partial bool `json:"partial,omitempty"`
 	// Lost are the package directories of functions an earlier recording
 	// showed the test executed and that the tree no longer has under that
 	// name (moved, renamed, in a file that does not parse): which function
@@ -956,6 +978,7 @@ func BuildBlocks(commit, module string, known []string, tests []Recorded, packag
 		sort.Strings(test.Read)
 		test.Read = slices.Compact(test.Read)
 		test.ReadBeside = among(test.ReadBeside, test.Read)
+		test.Handed = among(test.Handed, test.ReadBeside)
 		m.Tests = append(m.Tests, test)
 	}
 	// The blocks of a function no test's record names a set of answer for
@@ -1053,6 +1076,14 @@ func Merge(shards []*Map) (*Map, error) {
 	seen := map[string]bool{}
 	at := map[string]int{}
 	variants := map[string]bool{}
+	for _, shard := range shards {
+		if shard.Variant != "" {
+			variants[shard.Variant] = true
+		}
+		for _, name := range shard.Variants {
+			variants[name] = true
+		}
+	}
 	// The shards are of one commit: a function has one layout in all of
 	// them. One that two shards lay out differently has none in the map.
 	layouts := map[string]Layout{}
@@ -1061,12 +1092,6 @@ func Merge(shards []*Map) (*Map, error) {
 		if shard.Commit != first.Commit || shard.Module != first.Module {
 			return nil, fail.Newf(CodeMap, "the shards are of %s at %s and of %s at %s: one recording has one commit and one module",
 				first.Module, first.Commit, shard.Module, shard.Commit)
-		}
-		if shard.Variant != "" {
-			variants[shard.Variant] = true
-		}
-		for _, name := range shard.Variants {
-			variants[name] = true
 		}
 		known = append(known, shard.Funcs...)
 		for dir, pkg := range shard.Packages {
@@ -1091,6 +1116,9 @@ func Merge(shards []*Map) (*Map, error) {
 			}
 			seen[pass] = true
 			rec := Recorded{Test: t}
+			if len(variants) > 0 && len(shard.Variants) == 0 {
+				rec.Passes = []string{shard.Variant}
+			}
 			for i, f := range t.Executed {
 				rec.Funcs = append(rec.Funcs, shard.Funcs[f])
 				if len(t.Seen) > 0 {
@@ -1165,6 +1193,8 @@ func joinPasses(a, b Recorded) Recorded {
 	out.Passed = a.Passed && b.Passed
 	out.Skipped = a.Skipped && b.Skipped
 	out.ReadsLost = a.ReadsLost || b.ReadsLost
+	out.Partial = a.Partial || b.Partial || a.Skipped != b.Skipped
+	out.Passes = slices.Compact(slices.Sorted(slices.Values(slices.Concat(a.Passes, b.Passes))))
 	out.Alone = a.Alone || b.Alone
 	out.Millis, out.PeakKiB, out.CPUMillis = max(a.Millis, b.Millis), max(a.PeakKiB, b.PeakKiB), max(a.CPUMillis, b.CPUMillis)
 	out.Share, out.Beside = max(a.Share, b.Share), max(a.Beside, b.Beside)
@@ -1229,13 +1259,14 @@ func joinPackage(a, b Package) Package {
 // functions every time it runs (a background pass fires or does not, a pool
 // is reset or is not), and a function it executes only sometimes is one a
 // change to which reaches it. What a test has ever been seen to do only
-// grows, but for the functions the tree no longer has. The blocks a test
-// executed of a function grow the same way while the function's layout is
-// the one its record was made on, and the blocks its two recordings do not
-// share are marked as executed only sometimes (FuncBlocks.Sometimes); a
-// record made on another text of the function says of it only that the
-// test executed it, until the test is recorded again, and then the new
-// recording's blocks stand alone.
+// grows, but for the functions the tree no longer has. Of a file that it was
+// only seen to open beside others, a recording may show that it is another
+// test's (Test.Handed). The blocks a test executed of a function grow the same
+// way while the function's layout is the one its record was made on, and the
+// blocks its two recordings do not share are marked as executed only sometimes
+// (FuncBlocks.Sometimes); a record made on another text of the function says of
+// it only that the test executed it, until the test is recorded again, and then
+// the new recording's blocks stand alone.
 //
 // Marks are made only where both recordings of the test passed: one that
 // failed, skipped itself, was stopped or ran out of time ended early, and
@@ -1375,6 +1406,18 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		}
 		return keys, sets, lost
 	}
+	// opened are the files that the tests of each package were seen to open in
+	// this recording (handedReads).
+	opened := map[string]map[string]bool{}
+	for _, t := range fresh.Tests {
+		if opened[t.Package] == nil {
+			opened[t.Package] = map[string]bool{}
+		}
+		for _, file := range t.Read {
+			opened[t.Package][file] = true
+		}
+	}
+	variants := len(previous.Variants)+len(fresh.Variants) > 0
 	seedWay := seedWayOf(previous, cfg.Database.LegacySeed)
 	// held are the functions that the recording's binaries hold, and their
 	// packages.
@@ -1400,6 +1443,10 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	for _, t := range fresh.Tests {
 		recorded[t.ID()] = true
 		rec := Recorded{Test: t}
+		rec.Partial = false
+		if variants {
+			rec.Passes = fresh.passesOf(t)
+		}
 		// now is the place in rec.Funcs of each function it executed this
 		// time.
 		now := map[string]int{}
@@ -1451,6 +1498,14 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 			// other tests stays marked so (Test.ReadBeside). Nothing it was
 			// ever seen to open, or may have opened, leaves Read.
 			before := ownReads(cfg, previous, was.Read)
+			whole := t.Passed && !t.Skipped && !t.ReadsLost && !t.Partial && !slices.ContainsFunc(previous.passesOf(was), func(pass string) bool {
+				_, declared := cfg.Variant(pass)
+				return (pass == "" || declared) && !slices.Contains(fresh.passesOf(t), pass)
+			})
+			rec.Handed = handedReads(t, was, whole, opened[t.Package])
+			if variants {
+				rec.Passes = slices.Compact(slices.Sorted(slices.Values(slices.Concat(rec.Passes, was.Passes))))
+			}
 			own := append(without(rec.Read, rec.ReadBeside), without(before, was.ReadBeside)...)
 			rec.ReadBeside = without(append(append([]string(nil), rec.ReadBeside...), was.ReadBeside...), own)
 			code := ranBefore{funcs: keys, lost: append(slices.Clone(lost), was.Lost...)}
@@ -1583,6 +1638,42 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		m.Methods = nil
 	}
 	return m, nil
+}
+
+// passesOf returns the passes that a test of the map was recorded in
+// (Test.Passes): where the map does not say, every one that it holds.
+func (m *Map) passesOf(t Test) []string {
+	if len(t.Passes) > 0 {
+		return t.Passes
+	}
+	return append([]string{""}, m.Variants...)
+}
+
+// handedReads returns the files that a test recorded again was only handed
+// (Test.Handed). The map before holds them only as opened while the test ran
+// beside others (was.ReadBeside): by it or by another test of its package, for
+// the recorder runs only tests of one package side by side. This recording (t)
+// saw nobody open them while the test ran, and some test of the package open
+// them (opened). A file that no test of the package opened this time is none of
+// them: some test opens it in one run and not in another, as one that starts the go
+// command does by what go's caches hold, and it may be any of those that ran when it
+// was opened. Nor is a directory: what comes or goes in one picks every test that may
+// have opened it.
+//
+// whole says that the recording shows all that the test opened: it ran to its
+// end, in every pass that it was ever recorded in and that the config still
+// declares, and no notice was lost. Of any other test the files are those of the map
+// before. A file that is opened again while the test runs is no longer one.
+func handedReads(t, was Test, whole bool, opened map[string]bool) []string {
+	handed := slices.Clone(was.Handed)
+	if whole {
+		for _, file := range was.ReadBeside {
+			if opened[file] && !strings.HasSuffix(file, "/") {
+				handed = append(handed, file)
+			}
+		}
+	}
+	return without(handed, t.Read)
 }
 
 // ForgetSometimes drops the marks of the functions keys names (each

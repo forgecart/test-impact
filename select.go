@@ -1582,8 +1582,16 @@ func (s *selection) unlisted(file string) bool {
 func (s *selection) change(c Change, plan *Plan) bool {
 	c = s.asSince(c)
 	reached := false
+	may, left := s.openHanded(c), 0
 	for _, at := range s.ix.readers[c.Path] {
+		if opens, handed := may[at]; handed && !opens {
+			left++
+			continue
+		}
 		reached = s.pick(at, s.ix.opened(at, c.Path)+", which changed") || reached
+	}
+	if left > 0 {
+		s.note(fmt.Sprintf("%s changed: %d of the %d tests that the map says may have opened it do not run for it: another test did while they ran, a later recording ran each to its end while nobody opened it, and their code comes to nothing that may open it", c.Path, left, len(s.ix.readers[c.Path])))
 	}
 	if s.asBefore[c.Path] {
 		reached = s.toldSince(c) || reached

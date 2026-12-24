@@ -308,22 +308,24 @@ func TestATestThatFailsBesideOthersIsRecordedAgainAlone(t *testing.T) {
 		t.Fatalf("record: %v, want %s naming the two tests that failed alone\n%s", err, codeFailed, stdout.String())
 	}
 	got := recordedBy(t, out)
+	// Of a test that ran twice the record is of its second run alone (partial): what
+	// the first opened, and the second may have found in a cache, it does not say.
 	type kept struct {
-		passed, alone bool
-		beside        int
-		read          string
+		passed, alone, partial bool
+		beside                 int
+		read                   string
 	}
 	want := map[string]kept{
-		"TestMarked":   {true, true, 0, ""},
-		"TestBroken":   {false, false, 0, ""},
-		"TestCrowded":  {true, true, 0, "e2e/host/data/a.txt"},
-		"TestSquashed": {true, true, 0, ""},
-		"TestHopeless": {false, false, 0, ""},
-		"TestSteady":   {true, false, 3, "e2e/host/data/a.txt"},
+		"TestMarked":   {true, true, false, 0, ""},
+		"TestBroken":   {false, false, false, 0, ""},
+		"TestCrowded":  {true, true, true, 0, "e2e/host/data/a.txt"},
+		"TestSquashed": {true, true, true, 0, ""},
+		"TestHopeless": {false, false, true, 0, ""},
+		"TestSteady":   {true, false, false, 3, "e2e/host/data/a.txt"},
 	}
 	for name, w := range want {
 		test := got[name]
-		if g := (kept{test.Passed, test.Alone, test.Beside, strings.Join(test.Read, " ")}); g != w {
+		if g := (kept{test.Passed, test.Alone, test.Partial, test.Beside, strings.Join(test.Read, " ")}); g != w {
 			t.Errorf("%s: recorded %+v, want %+v", name, g, w)
 		}
 	}

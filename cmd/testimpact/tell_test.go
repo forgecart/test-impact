@@ -786,14 +786,15 @@ func TestMergeHandsWhatAFailedTestPrintedToTellAndKeepsItInNoMap(t *testing.T) {
 	}
 	// It failed in the pass of a variant alone.
 	if err := r.do(io.Discard, "merge", "-root", r.root, "-plan", plan, "-recorded", recorded, "-out", out,
-		pass("", testimpact.Test{Passed: true}), pass("proxy", testimpact.Test{Output: printed})); err != nil {
+		pass("", testimpact.Test{Passed: true}), pass("proxy", testimpact.Test{Output: printed, Partial: true})); err != nil {
 		t.Fatalf("merge: %v", err)
 	}
 	var done recordedTests
 	if err := json.Unmarshal(mustRead(t, recorded), &done); err != nil || len(done.Outputs) != 1 || done.Outputs["e2e/a TestF"] != printed {
 		t.Errorf("the recorded tests hold %q (%v); want what TestF printed and nothing of TestG", done.Outputs, err)
 	}
-	if m, _ := readMap(out); m == nil || len(m.Tests) != 2 || m.Tests[0].Output != "" || m.Tests[1].Output != "" {
+	// Nor does the map keep that the record is of the test's second run alone.
+	if m, _ := readMap(out); m == nil || len(m.Tests) != 2 || m.Tests[0].Output != "" || m.Tests[1].Output != "" || m.Tests[0].Partial {
 		t.Errorf("the map merge wrote: %+v; want its tests without what they printed", m)
 	}
 }
