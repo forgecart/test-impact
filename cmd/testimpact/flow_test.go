@@ -388,12 +388,6 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 	return nil, refused
 }
 
-// nothingFound is how git grep ends where no line matches.
-type nothingFound struct{}
-
-func (nothingFound) Error() string { return "exit status 1" }
-func (nothingFound) ExitCode() int { return 1 }
-
 // tree is what git ls-tree -r answers for a commit: its files, or those under
 // a directory alone where dirs names one ("proto/").
 func (c *clone) tree(commit string, dirs []string) string {
@@ -415,6 +409,12 @@ func (c *clone) tree(commit string, dirs []string) string {
 	}
 	return out.String()
 }
+
+// nothingFound is how git grep ends where no line matches.
+type nothingFound struct{}
+
+func (nothingFound) Error() string { return "exit status 1" }
+func (nothingFound) ExitCode() int { return 1 }
 
 // asked is what go list -json=<fields> prints of packages: the fields it is
 // asked for, and no other.
