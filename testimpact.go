@@ -1353,9 +1353,10 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	// code it has not read.
 	read := map[string]*Catalog{"": fresh.Catalog}
 	maps.Copy(read, fresh.Catalogs)
-	if slices.ContainsFunc(cfg.Variants, func(v Variant) bool {
+	lacks := slices.ContainsFunc(cfg.Variants, func(v Variant) bool {
 		return slices.Contains(previous.Variants, v.Name) && !slices.Contains(fresh.Variants, v.Name)
-	}) {
+	})
+	if lacks {
 		read = nil
 	}
 	var tests []Recorded
@@ -1535,16 +1536,14 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	m.Catalogs = joinKindCatalogs(kinds)
 	// So is what the code outside the repository asks of methods: a
 	// recording that recorded nothing read no code, and the map before
-	// says it. One without the pass of a variant, whose records the map
-	// before holds, read neither the code that its build alone has nor what
-	// its binaries link: nobody can say it until the pass is recorded again.
+	// says it. One that lacks a pass read neither the code that its build
+	// alone has nor what its binaries link: nobody can say it until that pass
+	// is recorded again.
 	m.Methods = fresh.Methods
 	switch {
 	case len(fresh.Packages) == 0:
 		m.Methods = previous.asked()
-	case slices.ContainsFunc(cfg.Variants, func(v Variant) bool {
-		return slices.Contains(previous.Variants, v.Name) && !slices.Contains(fresh.Variants, v.Name)
-	}):
+	case lacks:
 		m.Methods = nil
 	}
 	return m, nil
