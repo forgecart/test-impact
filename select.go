@@ -604,10 +604,12 @@ type selection struct {
 	// that the selections of the plan share (keep); nil while none is.
 	asked *[]string
 	// gone are the members that went with their type (GoChange.Gone), and
-	// only, where it is not nil, the tests that alone may be picked: the
-	// stale pass follows the members to the tests whose record is old.
-	gone []changedNames
-	only map[int]*Pick
+	// gainers the types that gained a method which only a test may see that
+	// lists methods or renders a template (GoChange.Gained). only are, where
+	// it is not nil, the tests that alone may be picked: the stale pass
+	// follows both to the tests whose record is old.
+	gone, gainers []changedNames
+	only          map[int]*Pick
 	// asBefore are the changed files of the task runner that run no test by
 	// themselves, for the targets run as before (onlyGrew, sameRuns).
 	asBefore map[string]bool
@@ -1154,11 +1156,17 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	// Which code can have held a value of a type that went, and calls
 	// another type's method now, a record says that is no older than that
 	// code (GoChange.Gone). A test with an old one is reached by the name,
-	// as it is by that of a declaration that a landing brought.
-	if named := append(s.changedSince(changes), s.gone...); len(named) > 0 && len(stale()) > 0 {
+	// as it is by that of a declaration that a landing brought. Nor does an old
+	// one say whether its test lists the methods of a type by now, or renders a
+	// template: a type that gained a method reaches it by its name, as any
+	// changed type does (gained).
+	if named := append(s.changedSince(changes), s.gone...); len(named)+len(s.gainers) > 0 && len(stale()) > 0 {
 		s.only = s.older().picks
 		for _, n := range named {
 			reached[n.file] = s.users(n.dir, n.pkg, n.names, n.members, n.file) || reached[n.file]
+		}
+		for _, n := range s.gainers {
+			reached[n.file] = s.users(n.dir, n.pkg, n.names, nil, n.file+" (a new method, which a test whose record is older than its code may see by now)") || reached[n.file]
 		}
 		s.only = nil
 	}

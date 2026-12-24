@@ -165,7 +165,8 @@
 //     has any at all; and where what the code outside the repository and
 //     generated code ask for is not known. Elsewhere such a test runs only
 //     where it may list the methods of a type, or render a template that
-//     names this one; and the cheapest test that compiles the package does
+//     names this one, or where its record is older than its code and cannot
+//     say so; and the cheapest test that compiles the package does
 //     (methods.go, which says what the rule does not see);
 //   - it executed a package that embeds a changed file or embeds from a
 //     directory above it, or that stands for a changed tool (Tooling). A

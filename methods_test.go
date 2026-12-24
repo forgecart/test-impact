@@ -350,8 +350,8 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "it had one in a file of the build's tags", config: func(cfg *testimpact.Config) { cfg.Build.Tags = []string{"fancy"} }, both: beside(handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"), map[string]string{"libs/h/more.go": "//go:build fancy\n\npackage h\n\nfunc (x *Handler) Serve() int { return x.serve() }\n"}), want: compiled},
 		{name: "it had one that a landing took away", both: handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"),
 			old: map[string]string{"libs/h/more.go": "package h\n\nfunc (x *Handler) Serve() int { return x.serve() }\n"}, landed: map[string]string{"libs/h/more.go": ""}, want: users},
-		{name: "a landing brought it one", both: handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"),
-			landed: map[string]string{"libs/h/more.go": "package h\n\nfunc (x *Handler) Serve() int { return x.serve() }\n"}, want: compiled},
+		{name: "a landing brought it one, and with it the records are older than the code", both: handler("type Handler struct{ n int }", "func (x *Handler) serve() int { return x.n }"),
+			landed: map[string]string{"libs/h/more.go": "package h\n\nfunc (x *Handler) Serve() int { return x.serve() }\n"}, want: every},
 		{name: "a value of the type had none", method: "func (x Handler) Half() int { return x.n / 2 }\n", want: users},
 		{name: "a value of the type had none, and a file of another build gives its pointer the method", method: "func (x Handler) Half() int { return x.n / 2 }\n",
 			changed: map[string]string{"libs/h/more.go": "//go:build ignore\n\npackage h\n\nfunc (x *Handler) Half() int { return 0 }\n"}, want: every},
@@ -852,8 +852,36 @@ func TestWhatWasThereBeforeAMethodCame(t *testing.T) {
 			Source: baseSource{source: source{old: old, updated: updated}, base: base},
 			Since:  []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}}, Changes: []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}},
 		})
-		if want := []string{"libs/h TestIdle"}; !slices.Equal(got, want) {
+		// The landing made the records of all that call NewHandler older than
+		// their code: they do not say whether that lists methods by now.
+		if want := []string{"libs/h TestIdle", "libs/h TestNew", "libs/h TestServe", "libs/u TestUse"}; !slices.Equal(got, want) {
 			t.Errorf("picked %q, want %q", got, want)
+		}
+	})
+	t.Run("a landing had a test see the methods of a type", func(t *testing.T) {
+		t.Parallel()
+		for what, use := range map[string]string{
+			"list them by a function that was there": "func Use() { Count(h.NewHandler()) }",
+			"render a template that names one":       "func Use() { template.New(\"{{.Half}}\").Execute(nil, h.NewHandler()) }",
+		} {
+			m, tests, old := gainFixture()
+			// No record of the test says that it lists methods, nor that its
+			// binary links the templates, which another's does.
+			for at, linked := range m.Linked {
+				m.Linked[at] = slices.DeleteFunc(slices.Clone(linked), func(n int) bool { return at == "libs/u" && m.Paths[n] == "text/template" })
+			}
+			old["libs/u/list.go"] = "package u\n\nimport \"reflect\"\n\nfunc Count(v any) int { return reflect.TypeOf(v).NumMethod() }\n"
+			base := maps.Clone(old)
+			base["libs/u/u.go"] = strings.Replace(strings.Replace(old["libs/u/u.go"], "func Use() { h.NewHandler() }", use, 1), "import ", "import \"text/template\"\n\nimport ", 1)
+			updated := maps.Clone(base)
+			updated["libs/h/h.go"] += half
+			got := pick(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: tests,
+				Source: baseSource{source: source{old: old, updated: updated}, base: base},
+				Since:  []testimpact.Change{{Path: "libs/u/u.go", Status: 'M'}}, Changes: []testimpact.Change{{Path: "libs/h/h.go", Status: 'M'}},
+			})
+			if want := []string{"libs/h TestIdle", "libs/u TestUse"}; !slices.Equal(got, want) {
+				t.Errorf("%s: picked %q, want %q", what, got, want)
+			}
 		}
 	})
 	t.Run("a source that reads no base, which may lack the only method the type had", func(t *testing.T) {

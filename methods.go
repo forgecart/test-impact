@@ -50,7 +50,9 @@ import (
 // at all (readGain). Everywhere else it is Gained, and picks the tests that
 // may see it all the same, those that may list the methods of a type or
 // render a template that names it, as any change of the type does
-// (methodReaders), and the cheapest test that compiles it (gained).
+// (methodReaders), those of its users whose record is older than their code
+// and does not say whether they do (stale), and the cheapest test that
+// compiles it (gained).
 //
 // Who asks for a method by name is read in the tree under test for the
 // packages of the workspace. The packages outside it, the standard library
@@ -1300,7 +1302,9 @@ func (c *Config) CodeSource(file string) (source, named bool) {
 // of another module that has tests is compiled where that one is tested. Of a
 // landing (sinceBase) nobody need compile it again: the question is whose
 // record is older than its code, and a method that a test cannot see leaves
-// its record as good as it was.
+// its record as good as it was. A test whose record is older than its code may
+// see one by now though its record says nothing of it: the types reach those
+// tests as a changed type does, once it is known which they are (stale).
 func (s *selection) gained(dir, pkg string, methods []string, origin string) bool {
 	if len(methods) == 0 {
 		return false
@@ -1310,6 +1314,9 @@ func (s *selection) gained(dir, pkg string, methods []string, origin string) boo
 		receiver, name, _ := strings.Cut(method, ".")
 		types, names = append(types, receiver), append(names, name)
 		s.note(origin + " adds the method " + method + ": no code that was there can ask for it by its name, so what names the type is picked for it only where a test may list the type's methods")
+	}
+	if !s.sinceBase {
+		s.gainers = append(s.gainers, changedNames{dir: dir, pkg: pkg, file: origin, names: types})
 	}
 	reached := false
 	if readers := s.methodReaders(names); readers != nil {
