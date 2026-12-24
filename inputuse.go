@@ -30,13 +30,18 @@ import (
 //
 // Or where it can come to several that may do it together:
 //
-//   - one that reads a folder and one that opens a file by its name; and where the
-//     folder is read by a method of a value (listMethods), one that opens a folder
-//     too, for the methods of the workspace are declarations themselves;
+//   - one that reads a folder and one that opens a file by its name, or asks how
+//     large one is; and where the folder is read by a method of a value
+//     (listMethods), one that opens a folder too, for the methods of the workspace
+//     are declarations themselves;
 //   - one that holds a text that the name begins with and one that it ends with, as
 //     "project" and "%s.json";
 //   - one that names another file of the tree whose text holds the name, or embeds
 //     one or a file that names one, and one that opens a file by its name.
+//
+// Start code puts most of what it names away, and a test comes to that by the
+// variable that it lies in. But what it does itself every run of the binary does
+// first: so all its tests run where one of these ways lies in that alone (atStart).
 //
 // A folder that a test file writes out and that does not hold the file is none,
 // unless something in the binary may run the tests in another folder (moves). A test
@@ -55,7 +60,8 @@ import (
 // in parts or is itself named by another, or makes letter by letter, is not seen,
 // nor is a link in a folder that a test file writes out, nor a library from outside
 // the workspace that lists or opens files by a function whose name does not say so
-// (listsByName, anyFile, anyFolder).
+// (listsByName, anyFile, anyFolder), nor what start code calls by a value that lies in
+// no variable of a package, as a function out of a list.
 
 // lists are the functions of the standard library by which code comes to files
 // that it does not name, by import path: nil for all that the package has. The
@@ -113,12 +119,13 @@ var (
 // functions by which it may come to one that none of them names (lists), or read a
 // folder (walks), each with the folders that it names, "" for one that it does not
 // write out. reads is set where it calls a method that may read a folder that is
-// open, folder where it may open one, opens where it may open a file by its name, and
-// moves where it may change the folder that the tests run in.
+// open, folder where it may open one, opens where it may open a file by its name,
+// sizes where it may ask how large one is, and moves where it may change the folder
+// that the tests run in.
 type opening struct {
-	texts                       []string
-	lists, walks                map[string][]string
-	reads, folder, opens, moves bool
+	texts                              []string
+	lists, walks                       map[string][]string
+	reads, folder, opens, sizes, moves bool
 }
 
 // openers is the code of the tests with an older record, by what it says of the
@@ -224,6 +231,7 @@ func (at *opening) calls(from, name, folder string) {
 	switch {
 	case from == "":
 		at.reads = at.reads || slices.Contains(listMethods, name)
+		at.sizes = at.sizes || name == "Size"
 	case has(lists):
 		at.lists[key] = append(at.lists[key], folder)
 	case has(walks):
@@ -251,9 +259,13 @@ func holds(dir, folder, file string) bool {
 }
 
 // begins reports whether the name of the file may be made of the text and more:
-// what the text ends with is the beginning of the last element of the file's path.
+// what the text ends with, up to the first thing that is put in or left open there
+// ("project%s.json"), is the beginning of the last element of the file's path.
 func begins(text, file string) bool {
-	last := text[strings.LastIndexByte(text, '/')+1:]
+	last := formatVerb.ReplaceAllString(text[strings.LastIndexByte(text, '/')+1:], "*")
+	if at := strings.IndexAny(last, "*?[{"+string(rune(hole))); at >= 0 {
+		last = last[:at]
+	}
 	return len(last) > 1 && strings.HasPrefix(path.Base(file), last)
 }
 
@@ -312,6 +324,9 @@ func (o *openers) opens(s *selection, file string) *openUnits {
 		}
 		if at.folder {
 			f.folder[u] = "may open a folder"
+		}
+		if at.sizes {
+			f.opens[u] = "may ask how large a file is"
 		}
 		if at.opens {
 			f.opens[u] = "may open a file"
@@ -372,8 +387,12 @@ func (s *selection) opened(at int, file string) bool {
 }
 
 // openReach is what each declaration can come to in one test binary, by its place:
-// one of the units of each kind.
-type openReach struct{ may, walks, reads, folder, opens, heads, tails, tells []*codeUnit }
+// one of the units of each kind. start says how what the binary runs before its tests
+// may open the file by itself; "" where it may not.
+type openReach struct {
+	may, walks, reads, folder, opens, heads, tails, tells []*codeUnit
+	start                                                 string
+}
 
 func (o *openers) reach(dir string, units *openUnits) *openReach {
 	may, walks := units.may, units.walks
@@ -382,10 +401,62 @@ func (o *openers) reach(dir string, units *openUnits) *openReach {
 		maps.Copy(may, units.may)
 	}
 	to := func(units map[*codeUnit]string) []*codeUnit { return o.ix.reached(dir, units, false, false) }
-	return &openReach{
+	r := &openReach{
 		may: to(may), walks: to(walks), reads: to(units.reads), folder: to(units.folder), opens: to(units.opens),
 		heads: to(units.heads), tails: to(units.tails), tells: to(units.tells),
 	}
+	ran := o.atStart(dir)
+	r.start = r.way("every run of its binary starts with ", units, func(by []*codeUnit) *codeUnit {
+		for _, u := range ran {
+			// One that only comes to such a declaration may have put it away.
+			if by[u.id] == u {
+				return u
+			}
+		}
+		return nil
+	})
+	return r
+}
+
+// atStart returns what the test binary of the package in dir runs before every test:
+// the start code that it links and what this calls, by a variable that holds a
+// function too, and the constants and the variables that these name.
+func (o *openers) atStart(dir string) []*codeUnit {
+	var ran []*codeUnit
+	seen := map[*codeUnit]bool{}
+	add := func(units ...*codeUnit) {
+		for _, u := range units {
+			if !seen[u] {
+				seen[u] = true
+				ran = append(ran, u)
+			}
+		}
+	}
+	starts := slices.Clone(o.ix.testPkg(dir).starts)
+	for _, d := range sortedKeys(o.ix.link(dir)) {
+		starts = append(starts, o.ix.pkg(d).starts...)
+	}
+	for _, u := range starts {
+		add(o.ix.startOf(u).ran...)
+	}
+	for i := 0; i < len(ran); i++ {
+		for _, v := range ran[i].next {
+			if v.kind == unitConst || v.kind == unitVar {
+				add(v)
+			}
+		}
+		for _, v := range ran[i].runs {
+			if v.kind != unitVar {
+				continue
+			}
+			for _, called := range v.next {
+				if called.kind == unitFunc && called.name != "init" {
+					add(o.ix.startOf(called).ran...)
+				}
+			}
+		}
+	}
+	return ran
 }
 
 // moves reports whether the test binary of the package in dir holds code that may
@@ -398,16 +469,22 @@ func (o *openers) moves(dir string) bool {
 	})
 }
 
-// why says how code that starts at the roots may open the file; "" for no way.
+// why says how code that starts at the roots, or what the binary runs before its
+// tests, may open the file; "" for no way.
 func (r *openReach) why(roots []*codeUnit, units *openUnits) string {
-	to := func(by []*codeUnit) *codeUnit {
+	return first(r.way("its code can come to ", units, func(by []*codeUnit) *codeUnit {
 		for _, u := range roots {
 			if by[u.id] != nil {
 				return by[u.id]
 			}
 		}
 		return nil
-	}
+	}), r.start)
+}
+
+// way says by which of the ways of this file the code may open it of which to gives a
+// declaration of each kind, nil for none; "" for no way. comes begins what it says.
+func (r *openReach) way(comes string, units *openUnits, to func(by []*codeUnit) *codeUnit) string {
 	is := func(u *codeUnit, by ...map[*codeUnit]string) string {
 		why := ""
 		for _, units := range by {
@@ -415,7 +492,6 @@ func (r *openReach) why(roots []*codeUnit, units *openUnits) string {
 		}
 		return u.file + " " + u.name + ", which " + why
 	}
-	const comes = "its code can come to "
 	if u := to(r.may); u != nil {
 		return comes + is(u, units.may, units.mayMoved)
 	}

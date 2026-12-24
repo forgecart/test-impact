@@ -197,7 +197,7 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
   It also picks those that opened another file that changed since the map's commit, at every level of `stale`: that one may lead them to this file now, as the list of projects in `nx.json` does.
   In a module where a test opened the file, those whose code changed since the map's commit are picked too where that code, as it is now, can come to what may open it: its name or an embedding of it, a file that names it, a walk or a pattern beside code that opens a file, or another program.
   What such a test did before the landing does not count, for a flag or another folder may lead it there since.
-  Missed are a name that comes from the environment, that is made letter by letter, that a file spells in parts, or that a file holds which only another file names; a link in a folder that a test file writes out; and a library from outside the workspace whose function lists or opens files under a name that does not say so.
+  Missed are a name that comes from the environment, that is made letter by letter, that a file spells in parts, or that a file holds which only another file names; a link in a folder that a test file writes out; a library from outside the workspace whose function lists or opens files under a name that does not say so; and an `init` function that opens the file by a function out of a list or a field.
   In any other module such a record is trusted, as it is for every other file outside the module.
   Four things stay unseen:
   - the lists that a plugin gives a project, and its `outputs`;
