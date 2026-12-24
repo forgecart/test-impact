@@ -954,13 +954,13 @@ func TestHowATestFailedPlainlyReachesTheRecordedTests(t *testing.T) {
 	r := newRestRun(t)
 	const seeded = "e2e/a TestSeeded"
 	_, done, _, err := r.merge(append(slices.Clone(r.shards), r.results("0/2", ""),
-		r.results("1/2", "", ranTest{ID: testG, Ended: ranFailed, Why: "no test was running", Package: true, Skip: []string{"TestF"}}, ranTest{ID: seeded, Ended: ranFailed, Seed: "fixture.go: no row", Run: []string{"TestSeeded"}}))...)
+		r.results("1/2", "", ranTest{ID: testG, Ended: ranFailed, Why: "no test was running", Package: true, Skip: []string{"TestF"}}, ranTest{ID: seeded, Ended: ranFailed, Seed: "fixture.go: no row", Output: "no row of it", Run: []string{"TestSeeded"}}))...)
 	if err != nil {
 		t.Fatalf("merge: %v", err)
 	}
 	want := map[string]plainFailure{
 		testG:  {Why: "no test was running", Package: true, Skip: []string{"TestF"}},
-		seeded: {Seed: "fixture.go: no row", Run: []string{"TestSeeded"}},
+		seeded: {Seed: "fixture.go: no row", Output: "no row of it", Run: []string{"TestSeeded"}},
 	}
 	if got := done.Rest.Failed; !reflect.DeepEqual(got, want) {
 		t.Errorf("the recorded tests say that they failed as %+v, want %+v", got, want)

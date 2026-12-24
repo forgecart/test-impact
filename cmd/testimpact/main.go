@@ -170,6 +170,10 @@
 // left it out, a rule gap, or unknown. backstop -attribution prints the
 // class beside each verdict, and levels -attribution widens by it. A test
 // that failed when it ran plainly runs again plainly (restagain.go).
+//
+// tell files an issue for each failed test of a run after a merge, as urgent
+// as the class attribute gave it (tell.go), and one for the modules the run
+// did not judge. It is the one command that writes to GitHub.
 package main
 
 import (
@@ -220,7 +224,7 @@ const (
 	codeProgram fail.Code = "testimpact.program"
 )
 
-const subcommands = "record, import, merge, backstop, selections, attribute, levels, prlevels, fetch, plan, action, run, compare, verdict, prune, modules, matrix or uses"
+const subcommands = "record, import, merge, backstop, selections, attribute, levels, tell, prlevels, fetch, plan, action, run, compare, verdict, prune, modules, matrix or uses"
 
 // tokenVariable is the environment variable that holds GitHub's token.
 const tokenVariable = "GH_TOKEN"
@@ -332,6 +336,8 @@ func command(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 		return sharedLevels(ctx, args[1:], w, stdout, stderr)
 	case "prlevels":
 		return prLevels(ctx, args[1:], w, stdout, stderr)
+	case "tell":
+		return tell(ctx, args[1:], w, stdout, stderr)
 	case "import":
 		return importProfiles(ctx, args[1:], w, stdout, stderr)
 	}
@@ -1321,6 +1327,12 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 			if !t.Passed {
 				done.Failed = append(done.Failed, t.ID())
 				seed(t.ID(), t.SeedFailure)
+				if t.Output != "" {
+					if done.Outputs == nil {
+						done.Outputs = map[string]string{}
+					}
+					done.Outputs[t.ID()] = t.Output
+				}
 			}
 		}
 		if rest != nil {
@@ -1340,11 +1352,12 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 			return err
 		}
 	}
-	// A failure in Seed is the recording's to judge (backstop), not the
-	// map's to keep. It is cleared after the recorded tests are written:
+	// A failure in Seed is the recording's to judge (backstop), and what a
+	// failed test printed is tell's to show, not the map's to keep. Both are
+	// cleared after the recorded tests are written:
 	// without a map before, the map is the recording itself (fresh).
 	for i := range m.Tests {
-		m.Tests[i].SeedFailure = ""
+		m.Tests[i].SeedFailure, m.Tests[i].Output = "", ""
 	}
 	return writeMap(m, *out, stdout)
 }
@@ -1379,6 +1392,9 @@ type recordedTests struct {
 	// SeedFailures are how the failed tests that failed in Seed failed
 	// there (testimpact.SeedFailure), by "<package> <name>".
 	SeedFailures map[string]string `json:"seedFailures,omitempty"`
+	// Outputs are what is kept of what each failed test printed (kept), by
+	// "<package> <name>": tell shows it in its issue.
+	Outputs map[string]string `json:"outputs,omitempty"`
 	// Rest is what the plain runs of the tests the plan left out came to
 	// (plan -rest, rest.go); nil for the recording of any other plan. The
 	// tests that failed plainly are in Failed too.

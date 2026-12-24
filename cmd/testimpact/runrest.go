@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -291,6 +292,7 @@ func (r *restRun) play(c restCall) {
 					if s := state.tests[name]; s != nil {
 						t.Seed = r.cfg.SeedFailure(s.text.String())
 					}
+					t.Output = kept(state.printed(name), os.Environ())
 				}
 				r.ended[t.ID] = t
 			}

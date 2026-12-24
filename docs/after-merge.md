@@ -70,6 +70,101 @@ A job may die or never start. Its tests have not run, and nothing says that they
 - `levels` counts the run as one of every test. One thing differs: whether a narrower level would have missed a test is read off a new record, and a test that ran plainly has none.
   So a landing is an exposure of a rule only when every test that the rule's next level leaves out was recorded in this run. That is the usual case: a recording picks at the widest levels.
 
+## Who is told
+
+A test that fails here fails after its change has landed: no pull request is red for it. `testimpact tell` files an issue of the repository for it.
+It runs once, in a job of its own after all others: it needs `issues: write`, and no job that runs tests should hold that.
+
+| the class `attribute` gave | label | while the issue is open, each further failure |
+|---|---|---|
+| `landed-red`, `narrowing-miss`, `rule-gap`: a change broke it for good | `priority:p0` | is a comment |
+| `inherited`, `unknown`, or none | `priority:p1` | is a comment, and raises it to `priority:p0` |
+| `flake`, `recorder-only`: it passes when it runs again | `priority:p2` | is a comment, and raises it to `priority:p1` |
+| a module without a verdict, or a red run that names no test | `priority:p2` | is a comment, and raises it by one |
+
+- More than `-most` failed tests (5) are one issue. An issue gets five comments of `tell` at most.
+- What a run has told, it does not tell again: when GitHub refused a write, start its job again.
+- Once an issue is closed, a run whose commit landed before the close says nothing: it did not hold the cure. A later one files a new issue that names the old one.
+  The push that started the run says when its commit landed (`GITHUB_EVENT_PATH`). In a run that no push started, the time when the commit was made counts. A merge queue makes it long before it lands, so the first run after a cure may then say nothing.
+- The issues are found again by a mark in their text, among those of `-creator` (default `github-actions[bot]`, whose token a workflow has). When the token is another user's, name that user: `tell` fails when an issue it filed is not the creator's.
+- Two runs that file the same at the same moment keep the older issue, and the newer one is closed.
+- It writes each thing once. When GitHub refuses one, the others are told all the same, and the command fails, so the job is red. The error holds GitHub's words, and names the right when the token may not write issues.
+- `-dry-run` prints what it would write.
+
+### What an issue shows, and secrets
+
+An issue shows what the test printed: its last 40 lines or, where its process crashed, 40 lines from the reason on, and 8,000 bytes of them at most.
+That text, the test's name and the reason of its class are shown as code, so nothing in them is markup, names a person or refers to another issue.
+
+GitHub masks a secret in the log of a run, and nowhere else: not in an artifact, and not in an issue.
+So `record` and `run -rest` take secrets out of these lines before they write them to a file:
+
+- the value of an environment variable that is a secret by its name: it holds `token`, `secret`, `passw`, `passphrase` or `credential`, or one of its words is `auth`, `pass` or `pat`, or ends in `key` or `keys`. The case does not matter, and the value has eight characters or more;
+- the password in an address, `scheme://user:password@host`.
+
+They cannot tell a secret that a test reads from a file or gets from a server. So hand the tests of this run a secret only in a variable with such a name, and none that opens what a reader of the repository's issues and artifacts must not open.
+
+### The job
+
+Two additions to the [workflow below](#a-complete-workflow). The job `judge` keeps what it judged, after its step `judge`:
+
+```yaml
+      - if: ${{ !cancelled() && steps.judge.outputs.slug != '' }}
+        env:
+          SLUG: ${{ steps.judge.outputs.slug }}
+        run: |
+          mkdir judged
+          for file in recorded attribution; do
+            if [ -f "$file.json" ]; then cp "$file.json" "judged/$SLUG.$file.json"; fi
+          done
+      - if: ${{ !cancelled() && steps.judge.outputs.slug != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-impact-judged-${{ steps.judge.outputs.slug }}
+          path: judged
+          if-no-files-found: ignore
+          overwrite: true
+```
+
+And a last job tells:
+
+```yaml
+  tell:
+    needs: [plan, record, judge]
+    # A job cut at its time limit is cancelled, which failure() does not see.
+    if: ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write         # in this job alone: it runs no test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+      - run: go install github.com/forgecart/test-impact/cmd/testimpact@latest
+      # Neither is there when the run ended before it was made: tell says so.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: test-impact-plans
+          path: plans
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: test-impact-judged-*
+          path: judged
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          testimpact tell -dir judged -plans plans -repo "$GITHUB_REPOSITORY" -commit "$GITHUB_SHA" \
+            -run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+```
+
 ## Switching from `plan -every`
 
 Two changes. The plan:

@@ -234,6 +234,7 @@ A plan has one of three modes: `picked`, `empty` (no test runs) or `full` (every
 | `selections -repo <owner/name> -dir <plans> -out <file>` | reads from GitHub what the gate's merge-queue runs selected for the landings since the last recording; with `-pull-request-runs`, a landing without a merge-queue run also gets its pull request's newest `pull_request` run, which `attribute` judges it by and `backstop` and `levels` do not |
 | `attribute -module <dir> -plan <plan> -recorded <file> -selections <file> -map-before <map> -out <file>` | gives each failed test of a recording of every test one class and the landing that broke it; exits 0 whatever it finds |
 | `levels -module <dir> -before <file> -selections <file> -plan <plan> -recorded <file> -map-before <map> -map <map> -out <file>` | works out the module's next shared level file after a recording of every test; with `-attribution <file>` only a narrowing miss widens; in `trust.mode: off` it writes nothing |
+| `tell -dir <folder> -repo <owner/name> -run <page> -commit <sha>` | files an issue for each test that failed after a merge, as urgent as the class `attribute` gave it; a further failure is a comment on the open issue; with `-plans <folder>` it also tells of modules the run did not judge ([after-merge.md](docs/after-merge.md#who-is-told)) |
 | `prlevels -repo <owner/name> -pr <n> -head-ref <branch> -shared <file> -out <file>` | works out a pull request's own level from its earlier gate runs; where an artifact expired, no run can be read or the `-requests` limit (default 60) is reached, it is the shared level, and the file says why |
 | `prune -matrix <file> -plans <dir> -out <file>` | leaves out of an Nx job matrix the jobs whose plan runs no test; `-proven <commit>` and `-full-later` as for `plan` |
 | `import -module <dir> -serves <dir> -profiles <file> -out <map>` | makes a map from coverage profiles taken outside `go test`, such as browser tests against a Go server |
@@ -390,7 +391,7 @@ Notes:
 - Generated code must be in place before `record`. `record` refuses `-race` and coverage flags in `GOFLAGS`, since it sets the coverage of the test binaries itself.
 - The order the packages start in is judged for tests built without `-coverpkg` and `-asan`: with either, the compiler makes a package run code at start that it does not run otherwise.
 - The database rules are shaped for PostgreSQL, and need a test kit that writes use lines ([docs/kit.md](docs/kit.md)).
-- `fetch`, `selections` and `prlevels` speak to GitHub's REST API and read GitHub Actions artifacts only.
+- `fetch`, `selections` and `prlevels` speak to GitHub's REST API and read GitHub Actions artifacts only; `tell` files GitHub issues only.
   `backstop` and `levels` judge a landing by its merge-queue run (`merge_group`): without a GitHub merge queue, their failures are not judged and no level narrows.
 
 These make the whole plan full, so every test of the module runs, with the reason:
