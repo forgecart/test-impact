@@ -68,9 +68,14 @@ func ofAnotherRun(note string) bool {
 // module's go.mod and go.sum are left out: Input.BuildList answers for those.
 // That a tool takes the file before every rule is not asked here.
 func (c *Config) Spared(p *Proven, file string) bool {
-	if !p.answers(file) {
-		return false
-	}
+	return p.answers(file) && c.onlyOnce(file)
+}
+
+// onlyOnce reports whether the config says of a file that it decides merely
+// how the tests run: a rule of every test takes it, and each that does is
+// marked Once. As in Spared, the built-in rules of a module's go.mod and go.sum
+// are left out.
+func (c *Config) onlyOnce(file string) bool {
 	_, taken := c.fullRuleBut(file, true, true, false)
 	_, still := c.fullRuleBut(file, true, true, true)
 	return taken && !still

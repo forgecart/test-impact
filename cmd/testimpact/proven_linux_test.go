@@ -446,7 +446,7 @@ func TestAProvenFileRunsEveryTestOnce(t *testing.T) {
 			own: on(provenPin, strings.Replace(provenFiles[provenPin], "v1.0.0", "v1.1.0", 1)), noted: []string{provenPin}, full: []string{runsEvery(provenPin, ofItsOwn)},
 		},
 		{
-			name: "a pinned tool, beside a replace by another directory", first: files("libs/go.mod", provenFiles["libs/go.mod"]+"\nreplace example.com/pins/lint => ../tools/pins/fmt\n"),
+			name: "a pinned tool, beside a replace by another directory", first: files("tools/pins/fmt/go.mod", "module example.com/pins/fmt\n", "libs/go.mod", provenFiles["libs/go.mod"]+"\nreplace example.com/pins/lint => ../tools/pins/fmt\n"),
 			own: on(provenPin, strings.Replace(provenFiles[provenPin], "v1.0.0", "v1.1.0", 1)), noted: []string{provenPin},
 		},
 		{

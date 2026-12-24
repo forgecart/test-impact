@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/forgecart/test-impact/internal/workspace"
 )
 
 // The startup rules: what runs, or may run in another order, when a
@@ -112,6 +114,10 @@ type startState struct {
 	// "<tree> <directory>" (joinedLinks).
 	walks  map[string]map[string]bool
 	joined map[string]string
+	// decides says of a directory whether the go.mod in it decides what the
+	// tests are built from in one of the two trees (decidesLinks), nil until it
+	// is asked for.
+	decides func(dir string) bool
 }
 
 func newStartState() *startState {
@@ -552,12 +558,12 @@ func (s *selection) testLinks(dir string, external bool) (linked map[string]bool
 // between two others. Or it took an import from one, and the package of the
 // test file is not seen to wait for what that named any more (testWalk): it
 // may be gone from the binary, with what it ran at start. Of a module whose
-// version a landing may have moved, no import is read.
+// version a landing may have moved (decidesLinks), no import is read.
 func (s *selection) landedLinks(dir string, external bool, linked map[string]bool) string {
 	waits := s.testWalk(dir, external, true)
 	for _, c := range s.in.Since {
 		of, test := path.Dir(c.Path), strings.HasSuffix(c.Path, "_test.go")
-		if moduleFile(c.Path) || path.Base(c.Path) == "go.work" {
+		if s.decidesLinks(c.Path) {
 			return "the map does not say what the test binary of " + dir + " links since a landing after the map's commit changed " + c.Path
 		}
 		if !strings.HasSuffix(c.Path, ".go") || test && of != dir || !test && !linked[s.in.Config.ImportPath(of)] {
@@ -573,6 +579,38 @@ func (s *selection) landedLinks(dir string, external bool, linked map[string]boo
 		}
 	}
 	return ""
+}
+
+// decidesLinks reports whether a landing that changed a file, which is no Go
+// file, may have changed which packages a test binary links. go.work and its
+// sums may, and so may the go.mod and go.sum of any module. The go command
+// reads those of the modules alone that the tests are built with. But another
+// module may pin a tool that generates code, which the binaries link and the
+// repository does not hold: nothing shows what a new version of it writes, nor
+// into which package.
+//
+// One does not count of which the config says that it decides merely how the
+// tests run (onlyOnce), such as the pin of the selector, unless the tests are
+// built with its module (workspace.Decides), at the map's commit or in the tree
+// under test. Where a landing between the two changed which modules those are,
+// it changed a file that counts, and where the change under test did, every
+// test runs. Source.New may follow a symbolic link to such a module; Source.Old
+// does not, and then every module counts.
+func (s *selection) decidesLinks(file string) bool {
+	if base := path.Base(file); base == "go.work" || base == "go.work.sum" {
+		return true
+	}
+	if !moduleFile(file) {
+		return false
+	}
+	if !s.in.Config.onlyOnce(file) {
+		return true
+	}
+	if s.start.decides == nil {
+		old, updated := workspace.Decides(s.in.Source.Old, s.in.Map.Module), workspace.Decides(s.in.Source.New, s.in.Map.Module)
+		s.start.decides = func(dir string) bool { return old(dir) || updated(dir) }
+	}
+	return s.start.decides(path.Dir(file))
 }
 
 // before returns a Go file as the change comes to it: as the change's base
