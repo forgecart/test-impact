@@ -160,6 +160,51 @@ func TestMergeOfNoRecordingKeepsWhatAChangedSourceNames(t *testing.T) {
 	}
 }
 
+// A config need not name the module prefix: merge derives it from go.work, and
+// so tells what a file that landed imports of the workspace from what no binary
+// links. Where nothing says which packages are the workspace's, the map is
+// carried all the same, and says no more what the code outside asks for.
+func TestMergeOfNoRecordingDerivesTheModulePrefix(t *testing.T) {
+	t.Parallel()
+	for name, work := range map[string]string{"a workspace": "go 1.27\n\nuse (\n\t./e2e\n\t./libs/p\n)\n", "no go.work": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, before := twoTests(t)
+			before.SetLinked(map[string][]string{"e2e/a": {"errors", fixturePrefix + "e2e/a", fixturePrefix + "libs/p"}})
+			before.Methods = &testimpact.Methods{Version: testimpact.MethodsVersion, Names: []string{"Close"}}
+			previous := r.writeMap("before", before)
+			r.changed = "M\x00libs/p/p.go\x00"
+			r.commits = append([]string{secondCommit}, r.commits...)
+			r.history = []string{firstCommit, secondCommit}
+			r.write("libs/p/p.go", "package p\n\nimport \"errors\"\n\nvar Lost = errors.New(\"lost\")\n")
+			if work != "" {
+				r.write("go.work", work)
+			}
+			for _, dir := range []string{"e2e", "libs/p"} {
+				r.write(dir+"/go.mod", "module "+fixturePrefix+dir+"\n\ngo 1.27\n")
+			}
+			r.config = filepath.Join(t.TempDir(), "bare.testimpact.yaml")
+			plan := filepath.Join(t.TempDir(), "plan.json")
+			for file, body := range map[string]string{r.config: "version: 1\n", plan: `{"module": "e2e", "mode": "empty"}`} {
+				if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+					t.Fatalf("write %s: %v", file, err)
+				}
+			}
+			out := filepath.Join(t.TempDir(), "map.json.gz")
+			if err := r.do(io.Discard, "merge", "-root", r.root, "-previous", previous, "-plan", plan, "-out", out); err != nil {
+				t.Fatalf("merge: %v", err)
+			}
+			m, problem := readMap(out)
+			if m == nil {
+				t.Fatalf("the map: %s", problem)
+			}
+			if work == "" && m.Methods != nil || work != "" && (m.Methods == nil || !slices.Equal(m.Methods.Names, []string{"Close"})) {
+				t.Errorf("the map says %+v, want what the one before did only where the packages of the workspace are known", m.Methods)
+			}
+		})
+	}
+}
+
 // A plan of a commit asks git once for the names of its files, however many
 // packages it looks into: a method that a type gains is held against the Go
 // files of every package that a binary links. Where git does not answer,

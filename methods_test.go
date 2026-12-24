@@ -127,6 +127,8 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 	// third_party/dep, or in vendor, and links has the binary of libs/u link
 	// a package of it.
 	kept := map[string]string{"third_party/dep/go.mod": "module example.org/dep // kept here\n", "libs/go.mod": "module example.com/repo/libs\n"}
+	// fork is such a module whose go.mod says a path of its own.
+	fork := map[string]string{"third_party/dep/go.mod": "module example.net/fork\n", "libs/go.mod": "module example.com/repo/libs\n\nreplace example.org/dep => ../third_party/dep\n"}
 	links := func(importPath string) func(*testimpact.Map) {
 		return func(m *testimpact.Map) {
 			const at = testimpact.FixturePrefix
@@ -215,6 +217,12 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "the change edits a package of it that lies deeper", both: kept, with: links("example.org/dep/sub"), changed: map[string]string{"third_party/dep/sub/dep.go": asking}, want: users},
 		{name: "the change edits a vendored package", both: kept, with: links("example.org/dep"), changed: map[string]string{"libs/vendor/example.org/dep/dep.go": asking}, want: users},
 		{name: "the change edits one that a test binary links by a path of the workspace", both: map[string]string{"third_party/dep/go.mod": "module example.com/repo/dep\n"}, with: links("example.com/repo/dep"), changed: map[string]string{"third_party/dep/dep.go": asking}, want: users},
+		{name: "the change edits one whose go.mod says another path, as a fork's may, which the go.mod of a module of the workspace takes in", both: fork, with: links("example.org/dep"), changed: map[string]string{"third_party/dep/dep.go": asking}, want: users},
+		{name: "a landing edited a package of such a one that lies deeper", both: fork, with: links("example.org/dep/sub"), landed: map[string]string{"third_party/dep/sub/dep.go": asking}, want: users},
+		{name: "the change edits such a one that go.work takes in", both: beside(fork, map[string]string{"go.work": "go 1.27\n\nuse ./libs\n\nreplace example.org/other => ./third_party/dep\n"}), with: links("example.org/other"), changed: map[string]string{"third_party/dep/dep.go": asking}, want: users},
+		{name: "the change edits such a one that no replace names", both: beside(fork, map[string]string{"libs/go.mod": "module example.com/repo/libs\n"}), with: links("example.org/dep"), changed: map[string]string{"third_party/dep/dep.go": asking}, want: compiled},
+		{name: "the change edits a module beside, and a replace names a path outside the repository", both: beside(fork, map[string]string{"libs/go.mod": "module example.com/repo/libs\n\nreplace example.org/dep => ../../dep\n"}), with: links("example.org/dep"), changed: map[string]string{"third_party/dep/dep.go": asking}, want: users},
+		{name: "the change edits a file of a module of the workspace, and a replace names such a path", both: map[string]string{"libs/go.mod": "module example.com/repo/libs\n\nreplace example.org/dep => ../../dep\n"}, changed: map[string]string{"libs/x/notes.txt": "Half"}, want: compiled},
 		{name: "the change edits a package of it that no binary links", both: kept, with: links("example.org/dep/sub"), changed: map[string]string{"third_party/dep/dep.go": asking}, want: compiled},
 		{name: "the change edits a vendored package that no binary links", both: kept, with: links("example.org/dep"), changed: map[string]string{"libs/vendor/example.org/other/dep.go": asking}, want: compiled},
 		{name: "the change edits a test file of one", both: kept, with: links("example.org/dep"), changed: map[string]string{"third_party/dep/dep_test.go": asking}, want: compiled},
@@ -390,6 +398,8 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "one takes one whose place has a name", both: list("const last = 3\n\nfunc List(v any) string { return reflect.TypeOf(v).Method(last).Name }"), want: seen},
 		{name: "one loops over them by their number, having asked whether there is any", both: list("func List(v any) {\n\tt := reflect.TypeOf(v)\n\tfor i := 0; i < t.NumMethod(); i++ {\n\t\tprintln(t.Method(i).Name)\n\t}\n\tif t.NumMethod() == 0 {\n\t\tprintln(route.Method(\"GET\"), route.Methods(\"GET\"))\n\t}\n}"), want: seen},
 		{name: "one takes a type that embeds others from reflect by a dot import", both: map[string]string{"libs/u/list.go": "package u\n\nimport . \"reflect\"\n\nfunc List(f []StructField) Type { return StructOf(f) }\n"}, want: seen},
+		{name: "one ranges over them in a file that reads the types of a source too", both: map[string]string{"libs/u/list.go": "package u\n\nimport \"go/types\"\n\nfunc List(v any) {\n\tif _, ok := v.(types.Type); ok {\n\t\treturn\n\t}\n\tfor range typeOf(v).Methods() {\n\t\tprintln()\n\t}\n}\n"}, want: seen},
+		{name: "one ranges over those of a variable that has the name an import seems to have", both: map[string]string{"libs/u/list.go": "package u\n\nimport \"example.org/kind\"\n\nfunc List(v any) {\n\tfor range kind.Methods() {\n\t\tprintln(kinds.None)\n\t}\n}\n"}, want: seen},
 		{name: "one ranges over them in a file without reflect", both: map[string]string{"libs/u/list.go": "package u\n\nfunc List(v any) {\n\tfor range typeOf(v).Methods() {\n\t\tprintln()\n\t}\n}\n"}, want: seen},
 		{name: "one keeps them in a variable first", both: list("func List(v any) {\n\tall := reflect.TypeOf(v).Methods()\n\tfor m := range all {\n\t\tprintln(m.Name)\n\t}\n}"), want: seen},
 		{name: "one keeps them in a variable of another file", both: list("func List(v any) { all = reflect.TypeOf(v).Methods() }"), want: seen},

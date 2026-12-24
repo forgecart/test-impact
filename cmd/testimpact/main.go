@@ -1696,8 +1696,15 @@ func carry(cfg *testimpact.Config, g *git, root string, before, fresh *testimpac
 	if len(fresh.Packages) == 0 {
 		// Nothing was recorded, so nobody read the code outside the
 		// repository, generated from sources that the landing may have
-		// changed: Carry takes what the map before says of it.
-		before.Methods = before.MethodsAfter(cfg, changes, src)
+		// changed: Carry takes what the map before says of it. The module
+		// prefix tells which packages are the workspace's own; where nothing
+		// says that, the map says nothing of that code from now on.
+		with := *cfg
+		if needPrefix(&with, root) == nil {
+			before.Methods = before.MethodsAfter(&with, changes, src)
+		} else {
+			before.Methods = nil
+		}
 	}
 	if g.failed != nil {
 		return nil, g.failed

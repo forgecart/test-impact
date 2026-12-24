@@ -20,6 +20,7 @@ import (
 	"golang.org/x/mod/modfile"
 
 	"github.com/forgecart/test-impact/internal/protofile"
+	"github.com/forgecart/test-impact/internal/workspace"
 )
 
 // A type that gains an exported method. No code that was there calls the
@@ -137,7 +138,7 @@ func (r *MethodReader) Add(importPath string, files, embedded [][]byte, knows bo
 		if err != nil {
 			return fmt.Errorf("a Go file of the package %s does not parse: %w", importPath, err)
 		}
-		asks := readMethodAsks(file)
+		asks := readMethodAsks(file, false)
 		read, texts, delims = append(read, asks), append(texts, asks.texts...), delims || holdsWord(src, "Delims")
 		exported(asks.names)
 		if knows {
@@ -236,8 +237,9 @@ func (m *Map) MethodsAfter(cfg *Config, changes []Change, src Source) *Methods {
 	}
 	var r MethodReader
 	r.note(asked)
+	tree := &keptCode{m: m, cfg: cfg, src: src}
 	for _, c := range changes {
-		if m.unsettles(cfg, c.Path, src) != "" {
+		if tree.unsettles(c.Path) != "" {
 			return nil
 		}
 		if source, _ := cfg.CodeSource(c.Path); source {
@@ -259,6 +261,18 @@ func (m *Map) MethodsAfter(cfg *Config, changes []Change, src Source) *Methods {
 	return r.Methods()
 }
 
+// keptCode says of the files of a tree which are of a package outside the
+// workspace that the tree keeps (keeps). built and known are what the go.work
+// and the go.mod files say of the modules it is built from (workspace.Built),
+// read at the first question that needs them.
+type keptCode struct {
+	m     *Map
+	cfg   *Config
+	src   Source
+	built map[string][]string
+	known bool
+}
+
 // unsettles says why a change to a file may have the code outside the
 // repository, or the code a generator writes, ask for methods that no name
 // in the file tells; "" where it cannot. The file decides how every test
@@ -266,15 +280,16 @@ func (m *Map) MethodsAfter(cfg *Config, changes []Change, src Source) *Methods {
 // generators too; or what code is generated, without naming what that asks
 // for; or it holds a command that generates code, which it did not before;
 // or it is of a package outside the workspace (keeps).
-func (m *Map) unsettles(cfg *Config, file string, src Source) string {
+func (k *keptCode) unsettles(file string) string {
+	cfg, src := k.cfg, k.src
 	if rule, full := cfg.FullRule(file); full {
 		return rule.Why
 	}
 	if source, named := cfg.CodeSource(file); source && !named {
 		return "it decides what code is generated"
 	}
-	if importPath := m.keeps(cfg, file, src); importPath != "" {
-		return "it is a file of " + importPath + ", a package outside the workspace that the repository keeps"
+	if why := k.keeps(file); why != "" {
+		return why
 	}
 	if !strings.HasSuffix(file, ".go") {
 		return ""
@@ -302,43 +317,61 @@ func generates(src []byte) (commands []string) {
 	return commands
 }
 
-// keeps returns the import path of the package outside the workspace that a
-// file lies in, or below, where the repository keeps that code itself and a
-// test binary links it; "" for any other file. It does in a vendor directory,
-// and in the directory of a module by which a go.mod replaces another and
+// keeps says of a file that it lies in, or below, a package outside the
+// workspace which a test binary links, where the repository keeps that code
+// itself; "" for any other file. It does in a vendor directory, and in the
+// directory of a module by which a go.work or a go.mod replaces another and
 // which the workspace does not use. Its test files are in no binary of the
 // workspace's.
-func (m *Map) keeps(cfg *Config, file string, src Source) string {
+func (k *keptCode) keeps(file string) string {
 	dir := path.Dir(file)
-	if _, known := m.Packages[dir]; known || strings.HasSuffix(file, "_test.go") {
+	if _, known := k.m.Packages[dir]; known || strings.HasSuffix(file, "_test.go") {
 		return ""
 	}
-	for importPath := importPathOf(dir, src); importPath != "."; dir, importPath = path.Dir(dir), path.Dir(importPath) {
-		if _, linked := slices.BinarySearch(m.Paths, importPath); linked {
-			if own, inside := cfg.PackageDir(importPath); inside && own == dir {
-				return ""
+	paths, known := k.importPathsOf(dir)
+	if !known {
+		return "it is a file of a module that may stand in the place of another, by a replace that cannot be followed"
+	}
+	for _, importPath := range paths {
+		for in := dir; importPath != "."; in, importPath = path.Dir(in), path.Dir(importPath) {
+			if _, linked := slices.BinarySearch(k.m.Paths, importPath); linked {
+				if own, inside := k.cfg.PackageDir(importPath); inside && own == in {
+					break
+				}
+				return "it is a file of " + importPath + ", a package outside the workspace that the repository keeps"
 			}
-			return importPath
 		}
 	}
 	return ""
 }
 
-// importPathOf returns the import path by which the go command finds the
+// importPathsOf returns the import paths by which the go command may find the
 // package in a directory of the tree under test: its path below the nearest
-// vendor directory above it, or below the module of the nearest go.mod; ""
-// where there is neither.
-func importPathOf(dir string, src Source) string {
+// vendor directory above it, or below the module of the nearest go.mod; none
+// where there is neither. That module's path is the one its go.mod says, and
+// each that a replace puts the directory in the place of: the go command asks
+// of such a directory for no go.mod that says the same. known is false where
+// nothing tells which directories the replaces name.
+func (k *keptCode) importPathsOf(dir string) (paths []string, known bool) {
 	below := ""
 	for ; ; dir, below = path.Dir(dir), path.Join(path.Base(dir), below) {
 		if path.Base(dir) == "vendor" {
-			return below
+			return []string{below}, true
 		}
-		if module := src.New(path.Join(dir, "go.mod")); module != nil {
-			return path.Join(modfile.ModulePath(module), below)
+		if module := k.src.New(path.Join(dir, "go.mod")); module != nil {
+			if k.built == nil {
+				k.built, k.known = workspace.Built(k.src.New, k.m.Module)
+			}
+			if _, built := k.built[dir]; !built && !k.known {
+				return nil, false
+			}
+			for _, at := range append([]string{modfile.ModulePath(module)}, k.built[dir]...) {
+				paths = append(paths, path.Join(at, below))
+			}
+			return paths, true
 		}
 		if dir == "." {
-			return ""
+			return nil, true
 		}
 	}
 }
@@ -473,13 +506,17 @@ type sharer struct {
 //   - a Methods of whose result something is selected, at once or through the
 //     variable that holds it: reflect's returns a function, which has no
 //     member;
-//   - either as a function of a package, or in a file that imports go/types
-//     and not reflect, whose types have methods of these names too.
+//   - in the code outside the workspace, either as a function of a package, or
+//     in a file that imports go/types and not reflect, whose types have methods
+//     of these names too. What an import is named and what a value comes from
+//     is a guess there, for one file says neither. In a file of the workspace
+//     nothing is guessed: a function that lists methods counts there only for
+//     the tests that executed it, not for all that link its package.
 //
 // A NumMethod compared with 0 asks whether a type has a method at all, as code
 // does before it asserts an interface: readGain sees to it that the answer
 // stays. The file is parsed with its local names resolved.
-func readMethodAsks(file *ast.File) methodAsks {
+func readMethodAsks(file *ast.File, workspace bool) methodAsks {
 	asks := methodAsks{
 		names: map[string]bool{}, selected: map[string]bool{}, imports: map[string]string{},
 		types: map[string]ast.Expr{}, aliases: map[string]bool{}, methods: map[string]map[string]bool{},
@@ -502,11 +539,11 @@ func readMethodAsks(file *ast.File) methodAsks {
 	_, reflects := asks.imports["reflect"]
 	_, ofSource := asks.imports["go/types"]
 	// reflected reports whether an expression may be a type or a value as
-	// reflect has them: no package, and nothing in a file that may only mean
-	// a type of go/types.
+	// reflect has them: in the code outside the workspace no package, and
+	// nothing in a file that may only mean a type of go/types.
 	reflected := func(e ast.Expr) bool {
 		x, named := e.(*ast.Ident)
-		return (reflects || !ofSource) && !(named && x.Obj == nil && packages[x.Name])
+		return workspace || (reflects || !ofSource) && !(named && x.Obj == nil && packages[x.Name])
 	}
 	for _, decl := range file.Decls {
 		asks.declare(decl)
@@ -1031,7 +1068,7 @@ type outsideAsks struct {
 // askedOutside returns what that code may ask for before the change and with
 // it, read at the first question. The map says it of the map's commit. A
 // landing since, or the change, may have changed a file by which it asks for
-// more (Map.unsettles), or one that no rule of the config lists (unlisted);
+// more (keptCode.unsettles), or one that no rule of the config lists (unlisted);
 // or a landing has named the method in the source of generated code. That
 // the change itself names it in such a source counts only where a name went
 // from one (named): a type that satisfies an interface of the generated code
@@ -1076,8 +1113,9 @@ func (s *selection) askedOutside() *outsideAsks {
 	}
 	went := false
 	var sources []string
+	tree := &keptCode{m: s.in.Map, cfg: cfg, src: s.in.Source}
 	for _, c := range slices.Concat(s.in.Since, s.in.Changes) {
-		why := s.in.Map.unsettles(cfg, c.Path, s.in.Source)
+		why := tree.unsettles(c.Path)
 		if _, tool := cfg.toolOf(c.Path); why == "" && !tool && s.unlisted(c.Path) {
 			why = "no rule of the config says what it reaches"
 		}

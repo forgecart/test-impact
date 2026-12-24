@@ -117,7 +117,7 @@ func (f *standingFile) asks() (asks *methodAsks, ok bool) {
 		f.read = &methodAsks{}
 		file, err := parser.ParseFile(token.NewFileSet(), "", f.src, 0)
 		if f.broken = err != nil; !f.broken {
-			*f.read = readMethodAsks(file)
+			*f.read = readMethodAsks(file, true)
 		}
 	}
 	return f.read, !f.broken
