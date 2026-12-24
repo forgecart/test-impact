@@ -415,6 +415,14 @@ func TestAFolderThatGitListsAsOneFileMayHoldWhatCame(t *testing.T) {
 			}
 		}
 	}
+	// In a working tree git lists a repository that nobody added with a "/"
+	// behind its folder.
+	changes, src := changedFrom(taskTree(), map[string]beforeAfter{"nx.json": {workspaceText, list(`"{workspaceRoot}/conf/*/eu.txt"`)}, "conf/us/": {"", submodule}})
+	delete(src.updated, "conf/us/")
+	at := slices.IndexFunc(changes, func(c testimpact.Change) bool { return c.Path == "nx.json" })
+	if testimpact.OnlyGrew(testimpact.Input{Config: exampleConfig(t), Source: src, Changes: changes}, changes[at]) {
+		t.Error("a repository that nobody added may hold what came, and the inputs only grew")
+	}
 }
 
 // A pattern that came to a list has to take a file that git knows: what it
@@ -422,7 +430,8 @@ func TestAFolderThatGitListsAsOneFileMayHoldWhatCame(t *testing.T) {
 // and may have changed with the change, which names it by another path.
 func TestAPatternThatTakesNoFileOfTheTreeRunsEveryTest(t *testing.T) {
 	t.Parallel()
-	const link, file = "shared/linked", `"{workspaceRoot}/shared/linked`
+	// beside stands in a folder that holds plain files too.
+	const link, beside, file = "shared/linked", "conf/linked", `"{workspaceRoot}/shared/linked`
 	for _, c := range []struct {
 		name, input string
 		// with is the tree's file, and what it holds.
@@ -436,6 +445,12 @@ func TestAPatternThatTakesNoFileOfTheTreeRunsEveryTest(t *testing.T) {
 		{"a file behind a link", file + `/stock.txt"`, link, "../conf", false},
 		{"a pattern of files behind a link", file + `/**/*.txt"`, link, "../conf", false},
 		{"a pattern that takes a file elsewhere too", `"{workspaceRoot}/**/stock.txt"`, link, "../conf", true},
+		{"one of several files behind a link", `"{workspaceRoot}/conf/{eu,linked}/stock.txt"`, beside, "../shared", false},
+		{"a list of texts that takes a file", `"{workspaceRoot}/conf/{notes,linked}"`, beside, "a\n", true},
+		{"a list of texts that takes a link alone", `"{workspaceRoot}/conf/{notes,linked}"`, beside, "../shared", false},
+		{"a set of signs that takes a file", `"{workspaceRoot}/conf/[a-l]inked"`, beside, "a\n", true},
+		{"a set of signs that takes a link alone", `"{workspaceRoot}/conf/[a-l]inked"`, beside, "../shared", false},
+		{"a group, which is not read", `"{workspaceRoot}/conf/@(linked|notes)"`, beside, "a\n", false},
 	} {
 		grown := edit(t, workspaceText, `"none": []`, `"none": [`+c.input+`]`)
 		checkBeside(t, taskTree(c.with, c.text), "nx.json", grown, map[string]beforeAfter{"docs/notes.md": {"a\n", "b\n"}}, c.grew)
@@ -480,6 +495,7 @@ func TestATaskFileThatAGeneratorNamesRunsEveryTest(t *testing.T) {
 		{"by its path among others", nx, gen(`"checks", "{projectRoot}/**/*", "{workspaceRoot}/nx.json", {"env": "CC"}`), nil, false},
 		{"in any folder", nx, gen(`"{workspaceRoot}/**/nx.json"`), nil, false},
 		{"by a path that leads up", nx, gen(`"{projectRoot}/../nx.json"`), nil, false},
+		{"by a list of names", nx, gen(`"{workspaceRoot}/{nx,package}.json"`), nil, false},
 		{"by some of its keys", nx, gen(`{"json": "{workspaceRoot}/nx.json", "fields": ["namedInputs"]}`), nil, false},
 		{"by a set of its own", nx, `{"namedInputs": {"runner": ["{workspaceRoot}/nx.json"]}, ` + strings.TrimPrefix(gen(`"runner"`), "{"), nil, false},
 		{"by a set of the workspace", nx, gen(`"none"`), []string{`"none": []`, `"none": ["{workspaceRoot}/nx.json"]`}, false},
@@ -509,6 +525,9 @@ func TestATaskFileThatAGeneratorNamesRunsEveryTest(t *testing.T) {
 		{"by a set of the dependencies, which it has too", proto, `{"namedInputs": {"own": ["{projectRoot}/project.json"]}, ` + strings.TrimPrefix(gen(`"^own"`), "{"), nil, true},
 		{"by a set that a dependency alone has", proto, gen(`"^own"`), []string{`"targets"`, `"namedInputs": {"own": ["{projectRoot}/project.json"]}, "targets"`}, false},
 		{"by a set that a dependency has over that of the workspace", proto, gen(`"^none"`), []string{`"targets"`, `"namedInputs": {"none": ["{projectRoot}/project.json"]}, "targets"`}, false},
+		{"by the files of its dependencies", proto, gen(`"^{projectRoot}/project.json"`), nil, false},
+		{"by a file of the workspace, for its dependencies", nx, gen(`"^{workspaceRoot}/nx.json"`), nil, false},
+		{"by another file of its dependencies", proto, gen(`"^{projectRoot}/package.json"`), nil, true},
 		{"by the path of its own", proto, gen(`"{projectRoot}/project.json"`), nil, true},
 		{"by the path of its own, which it says lies elsewhere", proto, `{"root": "proto", ` + strings.TrimPrefix(gen(`"{projectRoot}/project.json"`), "{"), nil, false},
 		{"with the project's own generator", proto, `{}`, []string{`["checks", `, `["checks", "{projectRoot}/project.json", `}, false},
@@ -533,6 +552,18 @@ func TestATaskFileThatAGeneratorNamesRunsEveryTest(t *testing.T) {
 	// without a file.
 	byDefault := edit(t, workspaceText, `"inputs": ["checks", `, `"inputs": ["{workspaceRoot}/proto/project.json", "checks", `)
 	checkBeside(t, taskTree(nx, byDefault), proto, edit(t, protoText, `The contracts.`, `Contracts.`), nil, false)
+	// A change that takes the name out of the list, or the project away, leaves
+	// what the generator reads as it is.
+	named, comment := gen(`"checks", "{workspaceRoot}/nx.json"`), edit(t, workspaceText, `How the tasks`, `Why the tasks`)
+	for _, text := range []string{gen(`"checks"`), `{"name": "tools"}`, ""} {
+		checkBeside(t, taskTree(tools, named), nx, comment, map[string]beforeAfter{tools: {named, text}}, false)
+	}
+	// So does one after which a text can be read: what it said before is not known.
+	for at, grew := range map[string]bool{"tools/package.json": false, "tools/testdata/package.json": true} {
+		checkBeside(t, taskTree(), nx, comment, map[string]beforeAfter{at: {`{"nx": ` + named + `}`, `{"name": "tools"}`}}, grew)
+	}
+	checkBeside(t, taskTree(tools, "// Tools.\n"+named), nx, comment, map[string]beforeAfter{tools: {"// Tools.\n" + named, gen(`"checks"`)}}, false)
+	checkBeside(t, taskTree(), nx, comment, map[string]beforeAfter{tools: {"", gen(`"checks"`)}}, true)
 	// An input that comes with the change counts as well.
 	checkBeside(t, taskTree(), nx, edit(t, workspaceText, `tools/check.sh"]`, `tools/check.sh", "{workspaceRoot}/nx.json"]`), nil, false)
 	checkBeside(t, taskTree(), proto, edit(t, protoText, `["checks", `, `["checks", "{projectRoot}/project.json", `), nil, false)
@@ -592,9 +623,10 @@ func TestAPatternThatDoesOtherwiseThanItsFirstCharacterSaysRunsEveryTest(t *test
 	}
 	// What Nx leaves out of a build by itself is read as it looks, and so are
 	// the other signs.
+	const config = "libs/shop/jest.config.js"
 	build := []string{"{projectRoot}/**/*", "!{projectRoot}/**/?(*.)+(spec|test).[jt]s?(x)?(.snap)", "!{projectRoot}/{jest,test}.config.[jt]s"}
-	checkTaskPlan(t, exampleConfig(t), "nx.json", source{old: taskTree("nx.json", list(build...)), updated: taskTree("nx.json", list(append(build, "{workspaceRoot}/@(a|b)/*.{js,ts}")...))}, true)
-	checkTaskPlan(t, exampleConfig(t), "nx.json", source{old: taskTree("nx.json", list(build...)), updated: taskTree("nx.json", list(build[:2]...))}, true)
+	checkTaskPlan(t, exampleConfig(t), "nx.json", source{old: taskTree("nx.json", list(build...)), updated: taskTree("nx.json", list(append(build, "{workspaceRoot}/tools/*.{[jt]s,sh}")...))}, true)
+	checkTaskPlan(t, exampleConfig(t), "nx.json", source{old: taskTree("nx.json", list(build...), config, ""), updated: taskTree("nx.json", list(build[:2]...), config, "")}, true)
 }
 
 // What Nx 24.0.6 takes of nxFiles by a pattern under the workspace's root, or

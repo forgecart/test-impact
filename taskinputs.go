@@ -85,8 +85,11 @@ func (s *selection) onlyGrew(c Change) bool {
 	if c.Path != workspaceFile {
 		projects = []string{c.Path}
 	}
+	if s.retoldBy(c.Path, is) {
+		return false
+	}
 	came := map[arrival]bool{}
-	return !retold(c.Path, is) && s.fromBoth(c, func(before func(file string) []byte) bool {
+	grew := s.fromBoth(c, func(before func(file string) []byte) bool {
 		older := func(file string) []byte {
 			if file == c.Path || file == workspaceFile {
 				return before(file)
@@ -97,7 +100,46 @@ func (s *selection) onlyGrew(c Change) bool {
 			was, ok := readInputs(older, project)
 			return !ok || !was.grew(is[project], project, came)
 		})
-	}) && !s.touched(c, came) && !s.unseen(came, files)
+	})
+	// What came to a list of nx.json came to that of every project: such a
+	// pattern is asked under any folder alone.
+	maps.DeleteFunc(came, func(a arrival, _ bool) bool {
+		return a.root != "**" && came[arrival{root: "**", glob: a.glob}]
+	})
+	return grew && !s.touched(c, came) && !s.unseen(came, files)
+}
+
+// retoldBy reports whether a generator has a changed file of the task runner
+// among its inputs by name (retold), or had it before the change: the change may
+// take the name out of a list, or the project away, and what the generator
+// leaves holds what the file said all the same.
+func (s *selection) retoldBy(changed string, is map[string]said) bool {
+	reads := []func(file string) []byte{s.in.Source.Old}
+	if base, ok := s.in.Source.(BaseSource); ok {
+		reads = append(reads, base.Base)
+	}
+	return retold(changed, is) || slices.ContainsFunc(reads, func(before func(file string) []byte) bool {
+		had := maps.Clone(is)
+		for _, other := range s.in.Changes {
+			manifest := path.Base(other.Path) == "package.json"
+			if inTestdata(other.Path) || !manifest && !s.taskFile(other.Path) {
+				continue
+			}
+			text := before(other.Path)
+			if text != nil && manifest && ownLists(text) {
+				return true
+			}
+			if text == nil || !s.taskFile(other.Path) {
+				continue
+			}
+			was, ok := readInputs(before, other.Path)
+			if !ok {
+				return true
+			}
+			had[other.Path] = was
+		}
+		return retold(changed, had)
+	})
 }
 
 // toldSince picks for a changed file of the task runner that runs no test by
@@ -221,7 +263,8 @@ func arrivalOf(kind []string, root string) arrival {
 // covers reports whether the pattern may take a file, or where that may be a
 // folder one that lies in it (mayTake).
 func (a arrival) covers(file string, folder bool) bool {
-	return mayTake(strings.Split(a.root+"/"+a.glob, "/"), strings.Split(file, "/"), folder)
+	// git lists a repository that nobody added with a "/" behind its folder.
+	return mayTake(strings.Split(a.root+"/"+a.glob, "/"), strings.Split(strings.TrimSuffix(file, "/"), "/"), folder, false)
 }
 
 // touched reports whether another file of the change c is of may change what
@@ -255,16 +298,18 @@ func (s *selection) touched(c Change, came map[arrival]bool) bool {
 
 // unseen reports whether a pattern that came to a list takes no file of the
 // tree under test. What it names may lie behind a link then, in a submodule or
-// where git ignores it, and a change of it has another path or none. What came
-// to a list of nx.json came to that of every project, and one of them has to
-// have the file: such a pattern is asked under any folder alone.
+// where git ignores it, and a change of it has another path or none. Of a
+// pattern that came to a list of nx.json one project has to have the file.
 func (s *selection) unseen(came map[arrival]bool, files []string) bool {
 	for a := range came {
-		if a.glob == "" || a.root != "**" && came[arrival{root: "**", glob: a.glob}] {
+		if a.glob == "" {
 			continue
 		}
+		patterns := alternatives(a.root + "/" + a.glob)
 		if !slices.ContainsFunc(files, func(file string) bool {
-			if !a.covers(file, false) {
+			if !slices.ContainsFunc(patterns, func(pattern string) bool {
+				return mayTake(strings.Split(pattern, "/"), strings.Split(file, "/"), false, true)
+			}) {
 				return false
 			}
 			_, folder := s.textsOf(file)
@@ -294,30 +339,48 @@ func (s *selection) textsOf(file string) (texts [][]byte, folder bool) {
 	return texts, folder || texts == nil
 }
 
+// alternatives returns the patterns that one with lists of texts ("{a,b}")
+// stands for, and the pattern itself where it has none or one in another.
+func alternatives(pattern string) []string {
+	before, rest, _ := strings.Cut(pattern, "{")
+	list, after, closed := strings.Cut(rest, "}")
+	if !closed || strings.Contains(list, "{") {
+		return []string{pattern}
+	}
+	var all []string
+	for _, text := range strings.Split(list, ",") {
+		all = append(all, alternatives(before+text+after)...)
+	}
+	return all
+}
+
 // mayTake reports whether a pattern of inputs may take a file, both cut at
 // each "/", or where the file may be a folder any that lies in it. The runner
 // knows more signs than "*" and "?": from a part that holds another on, the
-// pattern may take any file.
-func mayTake(pattern, file []string, folder bool) bool {
+// pattern may take any file. Where sure is set it reports whether the pattern
+// takes the file for certain, and one with a sign that is not read here takes
+// none.
+func mayTake(pattern, file []string, folder, sure bool) bool {
 	switch {
 	case len(pattern) == 0:
 		return len(file) == 0
 	case pattern[0] == "" || pattern[0] == ".":
-		return mayTake(pattern[1:], file, folder)
-	case strings.ContainsAny(pattern[0], `[{(\`):
-		return true
+		return mayTake(pattern[1:], file, folder, sure)
+	case strings.ContainsAny(pattern[0], `{(\`) || !sure && strings.Contains(pattern[0], "["):
+		return !sure
 	case pattern[0] == "**":
-		return mayTake(pattern[1:], file, folder) || len(file) > 0 && mayTake(pattern, file[1:], folder)
+		return mayTake(pattern[1:], file, folder, sure) || len(file) > 0 && mayTake(pattern, file[1:], folder, sure)
 	case len(file) == 0:
 		return folder
 	}
 	takes, _ := path.Match(pattern[0], file[0])
-	return takes && mayTake(pattern[1:], file[1:], folder)
+	return takes && mayTake(pattern[1:], file[1:], folder, sure)
 }
 
 // rooted finds each path under a root that an input gives, but for one that it
-// leaves out ("!").
-var rooted = regexp.MustCompile(`"\{(project|workspace)Root\}/([^"]*)"`)
+// leaves out ("!"). Behind "^" the root is that of each project that this one
+// depends on.
+var rooted = regexp.MustCompile(`"(\^?)\{(project|workspace)Root\}/([^"]*)"`)
 
 // retold reports whether a target that leaves files (outputs) has a changed
 // file of the task runner by its own name among its inputs, in one folder or in
@@ -329,11 +392,16 @@ func retold(changed string, is map[string]said) bool {
 	names := func(project string, list map[string]bool) bool {
 		for entry := range list {
 			for _, found := range rooted.FindAllStringSubmatch(entry, -1) {
-				file := path.Join(found[2])
-				if found[1] == "project" {
-					file = path.Join(is[project].root(project), file)
+				file, root := path.Join(found[3]), is[project].root(project)
+				if found[1] == "^" {
+					root = "**"
 				}
-				if path.Base(file) == path.Base(changed) && mayTake(strings.Split(file, "/"), strings.Split(changed, "/"), false) {
+				if found[2] == "project" {
+					file = path.Join(root, file)
+				}
+				if slices.ContainsFunc(alternatives(file), func(file string) bool {
+					return path.Base(file) == path.Base(changed) && mayTake(strings.Split(file, "/"), strings.Split(changed, "/"), false, false)
+				}) {
 					return true
 				}
 			}

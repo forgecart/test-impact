@@ -200,6 +200,7 @@ func TestAnInputThatCameWithItsFileRunsEveryTest(t *testing.T) {
 		{"by a path that leads up from another folder", nil, map[string]string{nx: more(workspace, orders, `"{workspaceRoot}/tools/../conf/stock.txt"`), "conf/stock.txt": stock}, ""},
 		{"in the folder that the project's file names as its root", nil, map[string]string{apart: more(elsewhere, rooted, `"{projectRoot}/stock.txt"`), "conf/stock.txt": stock}, ""},
 		{"through a link", nil, map[string]string{proto: more(generator, codegen, `"{workspaceRoot}/conf/linked/stock.txt"`), "shared/stock.txt": stock}, ""},
+		{"through a link, by one of two names", nil, map[string]string{proto: more(generator, codegen, `"{workspaceRoot}/conf/{linked,eu}/stock.txt"`), "shared/stock.txt": stock}, ""},
 		{"in a submodule, beside a variable", nil, map[string]string{proto: more(generator, codegen, `"{workspaceRoot}/conf/eu/stock.txt", {"env": "STOCK"}`)}, "conf/eu"},
 		{"by a variable that a landing set and the change takes back", map[string]string{env: "STOCK=eu\n", shop: wants("orders, for eu, of 1")}, map[string]string{proto: more(generator, codegen, `{"env": "STOCK"}`), env: plain}, ""},
 		{"in nx.json, which the generator has among its inputs", map[string]string{proto: more(generator, codegen, `"{workspaceRoot}/nx.json"`)}, map[string]string{nx: more(workspace, orders, orders)}, ""},
@@ -228,8 +229,9 @@ func TestAnInputThatCameWithItsFileRunsEveryTest(t *testing.T) {
 			must(os.RemoveAll(at(c.submodule)))
 		}
 	}
-	// An input that names a file which the change leaves as it is breaks none.
-	w.commit(map[string]string{nx: more(workspace, `"{workspaceRoot}/go.work"`, `"{workspaceRoot}/libs/go.mod"`)})
+	// An input that names a file which the change leaves as it is breaks none,
+	// whatever the name of another file that it brings.
+	w.commit(map[string]string{nx: more(workspace, `"{workspaceRoot}/go.work"`, `"{workspaceRoot}/libs/go.mod"`), "docs/two\nlines.md": "a\n"})
 	generate()
 	if ended := w.results()["libs/shop TestCode"]; ended != "pass" {
 		t.Errorf("an input whose file did not change: the test ends with %q, want it to pass", ended)

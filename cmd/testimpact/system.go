@@ -158,6 +158,12 @@ func (s *system) blob(ctx context.Context, root, rev, file string) ([]byte, erro
 		return nil, err
 	}
 	header, err := s.stdout.ReadString('\n')
+	// An answer that repeats the name holds the line ends of the name too.
+	for left := strings.Count(file, "\n"); err == nil && left > 0 && strings.HasPrefix(header, rev+":"); left-- {
+		var rest string
+		rest, err = s.stdout.ReadString('\n')
+		header += rest
+	}
 	if err != nil {
 		return nil, fail.Wrap(err, codeGit, "git cat-file --batch -z gave no answer for "+rev+":"+file)
 	}
