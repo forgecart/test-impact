@@ -586,7 +586,7 @@ func readMethodAsks(file *ast.File, workspace bool) methodAsks {
 		name := ""
 		switch t := ast.Unparen(e).(type) {
 		case *ast.Ident:
-			if reflects["."] && t.Obj == nil {
+			if reflects["."] {
 				name = t.Name
 			}
 		case *ast.SelectorExpr:
