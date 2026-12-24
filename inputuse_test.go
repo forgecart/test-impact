@@ -25,10 +25,11 @@ type inputCase struct {
 	imports, f    string
 	// test is the test file of TestStale, where it is another one, and ran are
 	// functions that TestStale executed beside F. opened is set where TestApart opened
-	// the project file, whose record is not old.
-	test   string
-	ran    []string
-	opened bool
+	// the project file, whose record is not old, and elsewhere where it executed
+	// libs/q/q.go Walk.
+	test              string
+	ran               []string
+	opened, elsewhere bool
 	// want is a part of the reason that TestStale runs for; "" where it does not run.
 	want string
 }
@@ -78,7 +79,7 @@ func TestATestWithAnOlderRecordRunsForANewInputWhereItsCodeMayOpenTheFile(t *tes
 		{name: "it names a file whose text holds the name", stood: map[string]string{"e2e/list.txt": "e2e/project.json\n"}, imports: byOS, f: "b, _ := os.ReadFile(\"../../e2e/list.txt\"); return len(b)", want: "its code can come to libs/p/p.go F, which may name e2e/list.txt, whose text holds its name, and to libs/p/p.go F, which may open a file"},
 		{name: "it names a file whose text does not", stood: map[string]string{"e2e/list.txt": "e2e/main.go\n"}, imports: byOS, f: "b, _ := os.ReadFile(\"../../e2e/list.txt\"); return len(b)"},
 		{name: "a function that reads a folder and that it ran before, for a flag may hand it another", stood: map[string]string{q: walks, "libs/p/more.go": more}, f: "return 2", test: test("", "func TestStale(t *testing.T) { p.Both() }\n"), ran: []string{"libs/p/more.go#Both", "libs/p/more.go#plain", "libs/p/more.go#More", q + "#G", q + "#Walk"}, want: walked},
-		{name: "a flag two calls away leads the test to a function that reads a folder", stood: map[string]string{q: walks, "libs/p/more.go": "package p\n\nfunc Ready() bool { return on() }\n\nfunc on() bool { return F() == 2 }\n"}, f: "return 2", test: test(byQ, "func TestStale(t *testing.T) {\n\tif p.Ready() {\n\t\tq.Walk(\"..\")\n\t}\n}\n"), ran: []string{"libs/p/more.go#Ready", "libs/p/more.go#on"}, want: walked},
+		{name: "a flag two calls away leads the test to a function that reads a folder", stood: map[string]string{q: walks, "libs/p/more.go": "package p\n\nfunc Ready() bool { return on() }\n\nfunc on() bool { return F() == 2 }\n"}, f: "return 2", test: test(byQ, "func TestStale(t *testing.T) {\n\tif p.Ready() {\n\t\tq.Walk(\"..\")\n\t}\n}\n"), ran: []string{"libs/p/more.go#Ready", "libs/p/more.go#on"}, elsewhere: true, want: walked},
 		{name: "a function that reads a folder, which the landing calls", stood: map[string]string{q: walks}, imports: byQ, f: "return q.G()", want: walked},
 		{name: "a function that reads a folder since the landing", stood: text("func G() int { return 1 }"), landed: map[string]string{q: walks}, imports: byQ, f: "return q.G()", ran: []string{q + "#G"}, want: walked},
 		{name: "the test reads the folder of its package", f: "return 2", test: test(byOS, stale)},
@@ -120,6 +121,9 @@ func TestATestWithAnOlderRecordRunsForANewInputWhereItsCodeMayOpenTheFile(t *tes
 			trees.updated["e2e/project.json"] = edit(t, projectText, `"{workspaceRoot}/schemas/a.json"`, `"{workspaceRoot}/schemas/b.json"`)
 			in.Changes = []testimpact.Change{{Path: "e2e/project.json", Status: 'M'}}
 			apart := []string{"libs/z/z.go#Z"}
+			if c.elsewhere {
+				apart = append(apart, q+"#Walk")
+			}
 			tests := []testimpact.Recorded{
 				passedTest("e2e/a", "TestStale", 10, append([]string{"libs/p/p.go#F"}, c.ran...)),
 				passedTest("e2e/b", "TestApart", 10, apart),
