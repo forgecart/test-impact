@@ -383,11 +383,7 @@ func (s *selection) pickTestEmbedded(dir string, c Change, embeds []*testEmbed) 
 //     (testRefs.own): the package's other code may call it through an
 //     interface.
 func (s *selection) testEmbedReaders(dir string, e *testEmbed) (readers []testReader, why string) {
-	src, refs := s.embedSourceOf(dir), s.testRefsOf(dir)
-	if src.outside == nil {
-		src.testProblem = s.testEmbedProblem(dir, src, refs)
-		src.outside = s.namedOutside(dir, src.files, refs)
-	}
+	src, refs := s.testSourceOf(dir)
 	switch file := src.outside[e.pkg+"."+e.name]; {
 	case src.testProblem != "":
 		return nil, src.testProblem
@@ -399,11 +395,31 @@ func (s *selection) testEmbedReaders(dir string, e *testEmbed) (readers []testRe
 		return nil, file + ", which is no test file, names " + e.name
 	}
 	reach := refs.reach([]changedDecl{{key: "the //go:embed variable " + e.name, triggers: []string{e.name}}})
+	return s.testReaders(dir, reach, "reads the variable", " of "+e.file)
+}
+
+// testSourceOf reads the package in dir, and what keeps its test files from
+// saying by name which of its tests come to something (testProblem, outside).
+func (s *selection) testSourceOf(dir string) (*embedSource, *testRefs) {
+	src, refs := s.embedSourceOf(dir), s.testRefsOf(dir)
+	if src.outside == nil {
+		src.testProblem = s.testEmbedProblem(dir, src, refs)
+		src.outside = s.namedOutside(dir, src.files, refs)
+	}
+	return src, refs
+}
+
+// testReaders returns the tests of the package in dir among the declarations
+// that reach holds, each with its way, which end ends. why says why every test
+// of the package stands for them (testEmbedReaders), for a declaration that
+// does what does says.
+func (s *selection) testReaders(dir string, reach testReach, does, end string) (readers []testReader, why string) {
+	src, refs := s.testSourceOf(dir)
 	for _, at := range slices.Sorted(maps.Keys(reach.next)) {
 		d := refs.decls[at]
 		// Code reaches a method by the name of its type.
 		name, _, method := strings.Cut(d.key, ".")
-		reads := d.key + " of " + d.file + " reads the variable"
+		reads := d.key + " of " + d.file + " " + does
 		switch file := src.outside[d.pkg+"."+name]; {
 		case d.start || d.fails:
 			return nil, reads + ", and runs as every test's process starts"
@@ -413,7 +429,7 @@ func (s *selection) testEmbedReaders(dir string, e *testEmbed) (readers []testRe
 			return nil, file + ", which is no test file, names " + name + ", and " + reads
 		}
 		if s.head[dir+" "+d.key] {
-			readers = append(readers, testReader{d.key, refs.way(reach, at) + " of " + e.file})
+			readers = append(readers, testReader{d.key, refs.way(reach, at) + end})
 		}
 	}
 	return readers, ""
@@ -794,6 +810,25 @@ func patternTakes(pattern, rel string) bool {
 	}
 	return false
 }
+
+// EmbedPatterns returns the patterns of a Go file's //go:embed directives,
+// whatever its build constraint says; ok is false for a file that does not
+// parse.
+func EmbedPatterns(src []byte) (patterns []string, ok bool) {
+	parsed, ok := parseForEmbeds("", src)
+	if !ok {
+		return nil, false
+	}
+	for _, d := range embedDirectives(parsed.file) {
+		patterns = append(patterns, d.patterns...)
+	}
+	return patterns, true
+}
+
+// EmbedTakes reports whether a //go:embed pattern takes the file rel, named
+// from the directory of the package the pattern stands in: the file itself,
+// or a directory above it.
+func EmbedTakes(pattern, rel string) bool { return patternTakes(pattern, rel) }
 
 // readersOf returns the keys of the functions of files that can read the
 // //go:embed variable name, sorted, or why they cannot be told (the
