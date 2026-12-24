@@ -71,9 +71,11 @@ import (
 // Every test that executed the package is picked, as before, where that
 // cannot be shown (embedReaders): for a file added or removed (a pattern
 // that names a file it no longer finds fails the build of every binary that
-// links the package); where no //go:embed variable of the package's source
-// takes the file, or a test file's does as well as one of the package's
-// own (test code is no function of the map); where a Go file of the package
+// links the package), but for one added that the config lists as keyed
+// (keyed.go): of that too a test sees no more than a reader does; where no
+// //go:embed variable of the package's source takes the file, or a test file's
+// does as well as one of the package's own (test code is no function of the
+// map); where a Go file of the package
 // does not parse, or a landing changed one in more than its comments since
 // the map's commit, whose functions the map holds (sameFunctions), or the
 // change edited one in more than its functions, declarations and imports, or
@@ -554,10 +556,11 @@ func (s *selection) namedOutside(dir string, files []parsedFile, refs *testRefs)
 // embedReaders returns the //go:embed variables of the package in dir that
 // take the changed file, each with the functions that can read it; why
 // says why every test that executed the package must run instead, "" for
-// no reason. No variable and no reason: the package's source has no
-// variable that takes the file, and the rule stands as it always was.
+// no reason. No variable and no reason: the file came and is no keyed one, or
+// it went, or the package's source has no variable that takes it, and the rule
+// stands as it always was.
 func (s *selection) embedReaders(dir string, c Change) ([]embedVar, string) {
-	if c.Status != 'M' {
+	if c.Status != 'M' && (c.Status != 'A' || s.keyedEntry(c.Path) == nil) {
 		return nil, ""
 	}
 	src := s.embedSourceOf(dir)
