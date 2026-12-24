@@ -741,6 +741,7 @@ Generated code and what it is generated from.
   `proto.importsEvery`: generated packages that import every package of proto code, or that hold code made from any `.proto` file.
 
 **Proto files.** A changed `.proto` file code is generated from picks the tests that executed its generated code (the package its `go_package` names, the registration every process runs left out) and the tests that read its descriptor.
+Where a service of it gained an rpc, or one of its rpcs takes or returns something else, it also picks the cheapest test of each binary that links the package: a type written by hand to serve the service, such as a fake, may no longer do so, and the binary then no longer builds.
 When its `go_package` names no directory of the workspace, nothing says which code it makes, and every test runs.
 A `.proto` file under a `testdata` directory is a fixture, which the go command leaves out, and so is, with `proto.root` set, a `.proto` file outside the root: no code is generated from either, whatever its `go_package` says.
 It is judged like any other file: it picks the tests that opened it, and with `otherFiles: full` a fixture outside the planned module runs every test unless `quiet` lists it.
@@ -864,14 +865,14 @@ The lookup then always picks the cheapest test of each binary, and also the test
 - lists or counts what a descriptor (gRPC's `ServiceDesc` too), the registry of them or a Go type holds;
 - hands a descriptor to a package outside the workspace, or to a method whose package its text does not show, or renders a template: each may list what the descriptor holds;
 - has a name that came in a text;
-- names a message that gained a field, or the client or handler interface of a service that gained an rpc;
+- names a message that gained a field, or a type with a method for each rpc of a service that gained one: an interface of its client or its server, whatever name the generator gives it (`GreeterHandler`, `DRPCGreeterServer`, twirp's `Greeter`), `Unimplemented<Service>Handler`, or a type of the workspace that embeds one of these;
 - runs the go command on packages or loads them, or names a generated file, its package or a directory of generated code in a text;
 
 those that stand on [shared](#shared) state such a function built;
 those that executed generated code the plan cannot read (another generator's, such as a mock or a `_grpc.pb.go` file), opened a `go.mod` file, as the go command does, or a directory the tree does not hold, or executed a package that embeds a file the tree does not hold, which may be generated too;
 and, for a message that gained a field, those that executed code generated from a `.proto` file that imports its file.
 
-A test that sees what came in a way no text shows is left out: through a library that lists the registry of its own accord, or that is handed a descriptor by code whose declarations do not say so, or by a method whose name one of the workspace's own has that takes a descriptor; by a name that is read from a file or put together from parts; or by the methods of a type that embeds `Unimplemented<Service>Handler`.
+A test that sees what came in a way no text shows is left out: through a library that lists the registry of its own accord, or that is handed a descriptor by code whose declarations do not say so, or by a method whose name one of the workspace's own has that takes a descriptor; or by a name that is read from a file or put together from parts.
 
 Every test whose binary links the package is picked, as for an initialiser that may do anything, in any other case:
 

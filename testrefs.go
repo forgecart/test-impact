@@ -161,6 +161,14 @@ func readTestRefs(tests, others []parsedFile, was map[string][]byte, known *type
 		}
 	}
 	refs.own, refs.aliases = ownTypes(tests, others, was, known.files())
+	// A test file asks the compiler whether a type of its own satisfies an
+	// interface by a nil converted to it: var _ io.Reader = (*fake)(nil).
+	var sources [][]byte
+	for _, f := range tests {
+		sources = append(sources, f.src)
+	}
+	structs, beside := structTypes(sources, known.files()), known.structTypes()
+	isStruct := func(name string) bool { return structs[name] || beside != nil && beside(name) }
 	for _, f := range tests {
 		if f.src == nil {
 			continue
@@ -173,7 +181,7 @@ func readTestRefs(tests, others []parsedFile, was map[string][]byte, known *type
 			refs.why = why
 			return refs
 		}
-		scope := newInitScope(f.file.Imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
+		scope := newInitScope(f.file.Imports, known, nilConversions{isStruct: isStruct, bare: true})
 		for _, decl := range f.file.Decls {
 			refs.add(f.path, decl, scope)
 		}

@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/forgecart/test-impact/internal/protofile"
 )
 
 // Change is one file that differs between the map's commit and the tree
@@ -539,6 +541,10 @@ type selection struct {
 	// (protoSeers).
 	protos *protoSources
 	left   func(file string) bool
+	// byTest has users follow a declaration of a test file that names a
+	// changed one to the tests that can run it (pickRunners), and not to
+	// every test of the package (protoSeers).
+	byTest bool
 	// start is what the startup rules read of the trees (startup.go),
 	// shared with the selection of stale.
 	start *startState
@@ -2165,6 +2171,10 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 			// of its spread, where a test executes it only sometimes, says
 			// what it uses.
 			sometimes := ", which a test executes in one run and not in another, uses " + what + ", changed in " + b.origin
+			if s.byTest && strings.HasSuffix(file, "_test.go") {
+				reached = s.pickRunners(user, file, uses, why, onlyDirect) || reached
+				continue
+			}
 			if strings.HasSuffix(file, "_test.go") {
 				decls, helper := len(uses.Decls) > 0, false
 				for _, fn := range uses.Funcs {
@@ -2625,8 +2635,10 @@ func sortedKeys(set map[string]bool) []string {
 // protoFile: a changed proto file code is generated from (ProtoSource)
 // reaches the tests that executed its generated code, the registration
 // every process runs left out, and the tests that read its descriptor
-// (descriptorReaders). Where its go_package names no directory of the
-// workspace, nothing says which code it makes, and every test runs.
+// (descriptorReaders), and where a service of it gained an rpc, one test of
+// each binary that links that code (pickServed). Where its go_package names no
+// directory of the workspace, nothing says which code it makes, and every test
+// runs.
 func (s *selection) protoFile(c Change, plan *Plan) bool {
 	src := s.in.Source.New(c.Path)
 	if src == nil {
@@ -2640,7 +2652,42 @@ func (s *selection) protoFile(c Change, plan *Plan) bool {
 	reached := s.pickFuncs(s.generatedFuncs(c.Path, gen), func(key string) string {
 		return "executed " + show(key) + ", generated from " + c.Path + ", which changed"
 	})
-	return s.descriptorReaders(c.Path, gen, pkg) || reached
+	reached = s.descriptorReaders(c.Path, gen, pkg) || reached
+	return s.pickServed(c, gen) || reached
+}
+
+// pickServed picks the cheapest test of each binary that links the package
+// gen, to which the code of a changed proto file goes, or one under it, where
+// a service of the file has an rpc that came, or that takes or returns
+// something else by now (protofile.NewCalls). A type written by hand to serve
+// the service, as a fake is, lacks the method of that rpc: where it is handed
+// on as the service's interface, its package no longer builds, and no test of
+// the binary runs. No record shows that, and the package need not name what
+// changed. A file that cannot be read may have such an rpc. The binaries of a
+// landing since the map's commit were built when it landed, and make no record
+// older than its code (selectSince).
+func (s *selection) pickServed(c Change, gen string) bool {
+	before, after := s.in.Source.Old(c.Path), s.in.Source.New(c.Path)
+	if s.sinceBase || before == nil || after == nil {
+		return false
+	}
+	why := c.Path + " changed and cannot be read"
+	old, readBefore := protofile.Parse(before)
+	updated, readAfter := protofile.Parse(after)
+	if readBefore && readAfter {
+		services := protofile.NewCalls(old, updated)
+		if len(services) == 0 {
+			return false
+		}
+		why = "an rpc of " + strings.Join(services, ", ") + " came or changed in " + c.Path
+	}
+	reached := false
+	for _, dir := range slices.Sorted(maps.Keys(s.in.Map.Packages)) {
+		if dir == gen || path.Dir(dir) == gen {
+			reached = s.pickCheapest(dir, why+", and code that serves it by hand may no longer build: the cheapest test of its binary, which links the generated code") || reached
+		}
+	}
+	return reached
 }
 
 // generatedFuncs are the recorded functions generated from a proto file into
