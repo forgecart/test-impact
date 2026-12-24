@@ -58,8 +58,9 @@
 // it), or a data file that a test file of the test's package embeds
 // (embedreaders.go), which reach one by what its record says it opened,
 // or a file in or under a package that came between
-// M and B, which the map does not know and of which M holds no Go file but
-// test files (a file of the change in such a package is reached through
+// M and B: one of which M holds no Go file that the tests are built with but
+// test files, that got another since, and that no recorded test of another
+// package links (a file of the change in such a package is reached through
 // them). That the map does not know a package is not enough: it knows the
 // packages its module's tests build with, and none of the repository's
 // others, however long they stood. A test file of another package than
@@ -136,9 +137,11 @@
 //   - its binary links a package that imports a package for the first time,
 //     and what that links anew may act at start (an init function, an
 //     initialiser that may run code or fail by inertStrict, a link
-//     directive, cgo, a linked file that is not Go, generated code, a
-//     package outside the workspace, more than one package) or move a
-//     package in the order the packages start in (orderKept, startup.go),
+//     directive, cgo, a linked file that is not Go, generated code, more
+//     than one package of the workspace, or what the source of a package
+//     outside it shows of these, or a source that is not at hand:
+//     outside.go) or move a package in the order the packages start in
+//     (orderKept, startup.go; movers, outside.go),
 //     and so may an import that any file of the importing package gained
 //     or lost since the map's commit, or a file of it that came with a
 //     //go: directive other than an embed pattern or that is linked and is
@@ -165,8 +168,10 @@
 //     has the rule and every fallback to the whole package: a file added or
 //     removed, an exported or escaping variable, an init function or an
 //     initialiser that reads it, reflection, a test file that names it or
-//     embeds the file, code of the package that changed since the map's
-//     commit, a map without the package's functions). One that a test file
+//     embeds the file, code of the package that a landing changed since the
+//     map's commit, a map without the package's functions). Where the change
+//     edits the package's code too, it is one that can in either version.
+//     One that a test file
 //     of the package embeds reaches the package's own tests that name the
 //     variable, directly or through other declarations of its test files, or
 //     the cheapest of them where none does, and no other test where only
@@ -221,7 +226,9 @@
 //     builds, where the map holds what the holder of the test's package
 //     executed (Map.Holders), only a change the holder executed (held.go);
 //   - a changed function is one a test was seen to execute in one recording
-//     and not in another, both of which passed (Map.Sometimes): it reaches
+//     and not in another, both of which passed (Map.Sometimes; a mark that a
+//     landing made by rewriting the test goes where no test needs it,
+//     Rewritten): it reaches
 //     every test that executed its package; a changed Go file lies in a
 //     package of which the test executed a function the tree no longer has
 //     under that name (Test.Lost);
@@ -399,7 +406,9 @@ type Map struct {
 	// recording of a test showed executed and another of the same test did
 	// not, both of which passed (Carry): a background pass that fired or
 	// did not. A change to one reaches every test that executed its
-	// package, whichever recording happened to hold it.
+	// package, whichever recording happened to hold it. A function that is
+	// one only because a landing rewrote a test, and that no test needs to
+	// be one, is left out (Rewritten).
 	Sometimes []int `json:"sometimes,omitempty"`
 	// CoverVersion is the version of what the recorder records of a test's
 	// coverage (CoverVersion) that the map's tests were recorded at: the
@@ -1204,7 +1213,8 @@ func joinPackage(a, b Package) Package {
 // function the landing added, or one that a recorder which records more of
 // a test showed, says nothing of what the test does from run to run. One
 // the test executed before and not this time is marked whatever the
-// versions.
+// versions. So is what a test did in one recording alone because the landing
+// rewrote it: Rewritten names the marks of these that no test needs.
 //
 // One thing goes that a recording does not give again: the mark of a test that
 // reads the system catalogs, which runs the test for every migration. It goes

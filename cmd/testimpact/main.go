@@ -1729,7 +1729,12 @@ func carry(cfg *testimpact.Config, g *git, root string, before, fresh *testimpac
 	if g.failed != nil {
 		return nil, g.failed
 	}
-	return testimpact.Carry(cfg, before, fresh, all, head, gone, known)
+	m, err := testimpact.Carry(cfg, before, fresh, all, head, gone, known)
+	if err != nil {
+		return nil, err
+	}
+	m.ForgetSometimes(testimpact.Rewritten(testimpact.Input{Module: m.Module, Config: cfg, Map: m, Tests: head, Source: src, Changes: changes}, before, fresh))
+	return m, nil
 }
 
 func writeMap(m *testimpact.Map, file string, stdout io.Writer) error {
@@ -2240,6 +2245,9 @@ type trees struct {
 	// proven is another run of the change, an earlier commit's (-proven) or
 	// one to come (-full-later); nil without one. buildList asks it.
 	proven *testimpact.Proven
+	// outside are the packages outside the workspace listed so far, by their
+	// import path, for each build of the tests (Outside).
+	outside []map[string]*outsidePackage
 	// since are the files that landed between the map's commit and the
 	// change's base (testimpact.Input.Since). selectorBuildList asks them.
 	since []testimpact.Change
@@ -2262,6 +2270,9 @@ func (t *trees) Base(file string) []byte {
 }
 
 func (t *trees) New(file string) []byte {
+	if strings.HasPrefix(file, "/") {
+		return t.outsideFile(file)
+	}
 	if t.head != "" {
 		text, read := t.texts[file]
 		if !read {
@@ -2328,6 +2339,9 @@ func (t *trees) FixturesIn(dir string) ([]string, bool) {
 // commit. Where it gives no answer, a directory reads as empty, and failed
 // says so (show).
 func (t *trees) files(dir string) []string {
+	if strings.HasPrefix(dir, "/") {
+		return t.outsideFiles(dir)
+	}
 	if t.head != "" {
 		if t.listed == nil {
 			t.listCommit()

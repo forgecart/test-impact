@@ -30,11 +30,13 @@ import (
 // binary's tests only when what it links anew can do something at start: an
 // init function, an initialiser that can run code or fail (inertStrict), a
 // link directive, cgo, a file that is linked and is not Go, generated code
-// the tree under test does not hold, a package outside the workspace; or
+// the tree under test does not hold; or
 // when the new package can make the packages that were there start in
 // another order (orderKept), or another edge out of the importer that
-// differs from the map's commit can (edgeRule). Multi-package closures stay
-// broad for now. Of the initialisers that run code, one that makes its value
+// differs from the map's commit can (edgeRule). Closures of more than one
+// package of the workspace stay broad for now. A package outside it is judged
+// by its source, with all it brings, and the order by what starts later for it
+// (outside.go). Of the initialisers that run code, one that makes its value
 // by the listed calls of a pure one (besideListed) picks at most the
 // cheapest test of the binary: it acts on nothing else, and where it may
 // fail it fails alike in every test.
@@ -118,13 +120,20 @@ type startState struct {
 	// tests are built from in one of the two trees (decidesLinks), nil until it
 	// is asked for.
 	decides func(dir string) bool
+	// moved are the judgements of what an import of a package outside the
+	// workspace has start later, by "<tree> <importer> <binary's package>"
+	// (firstOutside).
+	moved map[string]string
+	// modules say why a package may read which modules a binary is built from,
+	// "" where it does not, by its directory (modulesTold).
+	modules map[string]string
 }
 
 func newStartState() *startState {
 	return &startState{
 		facts: map[string]*startFacts{}, counted: map[string][]countedFile{}, g0: map[string][]countedFile{},
 		closures: map[string]closureJudgement{}, deps: map[string]depWalk{}, kept: map[string]string{},
-		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{}, failing: map[string]map[string]string{},
+		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{}, failing: map[string]map[string]string{}, moved: map[string]string{}, modules: map[string]string{},
 	}
 }
 
@@ -238,7 +247,7 @@ func (s *selection) newImport(file, imported string) bool {
 	// quiet are the places of the tests of each quiet binary.
 	binaries, quiet := map[string]bool{}, map[string][]int{}
 	keeper := ""
-	inner, inWorkspace := s.in.Config.PackageDir(imported)
+	inner, _ := s.in.Config.PackageDir(imported)
 	for _, at := range s.ix.linkers[dir] {
 		binary := s.in.Map.Tests[at].Package
 		binaries[binary] = true
@@ -249,11 +258,11 @@ func (s *selection) newImport(file, imported string) bool {
 			continue
 		}
 		_, listed := s.ix.linked[binary]
-		if !known || !listed || !inWorkspace {
+		if !known || !listed {
 			picked = s.pick(at, reason) || picked
 			continue
 		}
-		why, j := s.firstLink(at, file, inner)
+		why, j := s.firstLink(at, file, imported)
 		if why != "" {
 			picked = s.pick(at, reason+": "+why) || picked
 			continue
@@ -265,7 +274,8 @@ func (s *selection) newImport(file, imported string) bool {
 	still := 0
 	for _, binary := range sortedKeys(mapKeys(quiet)) {
 		probe := ""
-		if failing := s.mayFail(dir, quiet[binary][0]); s.startFacts(inner).probe {
+		anew := s.newlyLinked(quiet[binary][0], imported).members
+		if failing := s.mayFail(dir, quiet[binary][0]); slices.ContainsFunc(anew, func(member string) bool { return s.startFacts(member).probe }) {
 			probe = "what that links anew makes its values at start by calls that act on nothing else, and that may fail there alike in every test of the binary"
 		} else if failing != "" {
 			probe = "what that links anew does nothing at start, but by what it brings the initialiser of " + failing + " may fail there, alike in every test of the binary"
@@ -280,6 +290,8 @@ func (s *selection) newImport(file, imported string) bool {
 	if still > 0 {
 		order := "(" + imported + " starts before " + keeper + " in the linker's order, " + dir + " waits for " + keeper + ", and " + keeper + " waits for every import of " + imported + ")"
 		switch keeper {
+		case "":
+			order = "that matters (what starts later for it only makes values of its own then)"
 		case dir:
 			order = "(" + imported + " starts before " + dir + " in the linker's order, and " + dir + " waits for every import of " + imported + ")"
 		case inner:
@@ -416,19 +428,23 @@ func (s *selection) failsBy(dir string) map[string]string {
 	return failing
 }
 
-// firstLink judges what a first-time import of the workspace package in
-// dir imported links anew into the binary of the test at place at: why
-// that may act at start, "" when it does not, and then the package that
-// keeps the order the packages start in (orderKept).
-func (s *selection) firstLink(at int, file, imported string) (why, keeper string) {
-	closure := s.newlyLinked(at, imported)
+// firstLink judges what a first-time import of a package links anew into the
+// binary of the test at place at: why that may act at start, "" when it does
+// not, and then the package that keeps the order the packages start in
+// (orderKept), "" for a package outside the workspace (firstOutside).
+func (s *selection) firstLink(at int, file, importPath string) (why, keeper string) {
+	closure := s.newlyLinked(at, importPath)
 	if closure.why != "" {
 		return closure.why, ""
+	}
+	importer := path.Dir(file)
+	imported, ok := s.in.Config.PackageDir(importPath)
+	if !ok {
+		return s.firstOutside(importer, s.in.Map.Tests[at].Package, closure.members), ""
 	}
 	if len(closure.members) > 1 {
 		return "it links more than one package anew", ""
 	}
-	importer := path.Dir(file)
 	keeper, kept := s.orderKept(importer, imported)
 	switch value := s.importerDelta(importer).value; {
 	case kept:
@@ -443,10 +459,10 @@ func (s *selection) firstLink(at int, file, imported string) (why, keeper string
 	return "", keeper
 }
 
-// newlyLinked judges what a first-time import of the workspace package in
-// dir imported links anew into the binary of the test at place at
-// (linkedAnew), by what does nothing at start (startFacts.why). The walk
-// ends at the second package: firstLink judges no closure of more.
+// newlyLinked judges what a first-time import of a package links anew into
+// the binary of the test at place at (linkedAnew), by what does nothing at
+// start (startFacts.why). Of a package of the workspace the walk ends at the
+// second one: firstLink judges no closure of more.
 func (s *selection) newlyLinked(at int, imported string) closureJudgement {
 	key := s.in.Map.Tests[at].Package + " " + imported
 	if judged, ok := s.start.closures[key]; ok {
@@ -456,24 +472,27 @@ func (s *selection) newlyLinked(at int, imported string) closureJudgement {
 		links, known := s.ix.links(at, importPath)
 		return links && known
 	}
-	judged := s.linkedAnew(links, imported, 2, func(facts *startFacts) string { return facts.why })
+	most := 2
+	if _, ok := s.in.Config.PackageDir(imported); !ok {
+		most = 0
+	}
+	judged := s.linkedAnew(links, imported, most, func(facts *startFacts) string { return facts.why })
 	s.start.closures[key] = judged
 	return judged
 }
 
-// linkedAnew returns the packages a first-time import of the workspace
-// package in dir imported links anew into a binary: imported and every
-// package it imports, directly or through others, that the binary does not
-// link yet (links), every file of every build followed. The closure may act
-// at start (why) when a package of it is outside the workspace or does
-// something at start by acts; the walk ends there, and at the package that
-// makes most of them, 0 for no end.
+// linkedAnew returns the packages a first-time import of a package links
+// anew into a binary: imported and every package it imports, directly or
+// through others, that the binary does not link yet (links), every file of
+// every build followed, and of a package outside the workspace those of the
+// tests' own. The closure may act at start (why) when the source of a package
+// of it is not at hand (packageAt) or does something at start by acts; the
+// walk ends there, and at the package that makes most of them, 0 for no end.
 func (s *selection) linkedAnew(links func(importPath string) bool, imported string, most int, acts func(*startFacts) string) closureJudgement {
 	var judged closureJudgement
-	cfg := s.in.Config
-	seen := map[string]bool{cfg.ImportPath(imported): true}
-	for queue := []string{cfg.ImportPath(imported)}; len(queue) > 0; queue = queue[1:] {
-		inner, ok := cfg.PackageDir(queue[0])
+	seen := map[string]bool{imported: true}
+	for queue := []string{imported}; len(queue) > 0; queue = queue[1:] {
+		inner, ok := s.packageAt(queue[0])
 		if !ok {
 			judged.why = queue[0] + " is no package of the workspace, and the binary does not link it yet"
 			break
@@ -508,11 +527,11 @@ func (s *selection) linkedAnew(links func(importPath string) bool, imported stri
 // did not wait for runs nothing more, but it makes the package start later
 // than it did: after what it imports now, and so after whatever starts
 // before that. It is quiet only where no package waited for the test
-// file's, which is itself new to the binary. One outside the workspace that
-// the binary does not link is not read, and may do anything. What a package
-// of the workspace does at start is judged by startFacts.acts: a pure
-// initialiser registers nothing and changes no state another package reads
-// (pure.go), so that only a test that names the import can see what it made.
+// file's, which is itself new to the binary. What a package linked anew does
+// at start is judged by startFacts.acts: a pure initialiser registers nothing
+// and changes no state another package reads (pure.go), so that only a test
+// that names the import can see what it made. Where one of them is outside the
+// workspace, the order is judged by what starts later (movers).
 func (s *selection) testImport(dir, importPath string, external bool) closureJudgement {
 	if importPath == "unsafe" || s.testWalk(dir, external, true)[importPath] {
 		return closureJudgement{}
@@ -528,13 +547,18 @@ func (s *selection) testImport(dir, importPath string, external bool) closureJud
 	if unknown != "" {
 		return closureJudgement{why: unknown}
 	}
-	inner, ok := s.in.Config.PackageDir(importPath)
-	if !ok {
-		return closureJudgement{why: importPath + " is no package of the workspace, and the binary does not link it yet"}
-	}
-	judged := s.linkedAnew(func(importPath string) bool { return linked[importPath] }, inner, 0, func(facts *startFacts) string { return facts.acts })
-	if judged.why == "" {
+	judged := s.linkedAnew(func(importPath string) bool { return linked[importPath] }, importPath, 0, func(facts *startFacts) string { return facts.acts })
+	switch {
+	case judged.why != "":
+	case !slices.ContainsFunc(judged.members, outsidePath):
 		judged.why = s.testOrder(dir, external, judged.members)
+	case !external:
+		judged.why = s.movers(dir, false, dir)
+	case s.importerIn(dir, true, true):
+		judged.why = s.movers(dir, true)
+	}
+	if judged.why == "" {
+		judged.why = s.modulesTold(dir, judged.members)
 	}
 	return judged
 }
@@ -935,7 +959,7 @@ func (s *selection) joinedLinks(dir string) string {
 // the standard library alone, so one whose path starts with no domain, and
 // that every test binary of the map links.
 func (s *selection) mainLinks(importPath string) bool {
-	if first, _, _ := strings.Cut(importPath, "/"); strings.Contains(first, ".") {
+	if domain(importPath) {
 		return false
 	}
 	for _, linked := range s.ix.linked {
@@ -958,7 +982,9 @@ func (s *selection) externalTest(dir string, src []byte) bool {
 // of every build: what it imports, and why it may do something when a
 // process starts, "" when it does nothing (no init function, no
 // initialiser that can run code or fail, but for one that besideListed
-// leaves out, no link directive, no cgo, no linked file but Go).
+// leaves out, no link directive, no cgo, no linked file but Go). Of a package
+// outside the workspace it is every file the tests are built from, and all
+// it imports, directly or through others (OutsideSource).
 func (s *selection) startFacts(dir string) *startFacts {
 	if facts, ok := s.start.facts[dir]; ok {
 		return facts
@@ -967,7 +993,8 @@ func (s *selection) startFacts(dir string) *startFacts {
 	facts := &startFacts{readable: len(files) > 0}
 	parsed := map[string]*ast.File{}
 	imports := map[string]bool{}
-	values := false
+	// own is set for values that ownStart lists.
+	values, own := false, false
 	for _, file := range files {
 		src := s.in.Source.New(file)
 		tree, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution|parser.ParseComments)
@@ -977,6 +1004,11 @@ func (s *selection) startFacts(dir string) *startFacts {
 		}
 		parsed[file] = tree
 		values = values || len(valued(tree)) > 0
+		for _, value := range valued(tree) {
+			if outsidePath(dir) && slices.Contains(ownStart[dir[1:]], value.Names[0].Name) {
+				value.Values, own = nil, true
+			}
+		}
 		for _, spec := range tree.Imports {
 			if importPath, err := strconv.Unquote(spec.Path.Value); err == nil {
 				imports[importPath] = true
@@ -987,11 +1019,15 @@ func (s *selection) startFacts(dir string) *startFacts {
 		facts.imports = sortedKeys(imports)
 		facts.bare = len(imports) == 0 && !values
 	}
+	if outsidePath(dir) {
+		facts.imports, _ = s.in.Source.(OutsideSource).Outside(dir[1:])
+	}
 	facts.why, facts.acts, facts.fails = s.startWork(dir, files, parsed)
 	s.start.facts[dir] = facts
 	if facts.why != "" {
 		facts.why, facts.probe = s.besideListed(dir, files, parsed)
 	}
+	facts.probe, facts.fails = facts.probe || own, facts.fails || own
 	return facts
 }
 
@@ -1113,7 +1149,7 @@ func fileStartWork(file string, parsed *ast.File, known *typeResolver) (why, act
 	for _, group := range parsed.Comments {
 		for _, comment := range group.List {
 			for _, directive := range []string{"//go:linkname", "//go:cgo_"} {
-				if strings.HasPrefix(comment.Text, directive) {
+				if strings.HasPrefix(comment.Text, directive) && !(outsidePath(file) && quietLink(parsed, comment.Text)) {
 					why = file + " has a " + strings.Fields(comment.Text)[0] + " directive"
 					return why, why, false
 				}
@@ -1271,6 +1307,15 @@ func (s *selection) judgeEdges(importer, imported string) string {
 			}
 		}
 		return e.file + " also imports " + e.path + " for the first time, and " + importer + " may then start at another point"
+	}
+	return s.lostEdge(importer)
+}
+
+// lostEdge is judgeEdges for the imports that the files of importer lost.
+func (s *selection) lostEdge(importer string) string {
+	delta, waits := s.importerDelta(importer), s.depsFrom(importer, importer, "", "").deps
+	if delta.why != "" {
+		return delta.why
 	}
 	for _, e := range delta.lost {
 		if !waits[e.path] {
