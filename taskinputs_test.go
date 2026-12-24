@@ -419,9 +419,15 @@ func TestAFolderThatGitListsAsOneFileMayHoldWhatCame(t *testing.T) {
 	// behind its folder.
 	changes, src := changedFrom(taskTree(), map[string]beforeAfter{"nx.json": {workspaceText, list(`"{workspaceRoot}/conf/*/eu.txt"`)}, "conf/us/": {"", submodule}})
 	delete(src.updated, "conf/us/")
-	at := slices.IndexFunc(changes, func(c testimpact.Change) bool { return c.Path == "nx.json" })
-	if testimpact.OnlyGrew(testimpact.Input{Config: exampleConfig(t), Source: src, Changes: changes}, changes[at]) {
+	nx := func(c testimpact.Change) bool { return c.Path == "nx.json" }
+	if testimpact.OnlyGrew(testimpact.Input{Config: exampleConfig(t), Source: src, Changes: changes}, changes[slices.IndexFunc(changes, nx)]) {
 		t.Error("a repository that nobody added may hold what came, and the inputs only grew")
+	}
+	// A pattern of all that lies in folders takes what a link among them leads to,
+	// though it takes a plain file of another folder too.
+	changes, src = changedFrom(taskTree(), map[string]beforeAfter{"nx.json": {workspaceText, list(`"{workspaceRoot}/conf/*/**"`)}, "conf/linked": {"../shared", "../tools"}})
+	if testimpact.OnlyGrew(testimpact.Input{Config: exampleConfig(t), Source: src, Changes: changes}, changes[slices.IndexFunc(changes, nx)]) {
+		t.Error("a link that leads elsewhere now may hold what came, and the inputs only grew")
 	}
 }
 
@@ -451,6 +457,8 @@ func TestAPatternThatTakesNoFileOfTheTreeRunsEveryTest(t *testing.T) {
 		{"a set of signs that takes a file", `"{workspaceRoot}/conf/[a-l]inked"`, beside, "a\n", true},
 		{"a set of signs that takes a link alone", `"{workspaceRoot}/conf/[a-l]inked"`, beside, "../shared", false},
 		{"a group, which is not read", `"{workspaceRoot}/conf/@(linked|notes)"`, beside, "a\n", false},
+		{"a list in another, which is not read", `"{workspaceRoot}/conf/{{eu,notes},linked}"`, beside, "a\n", false},
+		{"a list without an end", `"{workspaceRoot}/conf/{linked"`, beside, "a\n", false},
 	} {
 		grown := edit(t, workspaceText, `"none": []`, `"none": [`+c.input+`]`)
 		checkBeside(t, taskTree(c.with, c.text), "nx.json", grown, map[string]beforeAfter{"docs/notes.md": {"a\n", "b\n"}}, c.grew)
