@@ -1201,11 +1201,8 @@ func (r *unitReader) call(x *ast.CallExpr) {
 		for _, arg := range x.Args {
 			switch {
 			case slices.Contains([]string{"os", "path", "path/filepath", "io/fs"}, from):
-				text, ok := constantText(arg)
+				text, _ := constantText(arg)
 				r.ix.want.path(&r.u.text, text)
-				if ok && f.Sel.Name == "Join" && leadsOut(x.Args) {
-					r.ix.want.folder(&r.u.text, text)
-				}
 			case strings.HasPrefix(f.Sel.Name, "CopyIn"):
 				// pq.CopyIn("table", "column"): a relation by its name.
 				r.relation(arg)
@@ -1213,6 +1210,15 @@ func (r *unitReader) call(x *ast.CallExpr) {
 				// pgx.Identifier(parts): the name is made elsewhere.
 				r.relation(arg)
 			}
+		}
+		if joinsPath(from, f.Sel.Name) {
+			text := r.path(x)
+			r.ix.want.opened(&r.u.text, text)
+			r.ix.want.path(&r.u.text, text)
+		}
+		if root := r.walked(from, f.Sel.Name, x.Args); root != nil {
+			text := r.path(root)
+			r.u.text.walks = r.u.text.walks || text != "." && newOpenPath(text).names == ""
 		}
 		if f.Sel.Name == "CopyFrom" && len(x.Args) == 4 {
 			// conn.CopyFrom(ctx, []string{"table"}, columns, rows).
@@ -1241,11 +1247,51 @@ func (r *unitReader) call(x *ast.CallExpr) {
 	}
 }
 
-// leadsOut reports whether a path that is joined of its parts leads out of the
-// folder in which the test runs: it begins with "..", or with what is no constant.
-func leadsOut(parts []ast.Expr) bool {
-	text, ok := constantText(parts[0])
-	return !ok || text == ".." || strings.HasPrefix(text, "../")
+// joinsPath reports whether the function of a package from outside joins a path of
+// its parts.
+func joinsPath(from, name string) bool {
+	return name == "Join" && (from == "path" || from == "path/filepath")
+}
+
+// walked returns the folder that a call of a function from outside walks over: of
+// filepath.WalkDir and Walk, and of fs.WalkDir over os.DirFS; nil for another call.
+func (r *unitReader) walked(from, name string, args []ast.Expr) ast.Expr {
+	switch {
+	case len(args) == 0 || !strings.HasPrefix(name, "Walk"):
+	case from == "path/filepath":
+		return args[0]
+	case from == "io/fs":
+		call, ok := args[0].(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 {
+			return nil
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "DirFS" {
+			return call.Args[0]
+		}
+	}
+	return nil
+}
+
+// path returns the path that an expression makes, with "*" for what is no constant.
+func (r *unitReader) path(e ast.Expr) string {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.BasicLit:
+		text, _ := constantText(x)
+		return text
+	case *ast.BinaryExpr:
+		return r.path(x.X) + r.path(x.Y)
+	case *ast.CallExpr:
+		if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok && joinsPath(r.outside[id.Name], sel.Sel.Name) {
+				parts := make([]string, len(x.Args))
+				for i, arg := range x.Args {
+					parts[i] = r.path(arg)
+				}
+				return strings.Join(parts, "/")
+			}
+		}
+	}
+	return "*"
 }
 
 // kitCalls notes a call of a function of the code that sets a database up, for

@@ -636,8 +636,8 @@ func (s *selection) usingFiles(ix *codeIndex, files []string) {
 			continue
 		}
 		ix.want.files = append(ix.want.files, f)
-		for _, folder := range strings.Split(path.Dir(file), "/") {
-			ix.want.holders[folder] = folder != "."
+		for _, name := range strings.Split(strings.TrimSuffix(file, path.Ext(file)), "/") {
+			ix.want.holders[name] = true
 		}
 	}
 }
@@ -751,9 +751,10 @@ type oldEvidence struct {
 	// using are the files whose text names it, and unsure those whose text does
 	// not say what it uses.
 	using, unsure map[*usingFile]string
-	// alike says of a declaration whether every recorded test that held a database
-	// ran it: then the cheapest of them answer for it too (dbChange).
-	alike func(u *codeUnit) bool
+	// anew says of a function whether it may do another thing than when the map was
+	// recorded, and in some tests alone: where every recorded test that held a database
+	// ran it, the cheapest of them answer for it too (dbChange).
+	anew func(u *codeUnit) bool
 }
 
 // changedWith returns the units that the change made or changed beside its files of
@@ -781,19 +782,14 @@ func (s *selection) evidence(c Change, r *dbReach, used map[int]bool, ix *codeIn
 			e.unsure[f] = why
 		}
 	}
-	e.alike = func(u *codeUnit) bool {
-		ran := map[int]bool{}
-		if place, ok := s.ix.place[u.file+"#"+u.name]; ok {
-			for _, at := range s.ix.byFunc[place] {
-				ran[at] = true
-			}
+	asked := map[*codeUnit]bool{}
+	e.anew = func(u *codeUnit) bool {
+		is, ok := asked[u]
+		if !ok {
+			is = u.anew() && !s.ranByAll(u.file+"#"+u.name)
+			asked[u] = is
 		}
-		for at, t := range s.in.Map.Tests {
-			if (t.DB != nil || len(t.DBs) > 0) && t.Passed && !ran[at] {
-				return false
-			}
-		}
-		return len(ran) > 0
+		return is
 	}
 	readers := map[string]string{}
 	if fm := s.in.Config.forDatabase(s.in.Config.dbOf(c.Path)).Database.FilesMap; fm != nil && s.in.Config.dbKind(c.Path) == "migration" {
@@ -825,15 +821,33 @@ func (s *selection) evidence(c Change, r *dbReach, used map[int]bool, ix *codeIn
 	return e
 }
 
+// ranByAll reports whether every recorded test that held a database ran the function.
+func (s *selection) ranByAll(key string) bool {
+	place, ok := s.ix.place[key]
+	if !ok {
+		return false
+	}
+	ran := map[int]bool{}
+	for _, at := range s.ix.byFunc[place] {
+		ran[at] = true
+	}
+	for at, t := range s.in.Map.Tests {
+		if (t.DB != nil || len(t.DBs) > 0) && t.Passed && !ran[at] {
+			return false
+		}
+	}
+	return len(ran) > 0
+}
+
 // opens says which of the files the unit may open below the directory from, by a name
 // that no text shows whole, of those that are in of, each with what its text does; ""
-// for none. A file of typed queries is read as a file only by code of its own package.
+// for none.
 func (u *codeUnit) opens(from string, files []*usingFile, of map[*usingFile]string) string {
 	if len(u.text.paths) == 0 {
 		return ""
 	}
 	for _, f := range files {
-		if of[f] != "" && (from == u.dir || !f.typed) && slices.ContainsFunc(u.text.paths, func(s string) bool { return f.takenBy(from, s) }) {
+		if of[f] != "" && slices.ContainsFunc(u.text.paths, func(p openPath) bool { return f.takenBy(from, from == u.dir, p) }) {
 			return "may open " + f.path + ", which " + of[f]
 		}
 	}
@@ -934,7 +948,7 @@ func (e *oldEvidence) in(ix *codeIndex, dir string) func(roots []*codeUnit) stri
 		// thing since a landing, in some of the tests alone.
 		named = maps.Clone(named)
 		for _, u := range ix.units {
-			if to := read[u.id]; to != nil && u.kind == unitFunc && !u.setup && !u.test && named[u] == "" && u.anew() && !e.alike(u) {
+			if to := read[u.id]; to != nil && u.kind == unitFunc && !u.setup && !u.test && named[u] == "" && e.anew(u) {
 				named[u] = "came since the map was recorded, and can come to " + to.file + " " + to.name + ", which " + e.read[to]
 			}
 		}

@@ -71,8 +71,22 @@ func TestAnOldRecordRunsForATableThatATextNamesInAnotherForm(t *testing.T) {
 		{name: "counted", body: "_ = \"ANALYZE tasks\"", want: namesTasks},
 		{name: "counted, another", body: "_ = \"ANALYZE slots\""},
 		{name: "cleaned", body: "_ = \"VACUUM FULL tasks\"", want: namesTasks},
-		{name: "by the sequence of a table that is handed on", body: "_ = \"SELECT pg_get_serial_sequence($1, 'id')\"", want: "which reads the catalog (pg_get_serial_sequence)"},
+		{name: "by the sequence of a table that is handed on", body: "_ = \"SELECT pg_get_serial_sequence($1, 'id')\"", want: "which hands pg_get_serial_sequence a name from elsewhere"},
 		{name: "by the sequence of a table", body: "_ = \"SELECT pg_get_serial_sequence('slots', 'id')\""},
+		{name: "by a sequence that is handed on", body: "_ = \"SELECT nextval($1)\"", want: "which hands nextval a name from elsewhere"},
+		{name: "by a sequence that is put in", imports: []string{`"fmt"`}, body: "_ = fmt.Sprintf(\"SELECT nextval('%s')\", t.Name())", want: "which hands nextval a name from elsewhere"},
+		{name: "by a sequence", body: "_ = \"SELECT nextval('slot_numbers')\""},
+		{name: "by the sequence of a table, behind another function", body: "_ = \"SELECT setval(pg_get_serial_sequence('slots', 'id'), 1)\""},
+		{name: "by the sequence of the table, behind another function", body: "_ = \"SELECT setval(pg_get_serial_sequence('tasks', 'id'), 1)\"", want: namesTasks},
+		{name: "by a sequence that a block computes", body: "_ = \"DO $$ DECLARE x text; BEGIN PERFORM nextval(x); END $$\"", want: "which hands nextval a name from elsewhere"},
+		{name: "by the shards of all tables", body: "_ = \"SELECT 1 FROM pg_dist_shard\"", want: "which reads the catalog (pg_dist_shard)"},
+		{name: "the servers of a cluster", body: "_ = \"SELECT 1 FROM pg_dist_node\""},
+		{name: "the type of a column", body: "_ = \"CREATE TEMP TABLE x (id int, was tasks)\"", want: namesTasks},
+		{name: "the type of a variable", body: "_ = \"DO $$ DECLARE x int; was tasks; BEGIN SELECT 1 INTO x; END $$\"", want: namesTasks},
+		{name: "the type of an argument", body: "_ = \"DROP FUNCTION f(tasks)\"", want: namesTasks},
+		{name: "one of the parents of a table", body: "_ = \"CREATE TABLE x () INHERITS (slots, tasks)\"", want: namesTasks},
+		{name: "in the second statement", body: "_ = \"SET x = 1;\\nALTER TABLE slots INHERIT tasks\"", want: namesTasks},
+		{name: "a column of its name in a query", body: "_ = \"SELECT tasks FROM slots\""},
 		{name: "one of the words that are joined", imports: []string{`"strings"`}, body: "x := \"slots\"; _ = strings.Join([]string{\"UPDATE\", x, \"SET a = 1\"}, \" \")", want: taken},
 		{name: "in a list of names", imports: pgx, body: "_ = []pgx.Identifier{{\"tasks\"}}", want: namesTasks},
 		{name: "in a list of other names", imports: pgx, body: "_ = []pgx.Identifier{{\"slots\"}}"},
@@ -95,6 +109,81 @@ func TestAnOldRecordRunsForAnSQLFileElsewhere(t *testing.T) {
 		{name: "by the end of the folder's path", body: "_ = \"ops/seeds\"", files: seeds, want: namesTasks},
 		{name: "a folder of that name below the test's own", imports: join, body: "_ = filepath.Join(\"testdata\", \"seeds\")", files: seeds},
 		{name: "another folder", imports: join, body: "_ = filepath.Join(\"..\", \"..\", \"ops\", \"more\")", files: seeds},
+	})
+}
+
+// A path says where it leads by the folders that it names, wherever it starts, and
+// by the name of the file without its end.
+func TestAnOldRecordRunsForAnSQLFileByThePathToIt(t *testing.T) {
+	t.Parallel()
+	const (
+		asks = "INSERT INTO tasks VALUES (1);\n"
+		ops  = "may open ops/seeds/ask.sql, " + namesTasks
+	)
+	seeds := map[string]string{"ops/seeds/ask.sql": asks}
+	near := map[string]string{"e2e/seeds/ask.sql": asks}
+	below := map[string]string{"e2e/a/sub/sub.go": "package sub\n", "e2e/a/sub/ask.sql": asks}
+	queries := map[string]string{"libs/team/queries/tasks.sql": "-- name: ListTasks :many\nSELECT id FROM tasks;\n"}
+	join, format := []string{`"path/filepath"`}, []string{`"fmt"`}
+	const of = "x := t.Name(); _ = "
+	holdAll(t, []oldUse{
+		{name: "beside the package, by a format", imports: format, body: of + "fmt.Sprintf(\"../seeds/%s.sql\", x)", files: near, want: "may open e2e/seeds/ask.sql, " + namesTasks},
+		{name: "beside the package, by a pattern", imports: join, body: "filepath.Glob(\"../seeds/*.sql\")", files: near, want: namesTasks},
+		{name: "beside the package, by a pattern of one letter", imports: join, body: "filepath.Glob(\"../seeds/as?.sql\")", files: near, want: namesTasks},
+		{name: "beside the package, another folder", imports: format, body: of + "fmt.Sprintf(\"../more/%s.sql\", x)", files: near},
+		{name: "at the root, by a pattern", imports: join, body: "filepath.Glob(\"../../*.sql\")", files: map[string]string{"ask.sql": asks}, want: "may open ask.sql, " + namesTasks},
+		{name: "in a package below the test's, by a pattern", imports: join, body: "filepath.Glob(\"sub/*.sql\")", files: below, want: "may open e2e/a/sub/ask.sql, " + namesTasks},
+		{name: "in a package below the test's, by a path of parts", imports: join, body: of + "filepath.Join(\"sub\", x+\".sql\")", files: below, want: namesTasks},
+		{name: "in a package below the test's, which the path does not name", imports: join, body: "filepath.Glob(\"more/*.sql\")", files: below},
+		{name: "in folders of any name below one", imports: join, body: "filepath.Glob(filepath.Join(\"..\", \"..\", \"ops\", \"*\", \"*.sql\"))", files: seeds, want: ops},
+		{name: "by a walk over a folder above, of parts", imports: join, body: "filepath.WalkDir(filepath.Join(\"..\", \"..\", \"ops\"), nil)", files: seeds, want: ops},
+		{name: "by a walk over a folder above", imports: join, body: "filepath.WalkDir(\"../../ops\", nil)", files: seeds, want: ops},
+		{name: "by a walk over another folder above", imports: join, body: "filepath.WalkDir(filepath.Join(\"..\", \"..\", \"seed\"), nil)", files: seeds},
+		{name: "by a walk over a folder below one that is not said", imports: join, body: "x := t.Name(); filepath.WalkDir(filepath.Join(x, \"ops\"), nil)", files: seeds, want: ops},
+		{name: "behind a folder that is not said, and one above it", imports: join, body: of + "filepath.Join(filepath.Dir(x), \"..\", \"seeds\", x+\".sql\")", files: seeds, want: ops},
+		{name: "by a path of parts of which one is such a path", imports: join, body: "x := \"seeds\"; _ = filepath.Join(filepath.Join(\"..\", \"..\", \"ops\"), x, x+\".sql\")", files: seeds, want: ops},
+		{name: "behind the root, which is added", body: of + "x + \"/ops/seeds/\" + x + \".sql\"", files: seeds, want: ops},
+		{name: "behind the root, which is added, by one folder", body: of + "x + \"/seeds/\" + x + \".sql\"", files: seeds, want: ops},
+		{name: "behind the root, by a format", imports: format, body: of + "fmt.Sprintf(\"%s/ops/seeds/%s.sql\", x, x)", files: seeds, want: ops},
+		{name: "behind the root, by a format with one folder", imports: format, body: of + "fmt.Sprintf(\"%s/seeds/%s.sql\", x, x)", files: seeds, want: ops},
+		{name: "below a folder that starts with a point", imports: format, body: of + "fmt.Sprintf(\"../../../.ops/seeds/%s.sql\", x)", files: map[string]string{".ops/seeds/ask.sql": asks}, want: namesTasks},
+		{name: "by a constant folder of another package", imports: []string{storePath}, body: of + "store.Seeds + x + \".sql\"", files: beside(seeds, storeFile, "package store\n\nconst Seeds = \"../../../ops/seeds/\"\n"), want: "libs/store/store.go Seeds, which " + ops},
+		{name: "behind the folder of the repository", imports: join, body: of + "filepath.Join(x, \"repo\", \"ops\", \"seeds\", x+\".sql\")", files: seeds, want: ops},
+		{name: "by a folder of that name in another", imports: join, body: of + "filepath.Join(x, \"ops\", \"more\", \"seeds\", x+\".sql\")", files: map[string]string{"ops/seeds/x/ask.sql": asks}},
+		{name: "by its name without the end", imports: []string{storePath}, body: "store.Load(\"seeds\", \"ask\")", files: beside(seeds, storeFile, "package store\n\nimport \"os\"\n\nfunc Load(dir, name string) { os.ReadFile(os.Getenv(\"ROOT\") + \"/\" + dir + \"/\" + name + \".sql\") }\n"), want: "e2e/a/a_test.go TestOld, which " + ops},
+		{name: "by its path without the end", body: "println(\"seeds/ask\")", files: seeds, want: ops},
+		{name: "by a path to another file without the end", body: "println(\"more/ask\")", files: seeds},
+		{name: "a folder of its name alone", body: "println(\"seeds\")", files: seeds},
+
+		{name: "a file of typed queries", imports: format, body: of + "fmt.Sprintf(\"../../libs/team/queries/%s.sql\", x)", files: queries, want: "may open libs/team/queries/tasks.sql, " + namesTasks},
+		{name: "a file of typed queries, by one folder", imports: join, body: of + "filepath.Join(x, \"queries\")", files: queries, want: namesTasks},
+		{name: "a file of typed queries, by its path without the end", body: "println(\"queries/tasks\")", files: queries, want: namesTasks},
+		{name: "a file of typed queries, and a URL of its name", imports: format, body: "println(\"/team/\", \"/tasks\", fmt.Sprintf(\"%s/team\", t.Name()))", files: queries},
+		{name: "a file of typed queries, and a word of its name", body: "println(\"team\", \"tasks\")", files: queries},
+	})
+}
+
+// Who walks over a folder above the migrations reads them all.
+func TestAnOldRecordRunsForAWalkOverTheMigrations(t *testing.T) {
+	t.Parallel()
+	const reads = "which names db/migrations"
+	join, root := []string{`"path/filepath"`}, map[string]string{"e2e/a/root_test.go": "package a\n\nconst root = \"../..\"\n"}
+	holdAll(t, []oldUse{
+		{name: "over the folder above them", imports: join, body: "filepath.WalkDir(\"../../db\", nil)", want: reads},
+		{name: "over the folder above them, of parts", imports: join, body: "filepath.WalkDir(filepath.Join(\"..\", \"..\", \"db\"), nil)", want: reads},
+		{name: "over the folder above them, below one that is not said", imports: join, body: "x := t.Name(); filepath.WalkDir(filepath.Join(x, \"db\"), nil)", want: reads},
+		{name: "over another folder", imports: join, body: "filepath.WalkDir(filepath.Join(\"..\", \"..\", \"libs\"), nil)"},
+		{name: "over a folder of that name of its own", imports: join, body: "filepath.WalkDir(\"db\", nil)"},
+		{name: "a URL of the folder's name", body: "println(\"/db\")"},
+		{name: "over the SQL files of a folder that the call does not name", imports: join, body: "filepath.WalkDir(root, func(p string, _ fs.DirEntry, _ error) error { println(filepath.Ext(p) == \".sql\"); return nil })",
+			files: root, want: "e2e/a/a_test.go TestOld, which walks over SQL files from a folder that it does not name"},
+		{name: "over the SQL files of a file system", imports: []string{`"io/fs"`, `"os"`, `"strings"`}, body: "fs.WalkDir(os.DirFS(root), \".\", func(p string, _ fs.DirEntry, _ error) error { println(strings.HasSuffix(p, \".sql\")); return nil })",
+			files: root, want: "which walks over SQL files from a folder that it does not name"},
+		{name: "over the files of another kind", imports: join, body: "filepath.WalkDir(root, func(p string, _ fs.DirEntry, _ error) error { println(filepath.Ext(p) == \".go\"); return nil })", files: root},
+		{name: "over the SQL files of a folder of its own", imports: join, body: "filepath.WalkDir(\"testdata\", func(p string, _ fs.DirEntry, _ error) error { println(filepath.Ext(p) == \".sql\"); return nil })"},
+		{name: "over the SQL files beside it", imports: join, body: "filepath.WalkDir(\".\", func(p string, _ fs.DirEntry, _ error) error { println(filepath.Ext(p) == \".sql\"); return nil })"},
+		{name: "over the SQL files that the test holds", imports: []string{`"io/fs"`, `"strings"`}, body: "fs.WalkDir(files, \".\", func(p string, _ fs.DirEntry, _ error) error { println(strings.HasSuffix(p, \".sql\")); return nil })",
+			files: map[string]string{"e2e/a/files_test.go": "package a\n\nimport \"embed\"\n\n//go:embed testdata\nvar files embed.FS\n", "e2e/a/testdata/ask.sql": "SELECT 1 FROM slots"}},
 	})
 }
 

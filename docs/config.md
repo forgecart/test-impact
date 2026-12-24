@@ -964,15 +964,15 @@ Start code counts for every test of the binary where it opens a connection to a 
 Which branch the code takes does not matter: a landing may have moved the flag, the constant or the row that decides it.
 
 **What uses the file's tables.** A declaration with a text of SQL that names one of them, or a view, a function, an index, a type or a table by which a statement comes to one: through a trigger, a default, a check, a foreign key, a view or a partition that a landing brought.
-A text is a string constant, one put together from constants, a file that `//go:embed` takes, an SQL file that the code names, by the folder that holds it too, or a query of sqlc that it calls.
+A text is a string constant, one put together from constants, a file that `//go:embed` takes, an SQL file that the code names, or a query of sqlc that it calls.
 A file of another kind that the code names and that lies with a package, such as one of rows in YAML, is read too where it came or changed since the map: a word of it may be the table's name.
 
 **Where the code does not say it.** Then the test is picked too, and the reason names the place:
 
 - a statement whose table is put in when it is made (`"DELETE FROM " + table`, `FROM %s`, `FROM {{.Table}}`), or that a library makes of Go values or of files of rows, where the tool knows it for one by its import path (gorm, ent, bun, sqlboiler, squirrel, testfixtures and the like);
-- a read of the system catalog (`pg_class`, `information_schema`);
-- a path to the folder of the changed file, or a function of `filesMap`;
-- the opening of a file by a name that is put together (`name + ".sql"`), or of all files of a folder, where such a file lies with the test's package or beside the code that opens it, and names one of the tables or does not say its table;
+- a read of the system catalog (`pg_class`, `information_schema`), or a function that is handed the name of a table or a sequence from elsewhere (`nextval($1)`);
+- a path to the folder of the changed file or to one above it, a walk over SQL files from a folder that the call does not name, or a function of `filesMap`;
+- a path by which it may open an SQL file, or a file of rows, that names one of the tables or does not say its table: one that names a folder above that file, wherever the path starts (`"../../ops/seeds/%s.sql"`, `filepath.Join(root, "seeds")`), the file without its end (`"seeds/orders"`), or, where the file lies with the test's package or beside the code that opens it, the end of its name (`name + ".sql"`);
 - the start of another program;
 - a package that holds C or assembler code, a Go file that does not parse, or one that ties a function to another package of the workspace (`go:linkname`);
 - a package that lacks generated code in the tree under test, as the functions of the map show, but for that of sqlc and of proto files;
@@ -996,10 +996,11 @@ For what it does in some tests alone, a test is picked that can
 
 **What is missed.** A test with an older record that comes to a changed table in one of these ways alone, and whose record does not show the use:
 
-- by a statement whose verb is put in too (`fmt.Sprintf("%s %s", verb, table)`) or is written by itself, or one that names no table: by an operator that the database has of its own, or by a column whose type is the row of a table;
+- by a statement whose verb is put in too (`fmt.Sprintf("%s %s", verb, table)`) or is written by itself, or one that names no table: by an operator that the database has of its own, or by the type of a column that a query declares (`AS x(was orders)`);
 - by an `UPDATE` of a key that is not named `id` and that other tables follow (`ON UPDATE CASCADE`);
-- by a walk over a folder above the migrations;
-- by a statement whose whole text, or whose table, comes from outside the code: the environment, a row, a query file of sqlc that code of another package opens by a name that is put together, or a file that is no SQL file and that stood when the map was recorded or lies with no package;
+- by a walk over a folder above the migrations that the call does not name, in code that does not hold the end of an SQL file's name;
+- by an SQL file elsewhere, or by one of typed queries, of which no path in the code shows the name or a folder;
+- by a statement whose whole text, or whose table, comes from outside the code: the environment, a row, or a file that is no SQL file and that stood when the map was recorded or lies with no package;
 - by a package outside the workspace that was linked before, that is none of those above, and that makes the statement or names the table itself, where no recorded test of the module shows that use;
 - by code that a generator other than sqlc writes, that the tree under test does not hold, and that no recorded test executed;
 - by an option of the `setupCode` that is a field, or a method that sends nothing itself, and that no recorded test used, or by a method of it that is handed on as a value and has the name of a field;

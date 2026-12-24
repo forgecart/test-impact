@@ -37,8 +37,8 @@ type sought struct {
 	odd                                   []string
 	// files are the files of the tree that no database is made from and whose text
 	// uses one of the names, or may (usingFiles), and holders the names of the
-	// folders that hold one; changed are the changed files of a database, and
-	// folders the folders they lie in.
+	// folders above one, and theirs without the end; changed are the changed files of
+	// a database, and folders the folders they lie in.
 	files            []*usingFile
 	holders, folders map[string]bool
 	changed          []string
@@ -65,14 +65,15 @@ type codeText struct {
 	blind string
 	// folder is a folder or a file of a database that it opens by its path.
 	folder string
-	// paths are the texts by which it may open a file of SQL or of rows, whole or
-	// not: a folder that holds one of sought.files, a pattern, a name or the end
-	// of one (".sql").
-	paths []string
+	// paths are the texts by which it may open one of sought.files.
+	paths []openPath
 	// opens is set where it opens a connection to a database, and sends where
 	// it may send a statement at all; looks where it, or a library that it uses,
 	// looks at the type of a value.
 	opens, sends, looks bool
+	// walks is set where it walks over a folder that the call does not name, and ends
+	// where it holds the end of an SQL file's name: by both it may read any.
+	walks, ends bool
 }
 
 // unmade returns the part of a statement of the unit that is not all there; ""
@@ -87,10 +88,15 @@ func (t *codeText) unmade() string {
 // unread says why what the text does with a database cannot be read off it; "" where
 // it can.
 func (t *codeText) unread() string {
-	if t.blind == "" && t.unmade() != "" {
+	switch {
+	case t.blind != "":
+		return t.blind
+	case t.unmade() != "":
 		return "has a statement that takes a name when it is made (" + t.unmade() + ")"
+	case t.walks && t.ends:
+		return "walks over SQL files from a folder that it does not name"
 	}
-	return t.blind
+	return ""
 }
 
 // sendingMethods are the methods and functions by which the libraries of a database
@@ -281,9 +287,10 @@ func (w *sought) read(t *codeText, s string) {
 	words := textWords(s)
 	w.single(t, words)
 	sql, verb, loose := false, false, false
-	for _, x := range words {
+	for i, x := range words {
 		sql, verb = sql || sqlWords[x.text] || keepingWords[x.text], verb || verbWords[x.text]
-		loose = loose || x.text == "rowtype" || x.text == "setof"
+		begins := i == 0 || strings.HasSuffix(strings.TrimSpace(s[words[i-1].end:x.start]), ";")
+		loose = loose || x.text == "rowtype" || x.text == "setof" || begins && makingWords[x.text]
 	}
 	var removed map[string]bool
 	if sql {
@@ -302,9 +309,11 @@ func (w *sought) read(t *codeText, s string) {
 			continue
 		}
 		for _, word := range strings.Split(x.text, ".") {
-			// "pg_get_serial_sequence($1, 'id')" takes its table from elsewhere.
-			if catalogWords[word] || word == "pg_get_serial_sequence" && !strings.HasPrefix(strings.TrimLeft(s[x.end:], " \t\r\n("), "'") {
+			if catalogWords[word] || moreCatalogWords[word] {
 				t.blind = first(t.blind, "reads the catalog ("+word+")")
+			}
+			if takingWords[word] && called && !handsName(s, words, i) {
+				t.blind = first(t.blind, "hands "+word+" a name from elsewhere")
 			}
 		}
 		if !loose && !relationAt(s, words, i) {
@@ -342,6 +351,40 @@ func (w *sought) nameIn(word string) string {
 // keepingWords are the words of the statements that keep a relation in order, and
 // that hold none of sqlWords ("REFRESH MATERIALIZED VIEW totals").
 var keepingWords = map[string]bool{"materialized": true, "analyze": true, "vacuum": true, "reindex": true}
+
+// makingWords are the words that begin the statements which make, change or drop an
+// object, or run a block. They give the name of a table more places than a query does
+// ("CREATE TABLE x (was tasks)", "DROP FUNCTION f(tasks)", "DECLARE t tasks%TYPE"), so
+// it counts wherever it stands in one.
+var makingWords = map[string]bool{"create": true, "alter": true, "drop": true, "do": true, "comment": true, "vacuum": true}
+
+// moreCatalogWords are names of the catalog that catalogWords lacks, and of that of
+// Citus, by which a statement sees tables that it does not name.
+var moreCatalogWords = map[string]bool{
+	"pg_statistic": true, "pg_statistic_ext": true, "pg_stats": true, "pg_stats_ext": true, "pg_partitioned_table": true, "pg_partition_tree": true,
+	"pg_partition_root": true, "pg_partition_ancestors": true, "pg_rules": true, "pg_publication_rel": true, "pg_publication_tables": true, "pg_shdepend": true,
+	"pg_aggregate": true, "pg_operator": true, "pg_range": true, "pg_stat_all_indexes": true, "pg_statio_all_tables": true, "pg_stat_xact_user_tables": true,
+	"pg_stat_xact_all_tables": true, "pg_stat_user_functions": true, "pg_get_ruledef": true, "pg_get_partkeydef": true, "pg_get_function_arguments": true,
+	"pg_get_function_identity_arguments": true, "pg_get_function_result": true, "pg_describe_object": true, "pg_identify_object": true, "pg_table_is_visible": true,
+	"pg_dist_partition": true, "pg_dist_shard": true, "pg_dist_placement": true, "pg_dist_object": true, "pg_dist_colocation": true,
+	"citus_tables": true, "citus_shards": true, "citus_schemas": true,
+}
+
+// takingWords are functions that a statement hands the name of a table or of a
+// sequence: "pg_get_serial_sequence($1, 'id')" takes it from elsewhere.
+var takingWords = map[string]bool{
+	"pg_get_serial_sequence": true, "nextval": true, "currval": true, "setval": true, "create_distributed_table": true, "create_reference_table": true,
+	"undistribute_table": true, "citus_add_local_table_to_metadata": true,
+}
+
+// handsName reports whether the call of one of takingWords at i shows the name that it
+// hands on: a constant, or what another of them returns
+// ("setval(pg_get_serial_sequence('tasks', 'id'), 1)").
+func handsName(s string, words []textWord, i int) bool {
+	to := strings.TrimLeft(s[words[i].end:], " \t\r\n(")
+	return strings.HasPrefix(to, "'") && !strings.HasPrefix(to, "'"+string(hole)) ||
+		i+1 < len(words) && takingWords[words[i+1].text] && len(s)-len(to) == words[i+1].start
+}
 
 // relationBefore are the words of SQL after which a relation can stand.
 var relationBefore = map[string]bool{
@@ -545,24 +588,87 @@ type usingFile struct {
 	text        codeText
 }
 
-// takenBy reports whether a text of codeText.paths may be of the file, for code that
-// opens files below the directory from: a folder that holds it, or, for a file that
-// lies with the package there, a pattern or the end of its name.
-func (f *usingFile) takenBy(from, s string) bool {
-	base := path.Base(s)
-	if strings.ContainsAny(base, "*%") {
-		base = path.Ext(base)
+// openPath is a text by which code may open a file, whole or not: a folder above it,
+// a pattern, its name or the end of that (".sql").
+type openPath struct {
+	text string
+	// folder is what stands before the name of the file, as far as the text shows it,
+	// and end how the name ends.
+	folder, end string
+	// names are the last folders that it names one behind the other, "db/seeds" of
+	// "../../db/seeds/%s.sql"; the last of them may be a file without the end of its
+	// name. away is set where they are more than one, or where something stands before
+	// them that does not say where they lie: the root, what leads out of a folder, or
+	// what is put in. sure is set where they are a path, and no word of another text
+	// or part of a URL ("/tasks").
+	names      string
+	away, sure bool
+}
+
+// pathOpen are the bytes of a path that stand for others: those of a pattern and of
+// a format, and "*" for what is put in (unitReader.path).
+const pathOpen = "*%?["
+
+func newOpenPath(s string) openPath {
+	p := openPath{text: s}
+	p.folder, p.end = path.Split(s)
+	if strings.ContainsAny(p.end, pathOpen) {
+		p.end = path.Ext(p.end)
 	}
-	return strings.HasPrefix(f.path, path.Join(from, s)+"/") || f.owner == from && strings.HasSuffix(f.path, base)
+	if at := strings.IndexAny(p.folder, pathOpen); at >= 0 {
+		p.folder = p.folder[:strings.LastIndexByte(p.folder[:at], '/')+1]
+	}
+	parts := strings.Split(s, "/")
+	if path.Ext(path.Base(s)) != "" {
+		parts = parts[:len(parts)-1]
+	}
+	named := func(i int) bool { return strings.Trim(parts[i], ".") != "" && !strings.ContainsAny(parts[i], pathOpen) }
+	end := len(parts)
+	for end > 0 && !named(end-1) {
+		end--
+	}
+	start := end
+	for start > 0 && named(start-1) {
+		start--
+	}
+	several := end-start > 1
+	p.names, p.away = strings.Join(parts[start:end], "/"), start > 0 || several
+	p.sure = several || start > 0 && (strings.Contains(s, "..") || parts[0] == "*" || strings.HasSuffix(s, ".sql"))
+	return p
+}
+
+// takenBy reports whether the text may be of the file, for code that runs in the
+// directory from. There it is a folder that holds the file, or a pattern or the end
+// of its name, for a file below the folder that stands before that, or for any that
+// lies with the package there; a file of typed queries counts so for code of its own
+// package alone (own). Anywhere it counts by the name of the file, and by those of the
+// folders above it where the path does not start in from: code that finds the root of
+// the repository, or that another package's test runs.
+func (f *usingFile) takenBy(from string, own bool, p openPath) bool {
+	in, lies := path.Join(from, p.folder), path.Dir(f.path)
+	switch {
+	case f.typed && !own:
+	case strings.HasPrefix(f.path, path.Join(from, p.text)+"/"),
+		p.end != "" && strings.HasSuffix(f.path, p.end) && (f.owner == from || p.folder != "" && (in == "." || strings.HasPrefix(f.path, in+"/"))):
+		return true
+	}
+	switch {
+	case p.names == "" || f.typed && !p.sure:
+		return false
+	case p.away && (strings.Contains("/"+lies+"/", "/"+p.names+"/") || strings.HasSuffix("/"+p.names, "/"+lies)):
+		// A folder above it, or its own behind one above the repository's.
+		return true
+	}
+	return strings.HasSuffix("/"+strings.TrimSuffix(f.path, path.Ext(f.path)), "/"+p.names)
 }
 
 // opened reads a text of a unit as the path of a file: one whose name it holds
-// whole says what it says, and so does one in a folder by whose last names the path
-// leads, as in "../../db/seeds" for code that another package's test runs. Which
-// other files it may open the package of the test decides (oldEvidence.lying).
+// whole says what it says. Which other files it may open the package of the test
+// decides too (codeUnit.opens).
 func (w *sought) opened(t *codeText, s string) {
 	base := path.Base(s)
-	if ext := path.Ext(base); strings.ContainsAny(base, "*%") && (ext == "" || strings.ContainsAny(ext, "*%")) {
+	t.ends = t.ends || strings.HasSuffix(s, ".sql")
+	for ext := path.Ext(base); strings.ContainsAny(base, pathOpen) && (ext == "" || strings.ContainsAny(ext, pathOpen)); ext = path.Ext(base) {
 		// All that the folder holds ("testdata/*").
 		s = path.Dir(s)
 		base = path.Base(s)
@@ -570,14 +676,7 @@ func (w *sought) opened(t *codeText, s string) {
 	if !w.holders[base] && !strings.Contains(s, ".sql") && !slices.Contains(dataFiles, path.Ext(base)) {
 		return
 	}
-	t.paths = append(t.paths, s)
-	folder := strings.TrimLeft(s, "./")
-	if path.Ext(base) != "" {
-		folder = path.Dir(folder)
-	}
-	if strings.Contains(folder, "/") {
-		w.folder(t, folder)
-	}
+	t.paths = append(t.paths, newOpenPath(s))
 	for _, file := range w.files {
 		if strings.Contains(s, path.Base(file.path)) {
 			t.takes(file)
@@ -593,21 +692,12 @@ func (t *codeText) takes(file *usingFile) {
 	t.open, t.blind = first(t.open, file.text.unmade()), first(t.blind, file.text.blind)
 }
 
-// folder reads the last folders of a path that leads out of the folder of the
-// test, as in filepath.Join("..", "db", "seeds", name+".sql"): the files of
-// sought.files in any folder of that name count, for where it starts is not said.
-func (w *sought) folder(t *codeText, name string) {
-	for _, file := range w.files {
-		if strings.HasSuffix("/"+path.Dir(file.path), "/"+name) {
-			t.takes(file)
-		}
-	}
-}
-
 // path reads a text as a path of the repository: of a changed file of a
 // database by its base name, or of the folder it lies in or a file there, as
-// far as the text says it ("db/migrations", "../../migrations/a").
+// far as the text says it ("db/migrations", "../../migrations/a"), or of a folder
+// above that one ("../../db"), over which code may walk.
 func (w *sought) path(t *codeText, s string) {
+	p := newOpenPath(s)
 	for _, file := range w.changed {
 		if strings.Contains(s, path.Base(file)) {
 			t.folder = first(t.folder, file)
@@ -615,6 +705,9 @@ func (w *sought) path(t *codeText, s string) {
 	}
 	elems := strings.Split(strings.Trim(s, "/"), "/")
 	for _, folder := range sortedKeys(w.folders) {
+		if p.names != "" && p.sure && strings.Contains("/"+folder+"/", "/"+p.names+"/") {
+			t.folder = first(t.folder, folder)
+		}
 		parts := strings.Split(folder, "/")
 		for i, elem := range elems {
 			if elem != parts[len(parts)-1] {
