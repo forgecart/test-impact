@@ -30,6 +30,12 @@ type outsidePackage struct {
 	Incomplete bool
 }
 
+// outsideLinks is an answer of Outside.
+type outsideLinks struct {
+	linked []string
+	ok     bool
+}
+
 // Outside is testimpact.OutsideSource. The go command answers, from the tree's
 // module files alone and without the network (goInModules): the toolchain holds
 // the source of the standard library, and the module cache that of another
@@ -40,7 +46,26 @@ type outsidePackage struct {
 // Each build the tests may be run in is asked for: that of every pass
 // (Config.Variants), with the race detector and without it, and both with cgo
 // and without it where the config does not say (testimpact.ConstraintsGate).
+//
+// A plan asks for the same package many times over: the answer for one is kept
+// until more are listed. The caller leaves the list as it is.
 func (t *trees) Outside(importPaths ...string) ([]string, bool) {
+	if len(importPaths) != 1 {
+		return t.linkOutside(importPaths)
+	}
+	of, kept := t.links[importPaths[0]]
+	if !kept {
+		of.linked, of.ok = t.linkOutside(importPaths)
+		if t.links == nil {
+			t.links = map[string]outsideLinks{}
+		}
+		t.links[importPaths[0]] = of
+	}
+	return of.linked, of.ok
+}
+
+// linkOutside is Outside, worked out from what is listed.
+func (t *trees) linkOutside(importPaths []string) ([]string, bool) {
 	cgo := []string{"0", "1"}
 	if t.cfg.Build.Constraints == testimpact.ConstraintsGate {
 		cgo = cgo[:1]
@@ -81,6 +106,7 @@ func (t *trees) listOutside(listed map[string]*outsidePackage, cgo string, tags,
 	if len(missing) == 0 {
 		return
 	}
+	clear(t.links)
 	defer func() {
 		for _, importPath := range missing {
 			if listed[importPath] == nil {

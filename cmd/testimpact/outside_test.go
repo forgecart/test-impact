@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/forgecart/test-impact"
 	"github.com/forgecart/test-impact/internal/fail"
@@ -23,6 +24,9 @@ type goList struct {
 	// for no word of it; asked are the builds and the import paths asked for.
 	answer func(importPath string, cgo bool, tags []string) *outsidePackage
 	asked  []string
+	// beside is an import path that the command says nothing of when it is asked for
+	// that alone, and lists with any other; "" for none.
+	beside string
 }
 
 func (l *goList) output(ctx context.Context, dir string, both bool, name string, args ...string) ([]byte, error) {
@@ -40,6 +44,11 @@ func (l *goList) output(ctx context.Context, dir string, both bool, name string,
 	}
 	paths := args[slices.Index(args, "--")+1:]
 	l.asked = append(l.asked, map[bool]string{true: "cgo ", false: ""}[cgo]+"["+tags+"] "+strings.Join(paths, " "))
+	if l.beside != "" && !slices.Contains(paths, l.beside) {
+		paths = append(slices.Clone(paths), l.beside)
+	} else {
+		paths = slices.DeleteFunc(slices.Clone(paths), func(importPath string) bool { return importPath == l.beside })
+	}
 	for _, importPath := range paths {
 		if p := l.answer(importPath, cgo, strings.Split(tags, ",")); p != nil {
 			data, err := json.Marshal(p)
@@ -125,6 +134,11 @@ func TestAnOutsidePackageIsReadForEveryBuildOfTheTests(t *testing.T) {
 					t.Errorf("the kit links %q (%v), want %q", linked, ok, want)
 				}
 			}
+			// Nor is the answer worked out again: a plan asks for the same package many times.
+			first, _ := src.Outside(kit)
+			if again, _ := src.Outside(kit); unsafe.SliceData(again) != unsafe.SliceData(first) {
+				t.Errorf("what the kit links is worked out anew each time")
+			}
 			for _, one := range list.asked {
 				if !strings.HasSuffix(one, "] "+kit) {
 					t.Errorf("go list was asked %q, want for the kit alone", one)
@@ -147,4 +161,16 @@ func TestAnOutsidePackageIsReadForEveryBuildOfTheTests(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("until more are listed", func(t *testing.T) {
+		t.Parallel()
+		src, _ := of(t, func(_ *testimpact.Config, list *goList) { list.beside = kit })
+		if linked, ok := src.Outside(kit); ok {
+			t.Errorf("the kit links %q, want no answer yet", linked)
+		}
+		src.Outside("example.com/more")
+		if linked, ok := src.Outside(kit); !ok || !slices.Equal(linked, []string{"errors", kit, "sync"}) {
+			t.Errorf("the kit links %q (%v) once it is listed, want errors, the kit and sync", linked, ok)
+		}
+	})
 }
