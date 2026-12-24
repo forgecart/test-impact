@@ -448,6 +448,61 @@ func TestALandingPlannedAgainPicksWhatLinksAVersionItMovesBack(t *testing.T) {
 	}
 }
 
+// Another run of the change may answer for a file marked once, such as the pin
+// of a tool. It does not where the workspace is built with that module: what it
+// requires decides the versions of every test binary.
+func TestAPinLeftToALaterRunCountsWhereTheWorkspaceIsBuiltWithTheModule(t *testing.T) {
+	t.Parallel()
+	const pin, takes = "tools/pins/sqlc/go.mod", "\nreplace example.com/sqlc => "
+	for name, c := range map[string]struct {
+		// replace is what file says beside what every case has, and link a
+		// symbolic link of the working tree to its target.
+		file, replace string
+		link, target  string
+		counts        bool
+	}{
+		"nothing takes it in":            {file: "go.work"},
+		"another module is taken in":     {file: "go.work", replace: takes + "./libs/m\n"},
+		"the workspace file takes it in": {file: "go.work", replace: takes + "./tools/pins/sqlc\n", counts: true},
+		"a module of the workspace does": {file: "libs/m/go.mod", replace: takes + "../../tools/pins/sqlc\n", counts: true},
+		"an absolute path may":           {file: "libs/m/go.mod", replace: takes + "/src/repo/tools/pins/sqlc\n", counts: true},
+		"a link to its directory does":   {file: "go.work", replace: takes + "./third/sqlc\n", link: "third", target: "tools/pins", counts: true},
+		"a link to its go.mod does":      {file: "go.work", replace: takes + "./third\n", link: "third/go.mod", target: "../tools/pins/sqlc/go.mod", counts: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, file := buildClone(t)
+			r.config = filepath.Join(t.TempDir(), "once.testimpact.yaml")
+			if err := os.WriteFile(r.config, []byte(fixtureConfigText+"fullRun:\n  - {path: tools/pins/, why: \"a pinned tool\", once: true}\n"), 0o600); err != nil {
+				t.Fatalf("write the config: %v", err)
+			}
+			r.blobs[firstCommit+":"+c.file] += c.replace
+			r.write(c.file, r.blobs[firstCommit+":"+c.file])
+			if c.link != "" {
+				at := filepath.Join(r.root, c.link)
+				if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
+					t.Fatalf("make the link's directory: %v", err)
+				}
+				if err := os.Symlink(c.target, at); err != nil {
+					t.Fatalf("make the link: %v", err)
+				}
+				if _, err := os.Stat(at); err != nil {
+					t.Fatalf("the link leads nowhere: %v", err)
+				}
+			}
+			r.write(pin, strings.Replace(r.blobs[firstCommit+":"+pin], "v1.30.0", "v1.31.0", 1))
+			r.changed = "M\x00" + pin + "\x00"
+			mode, full := testimpact.ModeEmpty, []string(nil)
+			if c.counts {
+				mode, full = testimpact.ModeFull, []string{pin + " changed: tools/pins/sqlc is no module of the workspace file: it is built with versions of its own"}
+			}
+			if p, _ := r.plan("-module", "libs/n", "-map", file, "-trunk", "trunk", "-base", firstCommit, "-full-later"); p.Mode != mode || !slices.Equal(p.Full, full) {
+				t.Errorf("plan = %s %q, want %s %q", p.Mode, p.Full, mode, full)
+			}
+		})
+	}
+}
+
 // Without a change to a module file the versions are not asked for.
 func TestPlanResolvesNoVersionsForAChangeWithoutModuleFiles(t *testing.T) {
 	t.Parallel()
