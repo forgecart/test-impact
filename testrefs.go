@@ -970,7 +970,7 @@ func (s *selection) readTestFile(c Change, dir string, base bool) testFileRead {
 // of it may still fail when the test binary starts, in every test alike.
 func (s *selection) quietTestImport(dir, file, importPath string, anew closureJudgement) bool {
 	imports := file + " imports " + importPath + ", which no file of its package did"
-	note := imports + ": what that links anew (" + strings.Join(anew.members, ", ") + ") only makes values when the test binary starts (no init function, no initialiser that is not pure or calls a function of the workspace, no link directive, no cgo, no file but Go), and no package starts in another order: "
+	note := imports + ": what that links anew (" + strings.TrimPrefix(strings.ReplaceAll(strings.Join(anew.members, ", "), " /", " "), "/") + ") only makes values when the test binary starts (no init function, no initialiser that is not pure or calls a function of the workspace, no link directive, no cgo, no file but Go), and no package starts in another order: "
 	var tests []int
 	for at, t := range s.in.Map.Tests {
 		if t.Package == dir {

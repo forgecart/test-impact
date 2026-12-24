@@ -904,6 +904,14 @@ func (c *Config) builds(file string, src []byte, tags []string) bool {
 	return err != nil || match
 }
 
+// somePass reports whether a pass of the tests, the plain one or a variant's,
+// builds a Go file. Unlike Built it does not ask which test files count.
+func (c *Config) somePass(file string, src []byte) bool {
+	return c.builds(file, src, c.Build.Tags) || slices.ContainsFunc(c.Variants, func(v Variant) bool {
+		return c.builds(file, src, slices.Concat(c.Build.Tags, v.Tags))
+	})
+}
+
 // everyPass reports whether the passes of the tests, the plain one and each
 // variant's, build a Go file alike: all of them, or none.
 func (c *Config) everyPass(file string, src []byte) bool {

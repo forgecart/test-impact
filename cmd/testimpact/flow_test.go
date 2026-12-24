@@ -69,6 +69,13 @@ type clone struct {
 	// follows its flags.
 	whole      bool
 	brokenTree string
+	// symlinks are the files that are symbolic links: the blob of one is the
+	// path it leads to. git ls-tree -r -z lists every file with its mode, and
+	// brokenTree names that listing with its -z.
+	symlinks []string
+	// brokenGrep makes git grep, which finds the Go files of a commit with a
+	// //go:generate line, give no answer.
+	brokenGrep bool
 	// brokenDiff is the range git diff gives no answer to, as diffs names
 	// it.
 	brokenDiff string
@@ -86,9 +93,11 @@ type clone struct {
 	// covdataFails makes it fail.
 	covdata      [][]string
 	covdataFails bool
-	// work is what go list answers for the packages of the workspace.
-	work   string
-	binary map[string]testRun
+	// work is what go list answers for the packages of the workspace, and graph
+	// what go mod graph does; brokenGraph makes that one give no answer.
+	work, graph string
+	brokenGraph bool
+	binary      map[string]testRun
 	// links are the modules the command itself is built with.
 	links []string
 	// blind is set when the command cannot read what it is built with.
@@ -288,6 +297,33 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 			return nil, refused
 		}
 		return []byte(c.tree(args[4], args[5:])), nil
+	case strings.HasPrefix(line, "git ls-tree -r -z "):
+		if c.brokenTree == strings.Join(args[2:], " ") {
+			return nil, refused
+		}
+		var out strings.Builder
+		for _, file := range splitZero([]byte(c.tree(args[3], args[4:]))) {
+			mode := "100644"
+			if slices.Contains(c.symlinks, file) {
+				mode = "120000"
+			}
+			out.WriteString(mode + " blob " + sideCommit + "\t" + file + "\x00")
+		}
+		return []byte(out.String()), nil
+	case strings.HasPrefix(line, "git grep -G -l -z -e ^//go:generate ") && strings.HasSuffix(line, " -- *.go"):
+		if c.brokenGrep {
+			return nil, refused
+		}
+		var out strings.Builder
+		for _, file := range splitZero([]byte(c.tree(args[6], nil))) {
+			if strings.HasSuffix(file, ".go") && generates([]byte(c.blobs[args[6]+":"+file])) {
+				out.WriteString(args[6] + ":" + file + "\x00")
+			}
+		}
+		if out.Len() == 0 {
+			return nil, fail.Wrap(nothingFound{}, codeGit, line)
+		}
+		return []byte(out.String()), nil
 	case line == "git ls-files -z":
 		return []byte(c.tracked), nil
 	case strings.HasPrefix(line, "git log --first-parent "):
@@ -308,6 +344,11 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 			return nil, refused
 		}
 		return c.asked(c.work, args), nil
+	case line == "env GOFLAGS= go mod graph":
+		if c.brokenGraph {
+			return nil, refused
+		}
+		return []byte(c.graph), nil
 	case name == "env" && strings.Contains(line, " go list -m "):
 		return resolveLikeGo(dir)
 	case strings.HasPrefix(line, "go list "):
@@ -375,6 +416,12 @@ func (c *clone) tree(commit string, dirs []string) string {
 	}
 	return out.String()
 }
+
+// nothingFound is how git grep ends where no line matches.
+type nothingFound struct{}
+
+func (nothingFound) Error() string { return "exit status 1" }
+func (nothingFound) ExitCode() int { return 1 }
 
 // asked is what go list -json=<fields> prints of packages: the fields it is
 // asked for, and no other.
