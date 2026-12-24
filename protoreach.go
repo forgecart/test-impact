@@ -321,11 +321,11 @@ func (s *selection) meetingSources(of *protoChange) *protoSources {
 		p.changed[c.Path] = true
 	}
 	r := &routes{
-		in: s.in, tree: shared.tree, dir: of.dir, inner: s.packageAt, generated: map[string]bool{}, changed: maps.Clone(of.names), takes: map[string]bool{}, returns: map[string]bool{}, calls: map[string][]string{}, procedures: map[string]bool{}, types: map[string]map[string]bool{}, interfaces: map[string]bool{}, enums: map[string]bool{},
+		in: s.in, tree: shared.tree, dir: of.dir, inner: s.packageNamed, generated: map[string]bool{}, changed: maps.Clone(of.names), takes: map[string]bool{}, returns: map[string]bool{}, calls: map[string][]string{}, procedures: map[string]bool{}, types: map[string]map[string]bool{}, interfaces: map[string]bool{}, enums: map[string]bool{},
 		uses: s.dataUses(of), ways: map[string]bool{"Messages": true, "Enums": true, "RangeMessages": true, "RangeEnums": true},
 		visible: map[string]map[string]bool{}, differs: p.changed, funcs: map[string]map[string]*routeFunc{}, named: map[string]bool{}, methods: map[string]map[string]bool{},
 	}
-	n := newcomersOf(p.gained, s.packageAt)
+	n := newcomersOf(p.gained, s.packageNamed)
 	n.came, n.routes = true, r
 	list := func(kinds ...string) {
 		for _, kind := range kinds {

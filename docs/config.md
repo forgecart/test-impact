@@ -527,10 +527,13 @@ Every test that executed the package is picked instead, as before, when any of t
 - the variable, or a variable that holds it, is exported or blank, or is named by a `//go:linkname` directive;
 - an `init` function reads it, or the initialiser of a package-level variable reads it with a call (`var parsed = parse(files)`): each runs when any process that links the package starts;
 - it is handed to `reflect` or `unsafe`;
-- a Go file of the package does not parse, or changed in more than its comments, since the map's commit or, where a landing changed it too, since the change's base;
-  a comment the go command reads or `go vet` refuses counts as code, as under [`fullRun`](#fullrun), and so does every comment of a file that imports `"C"` or carries the mark of generated code (`// Code generated ... DO NOT EDIT.`) in either version;
+- a Go file of the package does not parse, or a landing changed one in more than its comments since the map's commit, whether or not the change edited it too;
+- the change edited a Go file of the package in more than its functions, declarations and imports (a `//go:` directive, a build constraint, an import that gives a name of the file another meaning), or one that is generated code or imports `"C"` in either version;
 - the map holds no function of the package, or is an imported one, or `shared` lists a Go file of the package;
 - a reader is one a test executes in one run and not in another, unless the level is `sometimes=function` ([levels](levels.md)).
+
+A comment the go command reads or `go vet` refuses counts as code here, as under [`fullRun`](#fullrun), and so does every comment of a file that imports `"C"` or carries the mark of generated code (`// Code generated ... DO NOT EDIT.`) in either version.
+Where the change alone edits functions, declarations or imports of the package, the readers are those of both its versions, before the change and after it.
 
 Where the config lists the file as keyed ([`keyedEmbeds`](#keyedembeds)), the readers' tests are narrowed further, to those that may have asked for a key that came, went or changed its value.
 
@@ -728,6 +731,11 @@ Generated code and what it is generated from.
   Generated code must be in place before `record`.
 - `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file code is generated from always counts.
   When a module version moves in the same change, such a file makes the plan full: code generated from it may link a module no recording has seen.
+
+  What an exported method that a type gains picks relies on this list too.
+  Which methods generated code asks a value for is read when the tests are recorded, and `plan` takes that as it was unless something that decides it changed since, or changes with the method: a file of this list, a `.proto` or an `.sql` file that names the method, a config of sqlc, a `go.mod`, a path of `fullRun`, a command of `go:generate`, a dependency kept in the repository, or, with `otherFiles: full`, a landed file outside the planned module that no rule lists.
+  So list every file that decides what a generator writes: its config, its templates, its own code where it lies in the repository, the script that starts it.
+  Nothing else speaks for one that lies in the planned module, nor with `otherFiles: reached` for any: a test that meets the new method in the code generated from it is not picked.
 - `proto.root`: the directory of the `.proto` files code is generated from. They import each other by their paths under it.
   `prune` reads their imports, to learn what the generated packages import and which jobs build with the code of a changed one. It needs the key for that: without it, or with `.`, which counts as not set, a changed `.proto` file keeps every job.
   `proto.importsEvery`: generated packages that import every package of proto code, or that hold code made from any `.proto` file.
@@ -1136,7 +1144,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | rule | ladder, widest first | the narrower level |
 |---|---|---|
 | `sometimes` | `package`, `function` | a changed function that a test executes only sometimes picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came`, `came` | an older record is picked again only for a change that takes back what landed since the map's commit (a revert, or an edit that ends at the old text), for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles, nor for a keyed file of which any key came or went, nor for a [`.proto` file](#generated) of which the record does not show the test to meet what changed |
+| `stale` | `db+came`, `came` | an older record is picked again only for a change that takes back what landed since the map's commit (a revert, or an edit that ends at the old text), for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit and holds another now, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles, nor for a keyed file of which any key came or went, nor for a [`.proto` file](#generated) of which the record does not show the test to meet what changed |
 | `registration` | `readers+probe`, `readers` | an init function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker`, `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive`, `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |

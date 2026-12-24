@@ -131,7 +131,7 @@ type newcomers struct {
 	// where they are not followed to their users (landedSight).
 	idents map[string]string
 	// inner returns the directory of a package of the workspace by its
-	// import path, with the name in its clause (packageAt), and code is what
+	// import path, with the name in its clause (packageNamed), and code is what
 	// the workspace's declarations say of descriptors.
 	inner func(importPath string) (dir, clause string, ok bool)
 	code  descriptorCode
@@ -688,10 +688,10 @@ func (n newcomers) importsOf(dir string, file *ast.File) descriptorImports {
 	return out
 }
 
-// packageAt returns the directory of a package of the workspace by its import
+// packageNamed returns the directory of a package of the workspace by its import
 // path, and the name in its clause: what a proto file says of the code generated
 // from it, or what the Go files of the tree say; "" where neither does.
-func (s *selection) packageAt(importPath string) (dir, clause string, ok bool) {
+func (s *selection) packageNamed(importPath string) (dir, clause string, ok bool) {
 	p := s.protoSources()
 	if dir, ok = s.in.Config.PackageDir(importPath); !ok {
 		return "", "", false
@@ -747,7 +747,7 @@ func (s *selection) protoSeers() *protoSeen {
 		return seen
 	}
 	if p.newcomers.lists == nil {
-		p.newcomers = newcomersOf(p.gained, s.packageAt)
+		p.newcomers = newcomersOf(p.gained, s.packageNamed)
 		s.generatedDirs(p)
 		s.readDescriptorCode(p, func(string) bool { return true })
 	}

@@ -27,6 +27,10 @@ func NameUseWalks(cfg *Config, m *Map, src TextSource) int {
 // path, by which the order check sorts packages.
 var PathToPrefix = pathToPrefix
 
+// OwnStart is ownStart: variables of the standard library whose values are made
+// at start by code that only reads.
+var OwnStart = ownStart
+
 // FuncTokens returns the tokens of a function of the file, by name, as the
 // blocks of its layout count them.
 func FuncTokens(f *FileFuncs, name string) ([]string, bool) {
@@ -78,6 +82,49 @@ func MoveSharedOn(t Trust, ladders []Ladder, before map[RuleID]RuleState, ev Lev
 // than any rule's is yet.
 func MoveOwnOn(t Trust, ladders []Ladder, own, shared map[RuleID]string, outcome OwnOutcome) map[RuleID]string {
 	return t.moveOwn(ladders, own, shared, outcome)
+}
+
+// WritersOf is goWords: how a Go file writes each of the names, by the name:
+// "code" somewhere in its code, "head" where an interface type may declare
+// it, "member" after the dot of a selector, "call" there where it is called
+// (called), "text" after a dot in a string.
+func WritersOf(src []byte, names ...string) map[string][]string {
+	var wanted wantedNames
+	for _, name := range names {
+		wanted.add(name)
+	}
+	how := map[string]manner{}
+	goWords(slices.Clip(src), &wanted, func(name string, in manner) { how[name] |= in })
+	out := map[string][]string{}
+	for name, in := range how {
+		for at, said := range []string{"code", "head", "member", "call", "text"} {
+			if in&(1<<at) != 0 {
+				out[name] = append(out[name], said)
+			}
+		}
+	}
+	return out
+}
+
+// LookedForAtOnce returns the names whose writers a plan looks for in one
+// scan of the code that was there, when it asks who writes one of them; and
+// so for each further name that it asks for after the first. sinceBase says
+// that it judges the landings since the map's commit.
+func LookedForAtOnce(in Input, sinceBase bool, names ...string) (scans [][]string) {
+	s := newReading(in).selection(in)
+	s.sinceBase = sinceBase
+	before := map[string]bool{}
+	for _, name := range names {
+		s.writersOf(name)
+		var looked []string
+		for _, name := range slices.Sorted(maps.Keys(s.standing().writers)) {
+			if !before[name] {
+				before[name], looked = true, append(looked, name)
+			}
+		}
+		scans = append(scans, looked)
+	}
+	return scans
 }
 
 // SelectAfter is Select with what the selection of plan read (reading.go), as

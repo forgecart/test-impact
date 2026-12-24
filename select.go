@@ -527,6 +527,8 @@ type selection struct {
 	declared   map[string]map[string]bool
 	clauses    map[string]string
 	interfaces map[string]map[string]bool
+	// within holds, while it is not nil, every pick to its tests (gained).
+	within *readerSet
 	// pure are the constants and the convertible types each package
 	// declares, by the same keys (pureIn).
 	pure map[string]pureDecls
@@ -608,10 +610,12 @@ type selection struct {
 	// that the selections of the plan share (keep); nil while none is.
 	asked *[]string
 	// gone are the members that went with their type (GoChange.Gone), and
-	// only, where it is not nil, the tests that alone may be picked: the
-	// stale pass follows the members to the tests whose record is old.
-	gone []changedNames
-	only map[int]*Pick
+	// gainers the types that gained a method which only a test may see that
+	// lists methods or renders a template (GoChange.Gained). only are, where
+	// it is not nil, the tests that alone may be picked: the stale pass
+	// follows both to the tests whose record is old.
+	gone, gainers []changedNames
+	only          map[int]*Pick
 	// asBefore are the changed files of the task runner that run no test by
 	// themselves, for the targets run as before (onlyGrew, sameRuns).
 	asBefore map[string]bool
@@ -1013,9 +1017,10 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 // recorded test opened it; toldSince asks the other files a test opened), or a
 // data file that a test file of the test's package embeds (pickTestEmbedded),
 // which reach a test by what its record says it opened, or a file in or under a
-// package that came after the map's commit, which no record knows: one the
-// map does not know and of which the repository held no Go file but test
-// files at the map's commit (heldGo); and a keyed file of which such a
+// package that came after the map's commit, which no record knows: one that no
+// recorded test of another package links and of which the repository held no Go
+// file that the tests are built with but test files at the map's commit
+// (heldGo), and holds one now; and a keyed file of which such a
 // package, or a function that a landing added to another, names a changed
 // key (namedSince), or of which a key came or went, for the tests that read
 // it and may ask for that (keysSince; but at the level stale=came). A file of the
@@ -1166,11 +1171,17 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	// Which code can have held a value of a type that went, and calls
 	// another type's method now, a record says that is no older than that
 	// code (GoChange.Gone). A test with an old one is reached by the name,
-	// as it is by that of a declaration that a landing brought.
-	if named := append(s.changedSince(changes), s.gone...); len(named) > 0 && len(stale()) > 0 {
+	// as it is by that of a declaration that a landing brought. Nor does an old
+	// one say whether its test lists the methods of a type by now, or renders a
+	// template: a type that gained a method reaches it by its name, as any
+	// changed type does (gained).
+	if named := append(s.changedSince(changes), s.gone...); len(named)+len(s.gainers) > 0 && len(stale()) > 0 {
 		s.only = s.older().picks
 		for _, n := range named {
 			reached[n.file] = s.users(n.dir, n.pkg, n.names, n.members, n.file) || reached[n.file]
+		}
+		for _, n := range s.gainers {
+			reached[n.file] = s.users(n.dir, n.pkg, n.names, nil, n.file+" (a new method, which a test whose record is older than its code may see by now)") || reached[n.file]
 		}
 		s.only = nil
 	}
@@ -1195,23 +1206,25 @@ func (s *selection) anyHeld(of func(at int) bool) bool {
 }
 
 // cameSince returns the directories of the Go packages that came after the
-// map's commit: a Go file was added to the directory since, the map does not
-// know its package, and the repository held no Go file of it, test files left
-// out, at the map's commit (heldGo). That the map does not know a package says
-// nothing of when it came: the map's packages are those the module's tests
-// build with, and a package of the repository that no test of the module
-// builds with, as an application package beside a library module, is one the
-// map does not know however long it stood. They are read once for a plan.
+// map's commit: a Go file that is no test file was added to the directory
+// since, the map knows no test of another package that links it, and the
+// repository held no such file of it at the map's commit that a build of the
+// tests takes (heldGo). That the map does not know a package says nothing of
+// when it came: the map's packages are those the module's tests build with,
+// and a package of the repository that no test of the module builds with, as
+// an application package beside a library module, is one the map does not know
+// however long it stood. Nor does a package come with a test file: it is in no
+// binary but its own package's, so a directory of test files alone is no code
+// that a recorded test may run now. One that the map knows by its own tests
+// alone comes with its first other file. They are read once for a plan.
 func (s *selection) cameSince() map[string]bool {
 	if s.read.came != nil {
 		return s.read.came
 	}
 	came := map[string]bool{}
 	for _, c := range s.in.Since {
-		if dir := path.Dir(c.Path); c.Status == 'A' && strings.HasSuffix(c.Path, ".go") && len(s.ix.linkers[dir]) == 0 && !came[dir] {
-			if _, known := s.in.Map.Packages[dir]; !known && !s.heldGo(dir) {
-				came[dir] = true
-			}
+		if dir := path.Dir(c.Path); c.Status == 'A' && strings.HasSuffix(c.Path, ".go") && !packageTestFile(c.Path) && !came[dir] && !s.linkedByOthers(dir) && !s.heldGo(dir) {
+			came[dir] = true
 		}
 	}
 	s.read.came = came
@@ -1268,13 +1281,21 @@ func (s *selection) selectSince(changes []Change, landings map[string]*landing) 
 	return old
 }
 
+// linkedByOthers reports whether a recorded test of another package than the
+// one in dir links it.
+func (s *selection) linkedByOthers(dir string) bool {
+	return slices.ContainsFunc(s.ix.linkers[dir], func(at int) bool { return s.in.Map.Tests[at].Package != dir })
+}
+
 // heldGo reports whether the map's commit has a Go file, test files left
 // out, directly in dir (Source.Old): one the tree under test still has, or
 // one a change since the map's commit (Input.Since, Input.Changes) removed.
 // A file either marks as added since the map's commit is not read, as the
 // map's commit has none such: for a package whose every file came, nothing
-// is. A directory that held only test files at the map's commit held no
-// package another could import, and held no Go file here.
+// is. A directory that held only test files at the map's commit, or beside
+// them only files that no build of the tests takes (Config.somePass), as a
+// program that generates code, held no package another could import, and
+// held no Go file here.
 func (s *selection) heldGo(dir string) bool {
 	added := map[string]bool{}
 	files := slices.Clone(s.in.Source.GoFiles(dir))
@@ -1291,7 +1312,10 @@ func (s *selection) heldGo(dir string) bool {
 	}
 	slices.Sort(files)
 	for _, file := range slices.Compact(files) {
-		if strings.HasSuffix(file, ".go") && !strings.HasSuffix(file, "_test.go") && !added[file] && s.in.Source.Old(file) != nil {
+		if !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") || added[file] {
+			continue
+		}
+		if src := s.in.Source.Old(file); src != nil && s.in.Config.somePass(file, src) {
 			return true
 		}
 	}
@@ -1358,6 +1382,9 @@ func PackageTestFile(file string) bool { return packageTestFile(file) }
 // counts as reached by code.
 func (s *selection) pick(at int, reason string) bool {
 	if !s.held[at] || s.only != nil && s.only[at] == nil {
+		return false
+	}
+	if s.within != nil && !s.reads(at) {
 		return false
 	}
 	if !s.inDB {
@@ -1478,7 +1505,7 @@ func (s *selection) pickPackage(dir, reason string) bool {
 		}
 	}
 	// Tests the map does not hold are picked already (extra).
-	return picked || len(s.in.Tests[dir]) > 0
+	return picked || s.within == nil && len(s.in.Tests[dir]) > 0
 }
 
 // unlisted reports whether a changed file runs every test because no rule
@@ -1995,13 +2022,15 @@ func (s *selection) goFile(c Change) bool {
 	if len(change.Gone) > 0 {
 		s.gone = append(s.gone, changedNames{dir: dir, pkg: change.Package, file: c.Path, members: change.Gone})
 	}
-	return reached
+	return s.gained(dir, change.Package, change.Gained, c.Path) || reached
 }
 
 // sharedFile: a changed Go file that is part of what one test process
 // builds for the others (Shared), of each share whose paths it is under and
 // whose builders may reach the change (reachesChange), or of a package a
-// test lost a function of (Test.Lost).
+// test lost a function of (Test.Lost). What a builder meets is in no test's
+// record: the package's types are not asked here, so an exported method that
+// one of them gains is a change of it (GoChange.Gained).
 func (s *selection) sharedFile(c Change) bool {
 	dir := path.Dir(c.Path)
 	shares, lost := s.in.Config.sharesOf(c.Path), s.ix.lost[dir]
@@ -2111,6 +2140,10 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 	var next []batch
 	reached := false
 	for _, user := range scope {
+		if s.within != nil && !s.readable(user) {
+			// None of the tests the picks are held to runs code of it.
+			continue
+		}
 		names := b.names
 		if !direct[user] {
 			names = nil
@@ -2270,25 +2303,32 @@ func (s *selection) structIn(dir string, old bool) func(string) bool {
 // resolver answers what inertStrict asks of the package in dir, in the
 // map's commit when old is true, else in the tree under test: each part is
 // read at its first question. The files are those the tree under test
-// lists, as for structIn.
+// lists, as for structIn. What a package outside the workspace imports of
+// others outside it is answered for too (packageAt).
 func (s *selection) resolver(dir string, old bool) *typeResolver {
-	cfg := s.in.Config
+	at := s.in.Config.PackageDir
+	if outsidePath(dir) {
+		at = s.packageAt
+	}
 	return &typeResolver{
 		carries:  s.in.Carries && !old,
 		syntax:   s.read.syntax,
-		dirOf:    cfg.PackageDir,
+		dirOf:    at,
 		declares: s.declaredIn(dir, old),
 		structs:  s.structIn(dir, old),
 		clause: func(importPath string) string {
-			inner, ok := cfg.PackageDir(importPath)
+			inner, ok := at(importPath)
 			if !ok {
 				return ""
 			}
 			return s.clauseOf(inner, old)
 		},
 		importedStructs: func(importPath, name string) bool {
-			inner, ok := cfg.PackageDir(importPath)
+			inner, ok := at(importPath)
 			return ok && s.structIn(inner, old)(name)
+		},
+		gain: func(receiver, method string, pointer bool) string {
+			return s.methodGain(dir, receiver, method, pointer)
 		},
 		interfaces: s.interfacesIn(dir, old),
 		went:       s.wentFrom(dir),
@@ -2302,22 +2342,22 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 			return s.pureIn(dir, old).typeNames[name]
 		},
 		importedConstants: func(importPath, name string) bool {
-			inner, ok := cfg.PackageDir(importPath)
+			inner, ok := at(importPath)
 			return ok && s.pureIn(inner, old).constants[name]
 		},
 		importedConvertible: func(importPath, name string) bool {
-			inner, ok := cfg.PackageDir(importPath)
+			inner, ok := at(importPath)
 			return ok && s.pureIn(inner, old).convertible[name]
 		},
 		importedTypeNames: func(importPath, name string) bool {
-			inner, ok := cfg.PackageDir(importPath)
+			inner, ok := at(importPath)
 			return ok && s.pureIn(inner, old).typeNames[name]
 		},
 		funcs: func(name string) (pureFunc, bool) {
 			return s.pureFuncIn(dir, old, name)
 		},
 		importedFuncs: func(importPath, name string) (pureFunc, bool) {
-			inner, ok := cfg.PackageDir(importPath)
+			inner, ok := at(importPath)
 			if !ok {
 				return pureFunc{}, false
 			}
@@ -2327,7 +2367,7 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 			return s.pureVarIn(dir, old, name)
 		},
 		importedVars: func(importPath, name string) (pureVar, bool) {
-			inner, ok := cfg.PackageDir(importPath)
+			inner, ok := at(importPath)
 			if !ok {
 				return pureVar{}, false
 			}
@@ -2576,15 +2616,16 @@ func (s *selection) clauseOf(dir string, old bool) string {
 	return name
 }
 
-// mentions reports whether a file's text holds one of the names at all.
+// mentions reports whether a file's text holds one of the names at all, as
+// a word of its own.
 func mentions(src []byte, names, members map[string]bool) bool {
 	for name := range names {
-		if bytes.Contains(src, []byte(name)) {
+		if holdsWord(src, name) {
 			return true
 		}
 	}
 	for name := range members {
-		if bytes.Contains(src, []byte(name)) {
+		if holdsWord(src, name) {
 			return true
 		}
 	}
