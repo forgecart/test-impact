@@ -461,13 +461,24 @@ func (s *selection) keysSince(file string) map[int]string {
 
 // landedReach returns what the keys that landed in the keyed file of reach, where the
 // change edits values of it and no more; nil where it does more, or where these
-// keys cannot be followed.
+// keys cannot be followed. It reads that file alone, and not what else landed
+// (older): most often no test is left to ask about.
 func (s *selection) landedReach(of string, r *keyReach) *keyReach {
 	if r.moved || !r.landed || len(r.left) == 0 {
 		return nil
 	}
-	if old := s.older().keyed[of]; old != nil && old.problem == "" {
-		return old
+	dir, file, _ := strings.Cut(of, " ")
+	at := slices.IndexFunc(s.in.Since, func(c Change) bool { return c.Path == file })
+	if at < 0 {
+		return nil
+	}
+	old := s.read.selection(s.in)
+	old.sinceBase = true
+	if _, why := old.embedReaders(dir, s.in.Since[at]); why != "" {
+		return nil
+	}
+	if reach := old.keyedOf(dir, s.in.Since[at]); reach.problem == "" {
+		return reach
 	}
 	return nil
 }
@@ -721,6 +732,29 @@ type keyNames struct {
 	reading []*keyDir
 }
 
+// keySyntax keeps the Go files that were read for the keys of a file, by path: the
+// keys of the change and those that landed before it are looked for in the same
+// source, and so are those of each other keyed file. Nobody may change one.
+type keySyntax map[string]keyParsed
+
+// keyParsed is a file as it was read last, and what parseForEmbeds returned.
+type keyParsed struct {
+	body   []byte
+	parsed parsedFile
+	ok     bool
+}
+
+// parse is parseForEmbeds, which it asks where the file was not read with this body.
+func (k keySyntax) parse(name string, body []byte) (parsedFile, bool) {
+	found, held := k[name]
+	if !held || !bytes.Equal(found.body, body) {
+		found = keyParsed{body: body}
+		found.parsed, found.ok = parseForEmbeds(name, body)
+		k[name] = found
+	}
+	return found.parsed, found.ok
+}
+
 // keyDir is the source of one package: its files, its constants and
 // variables, and which of them hold a key.
 type keyDir struct {
@@ -811,7 +845,7 @@ func (k *keyNames) dir(p string, tests bool) *keyDir {
 				// It came since.
 				continue
 			}
-			parsed, ok := parseForEmbeds(name, body)
+			parsed, ok := k.s.read.keySyntax.parse(name, body)
 			if !ok {
 				d.broken = name
 				if k.problem == "" {

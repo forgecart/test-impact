@@ -1609,6 +1609,66 @@ func TestAKeyThatLandedInAFileOfTheChangeIsNoneOfTheChange(t *testing.T) {
 	}
 }
 
+// At the level sometimes=function the plan trusts the record for a function that a
+// test executes in one run and not in another. A record that is older than its code
+// does not tell: what landed may lead its test to that function in every run now, so
+// the level leaves out none that a changed key may reach.
+func TestTheLevelOfWhatRunsSometimesTrustsNoOlderRecordForAKey(t *testing.T) {
+	t.Parallel()
+	const data, app, load, late = "libs/text/data/app.json", "libs/app/app.go", "libs/text/text.go#Load", "libs/app/app.go#Late"
+	tree := keyedTree(appGo)
+	tree["libs/web/web_test.go"] = "package web\n\nfunc TestNamed(t *testing.T) {}\n"
+	tree["libs/app/app_test.go"] = "package app\n\nimport \"example.com/repo/libs/text\"\n\nfunc TestLate(t *testing.T) { Late() }\n\nfunc TestKeys(t *testing.T) { text.Keys() }\n"
+	texts := func(early, late string) map[string]string {
+		return map[string]string{data: fmt.Sprintf("{\"app.early\": %q, \"app.late\": %q}\n", early, late)}
+	}
+	maps.Copy(tree, texts("early", "late"))
+	gone := map[string]string{data: "{\"app.early\": \"early\"}\n"}
+	for _, c := range []struct {
+		name, sometimes string
+		// changed is what the change does over landed, and fresh the same
+		// where nothing landed.
+		landed, changed, fresh map[string]string
+		// funcs are what a test executed where it is not as in keyedMap, and
+		// alone says that the map is of a module without the tests of libs/text.
+		funcs map[string][]string
+		alone bool
+		// test is picked at both levels, and at the narrow one it is not where
+		// nothing landed.
+		test string
+	}{
+		{"a value landed, and the change edits another", late, texts("landed", "late"), texts("landed", "own"), texts("early", "own"), nil, false, "TestEarly"},
+		{"code landed, and a key went", late, map[string]string{app: edit(t, appGo, "return \"app.early\"", "return string(Late())")}, gone, gone, nil, false, "TestEarly"},
+		{
+			"the reader runs sometimes, and a value landed", load, texts("landed", "late"), texts("landed", "own"), texts("early", "own"),
+			map[string][]string{"TestHelper": {"libs/text/text.go#Helper", "libs/app/app.go#Early", late}}, true, "TestHelper",
+		},
+	} {
+		m, tests := keyedMap(c.funcs), keyedTests()
+		m.Sometimes = []int{slices.Index(m.Funcs, c.sometimes)}
+		if c.alone {
+			delete(tests, "libs/text")
+		}
+		for _, since := range []bool{true, false} {
+			base, change := maps.Clone(tree), c.fresh
+			if since {
+				maps.Copy(base, c.landed)
+				change = c.changed
+			}
+			updated := maps.Clone(base)
+			maps.Copy(updated, change)
+			for _, level := range []string{"", "function"} {
+				in := landedKeyed(t, m, tree, base, updated)
+				in.Tests, in.Levels = tests, testimpact.Levels{Sometimes: level}
+				got, reasons := everyReason(selectPlan(t, in))
+				if want := since || level == ""; slices.Contains(got, c.test) != want {
+					t.Errorf("%s (landed: %t), sometimes=%q: picked %q, want %s among them: %t (reasons %q)", c.name, since, level, got, c.test, want, reasons)
+				}
+			}
+		}
+	}
+}
+
 // What a key that went was named by may lie in a file that is gone: with
 // the change, or with a landing before it.
 func TestAKeyThatWentIsReadInTheFilesThatAreGone(t *testing.T) {

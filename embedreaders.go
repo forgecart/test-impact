@@ -239,27 +239,38 @@ func (s *selection) pickEmbedded(dir string, c Change, wide string) bool {
 // the reason why; of a keyed file whose keys can be followed (keyedOf),
 // only those its changed keys reach, the reason followed by theirs. At the
 // level sometimes=function it leaves out those that a function reaches for
-// being one a test executes only sometimes (keyReach.spread).
+// being one a test executes only sometimes (keyReach.spread). Such a level trusts
+// the record for what the test executes, and one older than its code does not say
+// that: where a key came or went, or a landing changed the file too, each test
+// that is not picked is noted (keyReach.left), whichever way a changed key may
+// reach it.
 func (s *selection) pickReaders(keyed *keyReach, funcs []int, why string) bool {
 	if keyed == nil {
 		return s.pickFuncs(funcs, func(string) string { return why })
 	}
 	picked := false
+	leave := func(at int) {
+		if keyed.moved || keyed.landed {
+			keyed.left[at] = true
+		}
+	}
 	for _, f := range funcs {
 		for _, at := range s.ix.byFunc[f] {
 			if more, ok := keyed.tests[at]; ok {
+				if s.withholding {
+					leave(at)
+				}
 				picked = s.pick(at, why+", and "+more) || picked
 				continue
 			}
 			more, ok := keyed.spread[at]
 			if !ok {
-				if keyed.moved || keyed.landed {
-					keyed.left[at] = true
-				}
+				leave(at)
 				continue
 			}
 			spread := func() bool { return s.pick(at, why+", and "+more) }
-			if s.narrowed(RuleSometimes, levelFunction) {
+			if s.withholding || s.narrowed(RuleSometimes, levelFunction) {
+				leave(at)
 				s.withhold(spread)
 			} else {
 				picked = spread() || picked
