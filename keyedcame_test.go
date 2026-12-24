@@ -416,6 +416,7 @@ func TestAKeyThatCameReachesEveryOlderRecordWhereNamesDoNotShowWhoSeesEveryKey(t
 	runCame(t, []cameCase{
 		{name: "a test came to a method, and no name shows how", stood: map[string]string{all: template, list: lists}, want: both, reason: how},
 		{name: "a test came to a method, and executed nothing that names it", stood: map[string]string{all: template, list: inList("func List() []string { return text.Load().Names() }")}, held: []string{list + "#List"}, want: both, reason: how},
+		{name: "a test came to a method, and a landing brought what names it", stood: map[string]string{all: template, list: lists}, landed: map[string]string{list: inList("func List() []string { return text.Load().Names() }")}, want: both, reason: how},
 		{name: "a test came to a method that names itself", stood: map[string]string{text: strings.Replace(cameTree()[text], "func (Table) Names() []string { return nil }", "func (all Table) Names() []string { return all.Names() }", 1), all: template, list: lists}, want: both, reason: how},
 		{name: "a test came to a method as its binary started", stood: map[string]string{all: template, list: inList("var list = text.Load().Names()")}},
 		{name: "the tree has no such function any more", stood: map[string]string{list: lists}, held: []string{list + "#List"}, landed: map[string]string{list: strings.Replace(lists, "List", "All", 1)}, every: []string{list + "#List"}, want: both, reason: unnamed + "List" + cameEvery},

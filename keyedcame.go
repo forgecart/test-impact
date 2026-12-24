@@ -50,7 +50,7 @@ func (s *selection) onlyAdds(base, after map[string][]byte) bool {
 func (s *selection) newKeySeen(of string, r *keyReach, at int) string {
 	for _, key := range r.entry.Every {
 		// What comes to another function of Every names that one.
-		if why := s.comesTo(key, at, func(use string) bool { return !slices.Contains(r.entry.Every, use) }); why != "" {
+		if why := s.comesTo(key, at, func(use everyUse) bool { return !slices.Contains(r.entry.Every, use.key) }); why != "" {
 			return why + ", which " + r.entry.readsEvery()
 		}
 	}
@@ -85,10 +85,10 @@ func (s *selection) unnamed(entry *KeyedEmbed) string {
 			continue
 		}
 		for _, at := range s.ix.byFunc[came] {
-			// What the map does not hold as a function counts for executed.
-			ran := func(use string) bool {
-				fn, held := s.ix.place[use]
-				return use != key && (!held || slices.Contains(s.ix.byFunc[fn], at))
+			// What is no function was read as the binary started.
+			ran := func(use everyUse) bool {
+				fn, held := s.ix.place[use.key]
+				return !use.fn || use.key != key && held && slices.Contains(s.ix.byFunc[fn], at)
 			}
 			if s.held[at] && s.comesTo(key, at, ran) == "" {
 				return "no name shows how " + s.in.Map.Tests[at].ID() + " came to " + show(key) + ", which " + entry.readsEvery()
@@ -98,18 +98,25 @@ func (s *selection) unnamed(entry *KeyedEmbed) string {
 	return ""
 }
 
+// everyUse is a declaration that uses a function of Every, by its file and name,
+// and whether it is a function itself.
+type everyUse struct {
+	key string
+	fn  bool
+}
+
 // everyWays are the ways to a function of Every that the test binary of a package
 // may hold: uses are the declarations that use it, but for those of test files, and
 // by says how else each test of the package may come to it, "" for all of them.
 type everyWays struct {
-	uses []string
+	uses []everyUse
 	by   map[string]string
 }
 
 // comesTo says how the test at place at may come to the function key of Every, ""
 // for no way: through a declaration that uses it, where counts takes that, through
 // code that the tree lacks, or through the test files of its package.
-func (s *selection) comesTo(key string, at int, counts func(use string) bool) string {
+func (s *selection) comesTo(key string, at int, counts func(use everyUse) bool) string {
 	t := s.in.Map.Tests[at]
 	ways := once(s, "comes to "+key, Change{Path: t.Package}, func() everyWays {
 		ways, inTests := everyWays{by: map[string]string{}}, map[string]bool{}
@@ -119,11 +126,11 @@ func (s *selection) comesTo(key string, at int, counts func(use string) bool) st
 				ways.by[""] = cmp.Or(ways.by[""], "its test binary may hold code of "+p+" that the tree under test does not hold, and that may use "+show(key))
 			}
 			for _, use := range s.everyUses(key, p) {
-				if file, _ := splitKey(use); !strings.HasSuffix(file, "_test.go") {
+				if file, _ := splitKey(use.key); !strings.HasSuffix(file, "_test.go") {
 					ways.uses = append(ways.uses, use)
 				} else if p == t.Package {
 					// No other binary holds the test files of a package.
-					inTests[use] = true
+					inTests[use.key] = true
 				}
 			}
 		}
@@ -149,7 +156,7 @@ func (s *selection) comesTo(key string, at int, counts func(use string) bool) st
 	})
 	for _, use := range ways.uses {
 		if counts(use) {
-			return "its test binary may hold " + show(use) + ", which uses " + show(key)
+			return "its test binary may hold " + show(use.key) + ", which uses " + show(key)
 		}
 	}
 	return cmp.Or(ways.by[""], ways.by[t.Name])
@@ -234,18 +241,18 @@ func (s *selection) everyName(key string) (b batch, called string) {
 }
 
 // everyUses returns the declarations of the package in p that use the function key
-// of Every, by their file and name (usersIn).
-func (s *selection) everyUses(key, p string) []string {
-	return once(s, "uses "+key, Change{Path: p}, func() []string {
+// of Every (usersIn).
+func (s *selection) everyUses(key, p string) []everyUse {
+	return once(s, "uses "+key, Change{Path: p}, func() []everyUse {
 		b, called := s.everyName(key)
 		if p != b.dir && !ast.IsExported(called) {
 			return nil
 		}
-		var found []string
+		var found []everyUse
 		for _, in := range s.usersIn(p, b, b.asks(), b.names, b.members) {
-			for _, decl := range slices.Concat(in.uses.Funcs, in.uses.Decls) {
+			for at, decl := range slices.Concat(in.uses.Funcs, in.uses.Decls) {
 				if len(b.members) == 0 || !s.onlyField(in.file, decl, called) {
-					found = append(found, FuncKey(in.file, decl))
+					found = append(found, everyUse{key: FuncKey(in.file, decl), fn: at < len(in.uses.Funcs)})
 				}
 			}
 		}
