@@ -563,6 +563,9 @@ type selection struct {
 	// names as values (valuesIn), nil for one whose file does not parse.
 	builders map[string]*builderReach
 	values   map[string]map[string]bool
+	// protoCompiles are the changed proto files whose code the compiler alone
+	// may refuse (compileProtos).
+	protoCompiles []protoCompile
 	// seedCalls are the calls of Seed's rule that wait for the stand-in
 	// (seedsOf); standIns are the stand-ins resolveSeeds picked, and
 	// dropped the tests a stand-in answered for.
@@ -600,9 +603,6 @@ type selection struct {
 	// stale pass follows the members to the tests whose record is old.
 	gone []goneMembers
 	only map[int]*Pick
-	// protoCompiles are the changed proto files whose code the compiler alone
-	// may refuse (compileProtos).
-	protoCompiles []protoCompile
 }
 
 // goneMembers are the members of types that went from the package pkg in
@@ -887,6 +887,8 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			plan.Unreached = append(plan.Unreached, c.Path)
 		}
 	}
+	// A version that moved beside a proto file runs every test (below).
+	s.compileProtos(&plan)
 	if in.BuildList != nil && in.BuildList.Problem == "" {
 		s.moved()
 		for _, mod := range in.BuildList.Moved {
@@ -906,7 +908,6 @@ func selectReached(in Input) (Plan, map[string]bool) {
 		}
 	}
 
-	s.compileProtos(&plan)
 	plan.Notes = append(plan.Notes, s.notes...)
 
 	if len(in.Since) > 0 {

@@ -379,7 +379,8 @@ Notes:
 - A test is judged by what it did when recorded: a path it takes only in some runs counts once a recording has seen it.
 - A file that a test file embeds picks the tests of the package that name its variable. A test that comes to it in a way no name shows, such as a child process of the test binary started without `-test.run`, is missed ([the ways](docs/config.md#embedded-files)).
 - A change of comments and blank lines alone picks no test for the code it moves: one that asserts a line number of that code (`runtime.Caller`, a stack trace, the `file:line` of a log) is missed.
-- A test that reads what a `.proto` file declares and executes none of the code generated from it, such as one that lists every call of a service, is picked where it names the file's descriptor, or where a lookup in the descriptor comes or changes with a new declaration ([which tests, and which not](docs/config.md#generated)).
+- A test that lists what a `.proto` file declares, such as every call of a service, is picked for a new declaration where a lookup in the file's descriptor comes or changes with it ([which tests, and which not](docs/config.md#generated)).
+  Without one, only the tests that executed the generated code, or whose test files name the descriptor, are.
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.
 - A pass with other build tags or environment variables is seen only where the config declares it as a variant.
 - Generated code must be in place before `record`. `record` refuses `-race` and coverage flags in `GOFLAGS`, since it sets the coverage of the test binaries itself.

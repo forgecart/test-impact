@@ -139,11 +139,11 @@
 //     and every fallback to all that executed code of the file). One under
 //     testdata, or outside Generated.Proto.Root where the config names one,
 //     is a fixture that generates nothing (ProtoSource);
-//   - it reads the descriptor of a changed .proto file: its test function
-//     names the variable the generated code declares for it, or a declaration
-//     of its package's test files that does, directly or through others;
 //   - it shows whether what a .proto file generates now, or a package that
 //     uses it, still compiles, where no other test does (compileProtos);
+//   - it reads the descriptor of a changed .proto file: its test function,
+//     or a declaration of the test files that it references, names the
+//     variable the generated code declares for it;
 //   - it executed a package that embeds a changed file or embeds from a
 //     directory above it, or that stands for a changed tool (Tooling). A
 //     changed file that an unexported //go:embed variable takes reaches
