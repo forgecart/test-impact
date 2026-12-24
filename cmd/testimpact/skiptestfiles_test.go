@@ -173,8 +173,9 @@ func TestAChangedGoFileThatIsNoCodeOfThePackageKeepsItsOwnModulesJobAlone(t *tes
 			},
 		},
 		{
-			name: "code of a package below, in a repository with files that end like a go.mod and hold none",
+			name: "code of a package below, in a repository with other files of modules that say nothing of its own",
 			edit: func(c *clone) {
+				c.add("third/copy/go.mod", "module copy\n\ngo 1.27\n\nreplace example.org/more => ../more\n") // more is not there
 				c.add("libs/c/x/testdata/bad/go.mod", "module {{.Name}} {{.Version}}\n")
 				c.add("libs/c/theme.mod", "M.K. 4CHN\n")
 				c.change("libs/b/x/cases/cases.go", "package cases\n")
@@ -564,6 +565,13 @@ func TestAGoFileThatMoreThanItsOwnPackageTakesKeepsTheJobsThatBuildWithThePackag
 				c.add("go.work", c.blobs[secondCommit+":go.work"]+"\nreplace example.org/old => /libs/c\n")
 				c.change("libs/b/x/cases/cases.go", "package cases\n")
 			}, why: "libs/b/x/cases/cases.go" + stays + ": a replace of go.work may take its module in by another path",
+		},
+		{
+			name: "a replace of a module by a path that leaves the tree may lead to its module",
+			edit: func(c *clone) {
+				c.add("libs/c/go.mod", "module "+fixturePrefix+"libs/c\n\ngo 1.27\n\nreplace example.org/old => ../../../repo/libs/b\n")
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			}, why: "libs/b/x/cases/cases.go" + stays + ": a replace of libs/c/go.mod may take its module in by another path",
 		},
 		{
 			// -modfile hands the go command such a file.

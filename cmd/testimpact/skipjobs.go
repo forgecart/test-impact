@@ -697,9 +697,12 @@ func (r *reach) addConstrained(files []string) {
 // takes for a module of another path, and which programs the tool lines name. A
 // job may have the go command read another file than the one it would find
 // (-modfile, GOWORK), so every file that ends like one of them counts, those of
-// the modules that go.work does not use too. One that does not parse is none the
-// go command takes, but for a go.mod of the workspace: it may be written for a
-// later go command than this program knows, and then nothing is told.
+// the modules that go.work does not use too. But a module that merely lies in the
+// repository, a copy of another one say, may name directories that are not there:
+// what cannot be told of a replace (anyModule) counts beside go.work and in the
+// modules it uses. A file that does not parse is none the go command takes, but
+// for a go.mod of such a module: it may be written for a later go command than
+// this program knows, and then nothing is told.
 func (r *reach) readModFiles(every []string) {
 	r.used, r.replaced, r.tools = map[string]bool{}, map[string]string{}, map[string][]string{}
 	for _, file := range every {
@@ -728,7 +731,11 @@ func (r *reach) readModFiles(every []string) {
 			}
 		}
 		for _, replace := range replaces {
-			if at := r.replacedBy(dir, replace); replace.Old.Path != r.cfg.ImportPath(at) {
+			at := r.replacedBy(dir, replace)
+			if at == anyModule && dir != "." && !r.used[dir] {
+				continue
+			}
+			if replace.Old.Path != r.cfg.ImportPath(at) {
 				r.replaced[at] = file
 			}
 		}

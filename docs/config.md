@@ -1013,7 +1013,7 @@ Such a file does keep the job of every module that builds with the package besid
 - The package embeds it with `//go:embed`, or may, for some of the package's code is not in the tree or does not parse.
 - It is a symbolic link, or one of the repository leads to it or, where it lies below the package, to a directory above it.
 - It lies below the package, in a module that `go.work` does not use, or in one that a `replace` takes for a module of another path. A package may then import it by a path that does not say where it lies.
-  A `replace` by an absolute path, one outside the repository or one over a symbolic link may take any module.
+  In `go.work` or the `go.mod` of a module it uses, a `replace` by an absolute path, one outside the repository or one over a symbolic link may take any module.
 - It lies below the package, and a program that a `tool` line of a `go.mod` names builds with it. In a workspace `go tool` runs the tools of every module.
 - It imports other packages than before from outside the standard library, and the `go.mod` of the module replaces the file's module by its directory. `go mod tidy` then counts what the file imports for the module's `go.sum`, and `go mod tidy -diff` can fail.
 
