@@ -56,7 +56,8 @@
 // file touches now, or does not say whether it can (olduse.go), a file of the
 // task runner that would run every test did its targets not run as before
 // (SameRuns, onlyGrew; nx.json, or the file of a project the module is none of,
-// only where a recorded test of the module opened it), or a data file that a
+// only where a recorded test of the module opened it), where the test's code may
+// open it (inputuse.go), or a data file that a
 // test file of the test's package embeds
 // (embedreaders.go), which reach one by what its record says it opened,
 // or a file in or under a package that came between
