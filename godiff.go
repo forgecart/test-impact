@@ -1356,7 +1356,9 @@ func memberText(src []byte, typ, member string) string {
 // declaration, else nil: the fields that stayed, one at least, are written as
 // they were, in the same order. A type that is embedded brings more names than
 // its own, and a blank field decides how the type is laid out and whether it
-// can be compared: where one of these came or went, more changed.
+// can be compared: where one of these came or went, more changed. More changed
+// too where as many came as went, and one that stayed has another place among
+// them: a literal without keys still compiles, and gives it another value.
 func fieldsMoved(old, updated []byte, name string) []string {
 	params, was := structFields(old, name)
 	now, is := structFields(updated, name)
@@ -1374,6 +1376,13 @@ func fieldsMoved(old, updated []byte, name string) []string {
 	stands, came := without(is, was)
 	if params != now || len(stayed) == 0 || !slices.Equal(stayed, stands) {
 		return nil
+	}
+	if len(was) == len(is) {
+		for at := range was {
+			if slices.Contains(is, was[at]) != slices.Contains(was, is[at]) {
+				return nil
+			}
+		}
 	}
 	var moved []string
 	for _, field := range slices.Concat(went, came) {

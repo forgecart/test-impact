@@ -50,6 +50,12 @@ func TestAStructThatOnlyGainedOrLostFieldsIsTold(t *testing.T) {
 		{"one that changed its type beside one that came", "type T struct { A int; B int }", "type T struct { A int; B string; C int }", ""},
 		{"an order that changed", "type T struct { A int; B int }", "type T struct { B int; A int }", ""},
 		{"an order that changed beside a field that came", "type T struct { A int; B int }", "type T struct { B int; A int; C int }", ""},
+		{"a field that takes the place of another", "type T struct { A, B, C int }", "type T struct { A, D, C int }", "B D"},
+		{"two fields that take the places of two", "type T struct { A, B, C int }", "type T struct { D, B, E int }", "A C D E"},
+		{"two fields that take the place of one", "type T struct { A, B, C int }", "type T struct { D, E, B, C int }", "A D E"},
+		{"as many that came as went, where those that stayed move up", "type T struct { A, B, C int }", "type T struct { B, C, D int }", ""},
+		{"as many that came as went, where those that stayed move down", "type T struct { A, B, C int }", "type T struct { D, A, B int }", ""},
+		{"as many that came as went, where one that stayed moves", "type T struct { A, B, C, D int }", "type T struct { A, C, E, D int }", ""},
 		{"a type that is embedded", "type T struct { A int }", "type T struct { A int; S }", ""},
 		{"a type that is embedded no more", "type T struct { A int; S }", "type T struct { A int }", ""},
 		{"a blank field", "type T struct { A int }", "type T struct { A int; _ [0]func() }", ""},
@@ -109,7 +115,7 @@ func wholeTree(see string, grown bool, more map[string]string) map[string]string
 // its code names.
 func withImports(pkg, code string) string {
 	paths := []string{
-		"context", "encoding/json", "errors", "fmt", "maps", "reflect", "slices", "sort", "sync", "sync/atomic", "testing", "text/template", "unsafe",
+		"context", "database/sql/driver", "encoding/json", "errors", "fmt", "maps", "os", "os/exec", "reflect", "runtime", "slices", "sort", "sync", "sync/atomic", "testing", "text/template", "unsafe",
 		"example.com/repo/libs/box", "example.com/repo/libs/gen", "example.com/repo/libs/show", "example.com/repo/libs/see", "example.org/lib/lru",
 	}
 	text := "package " + pkg + "\n\n"
@@ -142,10 +148,17 @@ func functionsOf(t *testing.T, tree map[string]string, left []string, files ...s
 				if pointer, ok := of.(*ast.StarExpr); ok {
 					of = pointer.X
 				}
-				if instance, ok := of.(*ast.IndexExpr); ok {
+				switch instance := of.(type) {
+				case *ast.IndexExpr:
+					of = instance.X
+				case *ast.IndexListExpr:
 					of = instance.X
 				}
-				name = of.(*ast.Ident).Name + "." + name
+				receiver, ok := of.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				name = receiver.Name + "." + name
 			}
 			if !slices.Contains(left, name) {
 				funcs = append(funcs, file+"#"+name)
@@ -158,7 +171,8 @@ func functionsOf(t *testing.T, tree map[string]string, left []string, files ...s
 // wholeInput is the selection for Box's new field over a tree of the case:
 // TestNames and TestUses executed code that names Box and reads no value of
 // it whole, TestSee every function of libs/see and libs/show but those left
-// out, TestOther nothing of these. TestNames is the cheapest.
+// out, TestOther nothing of these. TestNames is the cheapest. As a map does,
+// it holds each function that a test could have executed.
 func wholeInput(t *testing.T, see string, more map[string]string, left ...string) testimpact.Input {
 	t.Helper()
 	old, updated := wholeTree(see, false, more), wholeTree(see, true, more)
@@ -171,15 +185,18 @@ func wholeInput(t *testing.T, see string, more map[string]string, left ...string
 		"libs/show": {},
 		"libs/box":  {},
 	}
-	files := []string{"libs/see/see.go", "libs/show/show.go"}
+	files, code := []string{"libs/see/see.go", "libs/show/show.go"}, []string{"libs/see/see.go", "libs/show/show.go", "libs/box/box.go"}
 	for file := range more {
-		if strings.HasPrefix(file, "libs/") && !strings.HasSuffix(file, "_test.go") {
-			files = append(files, file)
+		if !strings.HasSuffix(file, "_test.go") {
+			code = append(code, file)
+			if strings.HasPrefix(file, "libs/") {
+				files = append(files, file)
+			}
 		}
 	}
 	return testimpact.Input{
 		Config: fixtureConfig(t),
-		Map: testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+		Map: testimpact.Build("c0", "e2e", functionsOf(t, updated, nil, code...), []testimpact.Recorded{
 			rec("TestNames", 1, "libs/see/see.go#Names"),
 			rec("TestUses", 50, "libs/see/see.go#Names"),
 			rec("TestSee", 50, functionsOf(t, updated, append(left, "Names"), files...)...),
@@ -636,7 +653,13 @@ func TestAFieldReachesEveryUserWhereTheSourceDoesNotTell(t *testing.T) {
 	held := func(in *testimpact.Input, file, text string) {
 		in.Source.(source).old[file], in.Source.(source).updated[file] = text, text
 	}
+	// recorded makes the map anew, with functions that every test executed
+	// too, and without those of files that no pass builds.
 	recorded := func(in *testimpact.Input, funcs ...string) {
+		known := slices.DeleteFunc(slices.Clone(in.Map.Funcs), func(key string) bool {
+			file, _, _ := strings.Cut(key, "#")
+			return strings.HasPrefix(in.Source.(source).updated[file], "//go:build ignore")
+		})
 		var tests []testimpact.Recorded
 		for _, one := range in.Map.Tests {
 			rec := testimpact.Recorded{Test: testimpact.Test{Package: one.Package, Name: one.Name, Passed: true, Millis: one.Millis}, Funcs: slices.Clone(funcs)}
@@ -645,7 +668,7 @@ func TestAFieldReachesEveryUserWhereTheSourceDoesNotTell(t *testing.T) {
 			}
 			tests = append(tests, rec)
 		}
-		in.Map = testimpact.Build("c0", "e2e", nil, tests, in.Map.Packages)
+		in.Map = testimpact.Build("c0", "e2e", known, tests, in.Map.Packages)
 	}
 	cases := []struct {
 		name string
@@ -694,6 +717,7 @@ func TestAFieldReachesEveryUserWhereTheSourceDoesNotTell(t *testing.T) {
 		{"a file that no pass builds", func(in *testimpact.Input) {
 			in.Source.(source).old["libs/box/box.go"] = "//go:build ignore\n\n" + in.Source.(source).old["libs/box/box.go"]
 			in.Source.(source).updated["libs/box/box.go"] = "//go:build ignore\n\n" + in.Source.(source).updated["libs/box/box.go"]
+			recorded(in)
 		}, "no test binary holds the declaration of Box"},
 		{"a map of tests of another kind", func(in *testimpact.Input) { in.Map.Imported = true }, "the map holds no Go tests"},
 	}
@@ -771,9 +795,9 @@ func TestAFieldReachesWhoReadsAValueWholeInAnyBuild(t *testing.T) {
 
 // A test whose record is older than the code it runs may read a value whole
 // by code that its record does not hold: it is picked as for any change of
-// the type, and no other test is. A landing that only gave another type a field
-// makes no record old where nobody reads a value of that whole. At the level
-// that trusts an old record for a key it is trusted here too.
+// the type, and no other test is, at every level. A landing that only gave
+// another type a field makes no record old where nobody reads a value of that
+// whole.
 func TestAFieldReachesATestWhoseRecordIsOld(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -795,12 +819,11 @@ func TestAFieldReachesATestWhoseRecordIsOld(t *testing.T) {
 		tree.old["libs/see/see.go"] = strings.Replace(base["libs/see/see.go"], c.landed, c.was, 1)
 		in.Source = baseSource{source: tree, base: base}
 		in.Since = []testimpact.Change{{Path: "libs/see/see.go", Status: 'M'}}
-		if got, plan := wholePicks(t, in); !slices.Equal(got, c.want) {
-			t.Errorf("%s: picked %q, want %q; the plan says %q", name, got, c.want, plan.Notes)
-		}
-		in.Levels = testimpact.Levels{Stale: "came"}
-		if got, _ := wholePicks(t, in); !slices.Equal(got, []string{"TestNames"}) {
-			t.Errorf("%s: at the level that trusts an old record picked %q, want TestNames", name, got)
+		for _, level := range []string{"db+came", "came"} {
+			in.Levels = testimpact.Levels{Stale: level}
+			if got, plan := wholePicks(t, in); !slices.Equal(got, c.want) {
+				t.Errorf("%s: at the level %s picked %q, want %q; the plan says %q", name, level, got, c.want, plan.Notes)
+			}
 		}
 	}
 }

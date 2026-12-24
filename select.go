@@ -1142,13 +1142,9 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	// another type's method now, a record says that is no older than that
 	// code (GoChange.Gone). A test with an old one is reached by the name.
 	// So is one that may read a value whole by code it did not execute then
-	// (GoChange.Fields), but at the level at which its record is trusted for
-	// a key too.
+	// (GoChange.Fields), at every level: it can break by nothing but that.
 	s.only = old.picks
 	for _, r := range s.recent {
-		if len(r.types) > 0 && s.narrowed(RuleStale, levelCame) {
-			continue
-		}
 		reached[r.file] = s.users(r.dir, r.pkg, r.types, r.members, r.file) || reached[r.file]
 	}
 	s.only = nil
