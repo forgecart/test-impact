@@ -7,8 +7,10 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -341,6 +343,112 @@ func TestPlanJudgesModuleFilesByTheResolvedBuildList(t *testing.T) {
 				t.Errorf("the plan says %q, want %q in it", said, c.why)
 			}
 		})
+	}
+}
+
+// A landing after the map's commit moved versions, and the change moves them
+// back, or on: what moved since the change's base counts as what moved since
+// the map's commit does. The base's versions are asked for only where a module
+// file landed, and not where the change takes back all that did: the tree under
+// test is the recorded one then.
+func TestPlanJudgesTheVersionsThatAChangeMovesBackToThoseOfTheMap(t *testing.T) {
+	t.Parallel()
+	const m, n, keep = "libs/m/go.mod", "libs/n/go.mod", "libs/m/testdata/keep"
+	raised := func(version string) string { return strings.Replace(modOfM, "v1.0.0", version, 1) }
+	went := func(from, to string) string {
+		return "its binary links the module example.com/driver, and its version went from " + from + " to " + to
+	}
+	type files = map[string]string
+	for _, c := range []struct {
+		name           string
+		landed, change files
+		// said is the one reason of TestN, or why every test runs, and asked
+		// of how many trees the versions are resolved.
+		mode, said string
+		asked      int
+	}{
+		{"a version that the landing raised", files{m: raised("v1.3.0"), keep: "1"}, files{m: modOfM}, testimpact.ModePicked, went("v1.3.0", "v1.1.0"), 4},
+		{"a version that the landing raised, and all else of it", files{m: raised("v1.3.0"), keep: "1"}, files{m: modOfM, keep: ""}, testimpact.ModeEmpty, "", 2},
+		{"a version that the landing lowered in another file", files{n: strings.Replace(modOfN, "v1.1.0", "v0.9.0", 1)}, files{m: raised("v1.1.0")}, testimpact.ModePicked, went("v1.0.0", "v1.1.0"), 4},
+		{"a version that the landing raised, raised again", files{m: raised("v1.3.0")}, files{m: raised("v1.4.0")}, testimpact.ModePicked, went("v1.1.0", "v1.4.0"), 4},
+		{"the go line", files{m: strings.Replace(modOfM, "go 1.27", "go 1.28", 1), keep: "1"}, files{m: modOfM}, testimpact.ModeFull, "libs/m/go.mod changed: more than its requirements", 2},
+		{"the go line, and all else of the landing", files{m: strings.Replace(modOfM, "go 1.27", "go 1.28", 1), keep: "1"}, files{m: modOfM, keep: ""}, testimpact.ModeEmpty, "", 2},
+		{"the go line that the landing changed", files{m: strings.Replace(modOfM, "go 1.27", "go 1.28", 1)}, files{m: strings.Replace(raised("v1.3.0"), "go 1.27", "go 1.28", 1)}, testimpact.ModeFull, "libs/m/go.mod changed: more than its requirements", 0},
+		{"a version of the change alone", files{keep: "1"}, files{m: raised("v1.3.0")}, testimpact.ModePicked, went("v1.1.0", "v1.3.0"), 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, file := buildClone(t)
+			for name, body := range maps.Clone(r.blobs) {
+				r.blobs[secondCommit+strings.TrimPrefix(name, firstCommit)] = body
+			}
+			var landed, change, both string
+			for _, name := range []string{m, n, keep} {
+				if body, ok := c.landed[name]; ok {
+					r.blobs[secondCommit+":"+name] = body
+					r.write(name, body)
+					landed += "M\x00" + name + "\x00"
+				}
+				if body, ok := c.change[name]; ok {
+					r.write(name, body)
+					change += "M\x00" + name + "\x00"
+				}
+				if now, err := os.ReadFile(filepath.Join(r.root, filepath.FromSlash(name))); err != nil || string(now) != r.blobs[firstCommit+":"+name] {
+					both += "M\x00" + name + "\x00"
+				}
+			}
+			r.diffs = map[string]string{firstCommit: both, secondCommit: change, firstCommit + " " + secondCommit: landed}
+			r.commits, r.history = append(r.commits, secondCommit), []string{firstCommit, secondCommit}
+			r.ancestors = append(r.ancestors, firstCommit+" "+secondCommit, secondCommit+" trunk")
+			p, _ := r.plan("-module", "libs/n", "-map", file, "-trunk", "trunk", "-base", secondCommit)
+			if p.Mode != c.mode {
+				t.Fatalf("mode = %s (%q), want %s", p.Mode, p.Full, c.mode)
+			}
+			switch {
+			case c.mode == testimpact.ModeFull && !strings.HasPrefix(strings.Join(p.Full, "\n"), c.said):
+				t.Errorf("every test runs for %q, want %q", p.Full, c.said)
+			case c.mode == testimpact.ModePicked && (!slices.Equal(names(p.Picks), []string{"TestN"}) || p.Picks[0].Reason != c.said || p.Picks[0].More != 0):
+				t.Errorf("picked %+v, want TestN for %q alone", p.Picks, c.said)
+			}
+			asked := 0
+			for _, call := range r.calls {
+				if strings.Contains(call, " go list -m ") {
+					asked++
+				}
+			}
+			if asked != c.asked {
+				t.Errorf("the go command was asked for the versions of %d trees, want %d", asked, c.asked)
+			}
+		})
+	}
+}
+
+// A landing's plan that is made again from an older map (levels) is judged by
+// the versions the landing moves back too: at every level it picks TestG,
+// whose binary links the module, so sometimes=function leaves out nothing, and
+// the landing is no exposure of it.
+func TestALandingPlannedAgainPicksWhatLinksAVersionItMovesBack(t *testing.T) {
+	t.Parallel()
+	r := newFullRun(t, shadowNarrows)
+	replannable(r)
+	r.before.SetLinked(map[string][]string{"e2e/a": {"example.com/driver/pq"}})
+	// The document landed before too, and stays.
+	const file, stays = "e2e/go.mod", "docs/plan.md"
+	c, base := r.clone, landingOne+"^"
+	c.tracked += file + "\x00go.work\x00" + stays + "\x00"
+	c.blobs[firstCommit+":"+stays], c.blobs[base+":"+stays], c.blobs[landingOne+":"+stays] = "a", "b", "b"
+	for commit, version := range map[string]string{firstCommit: "v1.0.0", base: "v1.3.0", landingOne: "v1.0.0"} {
+		c.blobs[commit+":go.work"] = c.blobs[landingOne+":go.work"]
+		c.blobs[commit+":"+file] = "module " + fixturePrefix + "e2e\n\ngo 1.27\n\nrequire example.com/driver " + version + "\n"
+	}
+	c.diffs[firstCommit+" "+base] = "M\x00" + file + "\x00M\x00" + stays + "\x00"
+	c.diffs[base+" "+landingOne] = "M\x00" + file + "\x00M\x00libs/p/p.go\x00"
+	printed, data, err := r.levels(filepath.Join(t.TempDir(), "e2e.levels.json"))
+	if err != nil {
+		t.Fatalf("levels: %v\n%s", err, printed)
+	}
+	if got := readLevelFile(t, data).Levels["e2e"][testimpact.RuleSometimes].Exposures; !reflect.DeepEqual(got, []testimpact.LevelExposure{{Landing: landingTwo}}) {
+		t.Errorf("sometimes has the exposures %+v, want that of the landing after alone\n%s", got, printed)
 	}
 }
 

@@ -455,6 +455,7 @@ func replan(ctx context.Context, w world, root string, cfg testimpact.Config, mo
 	if in.Changes, in.Since, err = g.judged(before.Commit, base, commit); err != nil {
 		return nil, "the landing's change cannot be read: " + err.Error()
 	}
+	src.since = in.Since
 	in.BuildList = selectorBuildList(g, src, w, in.Changes)
 	var shared testimpact.Levels
 	for rule, level := range effective {

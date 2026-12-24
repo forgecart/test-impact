@@ -292,6 +292,12 @@ func TestWhatLandedIsReadOnlyForAChangeThatAsksForIt(t *testing.T) {
 		used   = ", which reaches a test by what its record says it used of its database"
 		data   = "libs/text/data/app.json"
 	)
+	back := strings.Replace(older, "touches ", "takes back what landed in ", 1)
+	gives := func(n int) map[string]string {
+		return map[string]string{"libs/q/q.go": fmt.Sprintf("package q\n\nfunc G() int { return %d }\n", n)}
+	}
+	// gave is the file that landed in every case, as the map's commit has it.
+	gave := map[string]string{"libs/p/p.go": "package p\n\nfunc F(any) int { return 1 }\n"}
 	fresh := map[string]string{"libs/n/n.go": "package n\n\nfunc N() int { return 1 }\n"}
 	names := map[string]string{"libs/n/n.go": "package n\n\nfunc N() string { return \"app.late\" }\n"}
 	inN := " in libs/n, a package that came after the map's commit"
@@ -351,6 +357,19 @@ func TestWhatLandedIsReadOnlyForAChangeThatAsksForIt(t *testing.T) {
 			asks: older + "e2e/a/data.txt" + opened, asksAtCame: older + "e2e/a/data.txt" + opened,
 		},
 		{name: "a data file that a test file embeds, of whose package no recorded test is left", change: map[string]string{"e2e/b/data.txt": "two\n"}},
+		{name: "a file that landed too, changed again", landed: gives(2), change: gives(3)},
+		{name: "a file that landed too, taken back", landed: gives(2), change: gives(1), asks: back + "libs/q/q.go (G)", asksAtCame: back + "libs/q/q.go (G)"},
+		{
+			name: "a type that landed too, changed again", landed: map[string]string{"libs/queue/fast.go": edit(t, fastWith, "struct{}", "struct{ N int }")},
+			change: map[string]string{"libs/queue/fast.go": edit(t, fastWith, "struct{}", "struct{ N, M int }")},
+		},
+		{name: "all that landed, taken back", change: gave},
+		{name: "all that landed, taken back, and a migration", change: treeWith(gave, map[string]string{"db/migrations/team/2.sql": "CREATE TABLE marks (id int PRIMARY KEY);\n"})},
+		{
+			name: "a constant that landed, changed again", landed: map[string]string{"libs/queue/fast.go": fastWith + "\nconst Extra = 1\n", "libs/p/p.go": "package p\n\nimport \"example.com/repo/libs/queue\"\n\nfunc F(any) int { return queue.Extra }\n"},
+			change: map[string]string{"libs/queue/fast.go": fastWith + "\nconst Extra = 2\n"},
+			asks:   "executed libs/p/p.go F, which uses Extra, changed in libs/queue/fast.go", asksAtCame: "executed libs/p/p.go F, which uses Extra, changed in libs/queue/fast.go",
+		},
 	}
 	for _, c := range cases {
 		for level, asks := range map[string]string{"": c.asks, "stale=came": c.asksAtCame} {
