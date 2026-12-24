@@ -204,10 +204,8 @@ type askCase struct {
 	edit func(m *testimpact.Map)
 	// asks is part of the reason for which TestOld runs, and asksAtCame the
 	// same at the level stale=came: "" where nothing asks which records are
-	// old, and what landed is not read. quiet says that something asks at the
-	// widest level, and that TestOld does not run for it.
+	// old, and what landed is not read.
 	asks, asksAtCame string
-	quiet            bool
 }
 
 // input is the change of c over the map's commit, which holds TestOld and
@@ -294,7 +292,7 @@ func TestWhatLandedIsReadOnlyForAChangeThatAsksForIt(t *testing.T) {
 	names := map[string]string{"libs/n/n.go": "package n\n\nfunc N() string { return \"app.late\" }\n"}
 	inN := " in libs/n, a package that came after the map's commit"
 	text := keyedTree(appGo)
-	later, more := edit(t, text[data], "Too late.", "Later."), edit(t, text[data], "{\n", "{\n  \"app.new\": \"New.\",\n")
+	later := edit(t, text[data], "Too late.", "Later.")
 	cases := []askCase{
 		{name: "a Go file of a package the map knows", change: map[string]string{"libs/q/q.go": "package q\n\nfunc G() int { return 2 }\n"}},
 		{name: "a function its record executed", change: map[string]string{"libs/text/text.go": edit(t, text["libs/text/text.go"], "return b\n", "return b[:len(b)]\n")}},
@@ -334,16 +332,10 @@ func TestWhatLandedIsReadOnlyForAChangeThatAsksForIt(t *testing.T) {
 			asks: older + data + ", of which libs/n/n.go N, in a package that came after the map's commit, names \"app.late\"", asksAtCame: older + data + ", of which libs/n/n.go N",
 		},
 		{
-			name: "a keyed file, of which a key went", change: map[string]string{data: edit(t, text[data], "\"app.early\": \"Too early.\",", "")},
+			name: "a keyed file, of which a key went", change: map[string]string{data: earlyAlone},
 			asks: older + data + ", which it read and of which a key came or went",
 		},
-		{name: "a keyed file, of which a key came that no code sees", change: map[string]string{data: more}, quiet: true},
-		{
-			name: "a keyed file, of which a key came, and that no recorded test read that is left", change: map[string]string{data: more},
-			edit: func(m *testimpact.Map) {
-				m.Tests[0].Executed, m.Tests[1].Executed = m.Tests[1].Executed, m.Tests[0].Executed
-			},
-		},
+		{name: "a keyed file, of which a key came that no code of the binary may see", change: map[string]string{data: edit(t, text[data], "{\n", "{\n  \"app.new\": \"New.\",\n")}},
 		{
 			name: "a data file that a test file embeds", change: map[string]string{"e2e/a/data.txt": "two\n"},
 			asks: older + "e2e/a/data.txt" + opened, asksAtCame: older + "e2e/a/data.txt" + opened,
@@ -361,8 +353,8 @@ func TestWhatLandedIsReadOnlyForAChangeThatAsksForIt(t *testing.T) {
 				}
 				in.Levels = levels
 				plan := selectPlan(t, in)
-				if read, want := testimpact.SinceRead(plan) != nil, asks != "" || c.quiet && level == ""; read != want {
-					t.Errorf("what landed is read: %v, want %v", read, want)
+				if read := testimpact.SinceRead(plan) != nil; read != (asks != "") {
+					t.Errorf("what landed is read: %v, want %v", read, asks != "")
 				}
 				reasons := attributed(t, plan)["e2e/a TestOld"][0]
 				old := slices.ContainsFunc(reasons, func(reason string) bool { return strings.HasPrefix(reason, asks) })

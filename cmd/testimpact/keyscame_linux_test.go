@@ -13,9 +13,10 @@ import (
 )
 
 // textFiles are a keyed file, its reader load, Text and Has, which ask for one
-// key, and Keys and Table.Names, which see every key: the config lists these two.
-func textFiles() map[string]string {
-	files := reachedModule("keyedEmbeds:\n  - paths: [libs/text/data/]\n    every: [\"libs/text/text.go#Keys\", \"libs/text/text.go#Table.Names\"]\n    why: \"the texts by key\"\n")
+// key, All, which hands out every text, and Keys and Table.Names, which see every
+// key: the config lists these two, and the functions given.
+func textFiles(every ...string) map[string]string {
+	files := reachedModule("keyedEmbeds:\n  - paths: [libs/text/data/]\n    every: [\"" + strings.Join(append(every, "libs/text/text.go#Keys", "libs/text/text.go#Table.Names"), "\", \"") + "\"]\n    why: \"the texts by key\"\n")
 	files["libs/text/data/app.json"] = `{"kept.f": "F", "more.f": "F"}` + "\n"
 	files["libs/text/text.go"] = `package text
 
@@ -52,6 +53,8 @@ func Text(key string) string { return load().texts[key] }
 func Has(key string) bool { return load().texts[key] != "" }
 
 func Keys() []string { return slices.Sorted(maps.Keys(load().texts)) }
+
+func All() map[string]string { return load().texts }
 `
 	files["libs/text/text_test.go"] = "package text\n\nimport \"testing\"\n\nfunc TestRules(t *testing.T) {\n\tif Text(\"kept.f\") == \"\" {\n\t\tt.Fatal(\"no text\")\n\t}\n}\n"
 	return files
@@ -76,7 +79,7 @@ const withKey = `{"beta.f": "F", "kept.f": "F", "more.f": "F"}` + "\n"
 // A key comes to a keyed file, and landings have changed the code of tests
 // since they were recorded. Each package but the last two is one way by which such
 // a test may see a key that nothing in its record asks for: it counts the keys, or
-// asks for the new one by a name that was there before it.
+// asks for the new one by its name.
 func TestAKeyThatCamePicksTheOlderRecordsThatMaySeeIt(t *testing.T) {
 	t.Parallel()
 	const lib = fixturePrefix + "libs/"
@@ -95,15 +98,20 @@ func TestAKeyThatCamePicksTheOlderRecordsThatMaySeeIt(t *testing.T) {
 	right := func(strict string) string {
 		return goFile("size", "const strict = "+strict+"\n\nfunc Right() bool {\n\tif strict {\n\t\treturn list.Two()\n\t}\n\treturn true\n}\n", lib+"list")
 	}
-	files := textFiles()
+	files := textFiles("libs/word-list/words.go#Count")
 	maps.Copy(files, map[string]string{
 		// Code that lists the keys, or names the new one.
 		"libs/list/list.go":  goFile("list", "func Two() bool { return len(text.Keys()) == 2 }\n", textPkg),
 		"libs/size/size.go":  right("false"),
 		"libs/count/seen.go": goFile("count", "var seen = len(text.Keys())\n\nfunc Seen() int { return seen }\n", textPkg),
 		"libs/beta/beta.go":  goFile("beta", "const code = \"beta.f\"\n\nfunc Off() bool { return !text.Has(code) }\n\nfunc Name() string { return \"beta\" }\n", textPkg),
+		// The directory of this package does not say its name, and its files do not
+		// agree on one, for a program that no build holds stands beside it.
+		"libs/word-list/words.go": goFile("words", "func Count() int { return len(text.All()) }\n", textPkg),
+		"libs/word-list/gen.go":   "//go:build ignore\n\npackage main\n\nfunc main() {}\n",
 		// The map knows a package that a test of it has it link.
-		"libs/beta/beta_test.go": goFile("beta", "func TestName(t *testing.T) {\n\tif Name() != \"beta\" {\n\t\tt.Fatal(Name())\n\t}\n}\n", "testing"),
+		"libs/word-list/words_test.go": goFile("words", "func TestNone(t *testing.T) {}\n", "testing"),
+		"libs/beta/beta_test.go":       goFile("beta", "func TestName(t *testing.T) {\n\tif Name() != \"beta\" {\n\t\tt.Fatal(Name())\n\t}\n}\n", "testing"),
 
 		"libs/desk/desk.go":  sells("desk", unless("size.Right()"), textPkg, lib+"size"),
 		"libs/gate/gate.go":  goFile("gate", "//go:embed mode.txt\nvar mode string\n\nfunc Sell() string {\n"+unless("mode == \"loose\\n\" || list.Two()")+"\n}\n", `_ "embed"`, textPkg, lib+"list"),
@@ -113,7 +121,7 @@ func TestAKeyThatCamePicksTheOlderRecordsThatMaySeeIt(t *testing.T) {
 		// The test of this one is of its external test package.
 		"libs/calm/calm_test.go": goFile("calm_test", wants("calm.Sell()"), "testing", lib+"calm"),
 	})
-	for _, name := range []string{"till", "shop", "fair", "desk", "gate", "mart", "lane", "hall", "calm"} {
+	for _, name := range []string{"till", "shop", "fair", "desk", "gate", "mart", "lane", "cart", "hall", "calm"} {
 		if _, ok := files["libs/"+name+"/"+name+".go"]; !ok {
 			files["libs/"+name+"/"+name+".go"] = sells(name, kept, textPkg)
 		}
@@ -137,17 +145,50 @@ func TestAKeyThatCamePicksTheOlderRecordsThatMaySeeIt(t *testing.T) {
 		"libs/mart/mart.go": sells("mart", unless("count.Seen() == 2"), textPkg, lib+"count"),
 		// The function that its record holds names the key since.
 		"libs/lane/lane.go": sells("lane", unless("!text.Has(\"beta.f\")"), textPkg),
+		// It comes to a function that lists the keys itself.
+		"libs/cart/cart.go": sells("cart", unless("words.Count() == 2"), textPkg, lib+"word-list"),
 		// Another text is all that these two ask for.
 		"libs/hall/hall.go": sells("hall", "\treturn text.Text(\"more.f\")", textPkg),
 		"libs/calm/calm.go": sells("calm", "\treturn text.Text(\"more.f\")", textPkg),
 	})
-	see := []string{"libs/desk TestSell", "libs/fair TestSell", "libs/gate TestSell", "libs/lane TestSell", "libs/mart TestSell", "libs/shop TestSell", "libs/till TestSell"}
+	see := []string{"libs/cart TestSell", "libs/desk TestSell", "libs/fair TestSell", "libs/gate TestSell", "libs/lane TestSell", "libs/mart TestSell", "libs/shop TestSell", "libs/till TestSell"}
 	w.holds("a key came", map[string]string{"libs/text/data/app.json": withKey}, w.results(), recorded, landed,
 		see, slices.Sorted(slices.Values(append([]string{"libs/hall TestKeys", "libs/text TestRules"}, see...))))
 }
 
-// A template calls a method that no code names, so that no name shows which tests
-// come to it: one did when it was recorded, and another does since a landing.
+// A landing brings a test to a function that stood, and the change has that function
+// ask for the new key: the test's record does not hold it, and no code named the key
+// before.
+func TestAKeyThatCamePicksTheOlderRecordsWhoseCodeTheChangeHasNameIt(t *testing.T) {
+	t.Parallel()
+	const lib = fixturePrefix + "libs/"
+	const test = "func TestSell(t *testing.T) {\n\tif got := Sell(); got != \"F\" {\n\t\tt.Fatal(got)\n\t}\n}\n"
+	off := func(key string) string {
+		return goFile("beta", "func Name() string { return \"beta\" }\n\nfunc Off() bool { return !text.Has(\""+key+"\") }\n", lib+"text")
+	}
+	files := textFiles()
+	maps.Copy(files, map[string]string{
+		"libs/beta/beta.go":      off("gone.f"),
+		"libs/beta/beta_test.go": goFile("beta", "func TestName(t *testing.T) {\n\tif Name() != \"beta\" {\n\t\tt.Fatal(Name())\n\t}\n}\n", "testing"),
+		"libs/shop/shop.go":      goFile("shop", "func Sell() string { return text.Text(\"kept.f\") }\n", lib+"text"),
+		"libs/shop/shop_test.go": goFile("shop", test, "testing"),
+		"libs/calm/calm.go":      goFile("calm", "func Sell() string { return text.Text(\"kept.f\") }\n", lib+"text"),
+		"libs/calm/calm_test.go": goFile("calm", test, "testing"),
+	})
+	w := newRealWorkspace(t, files)
+	recorded := w.record()
+	landed := w.commit(map[string]string{
+		"libs/shop/shop.go": goFile("shop", "func Sell() string {\n\tif !beta.Off() {\n\t\treturn \"\"\n\t}\n\treturn text.Text(\"kept.f\")\n}\n", lib+"beta", lib+"text"),
+		"libs/calm/calm.go": goFile("calm", "func Sell() string { return text.Text(\"more.f\") }\n", lib+"text"),
+	})
+	w.holds("a key came, and code asks for it", map[string]string{"libs/text/data/app.json": withKey, "libs/beta/beta.go": off("beta.f")}, w.results(), recorded, landed,
+		[]string{"libs/shop TestSell"}, []string{"libs/shop TestSell", "libs/text TestRules"})
+}
+
+// A template calls a method, so that no name shows which tests come to it: one did
+// when it was recorded, and another does since a landing, which changed the code of
+// both. The first one's binary holds code that names the method, and which it did
+// not execute.
 func TestAKeyThatCamePicksEveryOlderRecordWhereATemplateReadsTheKeys(t *testing.T) {
 	t.Parallel()
 	const lib = fixturePrefix + "libs/"
@@ -155,15 +196,17 @@ func TestAKeyThatCamePicksEveryOlderRecordWhereATemplateReadsTheKeys(t *testing.
 	files := textFiles()
 	maps.Copy(files, map[string]string{
 		"libs/page/page.go":      goFile("page", page, "strings", "text/template", lib+"text"),
-		"libs/page/page_test.go": goFile("page", "func TestSize(t *testing.T) {\n\tif Size() == \"0\" {\n\t\tt.Fatal(\"no key\")\n\t}\n}\n", "testing"),
+		"libs/page/page_test.go": goFile("page", "func TestSize(t *testing.T) {\n\tif Size() == \"0\" {\n\t\tt.Fatal(\"no key\")\n\t}\n}\n\nfunc TestList(t *testing.T) {\n\tif len(list.Names()) == 0 {\n\t\tt.Fatal(\"no key\")\n\t}\n}\n", "testing", lib+"list"),
+		"libs/list/list.go":      goFile("list", "func Names() []string { return text.Load().Names() }\n", lib+"text"),
 		"libs/shop/shop.go":      goFile("shop", "func Sell() string { return text.Text(\"kept.f\") }\n", lib+"text"),
 		"libs/shop/shop_test.go": goFile("shop", "func TestSell(t *testing.T) {\n\tif got := Sell(); got != \"F\" {\n\t\tt.Fatal(got)\n\t}\n}\n", "testing"),
 	})
 	w := newRealWorkspace(t, files)
 	recorded := w.record()
 	landed := w.commit(map[string]string{
+		"libs/page/page.go": goFile("page", strings.Replace(page, "panic(err)", "panic(err.Error())", 1), "strings", "text/template", lib+"text"),
 		"libs/shop/shop.go": goFile("shop", "func Sell() string {\n\tif page.Size() != \"2\" {\n\t\treturn page.Size()\n\t}\n\treturn text.Text(\"kept.f\")\n}\n", lib+"page", lib+"text"),
 	})
 	w.holds("a key came", map[string]string{"libs/text/data/app.json": withKey}, w.results(), recorded, landed,
-		[]string{"libs/shop TestSell"}, []string{"libs/page TestSize", "libs/shop TestSell", "libs/text TestRules"})
+		[]string{"libs/shop TestSell"}, []string{"libs/page TestList", "libs/page TestSize", "libs/shop TestSell", "libs/text TestRules"})
 }

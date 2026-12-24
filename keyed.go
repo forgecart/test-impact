@@ -52,7 +52,7 @@ import (
 //   - where code that came after the map's commit names the key, a package
 //     or a function that a landing brought, the tests whose record is older
 //     than the code they run (namedSince); where a key came or went, those of
-//     them that executed a reader (keysSince).
+//     them that executed a reader and may ask for it (keysSince).
 //
 // What named a key that went may have gone with it: the functions and the
 // test files are read for it at the map's commit too.
@@ -413,39 +413,33 @@ func (s *selection) namedSince(file string, came map[string]bool) string {
 	return asks
 }
 
-// keysSince returns, of the tests older, whose code changed since the map's
-// commit, those that executed a reader of a keyed file of which a key came or
-// went, that the key is not seen to reach (keyReach.left), and that may ask for it
-// all the same, each with the reason. What a test asks for is read off the
-// functions it executed: one of these tests may ask for the key through a function
-// that stood already, and that its record does not hold (stale). Where the change
-// only adds keys to the file, the code that may see one is looked for (newKeySeen).
-func (s *selection) keysSince(file string, older func() []int) map[int]string {
-	const read = ", which it read and of which a key came or went: "
+// keysSince returns the tests that executed a reader of a keyed file of which a key
+// came or went, that the key is not seen to reach (keyReach.left), and that may ask
+// for it all the same where their record is older than the code they run, each with
+// the reason. What a test asks for is read off the functions it executed: such a
+// test may ask for the key through a function that stood already, and that its record
+// does not hold (stale). Where the change only adds keys to the file, the code that
+// may see one is looked for (newKeySeen).
+func (s *selection) keysSince(file string) map[int]string {
 	asks := map[int]string{}
 	for _, of := range sortedKeys(mapKeys(s.keyed)) {
+		if !strings.HasSuffix(of, " "+file) {
+			continue
+		}
 		r := s.keyed[of]
-		if !strings.HasSuffix(of, " "+file) || !s.anyHeld(func(at int) bool { return r.left[at] }) {
-			continue
-		}
-		older := older()
-		left := slices.DeleteFunc(slices.Clone(older), func(at int) bool { return !r.left[at] })
-		if len(left) == 0 {
-			continue
-		}
-		blind := ""
+		left, blind := slices.Sorted(maps.Keys(r.left)), ""
 		if r.added {
 			for _, at := range left {
 				if why := s.newKeySeen(of, r, at); why != "" {
-					firstReason(asks, []int{at}, read+why)
+					firstReason(asks, []int{at}, why)
 				}
 			}
-			if blind = cmp.Or(s.unnamed(r.entry, older), r.names.problem); blind == "" {
+			if blind = cmp.Or(s.unnamed(r.entry), r.names.problem); blind == "" {
 				continue
 			}
 			blind = ", for " + blind
 		}
-		firstReason(asks, left, read+"it may ask for that through a function its record does not hold"+blind)
+		firstReason(asks, left, "it may ask for that through a function its record does not hold"+blind)
 	}
 	return asks
 }

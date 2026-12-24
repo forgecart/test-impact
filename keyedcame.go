@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"cmp"
 	"go/ast"
+	"go/parser"
+	"go/token"
 	"path"
 	"slices"
 	"strings"
@@ -22,10 +24,10 @@ import (
 // test comes to by name counts (testReaders).
 //
 // A test that breaks in one of these ways is left out. A landing has it come to a
-// function of Every that runs without its name (unnamed), or to one that sees
-// every key and that Every does not list, as one that makes the names of keys at
-// run time. Or it reads the file by its name, or starts another program that sees
-// the key, and its record does not say so.
+// function of Every that runs without its name, and no recorded test did (unnamed),
+// or to one that sees every key and that Every does not list, as one that makes the
+// names of keys at run time. Or it reads the file by its name, or starts another
+// program that sees the key, and its record does not say so.
 
 // onlyAdds reports whether all the change does to a keyed file is to add keys, by
 // what its base and the tree under test have in it; false where no source reads
@@ -46,8 +48,9 @@ func (s *selection) onlyAdds(base, after map[string][]byte) bool {
 // r, which of names, "" for no way.
 func (s *selection) newKeySeen(of string, r *keyReach, at int) string {
 	for _, key := range r.entry.Every {
-		if why := s.comesTo(r.entry, key, at); why != "" {
-			return why
+		// What comes to another function of Every names that one.
+		if why := s.comesTo(key, at, func(use string) bool { return !slices.Contains(r.entry.Every, use) }); why != "" {
+			return why + ", which " + r.entry.readsEvery()
 		}
 	}
 	for _, p := range s.mayLink(s.in.Map.Tests[at].Package) {
@@ -65,21 +68,25 @@ func (s *selection) newKeySeen(of string, r *keyReach, at int) string {
 }
 
 // unnamed says why names do not show which code comes to a function of Every, ""
-// where they do: the tree under test has none of that name, or a test whose record
-// is as new as its code, for it is none of older, came to one, and no name shows
-// how: by reflection, in a template, or as a method that a library calls.
-func (s *selection) unnamed(entry *KeyedEmbed, older []int) string {
+// where they do: no code can name it (everyName), or a recorded test came to it and
+// executed nothing that names it, as by reflection, in a template, or where a library
+// calls a method. A landing may have taken the name since: that is not told apart.
+func (s *selection) unnamed(entry *KeyedEmbed) string {
 	for _, key := range entry.Every {
-		file, name := splitKey(key)
-		if !slices.Contains(ParseFuncs(s.in.Source.New(file)).Names(), name) {
-			return "the tree under test has no " + show(key) + ", which " + entry.readsEvery()
+		if _, called := s.everyName(key); called == "" {
+			return "no code of the tree under test can name " + show(key) + ", which " + entry.readsEvery()
 		}
-		place, held := s.ix.place[key]
+		came, held := s.ix.place[key]
 		if !held {
 			continue
 		}
-		for _, at := range s.ix.byFunc[place] {
-			if s.held[at] && !slices.Contains(older, at) && s.comesTo(entry, key, at) == "" {
+		for _, at := range s.ix.byFunc[came] {
+			// What the map does not hold as a function counts for executed.
+			ran := func(use string) bool {
+				fn, held := s.ix.place[use]
+				return use != key && (!held || slices.Contains(s.ix.byFunc[fn], at))
+			}
+			if s.held[at] && s.comesTo(key, at, ran) == "" {
 				return "no name shows how " + s.in.Map.Tests[at].ID() + " came to " + show(key) + ", which " + entry.readsEvery()
 			}
 		}
@@ -87,28 +94,36 @@ func (s *selection) unnamed(entry *KeyedEmbed, older []int) string {
 	return ""
 }
 
+// everyWays are the ways to a function of Every that the test binary of a package
+// may hold: uses are the declarations that use it, but for those of test files, and
+// by says how else each test of the package may come to it, "" for all of them.
+type everyWays struct {
+	uses []string
+	by   map[string]string
+}
+
 // comesTo says how the test at place at may come to the function key of Every, ""
-// for no way: through the test files of its package, or through any other code that
-// its binary may hold.
-func (s *selection) comesTo(entry *KeyedEmbed, key string, at int) string {
+// for no way: through a declaration that uses it, where counts takes that, through
+// code that the tree lacks, or through the test files of its package.
+func (s *selection) comesTo(key string, at int, counts func(use string) bool) string {
 	t := s.in.Map.Tests[at]
-	// ways are those of the package's tests, by name, and "" is the way of them all.
-	ways := once(s, "comes to "+key+" of "+strings.Join(entry.Every, " "), Change{Path: t.Package}, func() map[string]string {
-		ways, inTests := map[string]string{}, map[string]bool{}
+	ways := once(s, "comes to "+key, Change{Path: t.Package}, func() everyWays {
+		ways, inTests := everyWays{by: map[string]string{}}, map[string]bool{}
 		file, _ := splitKey(key)
 		for _, p := range s.mayLink(t.Package) {
 			if s.notInTree(p) && s.mayImport(p, path.Dir(file)) {
-				ways[""] = cmp.Or(ways[""], "its test binary may hold "+p+", whose code the tree under test does not hold, and which may link "+show(key))
+				ways.by[""] = cmp.Or(ways.by[""], "its test binary may hold code of "+p+" that the tree under test does not hold, and that may use "+show(key))
 			}
-			for _, use := range s.usesEvery(entry, key, p) {
+			for _, use := range s.everyUses(key, p) {
 				if file, _ := splitKey(use); !strings.HasSuffix(file, "_test.go") {
-					ways[""] = cmp.Or(ways[""], "its test binary may hold "+show(use)+", which uses "+show(key))
+					ways.uses = append(ways.uses, use)
 				} else if p == t.Package {
+					// No other binary holds the test files of a package.
 					inTests[use] = true
 				}
 			}
 		}
-		if ways[""] != "" || len(inTests) == 0 {
+		if len(inTests) == 0 {
 			return ways
 		}
 		src, refs := s.testSourceOf(t.Package)
@@ -121,23 +136,25 @@ func (s *selection) comesTo(entry *KeyedEmbed, key string, at int) string {
 		}
 		readers, why := s.testReaders(t.Package, refs.follow(reach, queue), "uses "+show(key), "")
 		if why = cmp.Or(src.testProblem, why); why != "" {
-			ways[""] = "a test file of its package uses " + show(key) + ", and " + why
+			ways.by[""] = "a test file of its package uses " + show(key) + ", and " + why
 		}
 		for _, r := range readers {
-			ways[r.test] = "it " + r.way
+			ways.by[r.test] = "it " + r.way
 		}
 		return ways
 	})
-	if why := cmp.Or(ways[""], ways[t.Name]); why != "" {
-		return why + ", which " + entry.readsEvery()
+	for _, use := range ways.uses {
+		if counts(use) {
+			return "its test binary may hold " + show(use) + ", which uses " + show(key)
+		}
 	}
-	return ""
+	return cmp.Or(ways.by[""], ways.by[t.Name])
 }
 
 // mayLink returns the directories of the workspace's packages that the test binary
 // of the package in dir may hold: those that it linked when the map was recorded,
-// and those that these import in the tree under test, in any build. What a package
-// imports that is not in the tree (notInTree) the map says.
+// and those that these import in the tree under test, in any build. What code
+// imports that the tree does not hold (notInTree) the map says.
 func (s *selection) mayLink(dir string) []string {
 	return once(s, "may link", Change{Path: dir}, func() []string {
 		return s.ix.closure(dir, func(p string) []string {
@@ -171,12 +188,16 @@ func (s *selection) mayLink(dir string) []string {
 	})
 }
 
-// notInTree reports whether the tree under test does not hold the code of the
-// package in dir, which is generated before the tests are built. A directory that
-// holds nothing but test files, and of which the map knows no function, has none.
+// notInTree reports whether the tree under test lacks code of the package in dir,
+// which is generated before the tests are built: all of it, or a file that the map
+// holds a function of and the map's commit did not have either.
 func (s *selection) notInTree(dir string) bool {
 	src := s.in.Source
-	return s.in.Config.GeneratedDir(dir) || len(src.GoFiles(dir)) == 0 && (len(src.TestFiles(dir)) == 0 || len(s.ix.byDir[dir]) > 0)
+	files := src.GoFiles(dir)
+	return s.in.Config.GeneratedDir(dir) || len(files)+len(src.TestFiles(dir)) == 0 || slices.ContainsFunc(s.ix.byDir[dir], func(at int) bool {
+		file, _ := splitKey(s.in.Map.Funcs[at])
+		return !slices.Contains(files, file) && src.Old(file) == nil
+	})
 }
 
 // mayImport reports whether the package in dir imported the one in inner when the
@@ -188,26 +209,44 @@ func (s *selection) mayImport(dir, inner string) bool {
 	return !known || slices.Contains(s.ix.closure(dir, func(p string) []string { return packages[p].Imports }), inner)
 }
 
-// usesEvery returns the declarations of the package in p that use the function key
-// of Every, by their file and name (usersIn). The functions of Every are none of
-// them: what comes to one names it.
-func (s *selection) usesEvery(entry *KeyedEmbed, key, p string) []string {
+// everyName returns how code names the function key of Every: by called, in the
+// package of b, whose name its file says, or for a method on any value. called is ""
+// where no code can: the tree under test has no such function, or it is an init
+// function or a function literal of a variable (VarsFunc).
+func (s *selection) everyName(key string) (b batch, called string) {
 	file, name := splitKey(key)
-	dir := path.Dir(file)
-	b := batch{dir: dir, pkg: cmp.Or(s.clauseOf(dir, false), path.Base(dir)), names: map[string]bool{name: true}}
-	_, method, isMethod := strings.Cut(name, ".")
-	if isMethod {
-		b.names, b.members = nil, map[string]bool{method: true}
+	parsed, _ := s.read.syntax.parse(s.in.Source.New(file))
+	if name == "init" || !slices.ContainsFunc(parsed.Decls, func(d ast.Decl) bool {
+		fn, ok := d.(*ast.FuncDecl)
+		return ok && funcName(fn) == name
+	}) {
+		return b, ""
 	}
-	var found []string
-	for _, in := range s.usersIn(p, b, b.asks(), b.names, b.members) {
-		for _, decl := range slices.Concat(in.uses.Funcs, in.uses.Decls) {
-			if use := FuncKey(in.file, decl); !slices.Contains(entry.Every, use) && !(isMethod && s.onlyField(in.file, decl, method)) {
-				found = append(found, use)
+	b = batch{dir: path.Dir(file), pkg: parsed.Name.Name, names: map[string]bool{name: true}}
+	if _, method, ok := strings.Cut(name, "."); ok {
+		b.names, b.members, name = nil, map[string]bool{method: true}, method
+	}
+	return b, name
+}
+
+// everyUses returns the declarations of the package in p that use the function key
+// of Every, by their file and name (usersIn).
+func (s *selection) everyUses(key, p string) []string {
+	return once(s, "uses "+key, Change{Path: p}, func() []string {
+		b, called := s.everyName(key)
+		if p != b.dir && !ast.IsExported(called) {
+			return nil
+		}
+		var found []string
+		for _, in := range s.usersIn(p, b, b.asks(), b.names, b.members) {
+			for _, decl := range slices.Concat(in.uses.Funcs, in.uses.Decls) {
+				if len(b.members) == 0 || !s.onlyField(in.file, decl, called) {
+					found = append(found, FuncKey(in.file, decl))
+				}
 			}
 		}
-	}
-	return found
+		return found
+	})
 }
 
 // onlyField reports whether, in a declaration of a file, the name of a method stands
@@ -215,9 +254,9 @@ func (s *selection) usesEvery(entry *KeyedEmbed, key, p string) []string {
 // parameter or a receiver whose type is a struct type that the file declares with a
 // field of that name, which leaves no room for a method of it.
 func (s *selection) onlyField(file, decl, name string) bool {
-	parsed, _ := parseForEmbeds(file, s.in.Source.New(file))
+	parsed, _ := parser.ParseFile(token.NewFileSet(), "", s.in.Source.New(file), 0)
 	only := true
-	for _, d := range parsed.file.Decls {
+	for _, d := range parsed.Decls {
 		if fn, ok := d.(*ast.FuncDecl); ok && funcName(fn) != decl {
 			continue
 		}

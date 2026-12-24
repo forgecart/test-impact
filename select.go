@@ -1042,16 +1042,16 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		return true
 	}
 	stale := sync.OnceValue(func() []int { return slices.Sorted(maps.Keys(s.older().picks)) })
-	// askEach picks, for a changed file, those of the tests with an older record
-	// to which why gives a reason: it says what of the file no record can
-	// answer. Where it gives none to any recorded test, nothing is read.
-	askEach := func(file string, why func(at int) string) {
-		if !s.anyHeld(func(at int) bool { return why(at) != "" }) {
+	// ask picks, for a changed file, those of the tests with an older record
+	// that of takes; why says what of the file no record can answer. Where of
+	// takes no recorded test at all, nothing is read.
+	ask := func(file, why string, of func(at int) bool) {
+		if !s.anyHeld(of) {
 			return
 		}
 		old := s.older()
 		for _, at := range stale() {
-			if why := why(at); why != "" {
+			if of(at) {
 				reached[file] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+file+why) || reached[file]
 			}
 		}
@@ -1060,23 +1060,11 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		// are the ones the stand-in answered for in this plan, but for those
 		// it picks (Plan.SeedDropped).
 		for at := range old.dropped {
-			if why(at) != "" {
+			if of(at) {
 				s.staleDropped[at] = true
 			}
 		}
 	}
-	// ask is askEach with one reason for the tests that of takes.
-	ask := func(file, why string, of func(at int) bool) {
-		askEach(file, func(at int) string {
-			if of(at) {
-				return why
-			}
-			return ""
-		})
-	}
-	// older are the tests with an older record, those among them that a
-	// stand-in answered for.
-	older := func() []int { return slices.Concat(stale(), slices.Collect(maps.Keys(s.older().dropped))) }
 	every := func(int) bool { return true }
 	for _, c := range changes {
 		if s.in.Config.dbKind(c.Path) != "" && s.narrowed(RuleStale, levelCame) {
@@ -1122,8 +1110,10 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		// executed, as what a test uses of its database is: at the same
 		// level an older record is trusted for a key that came or went.
 		if !s.narrowed(RuleStale, levelCame) {
-			asks := s.keysSince(c.Path, older)
-			askEach(c.Path, func(at int) string { return asks[at] })
+			asks := s.keysSince(c.Path)
+			for _, why := range slices.Compact(slices.Sorted(maps.Values(asks))) {
+				ask(c.Path, ", which it read and of which a key came or went: "+why, func(at int) bool { return asks[at] == why })
+			}
 		}
 	}
 	// A data file that a test file embeds reaches the tests of the package that
