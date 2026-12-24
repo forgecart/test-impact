@@ -157,7 +157,7 @@ func TestATestRunsOnlyForAReasonThatNamesIt(t *testing.T) {
 			"a proto file: its code beyond the registration", "proto/host.proto", "option go_package = \"example.com/repo/libs/host/api/gen/v1;hostv1\";\nmessage Hold { int64 id = 1; }\n", 'M',
 			testimpact.ModePicked,
 			[]string{"e2e/host TestHold"},
-			"executed libs/host/api/gen/v1/host.pb.go Hold.GetID, generated from proto/host.proto, which changed",
+			"executed libs/host/api/gen/v1/host.pb.go Hold.GetID, generated from proto/host.proto, which changed in Hold",
 		},
 		{
 			"a new embedded file", "db/migrations/0002.sql", "CREATE TABLE t ();", 'A',

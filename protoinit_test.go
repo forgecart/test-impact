@@ -292,7 +292,6 @@ func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {
 				vFile:      {lookups(""), newLookup},
 				ordersFile: {ordersProto, edited(ordersProto, "// Place places one.", "// Place places an order.")},
 			}},
-			want: []string{"e2e/a TestUses"},
 		},
 		{
 			name:      "the proto file gained the rpc and its messages",
@@ -302,7 +301,7 @@ func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {
 		{
 			name:      "the proto file gained a message, an enum and a service",
 			protoCase: protoCase{changed: map[string]fileEdit{vFile: {lookups(""), newLookup}, ordersFile: {ordersProto, withKinds}}},
-			want:      append([]string{"e2e/a TestUses"}, mocks...),
+			want:      mocks,
 		},
 		{
 			name:      "a message gained a field: a test that ran code of a file that imports it can see it",
@@ -668,6 +667,8 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{name: "it turns the descriptor into a message", list: "package list\n\nimport \"google.golang.org/protobuf/reflect/protodesc\"\n\nfunc See(d any) { protodesc.ToFileDescriptorProto(d) }\n", how: "hands descriptors to google.golang.org/protobuf/reflect/protodesc"},
 		{name: "it hands it to a library of reflection under another name", list: "package list\n\nimport about \"connectrpc.com/grpcreflect\"\n\nfunc See(d any) { about.NewReflector(d) }\n", how: "hands descriptors to connectrpc.com/grpcreflect"},
 		{name: "it hands a server to another package of that library", list: "package list\n\nimport \"connectrpc.com/vanguard/vanguardgrpc\"\n\nfunc See(s any) { vanguardgrpc.NewTranscoder(s) }\n", how: "hands descriptors to connectrpc.com/vanguard/vanguardgrpc"},
+		{name: "it hands on a list whose dot ends the line above", list: see(service + ".\n\t\tMethods"), how: "reads or hands on what lists a descriptor or a type (Methods)"},
+		{name: "it hands a message to a library whose expressions name types", list: "package list\n\nimport \"cel.dev/cel-go/cel\"\n\nfunc See(m any) { cel.Types(m) }\n"},
 		{name: "it hands the descriptor to a library that may list it", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\tordersv1 \"example.com/repo/gen/orders/v1\"\n)\n\nfunc See() { docs.Write(nil, ordersv1.File_orders_v1_orders_proto) }\n", how: "hands a descriptor to example.com/other/docs"},
 		{name: "it hands on one it was given, to a library of another version", list: "package list\n\nimport (\n\t\"example.com/other/go-docs/v2\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(d pr.ServiceDescriptor) { docs.Write(d) }\n", how: "hands a descriptor to example.com/other/go-docs/v2"},
 		{name: "it hands on one of some it was given", list: "package list\n\nimport (\n\t\"gopkg.in/docs.v3\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(all ...pr.FileDescriptor) {\n\tfor _, d := range all {\n\t\tdocs.Write(d)\n\t}\n}\n", how: "hands a descriptor to gopkg.in/docs.v3"},
@@ -873,7 +874,11 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 				change.more["libs/z/z.go"] = c.z
 			}
 			got, reasons, notes := change.plan(t)
-			want := []string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}
+			want := []string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/b TestQuick"}
+			if gained != withKinds {
+				// The change reaches the code it executed (protochange_test.go).
+				want = append(want, "e2e/a TestUses")
+			}
 			if gained == withField {
 				want = append(want, "e2e/a TestBills")
 			}
@@ -1202,7 +1207,7 @@ func TestATestThatLostAFunctionBesideOneThatSeesANewcomerKeepsRunning(t *testing
 // a descriptor does not.
 func TestACommentOfAProtoFileReachesTheTestsThatReadGeneratedFiles(t *testing.T) {
 	t.Parallel()
-	quiet := []string{"e2e/a TestFast", "e2e/a TestUses", "e2e/b TestQuick"}
+	quiet := []string{"e2e/a TestFast", "e2e/b TestQuick"}
 	for list, want := range map[string][]string{
 		"package list\n\nfunc See() string { return read(\"gen/orders/v1/orders.pb.go\") }\n":                                                                                               append([]string{"e2e/a TestLists"}, quiet...),
 		"package list\n\nfunc See() { run(ctx, \"go\", \"vet\", \"./...\") }\n":                                                                                                             append([]string{"e2e/a TestLists"}, quiet...),
