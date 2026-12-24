@@ -123,7 +123,7 @@ func (s *selection) openersOf(packages []string) *openers {
 func (o *openers) read(f *codeFile, u *codeUnit, node ast.Node) {
 	at := &opening{lists: map[string]string{}}
 	parts := map[ast.Node]bool{}
-	// folder is what the call that is read names as its first argument.
+	// folders are what each function that is called is handed as its first argument.
 	folders := map[ast.Expr]string{}
 	ast.Inspect(node, func(n ast.Node) bool {
 		switch x := n.(type) {
@@ -148,26 +148,35 @@ func (o *openers) read(f *codeFile, u *codeUnit, node ast.Node) {
 			if id != nil {
 				from = f.outside[id.Name]
 			}
-			switch listed, known := lists[from]; {
-			case slices.Contains(listMethods, x.Sel.Name) && from == "":
-				at.lists["reads a folder ("+x.Sel.Name+")"] = ""
-			case known && (listed == nil || slices.Contains(listed, x.Sel.Name)):
-				folder := folders[x]
-				if from == "os/exec" || strings.HasPrefix(x.Sel.Name, "Start") || strings.HasSuffix(x.Sel.Name, "Exec") {
-					folder = ""
-				}
-				what := "may come to files that it does not name (" + from + "." + x.Sel.Name + ")"
-				if was, twice := at.lists[what]; twice && was != folder {
-					folder = ""
-				}
-				at.lists[what] = folder
-			case domain(from) && listsByName.MatchString(x.Sel.Name):
-				at.lists["may come to files that it does not name ("+from+"."+x.Sel.Name+")"] = ""
+			at.calls(from, x.Sel.Name, folders[x])
+		case *ast.Ident:
+			if from := f.outside["."]; from != "" {
+				at.calls(from, x.Name, "")
 			}
 		}
 		return true
 	})
 	o.units[u] = at
+}
+
+// calls notes a function that a declaration names of the package from, "" for a
+// method, where it may come by it to files that it does not name. folder is what a
+// call of it names as its first argument.
+func (at *opening) calls(from, name, folder string) {
+	listed, known := lists[from]
+	what := "may come to files that it does not name (" + from + "." + name + ")"
+	switch {
+	case from == "" && slices.Contains(listMethods, name):
+		at.lists["reads a folder ("+name+")"] = ""
+	case known && (listed == nil || slices.Contains(listed, name)):
+		was, twice := at.lists[what]
+		if twice && was != folder || from == "os/exec" || strings.HasPrefix(name, "Start") || strings.HasSuffix(name, "Exec") {
+			folder = ""
+		}
+		at.lists[what] = folder
+	case domain(from) && listsByName.MatchString(name):
+		at.lists[what] = ""
+	}
 }
 
 // begins reports whether the name of the file may be made of the text and more:

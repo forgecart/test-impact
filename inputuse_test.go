@@ -56,6 +56,7 @@ func TestATestWithAnOlderRecordRunsForANewInputWhereItsCodeMayOpenTheFile(t *tes
 		{name: "it makes the name by an addition", stood: text("const Name = \"../e2e/proj\""), imports: byOS + byQ, f: "b, _ := os.ReadFile(q.Name + \"ect\" + \".json\"); return len(b)", want: "which may make its name of"},
 		{name: "it holds the end of the name alone", imports: "\t\"fmt\"\n", f: "return len(fmt.Sprintf(\"%d.json\", 1))"},
 		{name: "it reads a folder", imports: byOS, f: "e, _ := os.ReadDir(\"..\"); return len(e)", want: "its code can come to libs/p/p.go F, which may come to files that it does not name (os.ReadDir)"},
+		{name: "it reads a folder by a name without its package", imports: "\t. \"os\"\n", f: "e, _ := ReadDir(\"..\"); return len(e)", want: "(os.ReadDir)"},
 		{name: "it reads a folder that is open", imports: byOS, f: "d, _ := os.Open(\"..\"); e, _ := d.Readdirnames(-1); return len(e)", want: "reads a folder (Readdirnames)"},
 		{name: "it starts a program", imports: "\t\"os/exec\"\n", f: "return len(exec.Command(\"git\", \"ls-files\").Args)", want: "(os/exec.Command)"},
 		{name: "it asks a library from outside for files", imports: "\t\"golang.org/x/tools/go/packages\"\n", f: "l, _ := packages.Load(nil); return len(l)", want: "(golang.org/x/tools/go/packages.Load)"},
