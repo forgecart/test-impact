@@ -121,6 +121,8 @@ type codeIndex struct {
 	clauses map[string][]string
 	kept    map[string][]byte
 	units   []*codeUnit
+	// each, where it is set, is told of every declaration as it is read.
+	each func(f *codeFile, u *codeUnit, node ast.Node)
 	// queries are the typed queries by name, outs the query files of each
 	// package sqlc generates, by its directory.
 	queries map[string][]*codeUnit
@@ -925,6 +927,9 @@ func (f *codeFile) unit(node ast.Node, name string, kind byte) *codeUnit {
 	r := &unitReader{codeFile: f, u: u, seen: map[mention]bool{}, parts: map[ast.Node]bool{}}
 	r.local, r.foreign = f.locals(node)
 	ast.Walk(r, node)
+	if f.ix.each != nil {
+		f.ix.each(f, u, node)
+	}
 	return u
 }
 

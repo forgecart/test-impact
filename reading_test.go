@@ -301,6 +301,9 @@ func TestWhatLandedIsReadOnlyForAChangeThatAsksForIt(t *testing.T) {
 	fresh := map[string]string{"libs/n/n.go": "package n\n\nfunc N() int { return 1 }\n"}
 	names := map[string]string{"libs/n/n.go": "package n\n\nfunc N() string { return \"app.late\" }\n"}
 	opens := map[string]string{"libs/p/p.go": "package p\n\nimport \"database/sql\"\n\nfunc F(q interface{ Jobs() int }) int { _, _ = sql.Open(\"pgx\", \"\"); return q.Jobs() }\n"}
+	reads := func(file string) map[string]string {
+		return map[string]string{"libs/p/p.go": "package p\n\nimport \"os\"\n\nfunc F(q interface{ Jobs() int }) int { _, _ = os.ReadFile(\"" + file + "\"); return q.Jobs() }\n"}
+	}
 	inN := " in libs/n, a package that came after the map's commit"
 	text := keyedTree(appGo)
 	later := edit(t, text[data], "Too late.", "Later.")
@@ -316,12 +319,12 @@ func TestWhatLandedIsReadOnlyForAChangeThatAsksForIt(t *testing.T) {
 		{name: "a fixture", landed: opens, change: map[string]string{"db/fixtures/team/2.sql": "INSERT INTO marks VALUES (1);\n"}, asks: older + "db/fixtures/team/2.sql" + used},
 		{name: "the roles", landed: opens, change: map[string]string{"db/roles.sql": "CREATE ROLE app_more;\n"}, asks: older + "db/roles.sql" + used},
 		{
-			name: "a project file whose targets run as before", change: map[string]string{"e2e/project.json": edit(t, projectText, `"lint": {}`, `"lint": {"inputs": ["source"]}`)},
+			name: "a project file whose targets run as before", landed: reads("project.json"), change: map[string]string{"e2e/project.json": edit(t, projectText, `"lint": {}`, `"lint": {"inputs": ["source"]}`)},
 			asks: older + "e2e/project.json" + opened, asksAtCame: older + "e2e/project.json" + opened,
 		},
 		{name: "a project file whose targets run otherwise", change: map[string]string{"e2e/project.json": edit(t, projectText, `"-short"`, `"-long"`)}},
 		{
-			name: "nx.json whose inputs only grew, which a test opened", change: map[string]string{"nx.json": grown},
+			name: "nx.json whose inputs only grew, which a test opened", landed: reads("nx.json"), change: map[string]string{"nx.json": grown},
 			edit: func(m *testimpact.Map) { m.Tests[0].Read = []string{"nx.json"} },
 			asks: older + "nx.json" + opened, asksAtCame: older + "nx.json" + opened,
 		},

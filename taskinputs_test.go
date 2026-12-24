@@ -1082,7 +1082,8 @@ func TestATaskFileWhoseInputsGrewRunsTheTestsWhoseRecordIsOld(t *testing.T) {
 				}
 				apart := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestApart" })
 				in.Map.Tests[apart].Read = []string{file}
-				reason := "its record is older than the code it runs (executed libs/p/p.go F, which changed, since the map's commit), and the change touches " + file + ", which reaches a test by what its record says it opened"
+				may := readsNow(trees, path.Base(file))
+				reason := "its record is older than the code it runs (executed libs/p/p.go F, which changed, since the map's commit), and the change touches " + file + ", which reaches a test by what its record says it opened" + may
 				want := map[string][]string{"e2e/a TestOld": {reason}, "e2e/a TestStale": {reason}, "e2e/b TestApart": {"opened " + file + ", which changed"}}
 				if plan := selectPlan(t, in); plan.Mode != testimpact.ModePicked || !reflect.DeepEqual(reasonsByTest(plan), want) || len(plan.Unreached) != 0 {
 					t.Errorf("mode %q (%q), picked %q, unreached %q: want %q", plan.Mode, plan.Full, reasonsByTest(plan), plan.Unreached, want)

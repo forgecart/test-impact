@@ -401,9 +401,20 @@ func TestAProjectFileALandingChangedTooIsComparedWithBoth(t *testing.T) {
 	}
 }
 
+// readsNow has F of staleFixture read a file named so in the tree under test,
+// where TestOld and TestStale call it, as TestApart does itself, and returns why their code may open it.
+func readsNow(trees source, name string) string {
+	trees.updated["libs/p/p.go"] = "package p\n\nimport \"os\"\n\nfunc F() int { b, _ := os.ReadFile(\"../" + name + "\"); return len(b) }\n"
+	for _, tree := range []map[string]string{trees.old, trees.updated} {
+		tree["e2e/a/a_test.go"] = "package a\n\nimport \"example.com/repo/libs/p\"\n\nfunc TestOld(t *testing.T) { p.F() }\n\nfunc TestStale(t *testing.T) { p.F() }\n"
+		tree["e2e/b/b_test.go"] = "package b\n\nimport \"os\"\n\nfunc TestApart(t *testing.T) { os.ReadFile(\"../../" + name + "\") }\n"
+	}
+	return ", and its code can come to libs/p/p.go F, which names " + name
+}
+
 // A record older than the code it runs does not say what its test opens
 // now: the test runs for a project file of the module whose targets run as
-// before, at every level. For another project's file, which runs no test by
+// before where its code may open it, at every level. For another project's file, which runs no test by
 // itself however it changed, its record is trusted as for any file.
 func TestAProjectFileRunsTheTestsWhoseRecordIsOld(t *testing.T) {
 	t.Parallel()
@@ -426,12 +437,13 @@ func TestAProjectFileRunsTheTestsWhoseRecordIsOld(t *testing.T) {
 			in := staleFixture(t, nil, nil)
 			trees := in.Source.(source)
 			trees.old[c.file], trees.updated[c.file] = projectText, newInput
+			may := readsNow(trees, "project.json")
 			in.Changes, in.Levels = []testimpact.Change{{Path: c.file, Status: 'M'}}, c.levels
 			plan := selectPlan(t, in)
 			want := map[string][]string{}
 			var unreached []string
 			if c.want {
-				reason := "its record is older than the code it runs (executed libs/p/p.go F, which changed, since the map's commit), and the change touches " + c.file + ", which reaches a test by what its record says it opened"
+				reason := "its record is older than the code it runs (executed libs/p/p.go F, which changed, since the map's commit), and the change touches " + c.file + ", which reaches a test by what its record says it opened" + may
 				want["e2e/a TestOld"], want["e2e/a TestStale"] = []string{reason}, []string{reason}
 			} else {
 				unreached = []string{c.file}
