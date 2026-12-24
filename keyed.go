@@ -52,8 +52,7 @@ import (
 //   - where code that came after the map's commit names the key, a package
 //     or a function that a landing brought, the tests whose record is older
 //     than the code they run (namedSince); where a key came or went, those of
-//     them that executed a reader and may ask for it all the same (keysSince,
-//     addedKeys).
+//     them that executed a reader (keysSince).
 //
 // What named a key that went may have gone with it: the functions and the
 // test files are read for it at the map's commit too.
@@ -103,9 +102,8 @@ type keyReach struct {
 	// executed a reader and that no changed key is seen to reach (keysSince).
 	moved bool
 	left  map[int]bool
-	// added are the keys that the change adds, nil where it does more to the
-	// file (addedTo).
-	added *addedKeys
+	// added says that all the change does to the file is to add keys (onlyAdds).
+	added bool
 	// entry is the config's entry of the file, and names finds what names a
 	// changed key in the tree under test.
 	entry *KeyedEmbed
@@ -201,7 +199,7 @@ func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyRe
 	for at, t := range s.in.Map.Tests {
 		byPackage[t.Package] = append(byPackage[t.Package], at)
 	}
-	r.added = s.addedTo(base, after, entry, now)
+	r.added = s.onlyAdds(base, after)
 	r.mark(byPackage[dir], "is a test of "+dir+", which holds the files to its rules")
 	now.testFiles(byPackage, r)
 	// A function of Every is asked where no key changed too: one that
@@ -385,12 +383,10 @@ func (k *keyNames) functions(r *keyReach) {
 	}
 	for _, p := range sortedKeys(packages) {
 		k.namers(p, func(key, named string) {
-			k.named[p] = true
 			if !s.addedHere(key) {
 				s.markFunc(r, key, k.names()+named)
 			}
 		}, func(file, what, named string) {
-			k.named[p] = true
 			r.mark(s.ix.linkers[p], "links "+p+", whose "+what+" in "+file+" "+k.names()+named+" when every process that links the package starts")
 		})
 	}
@@ -423,7 +419,7 @@ func (s *selection) namedSince(file string, came map[string]bool) string {
 // all the same, each with the reason. What a test asks for is read off the
 // functions it executed: one of these tests may ask for the key through a function
 // that stood already, and that its record does not hold (stale). Where the change
-// only adds keys to the file, the code that may see one is looked for (addedKeys).
+// only adds keys to the file, the code that may see one is looked for (newKeySeen).
 func (s *selection) keysSince(file string, older func() []int) map[int]string {
 	const read = ", which it read and of which a key came or went: "
 	asks := map[int]string{}
@@ -434,13 +430,22 @@ func (s *selection) keysSince(file string, older func() []int) map[int]string {
 		}
 		older := older()
 		left := slices.DeleteFunc(slices.Clone(older), func(at int) bool { return !r.left[at] })
-		if r.added == nil || len(left) == 0 {
-			firstReason(asks, left, read+"it may ask for that through a function its record does not hold")
+		if len(left) == 0 {
 			continue
 		}
-		for at, why := range r.added.askers(left, older) {
-			firstReason(asks, []int{at}, read+why)
+		blind := ""
+		if r.added {
+			for _, at := range left {
+				if why := s.newKeySeen(of, r, at); why != "" {
+					firstReason(asks, []int{at}, read+why)
+				}
+			}
+			if blind = cmp.Or(s.unnamed(r.entry, older), r.names.problem); blind == "" {
+				continue
+			}
+			blind = ", for " + blind
 		}
+		firstReason(asks, left, read+"it may ask for that through a function its record does not hold"+blind)
 	}
 	return asks
 }
@@ -526,17 +531,9 @@ func (s *selection) landed(came map[string]bool) []string {
 // names words, for a reason, that code names a key, and in which tree.
 func (k *keyNames) names() string {
 	if k.old {
-		return "at " + k.commit() + " names "
+		return "at the map's commit names "
 	}
 	return "names "
-}
-
-// commit words the commit of an old tree.
-func (k *keyNames) commit() string {
-	if k.base {
-		return "the change's base"
-	}
-	return "the map's commit"
 }
 
 // namers calls byName for each function of the package in p whose body
@@ -676,15 +673,12 @@ func objectKeys(body []byte) (map[string][]byte, string) {
 type keyNames struct {
 	s *selection
 	// old is set for the tree of the map's commit, and not for the tree
-	// under test; base is set beside it for that of the change's base.
-	old, base bool
-	keys      map[string]bool
+	// under test.
+	old  bool
+	keys map[string]bool
 	// text holds every key, for what a part of one may be (part).
 	text string
 	dirs map[string]*keyDir
-	// named are the packages, of those that functions reads, whose code names
-	// a key, the test files left out.
-	named map[string]bool
 	// problem is the first problem of a package read.
 	problem string
 	// open are the constants being evaluated, cuts counts how often one of
@@ -742,7 +736,7 @@ type constName struct {
 // namesOf finds what names keys in the tree under test, or in the tree of
 // the map's commit where old is set.
 func (s *selection) namesOf(keys map[string]bool, old bool) *keyNames {
-	return &keyNames{s: s, old: old, keys: keys, text: strings.Join(sortedKeys(keys), "\x00"), dirs: map[string]*keyDir{}, named: map[string]bool{}, open: map[constName]bool{}}
+	return &keyNames{s: s, old: old, keys: keys, text: strings.Join(sortedKeys(keys), "\x00"), dirs: map[string]*keyDir{}, open: map[constName]bool{}}
 }
 
 // part reports whether a key holds the text: no other text is a part of a
@@ -751,10 +745,7 @@ func (k *keyNames) part(text string) bool { return strings.Contains(k.text, text
 
 // read returns a file as the tree has it, nil where it has none.
 func (k *keyNames) read(file string) []byte {
-	switch {
-	case k.base:
-		return k.s.before(file)
-	case k.old:
+	if k.old {
 		return k.s.in.Source.Old(file)
 	}
 	return k.s.in.Source.New(file)
@@ -791,7 +782,7 @@ func (k *keyNames) dir(p string, tests bool) *keyDir {
 				if k.problem == "" {
 					k.problem = name + " does not parse"
 					if k.old {
-						k.problem += " at " + k.commit()
+						k.problem += " at the map's commit"
 					}
 				}
 				return

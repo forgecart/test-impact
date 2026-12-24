@@ -203,7 +203,6 @@ func TestAKeyThatCameReachesTheBinariesWithCodeThatSeesEveryKey(t *testing.T) {
 		{name: "a method in the value of a field", stood: map[string]string{list: inApp(config + "func List() config { return config{Names: text.Load().Names()} }")}, want: both, reason: uses("List", "Table.Names")},
 		{name: "a method in a key of a map", stood: map[string]string{list: inApp("func List() map[string]int { return map[string]int{text.Load().Names()[0]: 1} }")}, want: both, reason: uses("List", "Table.Names")},
 		{name: "a function that the config lists, by another", stood: map[string]string{"libs/text/text.go": edit(t, cameTree()["libs/text/text.go"], "func Keys() []string { return nil }", "func Keys() []string { return Load().Names() }")}},
-		{name: "a field that a literal of the embedding package sets", stood: map[string]string{"libs/text/page.go": "package text\n\ntype page struct{ Keys []string }\n\nfunc Page() page { return page{Keys: nil} }\n"}},
 		{name: "a field that a literal sets", stood: map[string]string{list: inApp(config + "func List() config { return config{Names: nil} }")}},
 		{name: "a function of another package", stood: map[string]string{list: "package app\n\nimport \"example.com/other/words\"\n\nfunc List() []string { return words.Names() }\n"}},
 		{name: "a function of the same name", stood: map[string]string{list: "package app\n\nfunc Keys() []string { return nil }\n\nfunc List() []string { return Keys() }\n"}},
@@ -212,7 +211,7 @@ func TestAKeyThatCameReachesTheBinariesWithCodeThatSeesEveryKey(t *testing.T) {
 		{name: "a field of a parameter", stood: map[string]string{list: inApp(config + "func List(all *config) []string { return all.Names }")}},
 		{name: "a field of the receiver", stood: map[string]string{list: inApp(config + "func (all config) List() []string { return all.Names }")}},
 		{name: "a field of a variable", stood: map[string]string{list: inApp(config + "func List() []string { var all config; return all.Names }")}, want: both, reason: uses("List", "Table.Names")},
-		{name: "a parameter that the body hides", stood: map[string]string{list: inApp(config + "func List(all config) []string { all := text.Load(); return all.Names() }")}, want: both, reason: uses("List", "Table.Names")},
+		{name: "a parameter that a block of the body hides", stood: map[string]string{list: inApp(config + "func List(all config) []string { if all := text.Load(); true { return all.Names() }; return nil }")}, want: both, reason: uses("List", "Table.Names")},
 		{name: "a parameter of a type parameter's type", stood: map[string]string{list: inApp(config + "func List[config interface{ Names() []string }](all config) []string { return all.Names() }")}, want: both, reason: uses("List", "Table.Names")},
 		{name: "a parameter of a type parameter of the receiver", stood: map[string]string{list: inApp(config + "type tree[config interface{ Names() []string }] struct{}\n\nfunc (tree[config]) List(all config) []string { return all.Names() }")}, want: both, reason: uses("tree.List", "Table.Names")},
 		{name: "a parameter whose type holds the table", stood: map[string]string{list: inApp("type config struct{ text.Table }\n\nfunc List(all config) []string { return all.Names() }")}, want: both, reason: uses("List", "Table.Names")},
@@ -241,8 +240,8 @@ func TestAKeyThatCameAsksEveryPackageThatTheBinaryMayHold(t *testing.T) {
 		{name: "a file of one that does not parse", stood: map[string]string{list: "package list\n\nfunc {\n", "libs/app/more_windows.go": importing("libs/list")}, want: both, reason: cameBlind + ", for " + list + " does not parse"},
 
 		// Code generated before the tests are built is in no tree.
-		{name: "a generated one that the map does not know", landed: map[string]string{"libs/app/more.go": importing(gen)}, want: both, reason: holds + gen + ", whose code the tree under test does not hold, and which the map does not know"},
-		{name: "a generated one that linked the package of the function", stood: map[string]string{"libs/app/more.go": importing(gen)}, packages: map[string]testimpact.Package{gen: {Imports: []string{"libs/mid"}}, "libs/mid": {Imports: []string{"libs/text"}}}, want: both, reason: holds + gen + ", whose code the tree under test does not hold, and which links libs/text/text.go Keys"},
+		{name: "a generated one that the map does not know", landed: map[string]string{"libs/app/more.go": importing(gen)}, want: both, reason: holds + gen + ", whose code the tree under test does not hold, and which may link libs/text/text.go Keys"},
+		{name: "a generated one that linked the package of the function", stood: map[string]string{"libs/app/more.go": importing(gen)}, packages: map[string]testimpact.Package{gen: {Imports: []string{"libs/mid"}}, "libs/mid": {Imports: []string{"libs/text"}}}, want: both, reason: holds + gen + ", whose code the tree under test does not hold, and which may link libs/text/text.go Keys"},
 		{name: "a generated one that linked nothing", stood: map[string]string{"libs/app/more.go": importing(gen)}, packages: map[string]testimpact.Package{gen: {}}},
 		{name: "one that a generated one imported", stood: map[string]string{list: lists, "libs/app/more.go": importing(gen), "libs/mid/mid.go": strings.Replace(importing("libs/list"), "app", "mid", 1)}, packages: map[string]testimpact.Package{gen: {Imports: []string{"libs/mid"}}, "libs/mid": {}}, want: both, reason: holds + list + " List"},
 	})
@@ -273,7 +272,7 @@ func TestAKeyThatCameAsksEveryPackageThatTheBinaryMayHold(t *testing.T) {
 	t.Run("a directory of whose code the tree holds the test files alone", func(t *testing.T) {
 		t.Parallel()
 		c := alone
-		c.want, c.reason = both, holds+"libs/web, whose code the tree under test does not hold, and which links libs/text/text.go Keys"
+		c.want, c.reason = both, holds+"libs/web, whose code the tree under test does not hold, and which may link libs/text/text.go Keys"
 		c.check(t, c.input(t))
 	})
 	t.Run("a directory of generated code that holds a file", func(t *testing.T) {
@@ -281,7 +280,7 @@ func TestAKeyThatCameAsksEveryPackageThatTheBinaryMayHold(t *testing.T) {
 		c := cameCase{
 			stood:    map[string]string{gen + "/doc.go": "package gen\n", "libs/app/more.go": importing(gen)},
 			packages: map[string]testimpact.Package{gen: {Imports: []string{"libs/text"}}},
-			want:     both, reason: holds + gen + ", whose code the tree under test does not hold, and which links",
+			want:     both, reason: holds + gen + ", whose code the tree under test does not hold, and which may link",
 		}
 		in := c.input(t)
 		in.Config.Generated.Dirs = []string{"gen"}
@@ -289,16 +288,18 @@ func TestAKeyThatCameAsksEveryPackageThatTheBinaryMayHold(t *testing.T) {
 	})
 }
 
-// Code may name a key before the file has it.
-func TestAKeyThatCameReachesTheBinariesWhoseCodeNamedItBefore(t *testing.T) {
+// Code may name a key before the file has it, and the change may have older code name
+// it.
+func TestAKeyThatCameReachesTheBinariesWhoseCodeNamesIt(t *testing.T) {
 	t.Parallel()
 	const code, more = "libs/app/code.go", "libs/more/more.go"
-	const holds = cameRead + "its test binary may hold libs/app, which names a key of it, as code did before the file had the key: "
 	const names = "package app\n\nfunc Has() string { return \"new\" }\n"
+	const reason = cameRead + "its test binary may hold " + code + " Has, which names \"new\""
 	held := []string{code + "#Has"}
+	before := map[string]string{code: strings.Replace(names, "new", "kept", 1)}
 	runCame(t, []cameCase{
-		{name: "a function that stood", stood: map[string]string{code: names}, held: held, want: both, reason: holds + code + " Has at the change's base names \"new\""},
-		{name: "a function that stood, by a key that another file of the set has", stood: map[string]string{code: names, "libs/text/data/web.json": "{\"new\": \"New.\"}\n"}, held: held, want: both, reason: holds + code + " Has at the change's base names \"new\""},
+		{name: "a function that stood", stood: map[string]string{code: names}, held: held, want: both, reason: reason},
+		{name: "a function that stood, by a key that another file of the set has", stood: map[string]string{code: names, "libs/text/data/web.json": "{\"new\": \"New.\"}\n"}, held: held, want: both, reason: reason},
 		{name: "an init function that stood", stood: map[string]string{code: "package app\n\nfunc init() { println(\"new\") }\n"}, want: both, reason: "links libs/app, whose init function in " + code + " names \"new\""},
 		{
 			name:  "an init function of a package that the binary links since a landing",
@@ -306,13 +307,11 @@ func TestAKeyThatCameReachesTheBinariesWhoseCodeNamedItBefore(t *testing.T) {
 			landed: map[string]string{"libs/app/more.go": "package app\n\nimport _ \"example.com/repo/libs/more\"\n"},
 			want:   append([]string{"TestWords"}, both...), reason: "links libs/more, whose init function in " + more + " names \"new\"",
 		},
-		{name: "a function that the change wrote", changed: map[string]string{code: names}},
-		{name: "a function that the change has name it", stood: map[string]string{code: strings.Replace(names, "new", "kept", 1)}, held: held, changed: map[string]string{code: names}},
-		{name: "a function that a landing had name it", stood: map[string]string{code: strings.Replace(names, "new", "kept", 1)}, held: held, landed: map[string]string{code: names}, want: both, reason: holds + code + " Has at the change's base names \"new\""},
-		{name: "a function that a landing had name it, in a file that the change touches", stood: map[string]string{code: strings.Replace(names, "new", "kept", 1)}, held: held, landed: map[string]string{code: names}, changed: map[string]string{code: names + "\nfunc More() {}\n"}, want: both, reason: holds + code + " Has at the change's base names \"new\""},
-		{name: "a function that the change moved to the package", stood: map[string]string{more: strings.Replace(names, "app", "more", 1)}, changed: map[string]string{more: "", code: names}, want: both, reason: holds + more + " Has at the change's base names \"new\""},
+		{name: "a function that the change wrote", changed: map[string]string{code: names}, want: both, reason: reason},
+		{name: "a function that the change has name it", stood: before, held: held, changed: map[string]string{code: names}, want: both, reason: reason},
+		{name: "a function that a landing had name it", stood: before, held: held, landed: map[string]string{code: names}, want: both, reason: reason},
+		{name: "a function that the change moved to the package", stood: map[string]string{more: strings.Replace(names, "app", "more", 1)}, changed: map[string]string{more: "", code: names}, want: both, reason: reason},
 		{name: "a function of a package that the binary does not hold", stood: map[string]string{more: strings.Replace(names, "app", "more", 1)}, held: []string{more + "#Has"}},
-		{name: "a function whose file did not parse before", stood: map[string]string{code: strings.Replace(names, "{ return \"new\" }", "{", 1)}, held: held, changed: map[string]string{code: names}, want: both, reason: cameBlind + ", for " + code + " does not parse at the change's base"},
 	})
 }
 
@@ -322,7 +321,7 @@ func TestAKeyThatCameReachesTheTestsWhoseTestFilesSeeEveryKey(t *testing.T) {
 	const test = "libs/web/web_test.go"
 	const imports = "package web\n\nimport \"" + cameText + "\"\n\n"
 	const plain = "\nfunc TestPlain(t *testing.T) { Show() }\n"
-	const all = "a function that can read every key (the texts by key), and "
+	const all = "uses libs/text/text.go Keys, and "
 	// files is web_test.go with the code given, whose TestShow calls count.
 	files := func(code string) map[string]string {
 		return map[string]string{test: imports + code + "\n\nfunc TestShow(t *testing.T) { Show(); count() }\n" + plain}
@@ -341,9 +340,9 @@ func TestAKeyThatCameReachesTheTestsWhoseTestFilesSeeEveryKey(t *testing.T) {
 			landed: files("func more() {}"), want: show, reason: cameRead + "it references count, which references libs/text/text.go Table.Names" + cameEvery,
 		},
 		{name: "a helper that no test calls", landed: files("func size() int { return len(text.Keys()) }\n\nfunc count() {}")},
-		{name: "a variable that the binary fills as it starts", landed: files("var size = len(text.Keys())\n\nfunc count() int { return size }"), want: both, reason: cameRead + "size of " + test + " uses " + all[:len(all)-6] + ", and runs as every test's process starts"},
-		{name: "a method of a type of the package", landed: files("func (Page) size() int { return len(text.Keys()) }\n\nfunc count() {}"), stood: map[string]string{"libs/web/page.go": "package web\n\ntype Page struct{}\n"}, want: both, reason: cameRead + "Page.size of " + test + " uses " + all[:len(all)-6]},
-		{name: "a test that another may start in a child process", landed: files("const flag = \"-test.run=Show\"\n\nfunc count() int { return len(text.Keys()) }"), want: both, reason: cameRead + "a test file of its package uses " + all + test + " holds the flag test.run"},
+		{name: "a variable that the binary fills as it starts", landed: files("var size = len(text.Keys())\n\nfunc count() int { return size }"), want: both, reason: cameRead + "a test file of its package " + all + "size of " + test + " " + all + "runs as every test's process starts" + cameEvery},
+		{name: "a method of a type of the package", landed: files("func (Page) size() int { return len(text.Keys()) }\n\nfunc count() {}"), stood: map[string]string{"libs/web/page.go": "package web\n\ntype Page struct{}\n"}, want: both, reason: cameRead + "a test file of its package " + all + "Page.size of " + test + " " + all + "is a method of Page"},
+		{name: "a test that another may start in a child process", landed: files("const flag = \"-test.run=Show\"\n\nfunc count() int { return len(text.Keys()) }"), want: both, reason: cameRead + "a test file of its package " + all + test + " holds the flag test.run"},
 	})
 }
 
