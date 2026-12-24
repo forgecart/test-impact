@@ -53,16 +53,17 @@ import (
 // asks whether a file is there leaves no notice: one that came or went, since the
 // map's commit or since the change's base, picks every test that the map says opened
 // it. So does one that a symbolic link of the tree leads to, for the code may open it
-// by another name.
+// by another name. A test that asks how large a file is, or who may run it, leaves no
+// notice either: for that its code alone speaks.
 //
 // The records hold this to account. Of each package some test that was not merely
 // handed the file has to come to such a way, for one of these opened it, and so does
 // every test that opened the file itself. Where none does, or one does not,
 // something opens the file that no text shows, and the tests run as before.
 //
-// What is missed is a test that opens the file in some runs alone, that was never seen
-// to open it but beside another that does too, and that does so by a way that none of
-// this shows: it takes the name from the environment, say (inputuse.go names the others).
+// What is missed is a test that opens the file in some runs alone, or asks no more than
+// how large it is, by a way that none of this shows: it takes the name from the
+// environment, say (inputuse.go names the others).
 
 // LinkSource is a Source that also says which files of the tree under test are
 // symbolic links. Without it a file may have a name that nobody knows of, and every
@@ -246,7 +247,7 @@ func (s *selection) comesBy(o *openers, at int) []bool {
 			add(u, false)
 		}
 	}
-	// selected are the names that something it comes to takes of a value, and waiting the
+	// selected are the names that something it comes to selects of a value, and waiting the
 	// methods, by name, to which no more than a type has led.
 	selected, waiting := map[string]bool{}, map[string][]*codeUnit{}
 	for i := 0; i < len(queue); i++ {
@@ -262,7 +263,7 @@ func (s *selection) comesBy(o *openers, at int) []bool {
 		for _, v := range u.next {
 			_, name, _ := strings.Cut(v.name, ".")
 			// Which function it executes in the place of a lost one is not known.
-			if f := o.places[v.id]; u.kind != unitType || f < 0 || ran[f] || s.ix.sometimes[f] || whole[u.id] || selected[name] || slices.Contains(t.Lost, v.dir) {
+			if f := o.places[v.id]; u.kind != unitType || f < 0 || s.ix.sometimes[f] || whole[u.id] || selected[name] || slices.Contains(t.Lost, v.dir) {
 				add(v, whole[u.id])
 			} else {
 				waiting[name] = append(waiting[name], v)

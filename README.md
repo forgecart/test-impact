@@ -383,7 +383,7 @@ Notes:
   A test that failed or saw many files beside others is recorded again alone.
   Each later recording of the test may tell that the file was another's: the test ran to its end while nobody opened the file, and another test of its package opened it in the same recording.
   From then on a change to what the file holds picks the test only where its code may open the file, by any of its branches: it names the file or another that names it, reads a folder and opens files, starts a program, or opens files and names a folder that other tests may write to, such as the one for temporary files.
-  Missed is a test that opens the file in some runs alone and by a name that its code does not show, such as one from the environment ([the others](docs/nx.md#changes-to-nxs-own-files)).
+  Missed is a test whose code does not show the way, as where it takes the name from the environment ([the others](docs/nx.md#changes-to-nxs-own-files)), and that opens the file in some runs alone, or asks no more than how large it is.
   A file that comes or goes, or that a symbolic link leads to, still picks every test it was credited to.
 - A child process of the test's own binary that ends before the test does is recorded with the test.
   Functions that other programs execute, or a child process killed or still running when the test ends, are not recorded; the files they open are.

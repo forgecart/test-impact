@@ -62,10 +62,10 @@ import (
 // A name that the code takes from the environment, or from a file that spells it
 // in parts or is itself named by another, or makes letter by letter, is not seen,
 // nor is a link in a folder that a test file writes out, nor a library from outside
-// the workspace that lists or opens files by a function whose name does not say so
-// (listsByName, anyFile, anyFolder), nor what start code calls by a value that lies in
-// no variable of a package, as a function out of a list, or hands such a library by a
-// local variable.
+// the workspace that lists or opens files by a method, or by a function whose name does
+// not say so (listsByName, anyFile, anyFolder), nor what start code calls by a value that
+// lies in no variable of a package, as a function out of a list, or hands such a library
+// by a local variable.
 
 // lists are the functions of the standard library by which code comes to files
 // that it does not name, by import path: nil for all that the package has. The
@@ -325,11 +325,28 @@ func (o *openers) gather(files []string) {
 func (o *openers) note(f *codeFile, u *codeUnit, node ast.Node) {
 	at := &opening{lists: map[string][]string{}, walks: map[string][]string{}}
 	parts := map[ast.Node]bool{}
-	// called are the functions that are called, and folders what each is handed as its
-	// first argument.
+	// called are the functions that are called, or handed on as a value for others to
+	// call, and folders what each is handed as its first argument.
 	called, folders := map[ast.Expr]bool{}, map[ast.Expr]string{}
+	handsOn := func(values ...ast.Expr) {
+		for _, value := range values {
+			called[plainly(value)] = true
+		}
+	}
 	ast.Inspect(node, func(n ast.Node) bool {
 		switch x := n.(type) {
+		case *ast.AssignStmt:
+			handsOn(x.Rhs...)
+		case *ast.ValueSpec:
+			handsOn(x.Values...)
+		case *ast.CompositeLit:
+			handsOn(x.Elts...)
+		case *ast.KeyValueExpr:
+			handsOn(x.Value)
+		case *ast.ReturnStmt:
+			handsOn(x.Results...)
+		case *ast.SendStmt:
+			handsOn(x.Value)
 		case *ast.BasicLit:
 			if x.Kind == token.STRING {
 				if text, err := strconv.Unquote(x.Value); err == nil {
@@ -341,14 +358,9 @@ func (o *openers) note(f *codeFile, u *codeUnit, node ast.Node) {
 				at.texts = append(at.texts, joined(x, parts))
 			}
 		case *ast.CallExpr:
-			fun := ast.Unparen(x.Fun)
-			switch generic := fun.(type) {
-			case *ast.IndexExpr:
-				fun = generic.X
-			case *ast.IndexListExpr:
-				fun = generic.X
-			}
+			fun := plainly(x.Fun)
 			called[fun] = true
+			handsOn(x.Args...)
 			// A test file's code runs in the folder of its package.
 			if len(x.Args) > 0 && u.test {
 				folders[fun], _ = constantText(x.Args[0])
@@ -371,10 +383,22 @@ func (o *openers) note(f *codeFile, u *codeUnit, node ast.Node) {
 	o.units[u] = at
 }
 
+// plainly returns the name of a function without the types that it is given.
+func plainly(fun ast.Expr) ast.Expr {
+	switch generic := ast.Unparen(fun).(type) {
+	case *ast.IndexExpr:
+		return generic.X
+	case *ast.IndexListExpr:
+		return generic.X
+	default:
+		return generic
+	}
+}
+
 // calls notes a function that a declaration names of the package from, "" for a
 // method, by what it may do with files. folder is what a call of it names as its
-// first argument, and called is set where there is one. What of a library is not called, a
-// type or a constant for the most part, lists no files.
+// first argument, and called is set where there is one, or where it is handed on. What of a
+// library is neither, a type for the most part, lists no files.
 func (at *opening) calls(from, name, folder string, called bool) {
 	key := from + "." + name
 	if !takesFolder[key] {

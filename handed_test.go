@@ -20,12 +20,12 @@ import (
 // it, and TestBeside ran while it did.
 const ratesFile = "libs/shop/rates.json"
 
-// besideShard is the shard of one pass of a recording ("" the plain one) of the
-// package libs/shop.
+// besideShard is the shard of one pass of a recording ("" the plain one), of tests of
+// the package libs/shop where they name no other.
 func besideShard(commit, pass string, tests ...testimpact.Test) *testimpact.Map {
 	var recorded []testimpact.Recorded
 	for _, test := range tests {
-		test.Package = "libs/shop"
+		test.Package = cmp.Or(test.Package, "libs/shop")
 		recorded = append(recorded, testimpact.Recorded{Test: test})
 	}
 	m := testimpact.Build(commit, "libs", nil, recorded, nil)
@@ -68,6 +68,7 @@ func TestARecordingShowsWhichFilesATestWasOnlyHanded(t *testing.T) {
 		{name: "another test opened it, and nobody while the test ran", recordings: []recording{first, {plain(one, reads)}}, handed: true},
 		{name: "another test opened it beside others, and failed", recordings: []recording{first, {plain(one, with(saw(reads, ratesFile), func(r *testimpact.Test) { r.Passed = false }))}}, handed: true},
 		{name: "nobody opened it", recordings: []recording{first, {plain(one, testimpact.Test{Name: "TestReads", Passed: true})}}},
+		{name: "a test of another package alone opened it", recordings: []recording{first, {plain(one, testimpact.Test{Name: "TestReads", Passed: true}, testimpact.Test{Package: "libs/stock", Name: "TestStock", Passed: true, Read: []string{ratesFile}})}}},
 		{name: "it was opened again while the test ran", recordings: []recording{first, {plain(saw(one, ratesFile), reads)}}},
 		{name: "it was opened again after a recording showed it to be another's", recordings: []recording{first, {plain(one, reads)}, {plain(saw(one, ratesFile), reads)}}},
 		{name: "a later recording does not show it", recordings: []recording{first, {plain(one, reads)}, {plain(with(one, func(b *testimpact.Test) { b.Passed = false }))}}, handed: true},
@@ -80,8 +81,11 @@ func TestARecordingShowsWhichFilesATestWasOnlyHanded(t *testing.T) {
 		{name: "the test was not recorded", recordings: []recording{first, {plain(reads)}}},
 		{name: "every pass was recorded", recordings: []recording{both, {plain(one, reads), proxy(one)}}, proxied: true, handed: true},
 		{name: "the test's own record of a pass is missing", recordings: []recording{both, {plain(one, reads), proxy(reads)}}, proxied: true},
+		{name: "the test's own record of a pass is missing in each recording since", recordings: []recording{both, {plain(one, reads), proxy(reads)}, {plain(one, reads), proxy(reads)}}, proxied: true},
+		{name: "the test's own record of the plain pass is missing", recordings: []recording{both, {plain(reads), proxy(one, reads)}}, proxied: true},
 		{name: "it opens the file in the pass that is missing", recordings: []recording{{plain(one, reads), proxy(saw(one, ratesFile))}, {plain(one, reads)}}, proxied: true},
 		{name: "the test skipped itself in one pass", recordings: []recording{both, {plain(one, reads), proxy(with(one, func(b *testimpact.Test) { b.Skipped = true }))}}, proxied: true},
+		{name: "the test ran a second time, alone, in one pass", recordings: []recording{both, {plain(one, reads), proxy(with(one, func(b *testimpact.Test) { b.Partial, b.Beside = true, 0 }))}}, proxied: true},
 		{name: "it opened the file in one pass", recordings: []recording{both, {plain(one, reads), proxy(saw(one, ratesFile))}}, proxied: true},
 		{name: "the config no longer declares the pass", recordings: []recording{both, {plain(one, reads)}}, handed: true},
 		{name: "the test was never recorded in the other pass", recordings: []recording{{plain(saw(one, ratesFile), reads), proxy(reads)}, {plain(one, reads), proxy(reads)}}, proxied: true, handed: true},
@@ -102,7 +106,7 @@ func TestARecordingShowsWhichFilesATestWasOnlyHanded(t *testing.T) {
 					m = fresh
 					continue
 				}
-				if m, err = testimpact.Carry(cfg, m, fresh, false, map[string][]string{"libs/shop": {"TestBeside", "TestReads"}}, func(string) bool { return false }, nil); err != nil {
+				if m, err = testimpact.Carry(cfg, m, fresh, false, map[string][]string{"libs/shop": {"TestBeside", "TestReads"}, "libs/stock": {"TestStock"}}, func(string) bool { return false }, nil); err != nil {
 					t.Fatalf("Carry: %v", err)
 				}
 			}
@@ -159,6 +163,18 @@ func TestAMapThatSaysNoPassesWaitsForARecordingThatDoes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(read.Tests, m.Tests) {
 		t.Errorf("the tests read back = %+v, want %+v", read.Tests, m.Tests)
+	}
+}
+
+// A map holds the files that a test was only handed in the order in which they are looked
+// up, and none that the test opened itself.
+func TestTheHandedFilesOfAMapAreSortedAndNoneIsTheTestsOwn(t *testing.T) {
+	t.Parallel()
+	m := testimpact.Build("c0", "libs", nil, []testimpact.Recorded{{Test: testimpact.Test{
+		Package: "libs/shop", Name: "TestBeside", Passed: true, Read: []string{"c", "b", "a"}, ReadBeside: []string{"b", "a"}, Handed: []string{"c", "b", "a", "b", "gone"},
+	}}}, nil)
+	if got, want := testNamed(t, m, "TestBeside").Handed, []string{"a", "b"}; !slices.Equal(got, want) {
+		t.Errorf("TestBeside was handed %q, want %q", got, want)
 	}
 }
 
@@ -272,6 +288,14 @@ func TestAChangedFileRunsATestThatWasHandedItWhereItsCodeMayOpenIt(t *testing.T)
 		trees.old[file] = was
 		in.Since = append(in.Since, testimpact.Change{Path: file, Status: 'M'})
 	}
+	// also has the map hold another test, that may have opened the file.
+	also := func(dir, name string) func(*testimpact.Input, linkedSource) {
+		return func(in *testimpact.Input, _ linkedSource) {
+			test := testimpact.Test{Package: dir, Name: name, Passed: true, Read: []string{ratesFile}, ReadBeside: []string{ratesFile}}
+			in.Map.Tests = append([]testimpact.Test{test}, in.Map.Tests...)
+			in.Tests[dir] = []string{name}
+		}
+	}
 	for _, c := range []handedCase{
 		{name: "it opens nothing", f: "return 2"},
 		{name: "it opens another file", imports: byOS, f: "b, _ := os.ReadFile(\"other.json\"); return len(b)"},
@@ -286,20 +310,27 @@ func TestAChangedFileRunsATestThatWasHandedItWhereItsCodeMayOpenIt(t *testing.T)
 		{name: "it starts its own binary, whose other test opens the file", imports: byOS + "\t\"os/exec\"\n", f: "return len(exec.Command(os.Args[0], \"-test.run=^TestReads$\").Args)", runs: true},
 		{name: "it starts a program", imports: "\t\"os/exec\"\n", f: "return len(exec.Command(\"git\", \"status\").Args)", runs: true},
 		{name: "it asks a library for files", imports: "\t\"golang.org/x/tools/go/packages\"\n", f: "l, _ := packages.Load(nil); return len(l)", runs: true},
+		{name: "it hands on a function of a library that reads files", imports: "\t\"golang.org/x/tools/go/packages\"\n", f: "load := packages.Load; l, _ := load(nil); return len(l)", runs: true},
 		{name: "it names a type of a library", imports: "\t\"golang.org/x/tools/go/packages\"\n", f: "var mode packages.LoadMode; return int(mode)"},
 		{name: "it calls a function of a library that is global", imports: "\t\"golang.org/x/tools/go/packages\"\n", f: "return packages.SetGlobal(2)"},
 		{name: "it names a file whose text holds the name, and never opened it", imports: byOS, f: "b, _ := os.ReadFile(\"names.txt\"); return len(b)", files: map[string]string{shop + "names.txt": "rates.json\n"}},
 		{name: "it names a file whose text holds the name, and may have opened it", imports: byOS, f: "b, _ := os.ReadFile(\"list.txt\"); return len(b)", runs: true},
 		{name: "it opened a file whose text holds the name", imports: byOS, f: hidden, edit: func(beside *testimpact.Test) { beside.Handed = []string{ratesFile} }, runs: true},
 		{name: "it opened such a file, and none by a name", f: "return 2", edit: func(beside *testimpact.Test) { beside.Handed = []string{ratesFile} }},
+		{name: "it embeds a file whose text holds the name", imports: byOS, f: "b, _ := os.ReadFile(names); return len(b)", files: map[string]string{
+			"libs/q/names.go": "package q\n\nimport _ \"embed\"\n\n//go:embed names.txt\nvar names string\n", "libs/q/names.txt": "rates.json\n",
+		}, runs: true},
 		{name: "it reads what another test left in a cache", imports: byOS, f: "d, _ := os.UserCacheDir(); b, _ := os.ReadFile(d + \"/shop\"); return len(b)", runs: true},
 		{name: "it reads what another test left in a folder of the machine", imports: byOS, f: "b, _ := os.ReadFile(\"/tmp/shop\"); return len(b)", runs: true},
+		{name: "code that it does not come to names such a folder", imports: byOS, f: hidden, files: map[string]string{"libs/q/more.go": "package q\n\nimport \"os\"\n\nfunc More() string { return os.TempDir() }\n"}},
 		{name: "a function opens it that it calls where a cache of the tree is empty", imports: byOS, f: "b, err := os.ReadFile(\"testdata/cache\"); if err != nil { return fill() }; return len(b)", files: fill, runs: true},
 		{name: "a function opens it that it hands on", imports: "\t\"sync\"\n", f: "return sync.OnceValue(fill)()", files: fill, runs: true},
 		{name: "a function opens it that a table holds", imports: byOS, f: "return table[len(os.Args)]()", files: with(fill, "libs/q/table.go", "package q\n\nvar table = map[int]func() int{9: fill}\n"), runs: true},
 		{name: "a function opens it that it does not name", imports: byOS, f: "return len(os.Args)", files: fill},
+		{name: "a function opens it that it does not name, and it executed that", imports: byOS, f: "return len(os.Args)", files: fill, executed: []string{"libs/q/more.go#fill"}, runs: true},
 		{name: "a method opens it that it calls in some runs alone", imports: byOS, f: "if len(os.Args) > 9 { return len(Rates{}.String()) }; return 1", files: rates, runs: true},
 		{name: "a method opens it that it calls by an interface", imports: byOS, f: "return ask(Rates{})", files: with(rates, "libs/q/ask.go", "package q\n\nfunc ask(from interface{ String() string }) int { return len(from.String()) }\n"), runs: true},
+		{name: "a method opens it that it calls by an interface further on", imports: byOS, f: "return ask(Rates{})", files: with(rates, "libs/q/ask.go", "package q\n\ntype asked interface{ String() string }\n\nfunc ask(from asked) int { return then(from) }\n\nfunc then(from asked) int { return len(from.String()) }\n"), runs: true},
 		{name: "a method opens it that a library may call, and the test did not execute it", imports: byFmt, f: shows, files: rates},
 		{name: "a method opens it that a library may call, and the test executed it", imports: byFmt, f: shows, files: rates, executed: []string{"libs/q/rates.go#Rates.String"}, runs: true},
 		{name: "a method opens it that a library may call, and some test executes in one run and not in another", imports: byFmt, f: shows, files: rates, in: func(in *testimpact.Input, _ linkedSource) {
@@ -309,12 +340,24 @@ func TestAChangedFileRunsATestThatWasHandedItWhereItsCodeMayOpenIt(t *testing.T)
 		{name: "a method opens it that a library may call, and a landing brought the call", imports: byFmt, f: shows, files: rates, in: func(in *testimpact.Input, trees linkedSource) {
 			landed(in, trees, "libs/q/q.go", "package q\n\nfunc F() int { return 1 }\n")
 		}, runs: true},
+		{name: "a method opens it that a library may call, and a landing brought a second name of its type", imports: byOS, f: "_ = Rates{}; later(); return len(os.Args)", files: with(rates, "libs/q/later.go", "package q\n\nimport \"fmt\"\n\nfunc later() { fmt.Println(Rates{}) }\n"), in: func(in *testimpact.Input, trees linkedSource) {
+			landed(in, trees, "libs/q/later.go", "package q\n\nfunc later() {}\n")
+		}, runs: true},
 		{name: "a method opens it that a library may call, and a landing changed the constant that decides", imports: byFmt, f: "if on { fmt.Println(Rates{}) }; return len(os.Args)", files: with(rates, "libs/q/on.go", "package q\n\nconst on = true\n"), in: func(in *testimpact.Input, trees linkedSource) {
 			landed(in, trees, "libs/q/on.go", "package q\n\nconst on = false\n")
 		}, runs: true},
 		{name: "a method opens it that a library may call, and a landing changed other code", imports: byFmt, f: shows, files: with(rates, "libs/q/on.go", "package q\n\nconst on = true\n"), in: func(in *testimpact.Input, trees linkedSource) {
 			landed(in, trees, "libs/q/on.go", "package q\n\nconst on = false\n")
 		}},
+		{name: "a method of another package's test file opens it", f: "var from asked = own{}; return from.fill()", files: map[string]string{
+			"libs/q/own.go":    "package q\n\ntype asked interface{ fill() int }\n\ntype own struct{}\n\nfunc (own) fill() int { return 1 }\n",
+			"libs/q/q_test.go": "package q\n\nimport \"os\"\n\ntype told struct{}\n\nfunc (told) fill() int { b, _ := os.ReadFile(\"rates.json\"); return len(b) }\n\nfunc TestTold(t *testing.T) { told{}.fill() }\n",
+		}, in: also("libs/q", "TestTold")},
+		{name: "start code of a package opens it that its binary does not link", imports: "\t\"example.com/repo/libs/reg\"\n", f: "return len(reg.Names())", files: map[string]string{
+			"libs/reg/reg.go":      "package reg\n\nvar names []string\n\nfunc Add(name string) { names = append(names, name) }\n\nfunc Names() []string { return names }\n",
+			"libs/far/far.go":      "package far\n\nimport (\n\t\"os\"\n\n\t\"example.com/repo/libs/reg\"\n)\n\nfunc init() { b, _ := os.ReadFile(\"rates.json\"); reg.Add(string(b)) }\n",
+			"libs/far/far_test.go": "package far\n\nfunc TestFar(t *testing.T) {}\n",
+		}, in: also("libs/far", "TestFar")},
 		{name: "a test file opens what another folder lists", f: "return 2", files: map[string]string{shop + "shop_test.go": lists}},
 		{name: "a test file opens what another folder lists, and a test of its binary runs elsewhere", f: "return 2", files: map[string]string{
 			shop + "shop_test.go": lists, shop + "moves_test.go": "package shop\n\nfunc TestMoves(t *testing.T) { t.Chdir(\"..\") }\n",
@@ -326,6 +369,9 @@ func TestAChangedFileRunsATestThatWasHandedItWhereItsCodeMayOpenIt(t *testing.T)
 		{name: "no test file of the tree declares it", f: "return 2", files: map[string]string{shop + "shop_test.go": "package shop\n\nfunc TestOther(t *testing.T) {}\n"}, runs: true},
 		{name: "its code does not parse", f: "return 2", files: map[string]string{"libs/q/more.go": "package q\n\nfunc {\n"}, runs: true},
 		{name: "no text shows how the test that opens it does", f: "return 2", files: map[string]string{"libs/p/p.go": "package p\n\nimport \"os\"\n\nfunc Rates() int { " + hidden + " }\n"}, runs: true},
+		{name: "nor does any but the file's own", f: "return 2", files: map[string]string{"libs/p/p.go": "package p\n\nimport \"os\"\n\nfunc Rates() int { " + hidden + " }\n"}, in: func(_ *testimpact.Input, trees linkedSource) {
+			trees.updated[ratesFile] = "rates.json: 20\n"
+		}, runs: true},
 		{name: "nor how one of another package does that opened it itself", f: "return 2", files: map[string]string{"libs/far/far_test.go": "package far\n\nimport \"os\"\n\nfunc TestFar(t *testing.T) { os.ReadFile(os.Getenv(\"FILE\")) }\n"}, in: func(in *testimpact.Input, _ linkedSource) {
 			in.Map.Tests = append([]testimpact.Test{{Package: "libs/far", Name: "TestFar", Passed: true, Read: []string{ratesFile}}}, in.Map.Tests...)
 			in.Tests["libs/far"] = []string{"TestFar"}
