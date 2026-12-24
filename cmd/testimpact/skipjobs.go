@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/mod/modfile"
 
@@ -34,9 +36,12 @@ import (
 // base commit to the head, reaches none of its code:
 //
 //  1. no file of the module changed;
-//  2. no file changed in or under a package the module's packages import,
-//     test files' imports among them, directly or through others, nor one
-//     such a package is generated from (generatedBy, protoReach);
+//  2. no Go file changed of a package that the module's packages import, test
+//     files' imports among them, or that the programs of its tool lines build
+//     with, directly or through others, but for a test file, which its own
+//     package's test binary alone holds, and no other file in or under such a
+//     package (goFileSeen says when a Go file counts as one of those), nor a
+//     file such a package is generated from (generatedBy, protoReach);
 //  3. no file changed that every Go job reads (jobInputs, and the files
 //     that run every test, testimpact.FullRun), no project file of a
 //     directory the module lies under (testimpact.ProjectOf; the module's
@@ -172,15 +177,19 @@ func (r *reach) runsGenerator(file string) bool {
 			continue
 		}
 		parsed, err := parser.ParseFile(token.NewFileSet(), "", body, parser.PackageClauseOnly)
-		if err != nil || parsed.Name.Name == "main" {
+		if err != nil || parsed.Name.Name == "main" || generates(body) {
 			return true
 		}
-		for line := range bytes.Lines(body) {
-			// As the go command reads it: at the start of a line, whatever
-			// stands around it.
-			if bytes.HasPrefix(line, []byte("//go:generate")) {
-				return true
-			}
+	}
+	return false
+}
+
+// generates reports whether a Go file has a //go:generate line, as the go
+// command reads it: at the start of a line, whatever stands around it.
+func generates(body []byte) bool {
+	for line := range bytes.Lines(body) {
+		if bytes.HasPrefix(line, []byte("//go:generate")) {
+			return true
 		}
 	}
 	return false
@@ -463,9 +472,34 @@ type reach struct {
 	tests   map[string][]string
 	// gen is what the generated packages are made of.
 	gen generated
+	// used says of each directory with a go.mod whether go.work uses it: a
+	// module it does not use is no part of the workspace. stranger is a file
+	// that takes in a module whose imports are not read, "" where none does, and
+	// tools the packages of the workspace that the tool lines of a go.mod name,
+	// by that file (readModFiles).
+	used     map[string]bool
+	stranger string
+	tools    map[string][]string
 	// missing are the packages the listed ones import that go list does not
 	// name and no rule answers for (there).
 	missing map[string]bool
+	// testFiles are the test files go list names, of the packages whose code
+	// the go command can load.
+	testFiles map[string]bool
+	// embeds is what the code of a directory's package embeds (embedsOf), links
+	// the symbolic links of the tree, by their paths and by the last name of
+	// what each leads to (linkTo), generator a Go file that runs a generator
+	// (generatorLine), tooled what the programs of the tool lines build with
+	// (toolBuilds), and requirer a module of another repository that may import
+	// a package of the workspace (requiredBack): each once asked for.
+	embeds    map[string]embeds
+	links     map[string]string
+	generator func() string
+	tooled    func() map[string]string
+	requirer  func() string
+	// moved says of a changed Go file whether it imports other packages of
+	// other modules than before, once asked for (tidyReads).
+	moved map[string]bool
 	// recorded is what the map of each module says of the time it was
 	// recorded, by the module's directory; none before the maps are at
 	// hand.
@@ -485,8 +519,23 @@ type listedPackage struct {
 	Imports      []string
 	TestImports  []string
 	XTestImports []string
-	// IgnoredGoFiles are its Go files a build constraint leaves out.
-	IgnoredGoFiles []string
+	// GoFiles and CgoFiles are the Go files its code is built from,
+	// IgnoredGoFiles those a build constraint leaves out, test files among
+	// them.
+	GoFiles, CgoFiles, IgnoredGoFiles []string
+	// TestGoFiles are its test files, XTestGoFiles those of its external test
+	// package. Error says why the go command cannot load it; nil where it can.
+	TestGoFiles  []string
+	XTestGoFiles []string
+	Error        *struct{ Err string }
+}
+
+// codeLoads reports whether the go command loads code of the package, and has so
+// held its test files against it. Where a build constraint leaves out all of the
+// code it has not, and a job may build with that code all the same, for another
+// system or with a tag.
+func (p listedPackage) codeLoads() bool {
+	return p.Error == nil && len(p.GoFiles)+len(p.CgoFiles) > 0
 }
 
 // newReach reads the change between base and head, the packages of the
@@ -494,7 +543,8 @@ type listedPackage struct {
 // directory maps, "" before they are at hand. jobs are the directories of the
 // jobs to judge.
 func newReach(cfg *testimpact.Config, g *git, root, base, head, maps string, jobs []string) *reach {
-	r := &reach{cfg: cfg, git: g, src: &trees{git: g, root: root, base: base, head: head, cfg: cfg}, imports: map[string][]string{}, tests: map[string][]string{}, missing: map[string]bool{}, jobs: jobs, with: map[string]buildsWith{}}
+	r := &reach{cfg: cfg, git: g, src: &trees{git: g, root: root, base: base, head: head, cfg: cfg}, imports: map[string][]string{}, tests: map[string][]string{}, missing: map[string]bool{}, testFiles: map[string]bool{}, embeds: map[string]embeds{}, moved: map[string]bool{}, jobs: jobs, with: map[string]buildsWith{}}
+	r.generator, r.tooled, r.requirer = sync.OnceValue(r.generatorLine), sync.OnceValue(r.toolBuilds), sync.OnceValue(r.requiredBack)
 	var err error
 	if r.changes, err = g.changes(base, head); err != nil {
 		r.problem = "git did not say what changed"
@@ -512,7 +562,7 @@ func newReach(cfg *testimpact.Config, g *git, root, base, head, maps string, job
 	// "work": every package of the workspace's modules. -e: a package
 	// that imports generated code not there yet is listed all the same,
 	// with the import by its name.
-	out, err := g.programs.output(g.ctx, root, false, "env", "GOFLAGS=", "go", "list", "-e", "-json=ImportPath,Imports,TestImports,XTestImports,IgnoredGoFiles", "work")
+	out, err := g.programs.output(g.ctx, root, false, "env", "GOFLAGS=", "go", "list", "-e", "-json=ImportPath,Imports,TestImports,XTestImports,GoFiles,CgoFiles,IgnoredGoFiles,TestGoFiles,XTestGoFiles,Error", "work")
 	if err != nil {
 		r.problem = "the packages of the workspace could not be listed"
 		return r
@@ -533,6 +583,9 @@ func newReach(cfg *testimpact.Config, g *git, root, base, head, maps string, job
 		r.tests[dir] = r.inner(nil, dir, append(p.TestImports, p.XTestImports...))
 		for _, file := range p.IgnoredGoFiles {
 			constrained = append(constrained, dir+"/"+file)
+		}
+		for _, file := range append(p.TestGoFiles, p.XTestGoFiles...) {
+			r.testFiles[dir+"/"+file] = p.codeLoads()
 		}
 	}
 	if len(r.imports) == 0 {
@@ -572,21 +625,7 @@ func (r *reach) addConstrained(files []string) {
 		r.problem = "the files of the workspace could not be listed"
 		return
 	}
-	// used says of each directory with a go.mod whether go.work uses it: a
-	// module it does not use is no part of the workspace.
-	used := map[string]bool{}
-	for _, file := range every {
-		if dir := path.Dir(file); path.Base(file) == "go.mod" {
-			used[dir] = slices.Contains(r.modules, dir)
-		}
-	}
-	inWorkspace := func(dir string) bool {
-		for ; ; dir = path.Dir(dir) {
-			if in, module := used[dir]; module || dir == "." {
-				return in
-			}
-		}
-	}
+	r.readModFiles(every)
 	// The code of a package that a listed one imports and go list does not
 	// name is generated, or lies behind a build constraint. What such a file
 	// imports counts, and does not make the package one that is there: the
@@ -600,17 +639,141 @@ func (r *reach) addConstrained(files []string) {
 			}
 		}
 	}
+	// hidden are the Go files of the directories a pattern of the go command
+	// passes over, by directory: a package all the same for one that names it in
+	// an import, and for a tool line. What such a package imports is read once
+	// one does.
+	hidden := map[string][]string{}
 	for _, file := range every {
 		dir := path.Dir(file)
-		if _, listed := r.imports[dir]; listed || !strings.HasSuffix(file, ".go") || !inWorkspace(dir) {
+		if _, listed := r.imports[dir]; listed || !strings.HasSuffix(file, ".go") || !r.used[r.goModOf(dir)] {
 			continue
 		}
 		if !slices.ContainsFunc(strings.Split(file, "/"), func(part string) bool {
 			return part == "testdata" || strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_")
 		}) {
 			files = append(files, file)
+		} else {
+			hidden[dir] = append(hidden[dir], file)
 		}
 	}
+	named := func() (files []string) {
+		for _, lists := range []map[string][]string{r.imports, r.tests, r.tools} {
+			for _, imported := range lists {
+				for _, dir := range imported {
+					files = append(files, hidden[dir]...)
+					delete(hidden, dir)
+				}
+			}
+		}
+		return files
+	}
+	for files = append(files, named()...); len(files) > 0 && r.problem == ""; files = named() {
+		r.addImports(files)
+	}
+}
+
+// readModFiles reads what the go.mod and go.work files among every, the files of
+// the tree, say of its modules: which ones go.work uses, which file takes in one
+// whose imports are not read (stranger), and which programs the tool lines name.
+//
+// The imports that are read are those of the modules of go.work, each by the path
+// that says its directory. A module that is taken in by another path, or that
+// go.work does not use, may import any package, and nothing would show it. So
+// stranger is a file that replaces another path by a directory, or that replaces or
+// uses a directory which is no module of go.work.
+//
+// A job may have the go command read another file than the one it would find
+// (-modfile, GOWORK), so every file that ends like one of them counts. Which
+// modules of other repositories a go.mod takes in that go.work does not read, no
+// graph says (requiredBack), and they may import a package of any module that it
+// replaces by a directory. The go.mod of a module that go.work does not use, an
+// example or a copy of another repository say, speaks for that module alone: it
+// counts only with a tool line, for a job may run the tool.
+//
+// A file that does not parse is none the go command takes, but for the go.mod of a
+// module of go.work: it may be written for a later go command than this program
+// knows, and then nothing is told.
+func (r *reach) readModFiles(every []string) {
+	r.used, r.tools = map[string]bool{}, map[string][]string{}
+	for _, file := range every {
+		if dir := path.Dir(file); path.Base(file) == "go.mod" {
+			r.used[dir] = slices.Contains(r.modules, dir)
+		}
+	}
+	for _, file := range every {
+		dir, replaces, strange, tools := path.Dir(file), []*modfile.Replace(nil), false, false
+		used, module := r.used[r.goModOf(dir)]
+		read := path.Base(file) == "go.mod" && r.used[dir] // go.work reads it
+		switch path.Ext(file) {
+		case ".mod":
+			mod, err := modfile.Parse(file, r.src.New(file), nil)
+			if err != nil {
+				if read {
+					r.problem = file + " does not parse"
+				}
+				continue
+			}
+			replaces, tools = mod.Replace, len(mod.Tool) > 0
+			for _, tool := range mod.Tool {
+				if program, ok := r.cfg.PackageDir(tool.Path); ok && used {
+					r.tools[file] = append(r.tools[file], program)
+				}
+			}
+		case ".work":
+			work, err := modfile.ParseWork(file, r.src.New(file), nil)
+			if err != nil {
+				continue
+			}
+			replaces, read = work.Replace, true // and it requires no module
+			for _, use := range work.Use {
+				at := filepath.ToSlash(use.Path)
+				strange = strange || path.IsAbs(at) || !r.used[path.Join(dir, at)]
+			}
+		}
+		for _, replace := range replaces {
+			at := r.replacedBy(dir, replace)
+			strange = strange || at != "" && (!read || !r.used[at] || replace.Old.Path != r.cfg.ImportPath(at))
+		}
+		if strange && (dir == "." || used || !module || tools) {
+			r.stranger = file
+		}
+	}
+}
+
+// anywhere stands for a directory that cannot be told.
+const anywhere = ".."
+
+// replacedBy returns the directory of the tree that a replace of a go.mod or
+// go.work in dir takes for a module, "" for one that names a module's version. It
+// is anywhere for an absolute path, one that leaves the tree and one over a
+// symbolic link, which may lead to a module of the tree all the same: at none of
+// these does the tree hold a go.mod.
+func (r *reach) replacedBy(dir string, replace *modfile.Replace) string {
+	to := filepath.ToSlash(replace.New.Path)
+	if !modfile.IsDirectoryPath(to) {
+		return ""
+	}
+	at := path.Join(dir, to)
+	if _, held := r.used[at]; path.IsAbs(to) || !held {
+		return anywhere
+	}
+	return at
+}
+
+// goModOf returns the directory of the module that the package of a directory is
+// of: that of the nearest go.mod, in it or above it, "." where there is none.
+func (r *reach) goModOf(dir string) string {
+	for ; dir != "."; dir = path.Dir(dir) {
+		if _, module := r.used[dir]; module {
+			break
+		}
+	}
+	return dir
+}
+
+// addImports adds what Go files import that go list did not read.
+func (r *reach) addImports(files []string) {
 	for _, file := range files {
 		body := r.src.New(file)
 		if body == nil {
@@ -669,8 +832,8 @@ func (r *reach) addGenerated() {
 }
 
 // there reports whether the tree says what a package imports: go list names
-// it, a rule answers for it, or it lies behind a build constraint whole and no
-// package go list names imports it.
+// it, a rule answers for it, or it lies whole behind a build constraint, or where
+// no pattern looks, and no package go list names imports it.
 func (r *reach) there(pkg string) bool {
 	_, known := r.imports[pkg]
 	return known && !r.missing[pkg]
@@ -679,9 +842,9 @@ func (r *reach) there(pkg string) bool {
 // buildsWith are the packages a module builds with, by directory: tree its
 // own, and what they and its tests import, directly or through others, as the
 // tree says; built those and the ones it was built with when it was recorded,
-// the generated packages with what they import among them; imported what is not
-// merely its own: a package of built that another one imports, or the map
-// names.
+// the generated packages with what they import among them, and what the programs
+// build with that the tool lines of its go.mod name; imported what is not merely
+// its own: a package that another one imports, or the map names.
 type buildsWith struct {
 	tree, built, imported map[string]bool
 }
@@ -711,8 +874,22 @@ func (r *reach) builds(dir string) buildsWith {
 	}
 	tree := maps.Clone(built)
 	walk(slices.Collect(maps.Keys(r.recorded[dir].packages)))
+	maps.Copy(built, r.closure(r.tools[path.Join(dir, "go.mod")]))
 	r.with[dir] = buildsWith{tree: tree, built: built, imported: imported}
 	return r.with[dir]
+}
+
+// closure returns the packages and all that they import, directly or through
+// others.
+func (r *reach) closure(pkgs []string) map[string]bool {
+	all := map[string]bool{}
+	for next := slices.Clone(pkgs); len(next) > 0; next = next[1:] {
+		if pkg := next[0]; !all[pkg] {
+			all[pkg] = true
+			next = append(next, r.imports[pkg]...)
+		}
+	}
+	return all
 }
 
 // moduleOf returns the workspace module a directory belongs to: the
@@ -825,8 +1002,15 @@ func (r *reach) unreached(dir string, strict bool) (packages int, stays string) 
 			}
 		}
 		for in := path.Dir(c.Path); in != "." && in != "/"; in = path.Dir(in) {
-			if built[in] {
-				return 0, c.Path + " changed, in the package " + in + " that the module builds with"
+			if !built[in] {
+				continue
+			}
+			stays := c.Path + " changed, in the package " + in + " that the module builds with"
+			if code := in == path.Dir(c.Path) && !strings.HasSuffix(c.Path, "_test.go"); code || !strings.HasSuffix(c.Path, ".go") {
+				return 0, stays
+			}
+			if why := r.goFileSeen(c, in, dir); why != "" {
+				return 0, stays + ": " + why
 			}
 		}
 	}
@@ -836,6 +1020,301 @@ func (r *reach) unreached(dir string, strict bool) (packages int, stays string) 
 		}
 	}
 	return len(built), ""
+}
+
+// goFileSeen says why a changed Go file of another module may reach the module
+// at dir, which builds with the package in, where the file is no code of that
+// package: a test file beside it, or any Go file in a directory below. It is ""
+// where the file does not reach the module.
+//
+// Why it does not, as a rule. The go command builds a package from the Go files
+// of its own directory, and compiles a test file into the test binary of that
+// directory and into no other: one of the package, its export_test.go too, and
+// one of its external test package (package p_test). No package imports it. So
+// the job of another module builds the same code with it and without it, and
+// lints the same code: a lint type-checks the test files of the packages it runs
+// on, the module's own, and takes of the packages those import what the compiler
+// takes. It sees no test file of theirs, nor a fact an analyzer could have of
+// one. And which of the module's tests run is the plan's to say, as before: the
+// map names the tests that opened the file or listed its directory (moduleJob).
+//
+// Where it may, for more than its own package takes the file:
+//
+//   - it is a test file beside the package's code, and go list names it as none
+//     of a package whose code loads. The go command reads the head of every test
+//     file of a package it loads: the build constraint, the package clause and
+//     the import lines. One it cannot read, or of another package, fails the
+//     build of every package that imports that one; one with an import of a
+//     package that is not there does not. With a file that a build constraint
+//     leaves out a job may build all the same, and where all of the package's
+//     code is behind one, nothing says that the file fits it (codeLoads). What
+//     the file was before the change, its path and its package clause say;
+//   - code that the tree does not hold is generated from it: the config says so
+//     (Config.GeneratedFrom), or a Go file of the tree has a //go:generate line
+//     (generatorLine);
+//   - the package embeds it, or may: some of its code is not in the tree or does
+//     not parse. What a test file embeds goes into its own test binary alone;
+//   - a symbolic link leads to it or to a directory above it, which makes it a
+//     file of another package too, or it is one itself, whose text says nothing;
+//   - it is of a directory below, whose package a module may build with though no
+//     import shows it (builtUnseen);
+//   - it imports other packages than before, and go mod tidy of the module reads
+//     that (tidyReads).
+//
+// A renamed file is two changes, one of each name (git.changes): where one of
+// them is code of the package, that one keeps the job.
+func (r *reach) goFileSeen(c testimpact.Change, in, dir string) string {
+	if path.Dir(c.Path) == in {
+		if c.Status != 'A' {
+			_, err := parser.ParseFile(token.NewFileSet(), "", r.src.Old(c.Path), parser.PackageClauseOnly)
+			if err != nil || !testimpact.PackageTestFile(c.Path) {
+				return "it was no test file of a package"
+			}
+		}
+		if c.Status != 'D' && !r.testFiles[c.Path] {
+			return "go list names it as no test file of a package whose code loads"
+		}
+	}
+	if r.cfg.GeneratedFrom(c.Path) {
+		return "the config says that code is generated from it"
+	}
+	with := r.embedsOf(in)
+	for _, pattern := range with.patterns {
+		if testimpact.EmbedTakes(pattern, strings.TrimPrefix(c.Path, in+"/")) {
+			return "the package embeds it (//go:embed " + pattern + ")"
+		}
+	}
+	if with.unknown != "" {
+		return "the package may embed it: " + with.unknown
+	}
+	if why := r.linkTo(c.Path, path.Dir(c.Path) != in); why != "" {
+		return why
+	}
+	if why := r.tidyReads(c.Path, dir); why != "" {
+		return why
+	}
+	if why := r.generator(); why != "" || path.Dir(c.Path) == in {
+		return why
+	}
+	return r.builtUnseen(path.Dir(c.Path))
+}
+
+// builtUnseen says why a module may build with the package of a directory though
+// no import that the tree or a map shows leads to it, "" where nothing says so:
+//
+//   - go.work does not use its module, and go list does not name the package. A
+//     replace may take the module in, or a go.work or go.mod file that the job
+//     has the go command read in place of the workspace's;
+//   - such a file takes in a module whose imports are not read (readModFiles);
+//   - a program that a tool line names builds with it, or may (toolBuilds). In a
+//     workspace go tool runs the tools of all its modules, whichever it is called
+//     from;
+//   - a module of another repository may import it (requiredBack).
+func (r *reach) builtUnseen(pkg string) string {
+	if !r.used[r.goModOf(pkg)] {
+		return "it is of a module that go.work does not use, and a replace may take that in"
+	}
+	if r.stranger != "" {
+		return r.stranger + " takes in a module whose imports are not read, and which may import its package"
+	}
+	for _, at := range []string{pkg, anywhere} {
+		if file := r.tooled()[at]; file != "" {
+			return "a tool that " + file + " names may build with its package, and go tool may run it here"
+		}
+	}
+	return r.requirer()
+}
+
+// toolBuilds returns the packages that the programs of the tool lines build with,
+// the programs among them, by directory, each with a go.mod that names one. For a
+// package whose imports the tree does not say (there), one of a module that go.work
+// does not use or generated code, it has anywhere.
+func (r *reach) toolBuilds() map[string]string {
+	by := map[string]string{}
+	for _, file := range slices.Sorted(maps.Keys(r.tools)) {
+		for pkg := range r.closure(r.tools[file]) {
+			if !r.there(pkg) {
+				pkg = anywhere
+			}
+			by[pkg] = file
+		}
+	}
+	return by
+}
+
+// requiredBack says which module of another repository requires one of the
+// workspace, and so may import a package of it, "" where none does. In a workspace
+// the go command then takes the package from the tree. It has read the graph for
+// go list already, so nothing is fetched for this.
+func (r *reach) requiredBack() string {
+	out, err := r.git.programs.output(r.git.ctx, r.src.root, false, "env", "GOFLAGS=", "go", "mod", "graph")
+	if err != nil {
+		return "what the modules of other repositories require could not be listed, and one may import its package"
+	}
+	own := func(module string) bool {
+		name, _, _ := strings.Cut(module, "@")
+		dir, ok := r.cfg.PackageDir(name)
+		return ok && slices.Contains(r.modules, dir)
+	}
+	// "<module>@<version> <one it requires>@<version>" of each, a module of
+	// go.work without a version too.
+	for line := range strings.Lines(string(out)) {
+		if by, required, _ := strings.Cut(strings.TrimSpace(line), " "); own(required) && !own(by) {
+			return by + " requires " + required + ", and may import its package"
+		}
+	}
+	return ""
+}
+
+// embeds is what the code of a package embeds: the patterns of the //go:embed
+// directives of its Go files, of those a build constraint leaves out too, and
+// not of its test files. unknown says why they are not all known, "" where they
+// are.
+type embeds struct {
+	patterns []string
+	unknown  string
+}
+
+// embedsOf reads the Go files of a directory, as the tree under test has them. A
+// directive that the change took away needs no such look: the file that held it
+// is code of the package, and keeps the job itself.
+func (r *reach) embedsOf(dir string) embeds {
+	if with, asked := r.embeds[dir]; asked {
+		return with
+	}
+	with, code := embeds{}, false
+	every, _ := r.src.List() // listed before, or every job stays (addConstrained)
+	for _, file := range every {
+		if path.Dir(file) != dir || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		code = true
+		patterns, ok := testimpact.EmbedPatterns(r.src.New(file))
+		if !ok {
+			with.unknown = file + " does not parse"
+		}
+		with.patterns = append(with.patterns, patterns...)
+	}
+	switch {
+	case !code:
+		with.unknown = "none of its code is in the tree"
+	case r.cfg.GeneratedDir(dir):
+		with.unknown = "the config's generated.dirs names its directory, and generated code is not in the tree"
+	}
+	r.embeds[dir] = with
+	return with
+}
+
+// generatorLine names a Go file with a //go:generate line, of the tree or as the
+// change found it, "" where there is none. Such a line may run any program, from
+// any directory and over any file, and nothing says over which: one of another
+// module may count the tests of this one.
+func (r *reach) generatorLine() string {
+	const reads = " has a //go:generate line, which may read it"
+	for _, c := range r.changes {
+		if strings.HasSuffix(c.Path, ".go") && generates(r.src.Old(c.Path)) {
+			return c.Path + reads
+		}
+	}
+	out, err := r.git.output("grep", "-G", "-l", "-z", "-e", "^//go:generate", r.src.head, "--", "*.go")
+	// git ends with 1 where no line matches.
+	if ended := interface{ ExitCode() int }(nil); err != nil && !(errors.As(err, &ended) && ended.ExitCode() == 1) {
+		return "the tree could not be searched for a //go:generate line, which may read it"
+	}
+	// "<commit>:<file>" of each.
+	if files := splitZero(out); len(files) > 0 {
+		return strings.TrimPrefix(files[0], r.src.head+":") + reads
+	}
+	return ""
+}
+
+// tidyReads says why go mod tidy may write another go.mod or go.sum for the
+// module at dir after a Go file of another module changed, and a check with go
+// mod tidy -diff fail; "" where the file moves neither. go.sum holds what it
+// takes to test the packages the module builds with, so what their test files
+// import counts, but for packages of the standard library. go mod tidy reads no
+// go.work: it takes another module of the workspace from its directory only where
+// a replace of the module's go.mod says so.
+func (r *reach) tidyReads(file, dir string) string {
+	moved, asked := r.moved[file]
+	if !asked {
+		moved = !slices.Equal(r.outside(r.src.Old(file)), r.outside(r.src.New(file)))
+		r.moved[file] = moved
+	}
+	if !moved {
+		return ""
+	}
+	// One that does not parse is none go list takes: every job stays.
+	mod, err := modfile.Parse(dir+"/go.mod", r.src.New(dir+"/go.mod"), nil)
+	if err != nil {
+		return ""
+	}
+	of := r.moduleOf(path.Dir(file))
+	if !slices.ContainsFunc(mod.Replace, func(replace *modfile.Replace) bool {
+		at := r.replacedBy(dir, replace)
+		return at == of || at == anywhere
+	}) {
+		return ""
+	}
+	return "it imports other packages than before, which go mod tidy of the module reads: its go.mod replaces " + of
+}
+
+// outside returns the packages a Go file imports from outside the standard
+// library, whose paths start with a domain or are of the workspace, sorted.
+func (r *reach) outside(body []byte) []string {
+	var paths []string
+	parsed, _ := parser.ParseFile(token.NewFileSet(), "", body, parser.ImportsOnly)
+	for _, spec := range parsed.Imports {
+		imported, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		host, _, _ := strings.Cut(imported, "/")
+		if _, inside := r.cfg.PackageDir(imported); inside || strings.Contains(host, ".") {
+			paths = append(paths, imported)
+		}
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
+}
+
+// linkTo says why file may be one of another directory too, "" where it is no
+// symbolic link itself and none of the tree under test leads to it nor, with
+// above set, to a directory above it. A package may be imported through a link to
+// its directory, though "./..." passes that over; of a test file that go list
+// names (testFiles) the go command reads the head alone then, which fits. A link
+// counts by the last name of the path it holds, for that path may go through
+// another link. One that ends in "." or ".." may lead to any directory.
+func (r *reach) linkTo(file string, above bool) string {
+	if r.links == nil {
+		out, err := r.git.output("ls-tree", "-r", "-z", r.src.head)
+		if err != nil {
+			return "the symbolic links of the tree could not be listed"
+		}
+		r.links = map[string]string{}
+		for _, entry := range splitZero(out) {
+			// "<mode> <type> <object>\t<file>", mode 120000 for a link.
+			if mode, link, _ := strings.Cut(entry, "\t"); strings.HasPrefix(mode, "120000 ") {
+				r.links[path.Base(string(r.src.New(link)))], r.links[link] = link, link
+			}
+		}
+	}
+	if _, link := r.links[file]; link {
+		return "it is a symbolic link"
+	}
+	names := []string{path.Base(file)}
+	if above {
+		for dir := path.Dir(file); dir != "."; dir = path.Dir(dir) {
+			names = append(names, path.Base(dir))
+		}
+		names = append(names, ".", "..")
+	}
+	for _, name := range names {
+		if link, ok := r.links[name]; ok {
+			return "the symbolic link " + link + " may lead to it"
+		}
+	}
+	return ""
 }
 
 // isModuleFile reports whether file is a go.mod or go.sum: judged by the
@@ -859,11 +1338,11 @@ func (r *reach) moduleJob(dir, plans, mode string) (left, stays string) {
 	case p.Module != dir:
 		return "", "the plan is of another module"
 	case p.Tests == 0 && len(p.Picks) == 0:
-		return fmt.Sprintf("the change reaches none of its code: no file of %s, and none of the %d packages it builds with; it has no tests", dir, packages), ""
+		return fmt.Sprintf("the change reaches none of its code: no file of %s, and none that goes into the %d packages it builds with; it has no tests", dir, packages), ""
 	case p.MapCommit == "":
 		return "", "its tests have no map: " + strings.Join(p.Full, "; ")
 	case p.Action(mode) != testimpact.ActionNone || len(p.Picks) != 0:
 		return "", fmt.Sprintf("the plan of its tests is %s, %d picked of %d", p.Mode, len(p.Picks), p.Tests)
 	}
-	return fmt.Sprintf("the change reaches none of its code: no file of %s, none of the %d packages it builds with, and none of its %d tests", dir, packages, p.Tests), ""
+	return fmt.Sprintf("the change reaches none of its code: no file of %s, none that goes into the %d packages it builds with, and none of its %d tests", dir, packages, p.Tests), ""
 }

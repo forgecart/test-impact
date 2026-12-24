@@ -70,8 +70,8 @@ func TestPruneLeavesOutAModulesJobOnlyWhenTheChangeReachesNoneOfItsCode(t *testi
 		jobA    = `{"project":"a","dir":"libs/a","database":true,"envtest":false,"race":false}`
 		burnA   = `{"project":"a:burn","dir":"libs/a","database":true,"envtest":false,"race":true}`
 		jobP    = `{"project":"p","dir":"apps/p","database":false,"envtest":false,"race":false}`
-		leftA   = "a: the change reaches none of its code: no file of libs/a, none of the 6 packages it builds with, and none of its 2 tests"
-		leftP   = "p: the change reaches none of its code: no file of apps/p, and none of the 3 packages it builds with; it has no tests"
+		leftA   = "a: the change reaches none of its code: no file of libs/a, none that goes into the 6 packages it builds with, and none of its 2 tests"
+		leftP   = "p: the change reaches none of its code: no file of apps/p, and none that goes into the 3 packages it builds with; it has no tests"
 		noTests = "none"
 	)
 	empty := testimpact.Plan{Module: "libs/a", Mode: testimpact.ModeEmpty, MapCommit: firstCommit, Tests: 2}
@@ -341,8 +341,8 @@ func TestAnExcludedProjectIsNoDependencyOfTheJob(t *testing.T) {
 		jobA  = `{"project":"a","dir":"libs/a","database":true,"envtest":false,"race":false}`
 		burnA = `{"project":"a:burn","dir":"libs/a","database":true,"envtest":false,"race":true}`
 		jobP  = `{"project":"p","dir":"apps/p","database":false,"envtest":false,"race":false}`
-		leftA = "a: the change reaches none of its code: no file of libs/a, none of the 6 packages it builds with, and none of its 2 tests"
-		leftP = "p: the change reaches none of its code: no file of apps/p, and none of the 3 packages it builds with; it has no tests"
+		leftA = "a: the change reaches none of its code: no file of libs/a, none that goes into the 6 packages it builds with, and none of its 2 tests"
+		leftP = "p: the change reaches none of its code: no file of apps/p, and none that goes into the 3 packages it builds with; it has no tests"
 	)
 	cases := []struct {
 		name, dependencies, changed, want string
