@@ -67,20 +67,32 @@ func readWork(root string) (*modfile.WorkFile, error) {
 // is where a replace names an absolute path, one that leaves the tree, or one
 // over a symbolic link, which may lead to a module of the tree all the same.
 func Decides(read func(file string) []byte, modules ...string) func(dir string) bool {
-	every := func(string) bool { return true }
+	built, known := Built(read, modules...)
+	return func(dir string) bool {
+		_, decides := built[dir]
+		return decides || !known
+	}
+}
+
+// Built returns the directories of the modules that Decides names, each with
+// the paths of the modules that a replace puts it in the place of: the go
+// command finds its packages below such a path, whatever its own go.mod says.
+// known is false where nothing says which modules those are.
+func Built(read func(file string) []byte, modules ...string) (built map[string][]string, known bool) {
+	built = map[string][]string{}
 	work, err := modfile.ParseWork("go.work", read("go.work"), nil)
 	if err != nil {
-		return every
+		return built, false
 	}
-	decides, known := map[string]bool{}, true
-	// module returns the go.mod of a module that decides, nil where it cannot
-	// be read.
-	module := func(dir string) *modfile.File {
+	known = true
+	// module returns the go.mod of a module that decides, in the place of
+	// others, nil where it cannot be read.
+	module := func(dir string, of ...string) *modfile.File {
 		if filepath.IsLocal(dir) {
 			file := path.Join(dir, "go.mod")
 			data := read(file)
 			if mod, err := modfile.Parse(file, data, nil); data != nil && err == nil {
-				decides[dir] = true
+				built[dir] = append(built[dir], of...)
 				return mod
 			}
 		}
@@ -93,7 +105,7 @@ func Decides(read func(file string) []byte, modules ...string) func(dir string) 
 			case path.IsAbs(to):
 				known = false
 			case modfile.IsDirectoryPath(to):
-				module(path.Join(from, to))
+				module(path.Join(from, to), r.Old.Path)
 			}
 		}
 	}
@@ -107,8 +119,5 @@ func Decides(read func(file string) []byte, modules ...string) func(dir string) 
 			replaced(dir, mod.Replace)
 		}
 	}
-	if !known {
-		return every
-	}
-	return func(dir string) bool { return decides[dir] }
+	return built, known
 }

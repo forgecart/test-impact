@@ -527,6 +527,8 @@ type selection struct {
 	declared   map[string]map[string]bool
 	clauses    map[string]string
 	interfaces map[string]map[string]bool
+	// within holds, while it is not nil, every pick to its tests (gained).
+	within *readerSet
 	// pure are the constants and the convertible types each package
 	// declares, by the same keys (pureIn).
 	pure map[string]pureDecls
@@ -602,10 +604,12 @@ type selection struct {
 	// that the selections of the plan share (keep); nil while none is.
 	asked *[]string
 	// gone are the members that went with their type (GoChange.Gone), and
-	// only, where it is not nil, the tests that alone may be picked: the
-	// stale pass follows the members to the tests whose record is old.
-	gone []changedNames
-	only map[int]*Pick
+	// gainers the types that gained a method which only a test may see that
+	// lists methods or renders a template (GoChange.Gained). only are, where
+	// it is not nil, the tests that alone may be picked: the stale pass
+	// follows both to the tests whose record is old.
+	gone, gainers []changedNames
+	only          map[int]*Pick
 	// asBefore are the changed files of the task runner that run no test by
 	// themselves, for the targets run as before (onlyGrew, sameRuns).
 	asBefore map[string]bool
@@ -1153,11 +1157,17 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	// Which code can have held a value of a type that went, and calls
 	// another type's method now, a record says that is no older than that
 	// code (GoChange.Gone). A test with an old one is reached by the name,
-	// as it is by that of a declaration that a landing brought.
-	if named := append(s.changedSince(changes), s.gone...); len(named) > 0 && len(stale()) > 0 {
+	// as it is by that of a declaration that a landing brought. Nor does an old
+	// one say whether its test lists the methods of a type by now, or renders a
+	// template: a type that gained a method reaches it by its name, as any
+	// changed type does (gained).
+	if named := append(s.changedSince(changes), s.gone...); len(named)+len(s.gainers) > 0 && len(stale()) > 0 {
 		s.only = s.older().picks
 		for _, n := range named {
 			reached[n.file] = s.users(n.dir, n.pkg, n.names, n.members, n.file) || reached[n.file]
+		}
+		for _, n := range s.gainers {
+			reached[n.file] = s.users(n.dir, n.pkg, n.names, nil, n.file+" (a new method, which a test whose record is older than its code may see by now)") || reached[n.file]
 		}
 		s.only = nil
 	}
@@ -1360,6 +1370,9 @@ func (s *selection) pick(at int, reason string) bool {
 	if !s.held[at] || s.only != nil && s.only[at] == nil {
 		return false
 	}
+	if s.within != nil && !s.reads(at) {
+		return false
+	}
 	if !s.inDB {
 		s.codeReached[at] = true
 	}
@@ -1478,7 +1491,7 @@ func (s *selection) pickPackage(dir, reason string) bool {
 		}
 	}
 	// Tests the map does not hold are picked already (extra).
-	return picked || len(s.in.Tests[dir]) > 0
+	return picked || s.within == nil && len(s.in.Tests[dir]) > 0
 }
 
 // unlisted reports whether a changed file runs every test because no rule
@@ -1990,13 +2003,15 @@ func (s *selection) goFile(c Change) bool {
 	if len(change.Gone) > 0 {
 		s.gone = append(s.gone, changedNames{dir: dir, pkg: change.Package, file: c.Path, members: change.Gone})
 	}
-	return reached
+	return s.gained(dir, change.Package, change.Gained, c.Path) || reached
 }
 
 // sharedFile: a changed Go file that is part of what one test process
 // builds for the others (Shared), of each share whose paths it is under and
 // whose builders may reach the change (reachesChange), or of a package a
-// test lost a function of (Test.Lost).
+// test lost a function of (Test.Lost). What a builder meets is in no test's
+// record: the package's types are not asked here, so an exported method that
+// one of them gains is a change of it (GoChange.Gained).
 func (s *selection) sharedFile(c Change) bool {
 	dir := path.Dir(c.Path)
 	shares, lost := s.in.Config.sharesOf(c.Path), s.ix.lost[dir]
@@ -2106,6 +2121,10 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 	var next []batch
 	reached := false
 	for _, user := range scope {
+		if s.within != nil && !s.readable(user) {
+			// None of the tests the picks are held to runs code of it.
+			continue
+		}
 		names := b.names
 		if !direct[user] {
 			names = nil
@@ -2288,6 +2307,9 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 		importedStructs: func(importPath, name string) bool {
 			inner, ok := at(importPath)
 			return ok && s.structIn(inner, old)(name)
+		},
+		gain: func(receiver, method string, pointer bool) string {
+			return s.methodGain(dir, receiver, method, pointer)
 		},
 		interfaces: s.interfacesIn(dir, old),
 		went:       s.wentFrom(dir),
@@ -2575,15 +2597,16 @@ func (s *selection) clauseOf(dir string, old bool) string {
 	return name
 }
 
-// mentions reports whether a file's text holds one of the names at all.
+// mentions reports whether a file's text holds one of the names at all, as
+// a word of its own.
 func mentions(src []byte, names, members map[string]bool) bool {
 	for name := range names {
-		if bytes.Contains(src, []byte(name)) {
+		if holdsWord(src, name) {
 			return true
 		}
 	}
 	for name := range members {
-		if bytes.Contains(src, []byte(name)) {
+		if holdsWord(src, name) {
 			return true
 		}
 	}

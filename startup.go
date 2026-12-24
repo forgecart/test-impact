@@ -1349,6 +1349,10 @@ func (s *selection) importerDelta(dir string) importerDelta {
 	}
 	delta := importerDelta{names: map[string]bool{}}
 	oldTypes, newTypes := s.resolver(dir, true), s.resolver(dir, false)
+	// A type that gained a method is one that differs here, as it always was:
+	// whether code may see the method (methodGain) is asked of the change, or of
+	// what landed, and this answer is one for both.
+	newTypes.gain = nil
 	gained, lost := map[string]bool{}, map[string]bool{}
 	for _, file := range sortedKeys(touched) {
 		if notGoSource[path.Ext(file)] {

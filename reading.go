@@ -51,6 +51,10 @@ type reading struct {
 	// key of a keyed file, nil until one asks (landed).
 	sqlc     *sqlcState
 	landedIn []string
+	// stood is the code that was there before the change, as the exported
+	// methods that types gain ask it (standing); and by true the code that was
+	// there at the map's commit, as those of a landing do (sinceBase).
+	stood map[bool]*standing
 	// changes are what each Go file of the changes differs in (changeOf),
 	// users what the files of a package name of a batch of changed names
 	// (usersIn), and landings what a landing left in a file that the change

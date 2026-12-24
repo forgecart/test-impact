@@ -86,7 +86,8 @@ The widest level is the rule as it always was.
 | `declUses` | `transitive` → `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |
 
 `trust.ladders` lists the levels a rule may take; the last is its floor, the narrowest it may go.
-A rule the config leaves out is locked at its widest, so no rule narrows until the config lists its ladder.
+A rule the config leaves out is locked at its widest, so none of these narrows until the config lists its ladder.
+The rule for an exported method that a type gains ([below](#what-it-understands)) is none of them: it has no ladder and waits for no evidence, and picks fewer tests in every repository, whatever `trust` says.
 
 - **Two tiers.** The shared level, per module and rule, moves only with the recordings of every test after landings.
   A pull request's own level moves only with that pull request's gate runs: a failure of its own widens it, and it is never narrower than the shared level.
@@ -116,6 +117,7 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | a change to | picks |
 |---|---|
 | a function's body | the tests that executed the function; with `-base`, where the map holds blocks, only those that executed a block the change touches |
+| an exported method that a type gains | as any change of the type (the next row) where code that was there may see it: an interface type or a lookup by reflection has its name, the type has the members of another and code selects that name, or the method may decide whether the type, or a struct that embeds it, has any at all; and where nothing says, or no longer says, what the code outside the repository and generated code ask for (a map of an older version, a landing recorded without the pass of a variant, a changed `go.mod`, a changed file of [`generated.from`](docs/config.md#generated)), or where a landing since the map's commit brought the type. Else the cheapest test that compiles the package, and those tests that executed code naming the type and may list the methods of a type or render a template that names this one, or whose record is older than their code and does not say so ([what it does not see](#limitations)) |
 | a constant, variable, type, field or method | the tests that executed code naming it, followed through declarations that name it in turn |
 | a package-level initialiser or an `init` function | every test whose binary links the package: it runs at start |
 | an import swapped for another package under the same name, or one that takes the name of a declaration that went | the same as a change to every function and declaration of the file, those that kept their text included |
@@ -386,6 +388,15 @@ Notes:
 - A change of comments and blank lines alone picks no test for the code it moves: one that asserts a line number of that code (`runtime.Caller`, a stack trace, the `file:line` of a log) is missed.
 - A test that lists what a `.proto` file declares, such as every call of a service, is picked for a new declaration where a lookup in the file's descriptor comes or changes with it ([which tests, and which not](docs/config.md#generated)).
   Without one, only the tests that executed the generated code, or whose test files name the descriptor, are.
+- An exported method that a type gains picks only the tests that may see it, and these are not found:
+  - a test that renders a template whose text the program puts together (`"{{." + name + "}}"`), or reads from a database, from another machine or from a file that git does not track; or, in a dependency, one whose signs (`Delims`) another package sets;
+  - a test that meets the method in generated code whose source changed since the recording and is not named in the config ([`generated.from`](docs/config.md#generated));
+  - a test of code that takes reflect's `Method` or `Methods` as a value (`at := v.Method`), in place of calling it, in a dependency or in a file that does not import `reflect`;
+  - a test that only since a landing runs code that names the type, as in every rule: its record is older than its code;
+  - a package that no longer compiles though the type's own does, such as one whose tests import the type's package, where the file of the new method makes that import it in turn. `go vet ./...` compiles every package with its tests: let the gate run it.
+
+  A method with a common name (`Name`, `Close`, `String`) stays a change of the type nearly everywhere, for some library asks for one.
+  And a test whose binary links a library that lists the methods of a type, as `testify/suite`, `gomock` and `go-cmp` do, counts as one that may see any.
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.
 - A pass with other build tags or environment variables is seen only where the config declares it as a variant.
 - Generated code must be in place before `record`. `record` refuses `-race` and coverage flags in `GOFLAGS`, since it sets the coverage of the test binaries itself.
