@@ -14,10 +14,10 @@ import (
 // the map, the config, the two trees and the files that differ, and worked
 // out from those alone. The levels of a plan are judged by one selection
 // each, which differ in Input.Levels and in nothing else (judgeLevels), and
-// every selection has a second one of the files since the map's commit
-// (readSince). They ask the same of the same files, and what they ask costs
-// far more than what they pick: the first that asks reads, and the others
-// take it from here.
+// one that has a file that asks for it has a second one of the files since the
+// map's commit (readSince). They ask the same of the same files, and what they
+// ask costs far more than what they pick: the first that asks reads, and the
+// others take it from here.
 //
 // So nothing here may depend on a level, on what a selection picked, or on
 // which of them asked first. What does is the selection's own: its picks and
@@ -62,9 +62,11 @@ type reading struct {
 	// answers are what else was asked of a changed file and does not depend
 	// on a level (once).
 	answers map[question]kept[any]
-	// since is what the files since the map's commit reach (readSince), nil
-	// until a selection asked.
+	// since is what the files since the map's commit reach (readSince), and
+	// came the packages that came after it (cameSince), each nil until a
+	// selection asked.
 	since *sinceRead
+	came  map[string]bool
 	// syntax keeps the Go files parsed last.
 	syntax *syntaxes
 }
@@ -270,35 +272,34 @@ type landingRead struct {
 }
 
 // sinceRead is what the files since the map's commit reach, by a selection of
-// their own (old), and the directories of the packages that came after the
-// map's commit (came). It is judged at every rule's widest level whatever the
+// their own (old). It is judged at every rule's widest level whatever the
 // levels of the plan, so it is one for all of them. It depends on the
 // selection it is made for in two things, which are the same at every level
 // too (withhold): the tests that one reached by code, of which none may stand
 // in for Seed, and the files of the change it judged apart from a landing.
 type sinceRead struct {
 	old     *selection
-	came    map[string]bool
 	reached map[int]bool
 	landed  map[string]bool
 }
 
 // readSince returns what the files since the map's commit reach (stale), and
-// selects it for the first selection of the plan alone (selectSince).
-func (s *selection) readSince(changes []Change) *sinceRead {
+// selects it for the first selection of the plan alone (selectSince). landings
+// are the files of the change that the selection judged apart from a landing
+// (landedOf).
+func (s *selection) readSince(changes []Change, landings map[string]*landing) *selection {
 	landed := map[string]bool{}
-	for file, l := range s.landings {
+	for file, l := range landings {
 		if l != nil {
 			landed[file] = true
 		}
 	}
 	if r := s.read.since; r != nil && maps.Equal(r.reached, s.codeReached) && maps.Equal(r.landed, landed) {
-		return r
+		return r.old
 	}
-	r := &sinceRead{reached: maps.Clone(s.codeReached), landed: landed}
-	r.old, r.came = s.selectSince(changes)
+	r := &sinceRead{old: s.selectSince(changes, landings), reached: maps.Clone(s.codeReached), landed: landed}
 	// Its picks, and what they say, are all that is asked of it from now on.
 	r.old.spread, r.old.reasons = nil, nil
 	s.read.since = r
-	return r
+	return r.old
 }

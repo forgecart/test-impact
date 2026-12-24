@@ -98,6 +98,8 @@ type standInCase struct {
 	// edit changes the map before the ways are marked.
 	edit func(m *testimpact.Map, tests map[string][]string)
 	ways map[string]string
+	// levels are those the plan is made at.
+	levels testimpact.Levels
 	// want are the picks, by "<package> <name>" or, in e2e/db, by name;
 	// wantStandIns the plan's stand-ins, nil where none answers.
 	want         []string
@@ -160,7 +162,7 @@ func selectStandIn(t testing.TB, cfg *testimpact.Config, c standInCase, old bool
 	slices.SortFunc(since, byPath)
 	plan := selectPlan(t, testimpact.Input{
 		Map: m, Tests: tests, Changes: changes, Since: since, Source: listed{source{old: before, updated: updated}},
-		Config: cfg,
+		Config: cfg, Levels: c.levels,
 	})
 	return plan
 }
@@ -855,6 +857,41 @@ func TestAMigrationSinceTheMapIsAnsweredByAStandInToo(t *testing.T) {
 			want:  []string{"TestNoDatabase"},
 		},
 	})
+}
+
+// At the level stale=came a migration picks no test for its older record, and
+// what landed still counts for Seed: no test that a landing reaches by code
+// stands in for it, and the plan names a stand-in of the landings that it picks.
+func TestWhatLandedCountsForSeedWhereAnOlderRecordIsTrusted(t *testing.T) {
+	t.Parallel()
+	const since, migration = "db/migrations/team/2.sql", "db/migrations/team/3.sql"
+	at := testimpact.Levels{}.With(testimpact.RuleStale, "came")
+	for _, c := range []standInCase{
+		{
+			name: "a stand-in of the landings among the picks", levels: at,
+			since:        map[string][2]string{since: {"", renameHolds}},
+			change:       map[string]string{migration: "CREATE TABLE marks (id int PRIMARY KEY);\n"},
+			wantStandIns: []string{cheapStandIn},
+		},
+		{
+			name: "a landing that changed a function the cheapest executed", levels: at,
+			since: map[string][2]string{"libs/x/x.go": {"package x\n\nfunc X() int { return 1 }\n", "package x\n\nfunc X() int { return 2 }\n"}},
+			edit: func(m *testimpact.Map, tests map[string][]string) {
+				seedingTests(m, tests)
+				addFunc(m, "libs/x/x.go#X", "TestCheap")
+			},
+			change:       map[string]string{migration: renameHolds},
+			wantStandIns: []string{seedStandIn},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			plan := selectStandIn(t, withArguments(exampleConfig(t), map[string]string{"enable_row_policy": policyDigest()}), c, false)
+			if !slices.Equal(plan.SeedStandIns, c.wantStandIns) {
+				t.Errorf("SeedStandIns = %q, want %q", plan.SeedStandIns, c.wantStandIns)
+			}
+		})
+	}
 }
 
 // A keyed file whose changed key landed code names brings the stale tests
