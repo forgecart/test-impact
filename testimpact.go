@@ -153,6 +153,13 @@
 //     cannot fail (besideListed), but for an initialiser of the importing
 //     package, or of one that imports it, that may fail by what the import
 //     brought (mayFail);
+//   - its binary links a package that gained an import of one that the binary
+//     links already, or lost an import, or that a variable's value may give a
+//     place in the order the packages start in, or take it (startOrder,
+//     startorder.go): where the binary may no longer link a package that acted
+//     at start, or where the packages may start in another order and one that
+//     starts at another point for it acts then, or reads what another may have
+//     changed by then (movers);
 //   - it executed generated code whose source changed: the query of a
 //     changed .sql file, the code of a changed .proto file (one under
 //     testdata, or outside Generated.Proto.Root where the config names
@@ -201,9 +208,9 @@
 //     of a package whose test files name it (keyed.go);
 //   - it opened a changed file, or the nearest directory above a file that
 //     was added or removed, or the directory of a package a Go file of which,
-//     no test file, imports what it did not: asked what a package imports,
-//     the go command lists the directory and may answer from its index,
-//     without opening a file;
+//     a test file or another, imports what it did not or no longer imports what
+//     it did: asked what a package or its test files import, the go command
+//     lists the directory and may answer from its index, without opening a file;
 //   - a changed migration or fixture touches what it used of its database
 //     (dbuse.go): what its statements scanned, wrote or name, or what
 //     depends on that. Seed is a use of every test that seeds its database,
