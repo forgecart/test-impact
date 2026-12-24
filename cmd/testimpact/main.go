@@ -3021,8 +3021,9 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 			}
 			r.linked[tested] = linked
 		}
-		if !ok {
-			importPath, _, _ := strings.Cut(p.ImportPath, " [")
+		importPath, _, _ := strings.Cut(p.ImportPath, " [")
+		// The external test package at a module's root has no directory.
+		if _, own := dirOf(strings.TrimSuffix(importPath, "_test")); !own {
 			for _, imported := range p.Imports {
 				if d, inner := dirOf(imported); inner {
 					knows[importPath] = append(knows[importPath], d)

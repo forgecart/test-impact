@@ -50,16 +50,19 @@ import (
 func (s *selection) fieldsChange(dir, pkg string, fields map[string][]string, origin string) bool {
 	names := slices.Sorted(maps.Keys(fields))
 	what := strings.Join(names, ", ")
-	readers, open := s.fieldReaders(fields, origin)
-	if open != "" {
-		s.notes = append(s.notes, origin+" only gives fields to "+what+" or takes some: every test that a change of a type reaches is picked, for "+open)
-		return s.users(dir, pkg, names, nil, origin)
-	}
 	// What a change of the types reaches is found apart, by the same rule:
 	// codeReached holds every test of it, at any level the same.
 	all := s.aside()
 	reached := all.users(dir, pkg, names, nil, origin)
 	tests := slices.Sorted(maps.Keys(all.codeReached))
+	if len(tests) == 0 {
+		return reached
+	}
+	readers, open := s.fieldReaders(fields, origin)
+	if open != "" {
+		s.notes = append(s.notes, origin+" only gives fields to "+what+" or takes some: every test that a change of a type reaches is picked, for "+open)
+		return s.users(dir, pkg, names, nil, origin)
+	}
 	left := 0
 	for _, at := range tests {
 		t, pick := s.in.Map.Tests[at], all.picks[at]

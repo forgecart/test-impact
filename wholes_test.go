@@ -985,6 +985,19 @@ func TestAFieldReachesEveryUserWhereTheSourceDoesNotTell(t *testing.T) {
 	}
 }
 
+// Where no test reaches the type, the source is not asked, and the plan has
+// nothing to say.
+func TestAFieldOfATypeThatNoTestReachesPicksNobody(t *testing.T) {
+	t.Parallel()
+	in := wholeInput(t, "", nil)
+	in.Map.Tests = slices.DeleteFunc(in.Map.Tests, func(one testimpact.Test) bool { return one.Name != "TestOther" })
+	in.Tests = map[string][]string{"e2e/x": {"TestOther"}}
+	in.Map.Outside = nil
+	if plan := selectPlan(t, in); plan.Mode != testimpact.ModeEmpty || len(plan.Notes) > 0 {
+		t.Errorf("the plan is %s, picks %+v and says %q, want an empty one that says nothing", plan.Mode, plan.Picks, plan.Notes)
+	}
+}
+
 // The source is read as the test binaries hold it: a function or a type that
 // two builds of a package declare counts by both, a file that a variant alone
 // builds counts too, and the name of a package that only its path hints at
