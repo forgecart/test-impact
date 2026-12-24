@@ -742,7 +742,50 @@ Generated code and what it is generated from.
   `prune` reads their imports, to learn what the generated packages import and which jobs build with the code of a changed one. It needs the key for that: without it, or with `.`, which counts as not set, a changed `.proto` file keeps every job.
   `proto.importsEvery`: generated packages that import every package of proto code, or that hold code made from any `.proto` file.
 
-**Proto files.** A changed `.proto` file code is generated from picks the tests that executed its generated code (the package its `go_package` names, the registration every process runs left out) and the tests that read its descriptor.
+**Proto files.** A changed `.proto` file code is generated from is held against its version at the map's commit, declaration by declaration. It picks
+
+- the tests that executed the code generated for a message, an enum or a service that changed, came or went, or for what holds one, directly or through others, in this file or in one that imports it: a message by a field, a `oneof`, a map or a declaration within it, an rpc by its request or its response, and either by the text of an option that names it, as a rule of a validator does (`this != shop.v1.Way.WAY_SEA`);
+- the tests that name the variable the generated code declares for the file's descriptor, directly or through a helper of their test files;
+- of the other tests that executed code generated from the file, or from another `.proto` file that the change touches (the package its `go_package` names, the registration every process runs left out), and of the others of a package with such a helper, those that can meet what changed without executing its code;
+- one test more where code may not compile and none runs that would show it: one that links the generated code; and one of each package of which a test executed code of the file, where something of the file went or is another, or a service has other rpcs.
+
+A test can meet what changed without executing its code where it executed a function, or its test files hold one, that
+
+- lists what a descriptor or the registry of them holds, asks the registry for a name, or an rpc for what it takes or returns, and wants more of what it finds than its name; or, where a name came or went, looks one up that its text does not show, if only to ask whether it is there;
+- hands a descriptor to a package outside the workspace, or to a method whose package its text does not show, or renders a template;
+- uses a package that reads the whole file of a message it is handed, or that has functions of its own to ask the registry: CEL, a client of a schema registry, protobuf's first module for Go and the forks of it;
+- has the name of what changed or holds it in a text;
+- names its Go type, or a constant or a variable of the generated code that stands for something else now, or that no known generator writes (those of messages, of Connect's services and of gRPC's);
+- calls an rpc that takes or returns it by hand: it holds the path (`shop.v1.OrderService/Place`) in a text, or, in a test file, names the generated constant of it. What answers may be a program that no recording follows;
+- runs the go command on packages or loads them, or names a generated file, its package or a directory of generated code in a text;
+
+and where it opened a `go.mod` file, a file or a directory the tree does not hold, or executed generated code the plan cannot read.
+
+All of this is read off the test's record. Where a landing since the map's commit changed the code that the test runs, the test may come to what changed through a function that its record does not hold.
+So where one of these tests has such a record, it runs too, unless the level is `stale=came` ([levels](levels.md)).
+
+A change of comments and spacing picks only the tests that read files: those that opened the `.proto` file, and of those that executed code generated from it the ones that opened a file the tree does not hold, or executed or used what another generator wrote, which may copy a comment into a text.
+
+Every test that executed code generated from the file runs, and every test of a package with a helper that names the variable, and the plan's notes say why, where
+
+- the file came, went or does not parse, or the change says something of all of it: its syntax or edition, its package, an import, an option of the file, an extension, or its declarations in another order; or where it holds a group, or a name twice;
+- an extension is of what changed, or holds it, or a name that came is one that another file declares too;
+- another `.proto` file does not parse, or imports this one by an `import public`;
+- a landing changed the file too and the change's base cannot be read, or code that landed since the map's commit can meet what changed;
+- the generated code is [shared](#shared), or some of it that a generator nobody knows wrote runs as the process starts;
+- the map is imported.
+
+Where the repository commits the generated code, its Go files change with the `.proto` file and are judged as any others.
+The raw descriptor in them is read as a process starts, so every test whose binary links the package runs, as [`startup`](levels.md) has it.
+
+A test that meets what changed in a way no text shows is left out:
+
+- through another library that reads the registry, or the file of a message it is handed, of its own accord;
+- by a name that is read from a file or put together from parts;
+- by reflection on a Go value of which no function it executed names the type, or on a type that holds one only as a pointer, a list or a map in a field that is not exported;
+- by a method of a library that has the name of one of the workspace's, where the text does not show whose it is;
+- in a program that no recording follows, such as a container.
+
 When its `go_package` names no directory of the workspace, nothing says which code it makes, and every test runs.
 A `.proto` file under a `testdata` directory is a fixture, which the go command leaves out, and so is, with `proto.root` set, a `.proto` file outside the root: no code is generated from either, whatever its `go_package` says.
 It is judged like any other file: it picks the tests that opened it, and with `otherFiles: full` a fixture outside the planned module runs every test unless `quiet` lists it.
@@ -1178,7 +1221,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | rule | ladder, widest first | the narrower level |
 |---|---|---|
 | `sometimes` | `package`, `function` | a changed function that a test executes only sometimes picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came`, `came` | an older record is picked again only for a change that takes back what landed since the map's commit (a revert, or an edit that ends at the old text), for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit and holds another now, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles by [what the test's code can come to](#records-older-than-the-code), nor for a keyed file of which any key came or went |
+| `stale` | `db+came`, `came` | an older record is picked again only for a change that takes back what landed since the map's commit (a revert, or an edit that ends at the old text), for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit and holds another now, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles by [what the test's code can come to](#records-older-than-the-code), nor for a keyed file of which any key came or went, nor for a [`.proto` file](#generated) of which the record does not show the test to meet what changed |
 | `registration` | `readers+probe`, `readers` | an init function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker`, `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive`, `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |
