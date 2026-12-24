@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // A changed file of the task runner whose targets run as before (asBefore), and
@@ -23,19 +24,27 @@ import (
 // the start code that its binary runs can come (codenames.go) to a declaration
 // that may
 //
-//   - name the file: a text holds its name;
-//   - name another file of the tree whose text holds the name, for code that
-//     goes by it;
-//   - come to files that it does not name (lists): it reads a folder, matches a
-//     pattern, or starts another program.
+//   - name the file: a text holds its name, or a //go:embed directive takes it;
+//   - come to files that it does not name (lists): it takes a folder for a file
+//     system, matches a pattern, or starts another program.
 //
-// The records answer for the last two where a test ran the declaration as it is
-// and did not open the file (answered). What it is handed may be another thing
-// since, so it counts again where the test can come to it by a declaration that
-// changed, or by one that names such a one (openReach.changed).
+// Or where it can come to several that may do it together:
 //
-// It runs too where its code can come to a text that the name begins with and to
-// one that it ends with, as "project" and "%s.json", which make it together.
+//   - one that reads a folder and one that opens a file by its name; and where the
+//     folder is read by a method of a value (listMethods), one that opens a folder
+//     too, for the methods of the workspace are declarations themselves;
+//   - one that holds a text that the name begins with and one that it ends with, as
+//     "project" and "%s.json";
+//   - one that names another file of the tree whose text holds the name, or embeds
+//     one or a file that names one, and one that opens a file by its name.
+//
+// A folder that a test file writes out and that does not hold the file is none,
+// unless something in the binary may run the tests in another folder (moves). A test
+// that starts its own binary again starts another program.
+//
+// That a test ran such a declaration before and did not open the file says nothing:
+// what landed may hand it another folder, or lead to it by a flag, however far from
+// it. So the records are not asked.
 //
 // The records hold this to account: every test that opened the file and runs the
 // code it was recorded with has to come to one of these. Where one does not,
@@ -43,27 +52,39 @@ import (
 // record runs, as it does where the code cannot be read.
 //
 // A name that the code takes from the environment, or from a file that spells it
-// in parts, or makes letter by letter, is not seen, nor is a folder that such a
-// function is handed by way of code that did not change itself, nor a library
-// from outside the workspace that lists files by a function whose name does not
-// say so (listsByName).
+// in parts or is itself named by another, or makes letter by letter, is not seen,
+// nor is a link in a folder that a test file writes out, nor a library from outside
+// the workspace that lists or opens files by a function whose name does not say so
+// (listsByName, anyFile, anyFolder).
 
 // lists are the functions of the standard library by which code comes to files
 // that it does not name, by import path: nil for all that the package has. The
 // files of an fs.FS are embedded ones, or those of a folder that one of these
-// opened.
+// opened. What reads Go files alone (go/build, go/parser) comes to none of these.
 var lists = map[string][]string{
-	"os":            {"ReadDir", "DirFS", "CopyFS", "OpenRoot", "StartProcess"},
-	"path/filepath": {"Walk", "WalkDir", "Glob"},
-	"io/ioutil":     {"ReadDir"},
+	"os":            {"DirFS", "CopyFS", "OpenRoot", "OpenInRoot", "StartProcess"},
 	"os/exec":       {"Command", "CommandContext", "Cmd"},
-	"syscall":       {"Exec", "ForkExec", "StartProcess", "ReadDirent", "Getdents"},
+	"syscall":       {"Exec", "ForkExec", "StartProcess"},
 	"net/http":      {"Dir"},
 	"text/template": {"ParseGlob"},
 	"html/template": {"ParseGlob"},
-	"go/parser":     {"ParseDir"},
-	"go/build":      nil,
 	"plugin":        nil,
+}
+
+// walks are those that say the names of the files of a folder and no more: another
+// function opens one.
+var walks = map[string][]string{
+	"os":            {"ReadDir"},
+	"path/filepath": {"Walk", "WalkDir", "Glob"},
+	"io/ioutil":     {"ReadDir"},
+	"syscall":       {"ReadDirent", "Getdents"},
+}
+
+// takesFolder are those of both that are handed the folder, or the pattern, as
+// their first argument.
+var takesFolder = map[string]bool{
+	"os.ReadDir": true, "os.DirFS": true, "os.OpenRoot": true, "path/filepath.Walk": true, "path/filepath.WalkDir": true, "path/filepath.Glob": true,
+	"io/ioutil.ReadDir": true, "net/http.Dir": true, "text/template.ParseGlob": true, "html/template.ParseGlob": true,
 }
 
 // listsByName are the names by which a function of a library from outside the
@@ -73,26 +94,47 @@ var listsByName = regexp.MustCompile(`(?i)walk|glob|dir|files|find|load|exec|com
 // listMethods are the methods of a folder that is open.
 var listMethods = []string{"ReadDir", "Readdir", "Readdirnames"}
 
+// folderOpeners are the functions that may open a folder, by the package os or
+// syscall; a method by which one is opened is of a file system that lists has.
+var folderOpeners = []string{"Open", "OpenFile", "NewFile"}
+
+// fileOpeners are the names of the functions of the standard library that open a
+// file by the name that they are handed.
+var fileOpeners = regexp.MustCompile(`^(Open|ReadFile|ServeFile|ParseFiles)`)
+
+// anyFile and anyFolder are the names by which a function of a library from outside the
+// workspace is taken to open a file, and to hand out a folder that is open.
+var (
+	anyFile   = regexp.MustCompile(`(?i)open|file|read|load|copy|hash|walk|glob|dir|fs$`)
+	anyFolder = regexp.MustCompile(`(?i)open|file|dir|fs$`)
+)
+
 // opening is what a declaration says of the files it opens: its texts, and the
-// functions by which it may come to one that none of them names, each with the
-// folder that it names, "" where it names none.
+// functions by which it may come to one that none of them names (lists), or read a
+// folder (walks), each with the folders that it names, "" for one that it does not
+// write out. reads is set where it calls a method that may read a folder that is
+// open, folder where it may open one, opens where it may open a file by its name, and
+// moves where it may change the folder that the tests run in.
 type opening struct {
-	texts []string
-	lists map[string]string
+	texts                       []string
+	lists, walks                map[string][]string
+	reads, folder, opens, moves bool
 }
 
 // openers is the code of the tests with an older record, by what it says of the
 // files that it opens; problem says why it cannot be read.
 type openers struct {
-	ix      *codeIndex
-	units   map[*codeUnit]*opening
-	byName  map[string][]string
-	problem string
+	ix     *codeIndex
+	units  map[*codeUnit]*opening
+	byName map[string][]string
+	// embedded are the texts of the files that a variable embeds.
+	embedded map[*codeUnit][]string
+	problem  string
 }
 
 // openersOf reads the code that the tests of the packages can come to.
 func (s *selection) openersOf(packages []string) *openers {
-	o := &openers{units: map[*codeUnit]*opening{}, byName: map[string][]string{}}
+	o := &openers{units: map[*codeUnit]*opening{}, byName: map[string][]string{}, embedded: map[*codeUnit][]string{}}
 	lister, ok := s.in.Source.(ListSource)
 	var files []string
 	if ok {
@@ -109,11 +151,18 @@ func (s *selection) openersOf(packages []string) *openers {
 	}
 	o.ix = newCodeIndex(s.in.Config, s.in.Source, files, &sought{})
 	o.ix.generated, o.ix.each = s.generated, o.read
-	for _, c := range slices.Concat(s.in.Since, s.in.Changes) {
-		o.ix.landed[c.Path] = true
-	}
 	for _, dir := range packages {
 		o.ix.link(dir)
+	}
+	for _, u := range o.ix.units {
+		if len(u.embedded) == 0 {
+			continue
+		}
+		for _, file := range files {
+			if u.embeds(file) && !slices.Contains(notStatements, path.Ext(file)) {
+				o.embedded[u] = append(o.embedded[u], string(s.in.Source.New(file)))
+			}
+		}
 	}
 	o.ix.resolve()
 	return o
@@ -121,7 +170,7 @@ func (s *selection) openersOf(packages []string) *openers {
 
 // read notes what the declaration that node holds says of the files it opens.
 func (o *openers) read(f *codeFile, u *codeUnit, node ast.Node) {
-	at := &opening{lists: map[string]string{}}
+	at := &opening{lists: map[string][]string{}, walks: map[string][]string{}}
 	parts := map[ast.Node]bool{}
 	// folders are what each function that is called is handed as its first argument.
 	folders := map[ast.Expr]string{}
@@ -150,6 +199,7 @@ func (o *openers) read(f *codeFile, u *codeUnit, node ast.Node) {
 			}
 			at.calls(from, x.Sel.Name, folders[x])
 		case *ast.Ident:
+			at.moves = at.moves || strings.Contains(strings.ToLower(x.Name), "chdir")
 			if from := f.outside["."]; from != "" {
 				at.calls(from, x.Name, "")
 			}
@@ -160,23 +210,44 @@ func (o *openers) read(f *codeFile, u *codeUnit, node ast.Node) {
 }
 
 // calls notes a function that a declaration names of the package from, "" for a
-// method, where it may come by it to files that it does not name. folder is what a
-// call of it names as its first argument.
+// method, by what it may do with files. folder is what a call of it names as its
+// first argument.
 func (at *opening) calls(from, name, folder string) {
-	listed, known := lists[from]
-	what := "may come to files that it does not name (" + from + "." + name + ")"
-	switch {
-	case from == "" && slices.Contains(listMethods, name):
-		at.lists["reads a folder ("+name+")"] = ""
-	case known && (listed == nil || slices.Contains(listed, name)):
-		was, twice := at.lists[what]
-		if twice && was != folder || from == "os/exec" || strings.HasPrefix(name, "Start") || strings.HasSuffix(name, "Exec") {
-			folder = ""
-		}
-		at.lists[what] = folder
-	case domain(from) && listsByName.MatchString(name):
-		at.lists[what] = ""
+	key := from + "." + name
+	if !takesFolder[key] {
+		folder = ""
 	}
+	has := func(of map[string][]string) bool {
+		names, known := of[from]
+		return known && (names == nil || slices.Contains(names, name))
+	}
+	switch {
+	case from == "":
+		at.reads = at.reads || slices.Contains(listMethods, name)
+	case has(lists):
+		at.lists[key] = append(at.lists[key], folder)
+	case has(walks):
+		at.walks[key] = append(at.walks[key], folder)
+	case domain(from):
+		if listsByName.MatchString(name) {
+			at.lists[key] = append(at.lists[key], "")
+		}
+		at.folder = at.folder || anyFolder.MatchString(name)
+		at.opens = at.opens || anyFile.MatchString(name)
+	case from == "io/fs":
+		// The files of the file system that it is handed: lists has what makes one.
+	default:
+		at.folder = at.folder || (from == "os" || from == "syscall") && slices.Contains(folderOpeners, name)
+		at.opens = at.opens || fileOpeners.MatchString(name)
+	}
+}
+
+// holds reports whether the folder, or the pattern, that a declaration of a test
+// file in dir names may hold the file, where the tests run in the folder of their
+// package.
+func holds(dir, folder, file string) bool {
+	from := path.Join(dir, folder)
+	return folder == "" || strings.ContainsAny(folder, "*?[\\") || path.IsAbs(folder) || from == "." || strings.HasPrefix(from, "..") || strings.HasPrefix(file, from+"/")
 }
 
 // begins reports whether the name of the file may be made of the text and more:
@@ -197,21 +268,28 @@ func ends(text, file string) bool {
 
 var formatVerb = regexp.MustCompile(`%[-+# 0-9.\[\]*]*[a-zA-Z]`)
 
-// openUnits are the declarations that may open a file, each with why: by
-// themselves (may), or where code that is not as it was when the map was recorded
-// leads to them (led: answered); and those that hold a text that the file's name
-// begins with (heads), and one that it ends with (tails).
-type openUnits struct{ may, led, heads, tails map[*codeUnit]string }
+// openUnits are the declarations that may open a file, each with why, by the ways of
+// this file: by themselves (may); that read a folder by a function (walks) or by a
+// method (reads), open one (folder), or open a file (opens); that hold what the file's
+// name begins with (heads) or ends with (tails); and that name or embed a file that
+// tells it (tells). Of the first two, those that do it only where the tests run in another folder
+// than that of their package are apart.
+type openUnits struct {
+	may, mayMoved, walks, walksMoved          map[*codeUnit]string
+	reads, folder, opens, heads, tails, tells map[*codeUnit]string
+}
 
 // opens returns the declarations that may open the file.
 func (o *openers) opens(s *selection, file string) *openUnits {
-	// tells are the files of the tree whose text holds the file's name.
+	base := path.Base(file)
+	// tells are the files of the tree whose text holds the file's name, and telling
+	// returns one of a name.
 	tells := map[string]string{}
 	telling := func(name string) string {
 		found, asked := tells[name]
 		if !asked {
 			for _, other := range o.byName[name] {
-				if other != file && strings.Contains(string(s.in.Source.New(other)), path.Base(file)) {
+				if other != file && strings.Contains(string(s.in.Source.New(other)), base) {
 					found = other
 					break
 				}
@@ -220,12 +298,42 @@ func (o *openers) opens(s *selection, file string) *openUnits {
 		}
 		return found
 	}
-	f := &openUnits{may: map[*codeUnit]string{}, led: map[*codeUnit]string{}, heads: map[*codeUnit]string{}, tails: map[*codeUnit]string{}}
+	f := &openUnits{}
+	for _, units := range []*map[*codeUnit]string{&f.may, &f.mayMoved, &f.walks, &f.walksMoved, &f.reads, &f.folder, &f.opens, &f.heads, &f.tails, &f.tells} {
+		*units = map[*codeUnit]string{}
+	}
 	for u, at := range o.units {
 		why := ""
+		if u.embeds(file) {
+			why = "embeds " + base
+		}
+		if at.reads {
+			f.reads[u] = "reads a folder that is open"
+		}
+		if at.folder {
+			f.folder[u] = "may open a folder"
+		}
+		if at.opens {
+			f.opens[u] = "may open a file"
+		}
+		for _, text := range o.embedded[u] {
+			if f.tells[u] != "" {
+				break
+			}
+			if strings.Contains(text, base) {
+				f.tells[u] = "embeds a file whose text names " + base
+				break
+			}
+			for _, word := range strings.FieldsFunc(text, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("\"'`,;:()[]{}<>=", r) }) {
+				if other := telling(path.Base(word)); other != "" {
+					f.tells[u] = "embeds a file that names " + other + ", whose text holds its name"
+					break
+				}
+			}
+		}
 		for _, text := range at.texts {
-			if strings.Contains(text, path.Base(file)) {
-				why = "names " + path.Base(file)
+			if strings.Contains(text, base) {
+				why = "names " + base
 				break
 			}
 			if begins(text, file) {
@@ -235,46 +343,26 @@ func (o *openers) opens(s *selection, file string) *openUnits {
 				f.tails[u] = strconv.Quote(showHoles(text))
 			}
 			if other := telling(path.Base(text)); other != "" {
-				why = "may name " + other + ", whose text holds its name"
+				f.tells[u] = "may name " + other + ", whose text holds its name"
 			}
 		}
-		for _, what := range slices.Sorted(maps.Keys(at.lists)) {
-			if folder := at.lists[what]; why == "" && (folder == "" || strings.HasPrefix(file, path.Join(u.dir, folder)+"/") || strings.ContainsAny(folder, "*?[") || path.IsAbs(folder) || path.Join(u.dir, folder) == ".") {
-				why = what
+		// put notes the functions of a declaration that come to files, for the folder of
+		// its package where they may come to the file from there.
+		put := func(of map[string][]string, says string, into, moved map[*codeUnit]string) {
+			for _, name := range slices.Sorted(maps.Keys(of)) {
+				if slices.ContainsFunc(of[name], func(folder string) bool { return holds(u.dir, folder, file) }) {
+					into[u] = first(into[u], says+" ("+name+")")
+				}
+				moved[u] = says + " (" + name + ")"
 			}
 		}
-		switch {
-		case why == "":
-		case !strings.HasPrefix(why, "names ") && o.answered(s, u, file):
-			f.led[u] = why
-		default:
+		put(at.lists, "may come to files that it does not name", f.may, f.mayMoved)
+		put(at.walks, "reads a folder", f.walks, f.walksMoved)
+		if why != "" {
 			f.may[u] = why
 		}
 	}
 	return f
-}
-
-// answered reports whether the records answer for a declaration that may come to a
-// file that it does not name: it is as it was when the map was recorded, a test
-// ran it, and none that did opened the file. What a declaration does that is no
-// function every test of its binary shows, and what one of a test file does the
-// tests that it is in.
-func (o *openers) answered(s *selection, u *codeUnit, file string) bool {
-	name := u.name
-	switch {
-	case u.anew():
-		return false
-	case u.test, u.kind == unitType, u.kind == unitConst:
-		return true
-	case u.kind == unitVar:
-		name = VarsFunc
-	}
-	place, ok := s.ix.place[FuncKey(u.file, name)]
-	if !ok {
-		return u.kind == unitVar
-	}
-	ran := s.ix.byFunc[place]
-	return len(ran) > 0 && !slices.ContainsFunc(ran, func(at int) bool { return s.opened(at, file) })
 }
 
 // opened reports whether the record of a test says that it opened the file: one
@@ -284,20 +372,30 @@ func (s *selection) opened(at int, file string) bool {
 }
 
 // openReach is what each declaration can come to in one test binary, by its place:
-// one of the units of each kind, and one that changed, or names one that did, and
-// leads to one of led.
-type openReach struct{ may, led, changed, heads, tails []*codeUnit }
+// one of the units of each kind.
+type openReach struct{ may, walks, reads, folder, opens, heads, tails, tells []*codeUnit }
 
 func (o *openers) reach(dir string, units *openUnits) *openReach {
-	r := &openReach{may: o.ix.reached(dir, units.may, false), led: o.ix.reached(dir, units.led, false), heads: o.ix.reached(dir, units.heads, false), tails: o.ix.reached(dir, units.tails, false)}
-	changed := map[*codeUnit]string{}
-	for _, u := range o.ix.units {
-		if r.led[u.id] != nil && (u.anew() || slices.ContainsFunc(u.next, (*codeUnit).anew)) {
-			changed[u] = "may lead there anew"
-		}
+	may, walks := units.may, units.walks
+	if o.moves(dir) {
+		may, walks = maps.Clone(units.mayMoved), units.walksMoved
+		maps.Copy(may, units.may)
 	}
-	r.changed = o.ix.reached(dir, changed, false)
-	return r
+	to := func(units map[*codeUnit]string) []*codeUnit { return o.ix.reached(dir, units, false, false) }
+	return &openReach{
+		may: to(may), walks: to(walks), reads: to(units.reads), folder: to(units.folder), opens: to(units.opens),
+		heads: to(units.heads), tails: to(units.tails), tells: to(units.tells),
+	}
+}
+
+// moves reports whether the test binary of the package in dir holds code that may
+// run a test in another folder, whichever test comes to it: that is one folder for
+// all of them.
+func (o *openers) moves(dir string) bool {
+	linked := o.ix.link(dir)
+	return slices.ContainsFunc(o.ix.units, func(u *codeUnit) bool {
+		return o.units[u] != nil && o.units[u].moves && linked[u.dir] && (!u.test || u.dir == dir)
+	})
 }
 
 // why says how code that starts at the roots may open the file; "" for no way.
@@ -310,17 +408,29 @@ func (r *openReach) why(roots []*codeUnit, units *openUnits) string {
 		}
 		return nil
 	}
-	is := func(u *codeUnit) string { return u.file + " " + u.name }
+	is := func(u *codeUnit, by ...map[*codeUnit]string) string {
+		why := ""
+		for _, units := range by {
+			why = first(why, units[u])
+		}
+		return u.file + " " + u.name + ", which " + why
+	}
 	const comes = "its code can come to "
 	if u := to(r.may); u != nil {
-		return comes + is(u) + ", which " + units.may[u]
+		return comes + is(u, units.may, units.mayMoved)
 	}
-	if u := to(r.changed); u != nil {
-		led := r.led[u.id]
-		return comes + is(u) + ", which is not as it was when the map was recorded, or names what is not, and can come to " + is(led) + ", which " + units.led[led]
+	open := to(r.opens)
+	if u := to(r.walks); u != nil && open != nil {
+		return comes + is(u, units.walks, units.walksMoved) + ", and to " + is(open, units.opens)
+	}
+	if u, folder := to(r.reads), to(r.folder); u != nil && folder != nil && open != nil {
+		return comes + is(u, units.reads) + ", and to " + is(folder, units.folder)
+	}
+	if u := to(r.tells); u != nil && open != nil {
+		return comes + is(u, units.tells) + ", and to " + is(open, units.opens)
 	}
 	if head, tail := to(r.heads), to(r.tails); head != nil && tail != nil {
-		return comes + is(head) + " and " + is(tail) + ", which may make its name of " + units.heads[head] + " and " + units.tails[tail]
+		return comes + head.file + " " + head.name + " and " + tail.file + " " + tail.name + ", which may make its name of " + units.heads[head] + " and " + units.tails[tail]
 	}
 	return ""
 }
