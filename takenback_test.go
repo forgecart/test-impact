@@ -164,6 +164,7 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 		noInit              = "the test file " + moreTest + " of its package changed outside its test functions: it is gone: an init function of it changed, which runs as every test's process starts"
 		driver              = "the test file " + teamTest + " of its package changed outside its test functions: the import of example.com/driver "
 		driverCame          = driver + "came, and no other file of the package imports it: what it runs at start is new to every test (the map does not say what the test binary of e2e/team links)"
+		driverTakes         = "the test file " + teamTest + " of its package changed outside its test functions: an import of it takes a name that the package declared, and what kept its text may read the import now"
 		driverWent          = driver + "went, and no other file of the package imports it: what it ran at start is gone from every test"
 		listed              = "opened the directory db/fixtures/, under which db/fixtures/new.sql was added or removed"
 		output              = "the output its example checks changed in " + showTest
@@ -192,7 +193,13 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 	shows := func(output string) string {
 		return "package host\n\nfunc ExampleHold() {\n\t// Output: " + output + "\n}\n"
 	}
-	driven := edit(t, of(teamTest, "package team\n", "package team\n\nimport \"example.com/driver\"\n"), "TestTask(t *testing.T) {}", "TestTask(t *testing.T) { driver.Open() }")
+	const helps, linking = "package team\n\nfunc more() {}\n", "package team\n\nimport _ \"example.com/driver\"\n"
+	importing := func(test string) string {
+		return edit(t, test, "package team\n", "package team\n\nimport \"example.com/driver\"\n")
+	}
+	driven := importing(of(teamTest, "TestTask(t *testing.T) {}", "TestTask(t *testing.T) { driver.Open() }"))
+	named := of(teamTest, "TestTask(t *testing.T) {}", "TestTask(t *testing.T) { println(driver) }")
+	imported := importing(named)
 	type files = map[string]string
 	for _, c := range []struct {
 		name string
@@ -310,6 +317,8 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 			name: "a test file that the landing took", landed: files{teamTest: ""}, change: files{teamTest: tree[teamTest]},
 			want: files{task: "its test function is new in " + teamTest, boot: "its test function is new in " + teamTest},
 		},
+		// No test names what came again with it.
+		{name: "a test file of helpers that the landing took", was: files{moreTest: helps}, landed: files{moreTest: ""}, change: files{moreTest: helps}},
 
 		// What landed in a file is what the change's base has of it, whatever
 		// the change made of that.
@@ -329,6 +338,13 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 			name: "a text, and an import that the landing took", was: files{teamTest: driven}, landed: files{teamTest: tree[teamTest], notes: "another plan"},
 			change: files{teamTest: edit(t, driven, "TestBoot(t *testing.T) {}", "TestBoot(t *testing.T) { t.Log() }"), notes: tree[notes]},
 			want:   files{task: driverCame + "\n" + older(driverWent, notes), boot: "its test function changed in " + teamTest + "\n" + driverCame + "\n" + older(driverWent, notes)},
+		},
+		{
+			// TestTask reads driver, a variable first and then the package.
+			name: "a text, and an import that took a name of the package", was: files{teamTest: named, moreTest: linking + "\nvar driver = 1\n"},
+			landed: files{teamTest: imported, moreTest: linking, notes: "another plan"},
+			change: files{teamTest: edit(t, named, "TestBoot(t *testing.T) {}", "TestBoot(t *testing.T) { t.Log() }"), moreTest: linking + "\nvar driver = 1\n", notes: tree[notes]},
+			want:   files{task: "references driver of " + moreTest + ", which is new\n" + older(driverTakes, notes), boot: "its test function changed in " + teamTest + "\n" + older(driverTakes, notes)},
 		},
 
 		// A declaration that the landing brought is new from the map's commit,
