@@ -24,8 +24,9 @@ import (
 // it executed, of the package-level constants and variables those functions
 // name (in their own package or, as pkg.Name, in another of the workspace,
 // and so on through what those name), and, since a test binary's own test
-// files are not in its coverage, of the test function and what it reaches in
-// its package's test files (testText).
+// files are not in its coverage, of the test function, of what every test of
+// its package runs first, and of what these reach in the package's test files
+// (testText).
 //
 // A string constant counts when it reads as SQL (it holds one of sqlWords)
 // or is one name on its own (a table's name handed to a statement that is
