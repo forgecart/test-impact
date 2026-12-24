@@ -14,10 +14,10 @@ import (
 // the map, the config, the two trees and the files that differ, and worked
 // out from those alone. The levels of a plan are judged by one selection
 // each, which differ in Input.Levels and in nothing else (judgeLevels), and
-// every selection has a second one of the files since the map's commit
-// (readSince). They ask the same of the same files, and what they ask costs
-// far more than what they pick: the first that asks reads, and the others
-// take it from here.
+// one that has a file that asks for it has a second one of the files since the
+// map's commit (readSince). They ask the same of the same files, and what they
+// ask costs far more than what they pick: the first that asks reads, and the
+// others take it from here.
 //
 // So nothing here may depend on a level, on what a selection picked, or on
 // which of them asked first. What does is the selection's own: its picks and
@@ -58,9 +58,16 @@ type reading struct {
 	// grew says of each changed file of the task runner that a rule of every
 	// test names whether its inputs only grew (onlyGrew).
 	grew map[string]kept[bool]
-	// since is what the files since the map's commit reach (readSince), nil
-	// until a selection asked.
+	// answers are what else was asked of a changed file and does not depend
+	// on a level (once).
+	answers map[question]kept[any]
+	// since is what the files since the map's commit reach (readSince), and
+	// came the packages that came after it (cameSince), each nil until a
+	// selection asked.
 	since *sinceRead
+	came  map[string]bool
+	// syntax keeps the Go files parsed last.
+	syntax *syntaxes
 }
 
 // newReading reads what every selection of in starts from: the map's index,
@@ -69,12 +76,12 @@ type reading struct {
 func newReading(in Input) *reading {
 	r := &reading{
 		ix: newIndex(in.Map, in.Config), head: map[string]bool{}, held: make([]bool, len(in.Map.Tests)), place: map[string]int{}, twice: map[string]bool{},
-		start: newStartState(), protos: &protoSources{},
+		start: newStartState(), protos: &protoSources{}, syntax: &syntaxes{},
 		dbs: map[string]*dbState{}, bodies: map[string][2]*bodies{},
 		structs: map[string]map[string]bool{}, declared: map[string]map[string]bool{}, interfaces: map[string]map[string]bool{},
 		clauses: map[string]string{}, pure: map[string]pureDecls{}, embedded: map[string]*embedSource{}, testDecls: map[string]*testRefs{},
 		builders: map[string]*builderReach{}, values: map[string]map[string]bool{},
-		changes: map[changeKey]kept[changeRead]{}, users: map[usersKey]kept[[]fileUses]{}, landings: map[string]kept[landingRead]{},
+		changes: map[changeKey]kept[changeRead]{}, users: map[usersKey]kept[[]fileUses]{}, landings: map[string]kept[landingRead]{}, answers: map[question]kept[any]{},
 		grew: map[string]kept[bool]{},
 	}
 	for dir, names := range in.Tests {
@@ -120,7 +127,7 @@ func (r *reading) selection(in Input) *selection {
 func (r *reading) withoutProtos() *reading {
 	apart := *r
 	apart.protos = &protoSources{read: true}
-	apart.changes, apart.users = map[changeKey]kept[changeRead]{}, map[usersKey]kept[[]fileUses]{}
+	apart.changes, apart.users, apart.answers = map[changeKey]kept[changeRead]{}, map[usersKey]kept[[]fileUses]{}, map[question]kept[any]{}
 	return &apart
 }
 
@@ -160,6 +167,25 @@ func (s *selection) note(text string) {
 	if !slices.Contains(s.notes, text) {
 		s.notes = append(s.notes, text)
 	}
+}
+
+// question is what a selection asks of a changed file (once), named by what.
+// The file is named with its status: one that the index lacks, but the map's
+// commit and the working tree have, is listed twice, as gone and as new, and
+// each of the two is judged. since tells apart the selection that judges the
+// landings since the map's commit (sinceBase). Whatever else an answer depends
+// on has to stand in what: the package that embeds a keyed file, or the version
+// a file is compared from, where that is not the map's commit's.
+type question struct {
+	what  string
+	of    Change
+	since bool
+}
+
+// once returns what read says of a changed file, for every selection of the
+// plan (keep); what names the question.
+func once[T any](s *selection, what string, of Change, read func() T) T {
+	return keep(s, s.read.answers, question{what: what, of: of, since: s.sinceBase}, func() any { return read() }).(T)
 }
 
 // changeKey names one reading of a changed Go file: with what the types of
@@ -246,35 +272,34 @@ type landingRead struct {
 }
 
 // sinceRead is what the files since the map's commit reach, by a selection of
-// their own (old), and the directories of the packages that came after the
-// map's commit (came). It is judged at every rule's widest level whatever the
+// their own (old). It is judged at every rule's widest level whatever the
 // levels of the plan, so it is one for all of them. It depends on the
 // selection it is made for in two things, which are the same at every level
 // too (withhold): the tests that one reached by code, of which none may stand
 // in for Seed, and the files of the change it judged apart from a landing.
 type sinceRead struct {
 	old     *selection
-	came    map[string]bool
 	reached map[int]bool
 	landed  map[string]bool
 }
 
 // readSince returns what the files since the map's commit reach (stale), and
-// selects it for the first selection of the plan alone (selectSince).
-func (s *selection) readSince(changes []Change) *sinceRead {
+// selects it for the first selection of the plan alone (selectSince). landings
+// are the files of the change that the selection judged apart from a landing
+// (landedOf).
+func (s *selection) readSince(changes []Change, landings map[string]*landing) *selection {
 	landed := map[string]bool{}
-	for file, l := range s.landings {
+	for file, l := range landings {
 		if l != nil {
 			landed[file] = true
 		}
 	}
 	if r := s.read.since; r != nil && maps.Equal(r.reached, s.codeReached) && maps.Equal(r.landed, landed) {
-		return r
+		return r.old
 	}
-	r := &sinceRead{reached: maps.Clone(s.codeReached), landed: landed}
-	r.old, r.came = s.selectSince(changes)
+	r := &sinceRead{old: s.selectSince(changes, landings), reached: maps.Clone(s.codeReached), landed: landed}
 	// Its picks, and what they say, are all that is asked of it from now on.
 	r.old.spread, r.old.reasons = nil, nil
 	s.read.since = r
-	return r
+	return r.old
 }

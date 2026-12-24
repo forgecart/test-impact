@@ -71,3 +71,72 @@ func TestUsesOfAGoWorkThatDoesNotParseFailsAsTheWorkspaces(t *testing.T) {
 		})
 	}
 }
+
+// Every module the packages are built from, and no other that lies in the
+// repository.
+func TestDecidesNamesTheModulesThePackagesAreBuiltFrom(t *testing.T) {
+	t.Parallel()
+	const (
+		work  = "go 1.27\n\nuse (\n\t./e2e\n\t./libs/\n)\n"
+		mod   = "module example.com/m\n\ngo 1.27\n"
+		takes = "\nreplace example.com/lint => "
+	)
+	every := []string{".", "deep", "e2e", "libs", "libs/example.com/pins/lint", "pins/lint", "tools"}
+	cases := []struct {
+		name string
+		// files are those of the tree beside a go.mod in e2e, libs and pins/lint,
+		// "" for one of these that is not there; modules are those given.
+		files   map[string]string
+		modules []string
+		want    []string
+	}{
+		{"the workspace file's", map[string]string{"go.work": work}, nil, []string{"e2e", "libs"}},
+		{"and one given", map[string]string{"go.work": work, "tools/go.mod": mod}, []string{"tools"}, []string{"e2e", "libs", "tools"}},
+		{"one given that the workspace file uses", map[string]string{"go.work": work}, []string{"libs"}, []string{"e2e", "libs"}},
+		{"a replace of the workspace file", map[string]string{"go.work": work + takes + "./pins/lint\n"}, nil, []string{"e2e", "libs", "pins/lint"}},
+		{"of one version alone", map[string]string{"go.work": work + "\nreplace example.com/lint v1.0.0 => ./pins/lint\n"}, nil, []string{"e2e", "libs", "pins/lint"}},
+		{"a replace of a module", map[string]string{"go.work": work, "libs/go.mod": mod + takes + "../pins/lint\n"}, nil, []string{"e2e", "libs", "pins/lint"}},
+		{"a replace of the module given", map[string]string{"go.work": work, "tools/go.mod": mod + takes + "../pins/lint\n"}, []string{"tools"}, []string{"e2e", "libs", "pins/lint", "tools"}},
+		{"a replace by the root", map[string]string{"go.work": work, "go.mod": mod, "libs/go.mod": mod + takes + "..\n"}, nil, []string{".", "e2e", "libs"}},
+		{"a replace by another module's version", map[string]string{"go.work": work, "libs/go.mod": mod + takes + "example.com/pins/lint v1.0.0\n"}, nil, []string{"e2e", "libs"}},
+		// The go command reads the replaces of the modules it builds alone.
+		{"a replace of a module that a replace takes in", map[string]string{"go.work": work + takes + "./pins/lint\n", "pins/lint/go.mod": mod + "\nreplace example.com/deep => ../../deep\n"}, nil, []string{"e2e", "libs", "pins/lint"}},
+		{"a replace of a module that nothing builds", map[string]string{"go.work": work, "tools/go.mod": mod + takes + "../pins/lint\n"}, nil, []string{"e2e", "libs"}},
+		{"no workspace, a module at the root", map[string]string{"go.mod": mod, "tools/go.mod": mod}, []string{"."}, []string{"."}},
+		{"no workspace, and a replace", map[string]string{"go.mod": mod + takes + "./pins/lint\n", "tools/go.mod": mod}, []string{"."}, []string{".", "pins/lint"}},
+		{"no workspace, a module below the root", map[string]string{"go.mod": mod}, []string{"libs"}, []string{"libs"}},
+		// Nothing says which modules there are.
+		{"a workspace file that does not parse", map[string]string{"go.work": "use (\n"}, nil, every},
+		{"a module that does not parse", map[string]string{"go.work": work, "libs/go.mod": mod + "\nreplace\n"}, nil, every},
+		{"a module that is not there", map[string]string{"go.work": work, "libs/go.mod": ""}, nil, every},
+		{"no workspace, and no module", map[string]string{"libs/go.mod": ""}, []string{"libs"}, every},
+		// A replace may lead to one of the tree by another path. The text of a
+		// symbolic link, as git holds it, is its target.
+		{"a replace by an absolute path", map[string]string{"go.work": work + takes + "/pins/lint\n"}, nil, every},
+		{"a replace by a path that leaves the tree", map[string]string{"go.work": work, "libs/go.mod": mod + takes + "../../repo/pins/lint\n"}, nil, every},
+		{"a replace by a symbolic link to a directory", map[string]string{"go.work": work + takes + "./link\n", "link": "pins/lint"}, nil, every},
+		{"a replace by a directory whose go.mod is a symbolic link", map[string]string{"go.work": work + takes + "./deep\n", "deep/go.mod": "../pins/lint/go.mod"}, nil, every},
+		{"a module outside the tree", map[string]string{"go.work": work + "\nuse ../other\n"}, nil, every},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			decides := workspace.Decides(func(file string) []byte {
+				if !filepath.IsLocal(file) {
+					t.Errorf("asked for %s, a file outside the tree", file)
+				}
+				text, ok := c.files[file]
+				if !ok && (file == "e2e/go.mod" || file == "libs/go.mod" || file == "pins/lint/go.mod") {
+					text = mod
+				}
+				if text == "" {
+					return nil
+				}
+				return []byte(text)
+			}, c.modules...)
+			if got := slices.DeleteFunc(slices.Clone(every), func(dir string) bool { return !decides(dir) }); !slices.Equal(got, c.want) {
+				t.Errorf("the modules that decide = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
