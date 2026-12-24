@@ -16,6 +16,7 @@ import (
 
 	"github.com/forgecart/test-impact"
 	"github.com/forgecart/test-impact/internal/fail"
+	"github.com/forgecart/test-impact/internal/workspace"
 )
 
 // The names of the files that say which modules, at which versions, the
@@ -57,12 +58,12 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 	for _, use := range work.Use {
 		uses[path.Clean(filepath.ToSlash(use.Path))] = true
 	}
-	// A module the workspace file does not use is built on its own, but where a
-	// replace takes it into the workspace: another run of the change may answer
-	// for all its files decide (Config.Spared).
+	// A module that decides nothing in the workspace is built on its own:
+	// another run of the change may answer for all its files decide
+	// (Config.Spared).
+	decides := workspace.Decides(src.held)
 	changed = slices.DeleteFunc(changed, func(c testimpact.Change) bool {
-		dir := path.Dir(c.Path)
-		return !uses[dir] && src.cfg.Spared(src.proven, c.Path) && !takenIn(work, src, dir)
+		return src.cfg.Spared(src.proven, c.Path) && !decides(path.Dir(c.Path))
 	})
 	if len(changed) == 0 {
 		return &testimpact.BuildList{}
@@ -127,25 +128,16 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 	return build
 }
 
-// takenIn reports whether the workspace of the tree under test is built with
-// the module in dir though the workspace file does not use it: it, or the
-// go.mod of a module it uses, replaces a module by that directory. What the
-// module requires then decides the workspace's versions. It is true too where
-// such a go.mod cannot be read.
-func takenIn(work *modfile.WorkFile, src *trees, dir string) bool {
-	by := func(replaces []*modfile.Replace, from string) bool {
-		return slices.ContainsFunc(replaces, func(r *modfile.Replace) bool {
-			return modfile.IsDirectoryPath(r.New.Path) && path.Join(from, filepath.ToSlash(r.New.Path)) == dir
-		})
+// held returns a file of the tree under test, but the target of a symbolic link
+// where one leads to the file, for the tree has that file by another path. So
+// does git; New reads the working tree through links.
+func (t *trees) held(file string) []byte {
+	for at := file; t.head == "" && at != "."; at = path.Dir(at) {
+		if target, err := os.Readlink(filepath.Join(t.root, filepath.FromSlash(at))); err == nil {
+			return []byte(target)
+		}
 	}
-	if by(work.Replace, ".") {
-		return true
-	}
-	return slices.ContainsFunc(work.Use, func(use *modfile.Use) bool {
-		from := path.Clean(filepath.ToSlash(use.Path))
-		f, err := modfile.Parse(from+"/go.mod", src.New(from+"/go.mod"), nil)
-		return err != nil || by(f.Replace, from)
-	})
+	return t.New(file)
 }
 
 // firstLine is the first line of an error's text.
