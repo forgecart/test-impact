@@ -914,6 +914,7 @@ The files that make the tests' databases. These rules are shaped for PostgreSQL,
   A test that opens the files itself is still picked.
 - `setupCode`: the Go code that sets every test's database up the same way, such as the kit's own package.
   Its reads of the catalog are not taken as a test's own.
+  Code that starts a program of the workspace for the tests to talk to is none of it: what such a program does with the database is asked only where other code starts it ([below](#records-older-than-the-code)).
 - `argumentFunctions`: database functions that a migration calls as a statement of its own, `SELECT f('<table>')`, and that change only the table their argument names.
   The key is the function's name without its schema.
   The value is the digest of its body as reviewed: the first 12 hex digits of the SHA-256 of each of its bodies in the catalog, each followed by a zero byte.
@@ -1012,7 +1013,7 @@ For what it does in some tests alone, a test is picked that can
 - by code that a generator other than sqlc writes, that the tree under test does not hold, and that no recorded test executed;
 - by an option of the `setupCode` that is a field, or a method that sends nothing itself, and that no recorded test used, or by a method of it that is handed on as a value and has the name of a field;
 - by start code that sets a variable of a package outside the workspace (`http.DefaultTransport`), or that starts a goroutine;
-- by a program that something else than the test starts.
+- by a program that the `setupCode`, or something else than the test, starts.
 
 For any other file of the change, such as a proto file, or one that the test's code has come to open by a name that is put together, an older record is trusted, as it is for every change.
 
