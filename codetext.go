@@ -541,11 +541,10 @@ type usingFile struct {
 // lies with the package there, a pattern or the end of its name.
 func (f *usingFile) takenBy(from, s string) bool {
 	base := path.Base(s)
-	ext := path.Ext(base)
 	if strings.ContainsAny(base, "*%") {
-		base = ext
+		base = path.Ext(base)
 	}
-	return strings.HasPrefix(f.path, path.Join(from, s)+"/") || f.owner == from && ext != "" && strings.HasSuffix(f.path, base)
+	return strings.HasPrefix(f.path, path.Join(from, s)+"/") || f.owner == from && strings.HasSuffix(f.path, base)
 }
 
 // opened reads a text of a unit as the path of a file: one whose name it holds
@@ -553,6 +552,11 @@ func (f *usingFile) takenBy(from, s string) bool {
 // decides (oldEvidence.opens).
 func (w *sought) opened(t *codeText, s string) {
 	base := path.Base(s)
+	if ext := path.Ext(base); strings.ContainsAny(base, "*%") && (ext == "" || strings.ContainsAny(ext, "*%")) {
+		// All that the folder holds ("testdata/*").
+		s = path.Dir(s)
+		base = path.Base(s)
+	}
 	if !w.holders[base] && !strings.Contains(s, ".sql") && !slices.Contains(dataFiles, path.Ext(base)) {
 		return
 	}
