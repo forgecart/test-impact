@@ -61,7 +61,8 @@ import (
 // nor is a link in a folder that a test file writes out, nor a library from outside
 // the workspace that lists or opens files by a function whose name does not say so
 // (listsByName, anyFile, anyFolder), nor what start code calls by a value that lies in
-// no variable of a package, as a function out of a list.
+// no variable of a package, as a function out of a list, or hands such a library by a
+// local variable.
 
 // lists are the functions of the standard library by which code comes to files
 // that it does not name, by import path: nil for all that the package has. The
