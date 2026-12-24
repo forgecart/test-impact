@@ -265,16 +265,26 @@ func (s *selection) blocksBack(file string, base []byte) []string {
 	return names
 }
 
-// changedSince follows the declarations of a Go file that the change changed
-// since its base to the code that names them (users), for the tests whose
-// record is older than their code: one that a landing brought is new from the
-// map's commit, whatever the change made of it, and code that names it came or
+// changedSince returns the declarations that the change changed since its base
+// in the Go files that a landing changed too, those that no rule followed yet,
+// to be followed to the code that names them (users) for the tests whose record
+// is older than their code: one that a landing brought is new from the map's
+// commit, whatever the change made of it, and code that names it came or
 // changed since.
-func (s *selection) changedSince(file string) bool {
-	if !s.againstBase(file) || strings.HasSuffix(file, "_test.go") {
-		return false
+func (s *selection) changedSince(changes []Change) []changedNames {
+	var found []changedNames
+	for _, c := range changes {
+		if !s.againstBase(c.Path) || strings.HasSuffix(c.Path, "_test.go") {
+			continue
+		}
+		dir := path.Dir(c.Path)
+		change := s.ownChange(c.Path, s.resolver(dir, false))
+		anew := func(names []string, mark string) []string {
+			return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return s.spread[dir+mark+name] })
+		}
+		if names, members := anew(change.Names, " "), anew(change.Members, " ."); len(names)+len(members) > 0 {
+			found = append(found, changedNames{dir: dir, pkg: change.Package, file: c.Path, names: names, members: members})
+		}
 	}
-	dir := path.Dir(file)
-	change := s.ownChange(file, s.resolver(dir, false))
-	return s.users(dir, change.Package, change.Names, change.Members, file)
+	return found
 }
