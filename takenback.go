@@ -87,16 +87,13 @@ func (s *selection) asSince(c Change) Change {
 	if !s.againstBase(c.Path) {
 		return c
 	}
-	status, read := s.read.statuses[c.Path]
-	if !read {
-		status = c.Status
+	c.Status = once(s, "status", c, func() byte {
 		versions, updated := s.former(c.Path), s.in.Source.New(c.Path)
 		if (versions[0] == nil) == (updated == nil) {
-			status = became(versions[1], updated)
+			return became(versions[1], updated)
 		}
-		s.read.statuses[c.Path] = status
-	}
-	c.Status = status
+		return c.Status
+	})
 	return c
 }
 
@@ -148,24 +145,24 @@ func (s *selection) forEveryTest(file string) bool {
 // does and the change's base does not, by the grain in which a change to such
 // a file is judged. "" where there is none.
 func (s *selection) takenBack(file string) string {
-	what, read := s.read.back[file]
-	if read || !s.againstBase(file) {
+	if !s.againstBase(file) {
+		return ""
+	}
+	return once(s, "taken back", Change{Path: file}, func() (what string) {
+		versions := s.former(file)
+		names, whole := tookBack(file, versions[0], versions[1], s.in.Source.New(file))
+		names = append(names, s.blocksBack(file, versions[1])...)
+		if whole || len(names) > 0 {
+			what = "what landed in " + file
+		}
+		if len(names) > 4 {
+			names = append(names[:3], fmt.Sprintf("%d more", len(names)-3))
+		}
+		if len(names) > 0 {
+			what += " (" + strings.Join(names, ", ") + ")"
+		}
 		return what
-	}
-	versions := s.former(file)
-	names, whole := tookBack(file, versions[0], versions[1], s.in.Source.New(file))
-	names = append(names, s.blocksBack(file, versions[1])...)
-	if whole || len(names) > 0 {
-		what = "what landed in " + file
-	}
-	if len(names) > 4 {
-		names = append(names[:3], fmt.Sprintf("%d more", len(names)-3))
-	}
-	if len(names) > 0 {
-		what += " (" + strings.Join(names, ", ") + ")"
-	}
-	s.read.back[file] = what
-	return what
+	})
 }
 
 // takesBack reports whether the change took something back of a changed file

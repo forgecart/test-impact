@@ -478,6 +478,17 @@ type typeResolver struct {
 	// files are asked for generated code that is not in the tree
 	// (resolverWithProtos); nil where they are not.
 	protos *protoAnswers
+	// syntax keeps the Go files parsed last (files).
+	syntax *syntaxes
+}
+
+// files are the resolver's Go files parsed last; nil, which keeps none, for a
+// nil resolver.
+func (r *typeResolver) files() *syntaxes {
+	if r == nil {
+		return nil
+	}
+	return r.syntax
 }
 
 // structTypes is the resolver's struct types of the package; nil for a nil
@@ -511,13 +522,13 @@ func (r *typeResolver) typeWent(name string) bool {
 // has the name is itself one of these literals, and one of another package
 // has no unexported method of this package, which can be named nowhere
 // else (a package that this one imports cannot import it back).
-func interfaceMethods(files [][]byte) (map[string]bool, bool) {
+func interfaceMethods(files [][]byte, syntax *syntaxes) (map[string]bool, bool) {
 	names := map[string]bool{}
 	for _, src := range files {
 		if src == nil {
 			continue
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+		file, err := syntax.parse(src)
 		if err != nil {
 			return nil, false
 		}
@@ -763,9 +774,8 @@ func (sc initScope) importOf(name string) string {
 // methods of an interface type, in order, from the text of its declaration
 // parsed again; nil for any other type. An embedded member is named by its
 // type.
-func members(src []byte, name string) []string {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
+func members(src []byte, name string, syntax *syntaxes) []string {
+	file, err := syntax.parse(src)
 	if err != nil {
 		return nil
 	}
@@ -954,6 +964,16 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 		pure.judge(name, "the initialiser", after)
 		pure.judge(name, "the old initialiser", before)
 	}
+	// Each version is parsed once for the members of all its types.
+	syntax := &syntaxes{}
+	members := func(src []byte, name string) []string { return members(src, name, syntax) }
+	embeds := func(src []byte, name string) bool { return embeds(src, name, syntax) }
+	memberTexts := func(src []byte, typ string) map[string]string {
+		if len(members(src, typ)) == 0 {
+			return nil
+		}
+		return memberTexts(src, typ)
+	}
 	for name, body := range before.decls {
 		now, kept := after.decls[name]
 		if (kept && now == body) || landedDecl(name) {
@@ -968,6 +988,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 		// The members of a struct or an interface that changed, went or
 		// came: all of them when their order changed.
 		was, is := members(old, name), members(updated, name)
+		wasText, isText := memberTexts(old, name), memberTexts(updated, name)
 		common := func(of, in []string) []string {
 			return slices.DeleteFunc(slices.Clone(of), func(member string) bool { return !slices.Contains(in, member) })
 		}
@@ -982,7 +1003,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 			noted = gone
 		}
 		for _, member := range append(append([]string(nil), was...), is...) {
-			before, after := memberText(old, name, member), memberText(updated, name, member)
+			before, after := wasText[member], isText[member]
 			if reordered || (before != after && (embedding || (before != "" && after != ""))) {
 				noted[member] = true
 			}
@@ -1271,11 +1292,11 @@ func (p *pureJudge) first() string {
 
 // embeds reports whether the struct or interface type of that name in a
 // file embeds another type.
-func embeds(src []byte, name string) bool {
+func embeds(src []byte, name string, syntax *syntaxes) bool {
 	if src == nil {
 		return false
 	}
-	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+	file, err := syntax.parse(src)
 	if err != nil {
 		return true
 	}
@@ -1302,19 +1323,20 @@ func embeds(src []byte, name string) bool {
 	return found
 }
 
-// memberText returns the tokens of one member of a struct or interface
-// type of a file, empty when the type has none of that name.
-func memberText(src []byte, typ, member string) string {
+// memberTexts returns the tokens of each member of a struct or interface
+// type of a file by the member's name, none when the file has no such type.
+// The file is parsed once for all of them.
+func memberTexts(src []byte, typ string) map[string]string {
 	if src == nil {
-		return ""
+		return nil
 	}
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
 	if err != nil {
-		return ""
+		return nil
 	}
 	tokens := scanTokens(src)
-	found := ""
+	texts := map[string]string{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		spec, ok := n.(*ast.TypeSpec)
 		if !ok || spec.Name.Name != typ {
@@ -1331,19 +1353,19 @@ func memberText(src []byte, typ, member string) string {
 			return false
 		}
 		for _, field := range list.List {
-			named := len(field.Names) == 0 && typeName(field.Type) == member
-			for _, n := range field.Names {
-				named = named || n.Name == member
+			// Its type and its tag: the other names of one line of fields
+			// are not part of it.
+			text := "member " + tokens.between(fset.Position(field.Type.Pos()).Offset, fset.Position(field.End()).Offset)
+			if len(field.Names) == 0 {
+				texts[typeName(field.Type)] = text
 			}
-			if named {
-				// Its type and its tag: the other names of one line of
-				// fields are not part of it.
-				found = "member " + tokens.between(fset.Position(field.Type.Pos()).Offset, fset.Position(field.End()).Offset)
+			for _, n := range field.Names {
+				texts[n.Name] = text
 			}
 		}
 		return false
 	})
-	return found
+	return texts
 }
 
 func sortedSet(values []string) []string {

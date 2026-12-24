@@ -1502,13 +1502,8 @@ func counted(file string, src []byte) (countedFile, bool) {
 			}
 		}
 	}
-	for _, goos := range countedBuilds {
-		ctx := build.Default
-		ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled, ctx.BuildTags = goos[0], goos[1], false, nil
-		ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
-		if match, err := ctx.MatchFile(path.Dir(file), name); err != nil || !match {
-			return countedFile{}, false
-		}
+	if !everyBuild(file, src) {
+		return countedFile{}, false
 	}
 	out := countedFile{path: file}
 	for _, spec := range parsed.Imports {
@@ -1524,6 +1519,32 @@ func counted(file string, src []byte) (countedFile, bool) {
 		}
 	}
 	return out, true
+}
+
+// everyBuild reports whether the go command builds a Go file for every
+// system and processor of countedBuilds. What it says of one it says of all,
+// but for what the file's name (_linux.go) or a build constraint tells: a
+// text that can hold no constraint is read for the first alone, and for the
+// others the name is asked for, where it can tell any.
+func everyBuild(file string, src []byte) bool {
+	builds := func(on [2]string, src []byte) bool {
+		ctx := build.Default
+		ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled, ctx.BuildTags = on[0], on[1], false, nil
+		ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
+		match, err := ctx.MatchFile(path.Dir(file), path.Base(file))
+		return err == nil && match
+	}
+	if !builds(countedBuilds[0], src) {
+		return false
+	}
+	others := src
+	if !bytes.Contains(src, []byte("+build")) && !bytes.Contains(src, []byte("go:build")) {
+		if !strings.Contains(path.Base(file), "_") {
+			return true
+		}
+		others = []byte("package p\n")
+	}
+	return !slices.ContainsFunc(countedBuilds[1:], func(on [2]string) bool { return !builds(on, others) })
 }
 
 // keptInit reports whether the compiler surely keeps an init function, and

@@ -55,14 +55,14 @@ type reading struct {
 	changes  map[changeKey]kept[changeRead]
 	users    map[usersKey]kept[[]fileUses]
 	landings map[string]kept[landingRead]
-	// statuses are what became of each file that a landing and the change
-	// changed (asSince), and back what the change took back of it
-	// (takenBack).
-	statuses map[string]byte
-	back     map[string]string
+	// answers are what else was asked of a changed file and does not depend
+	// on a level (once).
+	answers map[question]kept[any]
 	// since is what the files since the map's commit reach (readSince), nil
 	// until a selection asked.
 	since *sinceRead
+	// syntax keeps the Go files parsed last.
+	syntax *syntaxes
 }
 
 // newReading reads what every selection of in starts from: the map's index,
@@ -71,13 +71,12 @@ type reading struct {
 func newReading(in Input) *reading {
 	r := &reading{
 		ix: newIndex(in.Map, in.Config), head: map[string]bool{}, held: make([]bool, len(in.Map.Tests)), place: map[string]int{}, twice: map[string]bool{},
-		start: newStartState(), protos: &protoSources{},
+		start: newStartState(), protos: &protoSources{}, syntax: &syntaxes{},
 		dbs: map[string]*dbState{}, bodies: map[string][2]*bodies{},
 		structs: map[string]map[string]bool{}, declared: map[string]map[string]bool{}, interfaces: map[string]map[string]bool{},
 		clauses: map[string]string{}, pure: map[string]pureDecls{}, embedded: map[string]*embedSource{}, testDecls: map[string]*testRefs{},
 		builders: map[string]*builderReach{}, values: map[string]map[string]bool{},
-		changes: map[changeKey]kept[changeRead]{}, users: map[usersKey]kept[[]fileUses]{}, landings: map[string]kept[landingRead]{},
-		statuses: map[string]byte{}, back: map[string]string{},
+		changes: map[changeKey]kept[changeRead]{}, users: map[usersKey]kept[[]fileUses]{}, landings: map[string]kept[landingRead]{}, answers: map[question]kept[any]{},
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {
@@ -122,7 +121,7 @@ func (r *reading) selection(in Input) *selection {
 func (r *reading) withoutProtos() *reading {
 	apart := *r
 	apart.protos = &protoSources{read: true}
-	apart.changes, apart.users = map[changeKey]kept[changeRead]{}, map[usersKey]kept[[]fileUses]{}
+	apart.changes, apart.users, apart.answers = map[changeKey]kept[changeRead]{}, map[usersKey]kept[[]fileUses]{}, map[question]kept[any]{}
 	return &apart
 }
 
@@ -162,6 +161,34 @@ func (s *selection) note(text string) {
 	if !slices.Contains(s.notes, text) {
 		s.notes = append(s.notes, text)
 	}
+}
+
+// question is what a selection asks of a changed file (once), named by what.
+// The file is named with its status: one that the index lacks, but the map's
+// commit and the working tree have, is listed twice, as gone and as new, and
+// each of the two is judged. since tells apart the selection that judges the
+// landings since the map's commit (sinceBase). Whatever else an answer depends
+// on has to stand in what: the package that embeds a keyed file, or the version
+// a file is compared from, where that is not the map's commit's.
+type question struct {
+	what  string
+	of    Change
+	since bool
+}
+
+// once returns what read says of a changed file, for every selection of the
+// plan (keep); what names the question.
+func once[T any](s *selection, what string, of Change, read func() T) T {
+	return keep(s, s.read.answers, question{what: what, of: of, since: s.sinceBase}, func() any { return read() }).(T)
+}
+
+// fromBase names a question whose answer depends on which version a file is
+// compared from: with base set the change's base's, else the map's commit's.
+func fromBase(what string, base bool) string {
+	if base {
+		return what + " since the base"
+	}
+	return what
 }
 
 // changeKey names one reading of a changed Go file: with what the types of

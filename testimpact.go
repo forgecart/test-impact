@@ -1859,8 +1859,9 @@ func ShardLoads(m *Map, tests map[string][]string, count int) []ShardLoad {
 // index is a map prepared for selection.
 type index struct {
 	m *Map
-	// byFunc are the tests (places in m.Tests) that executed each function.
-	byFunc map[int][]int
+	// byFunc are the tests (places in m.Tests) that executed each function,
+	// by its place in m.Funcs.
+	byFunc [][]int
 	// byFile and byDir are the functions (places in m.Funcs) of each file
 	// and of each package directory.
 	byFile, byDir map[string][]int
@@ -1897,7 +1898,7 @@ type index struct {
 func newIndex(m *Map, cfg *Config) *index {
 	ix := &index{
 		config: cfg,
-		m:      m, byFunc: map[int][]int{}, byFile: map[string][]int{}, byDir: map[string][]int{},
+		m:      m, byFunc: executors(m), byFile: map[string][]int{}, byDir: map[string][]int{},
 		place: map[string]int{}, readers: map[string][]int{}, importers: map[string][]string{}, embedders: map[string][]string{}, linkers: map[string][]int{},
 		patterns: map[string][]string{}, linked: map[string]map[string]bool{},
 		sometimes: map[int]bool{}, lost: map[string][]int{},
@@ -1909,9 +1910,6 @@ func newIndex(m *Map, cfg *Config) *index {
 		ix.byDir[path.Dir(file)] = append(ix.byDir[path.Dir(file)], at)
 	}
 	for at, t := range m.Tests {
-		for _, f := range t.Executed {
-			ix.byFunc[f] = append(ix.byFunc[f], at)
-		}
 		for _, file := range t.Read {
 			ix.readers[file] = append(ix.readers[file], at)
 		}
@@ -1980,6 +1978,30 @@ func newIndex(m *Map, cfg *Config) *index {
 		}
 	}
 	return ix
+}
+
+// executors returns the tests that executed each function of the map, by the
+// function's place. The map of a large module names millions of them, so they
+// are counted first and stand in one block. A place that is no function's,
+// which Read refuses, is passed by.
+func executors(m *Map) [][]int {
+	byFunc, counts, all := make([][]int, len(m.Funcs)), make([]int, len(m.Funcs)), 0
+	each := func(do func(f, at int)) {
+		for at, t := range m.Tests {
+			for _, f := range t.Executed {
+				if f >= 0 && f < len(byFunc) {
+					do(f, at)
+				}
+			}
+		}
+	}
+	each(func(f, _ int) { counts[f]++; all++ })
+	block := make([]int, all)
+	for f, count := range counts {
+		byFunc[f], block = block[:0:count], block[count:]
+	}
+	each(func(f, at int) { byFunc[f] = append(byFunc[f], at) })
+	return byFunc
 }
 
 // opened words, for a pick's reason, that the test at place at opened
