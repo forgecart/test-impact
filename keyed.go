@@ -136,9 +136,12 @@ func (s *selection) keyedOf(dir string, c Change) *keyReach {
 	if s.keyed == nil {
 		s.keyed = map[string]*keyReach{}
 	}
-	r := s.readKeyReach(dir, c, entry)
-	s.keyed[key] = r
-	return r
+	// What the file reaches is one for every level. Which tests no changed
+	// key reaches is noted as each selection picks (pickReaders).
+	r := *once(s, "keys of "+dir, c, func() *keyReach { return s.readKeyReach(dir, c, entry) })
+	r.left = map[int]bool{}
+	s.keyed[key] = &r
+	return &r
 }
 
 // readKeyReach reads the keys that differ between the map's commit and the
@@ -189,7 +192,7 @@ func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyRe
 		}
 	}
 	now := s.namesOf(changed, false)
-	r := &keyReach{tests: map[int]string{}, spread: map[int]string{}, left: map[int]bool{}, moved: came || len(went) > 0, entry: entry, names: now}
+	r := &keyReach{tests: map[int]string{}, spread: map[int]string{}, moved: came || len(went) > 0, entry: entry, names: now}
 	byPackage := map[string][]int{}
 	for at, t := range s.in.Map.Tests {
 		byPackage[t.Package] = append(byPackage[t.Package], at)
