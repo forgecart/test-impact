@@ -586,6 +586,15 @@ func TestAGoFileThatMoreThanItsOwnPackageTakesKeepsTheJobsThatBuildWithThePackag
 
 		// The module may build with the package below though no import shows it.
 		{
+			// Nothing in the tree takes the module in, but a job may write a
+			// go.work that does.
+			name: "go.work does not use its module",
+			edit: func(c *clone) {
+				c.add("libs/b/x/cases/go.mod", "module example.org/cases\n\ngo 1.27\n")
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			}, why: "libs/b/x/cases/cases.go" + stays + ": it is of a module that go.work does not use, and a replace may take that in",
+		},
+		{
 			name: "a replace takes in a module by another path, which may import it",
 			edit: func(c *clone) {
 				inWork(c, "replace example.org/old => ./libs/c")
