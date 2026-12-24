@@ -220,6 +220,18 @@ func TestCodeThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 		{"it names the interface that gRPC's generator wrote", option, seeing("var client deskv1.OrderServiceClient; fmt.Sprint(client)"), "names OrderServiceClient, generated for what changed or holds it"},
 		{"it names the interface of the service", option, seeing("var client deskv1connect.OrderServiceClient; fmt.Sprint(client)"), "names OrderServiceClient, generated for what changed or holds it"},
 
+		// A call that is made by hand, by the path of an rpc.
+		{"it calls the rpc that returns it", response, seeing(`to.post("/desk.v1.OrderService/Place")`), "names the path of OrderService/Place, an rpc that takes or returns what changed"},
+		{"it calls one that takes it", request, seeing(`to.post("https://desk/desk.v1.OrderService/Cancel?get=1")`), "names the path of OrderService/Cancel, an rpc that takes or returns what changed"},
+		{"it calls another", response, seeing(`to.post("/desk.v1.OrderService/Cancel")`), ""},
+		{"it calls one of another service, which has its name", response, seeing(`to.post("/desk.v1.ReorderService/Place", "/desk.v1.OrderService/Placed")`), ""},
+		{"it calls the one of two services of that name", deskEdit("message CancelResponse {}", "message CancelResponse {\n  string id = 1;\n}", "rpc Return(CancelRequest)", "rpc Cancel(CancelRequest)"), seeing(`to.post("/desk.v1.ReturnService/Cancel")`), "holds the name ReturnService in a text"},
+		{"it puts the name of the service before it", response, seeing(`to.post(string(service.FullName()) + "/Place")`), "names the path of OrderService/Place"},
+		{"it puts that into the text", response, seeing(`to.post(fmt.Sprintf("/%s/Place", service.FullName()))`), "names the path of OrderService/Place"},
+		{"it keeps the path outside its functions", response, seeing("to.post(place)", `const place = "/desk.v1.OrderService/Place"`), "which uses place, changed in " + deskFile + " (" + seeFile + " names the path of OrderService/Place, an rpc that takes or returns what changed)"},
+		{"it keeps one that nobody uses", response, seeing("to.post(name)", `const place = "/desk.v1.OrderService/Place"`), ""},
+		{"it serves the rpc by the constant of its path", response, seeing("to.Handle(deskv1connect.OrderServicePlaceProcedure)"), ""},
+
 		// Code that is no part of the workspace.
 		{"it serves the descriptors", shelf, seeing("grpcreflect.NewStaticReflector(string(name))"), "hands descriptors to connectrpc.com/grpcreflect"},
 		{"it prints the file's descriptor", shelf, seeing("fmt.Sprint(file)"), "hands a descriptor to fmt"},
@@ -249,6 +261,7 @@ func TestCodeThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 		{"it holds the message's name in a sentence", shelf, seeing(`fmt.Sprint("a Shelf of books")`), ""},
 		{"it holds its full name in one", shelf, seeing(`fmt.Sprint("no desk.v1.Shelf here")`), "holds the name Shelf in a text"},
 		{"it names the message's type", shelf, seeing("fmt.Sprint(deskv1.Shelf{})"), "names Shelf, generated for what changed or holds it"},
+		{"it does so by an import of all names of the package", shelf, strings.Replace(seeing("fmt.Sprint(Shelf{})"), "deskv1 ", ". ", 1), "names Shelf, generated for what changed or holds it"},
 		{"it names another's", shelf, seeing("fmt.Sprint(deskv1.Card{})"), ""},
 		{"it names the type of one that holds it", card, seeing("fmt.Sprint(deskv1.PlaceRequest{})"), "names PlaceRequest, generated for what changed or holds it"},
 		{"it names one of another file that holds it", card, strings.Replace(seeing("fmt.Sprint(docs.Invoice{})"), "example.com/other/docs", "example.com/repo/gen/billing/v1", 1), ""},
@@ -376,6 +389,8 @@ func TestAWayIsFoundByItsWordsAlone(t *testing.T) {
 		kept:  "package see\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nfunc schema() protoreflect.FileDescriptor { return nil }\n\ntype page struct {\n\tlayout protoreflect.FileDescriptor\n\tlayouts []protoreflect.FileDescriptor\n}\n",
 		names: "package names\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nvar Schema protoreflect.FileDescriptor\n\ntype Page struct{ Of protoreflect.FileDescriptor }\n\nvar text protoreflect.Name\n",
 	}
+	// A message within Shelf changes, and an rpc takes one.
+	file := deskEdit("string name = 1;", "string name = 1;\n\n  message Board {\n    string wood = 1;\n  }", "service ReturnService {", "service StockService {\n  rpc Stock(Shelf) returns (Rest);\n}\n\nservice ReturnService {")
 	for _, c := range []struct{ name, before, imports, body, how string }{
 		{name: "nothing", imports: `"fmt"`, body: "fmt.Sprint(1)"},
 		{name: "a list", body: "of.Messages().Get(0)", how: "(Messages)"},
@@ -385,7 +400,10 @@ func TestAWayIsFoundByItsWordsAlone(t *testing.T) {
 		{name: "a template", body: "of.Execute(nil, name)", how: "renders a template (Execute)"},
 		{name: "every type of a file", imports: `"google.golang.org/protobuf/types/dynamicpb"`, body: "ask(dynamicpb.NewTypes(of))", how: "(NewTypes)"},
 		{name: "the type", imports: `deskv1 "example.com/repo/gen/desk/v1"`, body: "ask(deskv1.Shelf{})", how: "names Shelf"},
+		{name: "that of a message within it, by an import of all names", imports: `. "example.com/repo/gen/desk/v1"`, body: "ask(Shelf_Board{})", how: "names Shelf_Board"},
 		{name: "its name", body: `ask("desk.v1.Shelf")`, how: "holds the name Shelf"},
+		{name: "the path of an rpc that takes it", body: `ask("/desk.v1.StockService/Stock")`, how: "names the path of StockService/Stock"},
+		{name: "the name of one", body: `ask("Stock")`},
 		{name: "the go command", imports: `"os/exec"`, body: `exec.Command("go", "vet")`, how: "runs the go command"},
 		{name: "a package that reads Go packages", imports: `"go/build"`, body: `build.Import(name, "", 0)`, how: "reads Go packages by go/build"},
 		{name: "one that reads descriptors", imports: `"connectrpc.com/grpcreflect"`, body: "grpcreflect.NewStaticReflector(name)", how: "hands descriptors to connectrpc.com/grpcreflect"},
@@ -412,7 +430,7 @@ func TestAWayIsFoundByItsWordsAlone(t *testing.T) {
 		if c.imports != "" {
 			see += "import (\n\t" + c.imports + "\n)\n\n"
 		}
-		_, reasons, _ := deskCase{desk: shelf, more: map[string]string{seeFile: see + "func See() { " + c.body + " }\n", kept: keeps[kept], names: keeps[names]}}.plan(t)
+		_, reasons, _ := deskCase{desk: edited(file, "string wood = 1;", "string wood = 1;\n    string row = 2;"), more: map[string]string{deskFile: file, seeFile: see + "func See() { " + c.body + " }\n", kept: keeps[kept], names: keeps[names]}}.plan(t)
 		if reason := reasons["e2e/a TestSees"]; (reason != "") != (c.how != "") || !strings.Contains(reason, c.how) {
 			t.Errorf("%s: TestSees is picked for %q, want %q", c.name, reason, c.how)
 		}
@@ -531,7 +549,7 @@ func TestNamesOfGeneratedCodeThatAreExplainedReachNobody(t *testing.T) {
 // declaration of it that can.
 func TestATestFileThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 	t.Parallel()
-	const head = "package a\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nvar place protoreflect.MethodDescriptor\n\n"
+	const head = "package a\n\nimport (\n\t\"example.com/repo/gen/desk/v1/deskv1connect\"\n\t\"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nvar place protoreflect.MethodDescriptor\n\n"
 	// A package that the test file does not import has a method Publish that
 	// takes a descriptor, and says so.
 	const names = "package names\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nfunc (page) Publish(of protoreflect.FileDescriptor) {}\n"
@@ -546,6 +564,9 @@ func TestATestFileThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 		{"a variable, which is set as the process starts", "var output = place.Output()\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) {}\n", []string{"TestIdle", "TestSees"}},
 		{"what else runs then", "func TestMain(m *testing.M) { place.Output().Fields() }\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) {}\n", []string{"TestIdle", "TestSees"}},
 		{"a file that does not parse", "func TestSees(t *testing.T) { place.Output()\n", []string{"TestIdle", "TestSees"}},
+		{"one that calls the rpc by the constant of its path", "func TestIdle(t *testing.T) { post(deskv1connect.OrderServiceCancelProcedure) }\n\nfunc TestSees(t *testing.T) { post(deskv1connect.OrderServicePlaceProcedure) }\n", []string{"TestSees"}},
+		{"one that does so by gRPC's", "func TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) { post(deskv1connect.OrderService_Place_FullMethodName) }\n", []string{"TestSees"}},
+		{"one that calls it by a constant of its own", "const place = deskv1connect.OrderServicePlaceProcedure\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) { post(place) }\n", []string{"TestSees"}},
 		{"a method of a test file, which takes a descriptor", "func (page) Publish(of protoreflect.FileDescriptor) {}\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) { page{}.Publish(place.ParentFile()) }\n", nil},
 		{"one that takes anything, whatever that of another package does", "func (page) Publish(of any) {}\n\nfunc TestIdle(t *testing.T) {}\n\nfunc TestSees(t *testing.T) { page{}.Publish(place.ParentFile()) }\n", []string{"TestSees"}},
 	} {

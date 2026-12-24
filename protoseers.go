@@ -306,10 +306,10 @@ func takesFunc(list string) bool {
 	return strings.HasPrefix(list, "Range") || list == "VisibleFields"
 }
 
-// sightings returns the declarations of a Go file of the package in dir that
-// can see a newcomer, and false for a file that may have one and does not
-// parse. No file has none.
-func (n newcomers) sightings(dir string, src []byte) ([]sighting, bool) {
+// sightings returns the declarations of a Go file that can see a newcomer, and
+// false for a file that may have one and does not parse. No file has none.
+func (n newcomers) sightings(name string, src []byte) ([]sighting, bool) {
+	dir := path.Dir(name)
 	if !n.near(dir, src) {
 		return nil, true
 	}
@@ -319,6 +319,7 @@ func (n newcomers) sightings(dir string, src []byte) ([]sighting, bool) {
 		return nil, false
 	}
 	imports := n.importsOf(dir, file)
+	imports.test = strings.HasSuffix(name, "_test.go")
 	names := imports.bindings()
 	var out []sighting
 	for _, decl := range file.Decls {
@@ -568,6 +569,11 @@ type descriptorImports struct {
 	// the file's own package, in dir, among them.
 	code descriptorCode
 	dir  string
+	// bare are the directories of the packages whose names the file has without
+	// the package's: its own, and those it imports with a ".". test is set for a
+	// test file.
+	bare []string
+	test bool
 	// routes are those the file is asked for (newcomers.routes), and std the
 	// names of the packages of the standard library that show nothing of what
 	// they are handed (quietStd), where it is, each with whether what it
@@ -623,7 +629,7 @@ func (d descriptorImports) readsIn(text []byte) bool {
 
 // importsOf reads the imports of a file of the package in dir.
 func (n newcomers) importsOf(dir string, file *ast.File) descriptorImports {
-	out := descriptorImports{packages: map[string]string{}, readers: map[string]string{}, others: map[string]string{}, code: n.code, dir: dir, routes: n.routes, std: map[string]bool{}}
+	out := descriptorImports{packages: map[string]string{}, readers: map[string]string{}, others: map[string]string{}, code: n.code, dir: dir, bare: []string{dir}, routes: n.routes, std: map[string]bool{}}
 	for _, spec := range file.Imports {
 		importPath, err := strconv.Unquote(spec.Path.Value)
 		if err != nil {
@@ -636,6 +642,9 @@ func (n newcomers) importsOf(dir string, file *ast.File) descriptorImports {
 		inner, ok := n.inner(importPath)
 		for _, name := range names {
 			out.packages[name] = inner
+			if name == "." && ok {
+				out.bare = append(out.bare, inner)
+			}
 		}
 		if ok {
 			continue
@@ -815,11 +824,11 @@ func (s *selection) landedSight(p *protoSources) string {
 		if !strings.HasSuffix(c.Path, ".go") || inTestdata(c.Path) || p.generates(c.Path) {
 			continue
 		}
-		seen, ok := n.sightings(path.Dir(c.Path), s.in.Source.New(c.Path))
+		seen, ok := n.sightings(c.Path, s.in.Source.New(c.Path))
 		if ok && len(seen) == 0 {
 			continue
 		}
-		had, okBefore := n.sightings(path.Dir(c.Path), s.in.Source.Old(c.Path))
+		had, okBefore := n.sightings(c.Path, s.in.Source.Old(c.Path))
 		if !ok || !okBefore {
 			return c.Path + ", which landed since the map's commit, does not parse"
 		}
@@ -858,7 +867,7 @@ func (p *protoSources) sightingsIn(source Source, file string) ([]sighting, bool
 		if p.changed[file] {
 			src = source.Old
 		}
-		sightings, ok := p.newcomers.sightings(path.Dir(file), src(file))
+		sightings, ok := p.newcomers.sightings(file, src(file))
 		seen = sighted{sightings, ok}
 		p.sighted[file] = seen
 	}

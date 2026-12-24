@@ -44,7 +44,12 @@ import (
 //   - its Go type, or that of a message that holds it, in code that names one
 //     and may read its fields by reflection, and the constants and variables
 //     that are generated for it, or that nobody knows the meaning of
-//     (dataUses).
+//     (dataUses);
+//   - a call made by hand of an rpc that takes or returns it, whose path stands
+//     in a text or, in a test file, in the generated constant: what answers it
+//     may be a program that no recording follows, or one that ended before it
+//     wrote down what it executed. Code that is no test's names the constant to
+//     serve the rpc.
 //
 // A program that asks every rpc for what it returns, to compare its name with
 // that of a message it has, meets nothing of the message: so a descriptor that
@@ -72,6 +77,10 @@ type routes struct {
 	// one that did, of the values, the services and the rpcs that did, and
 	// takes and returns the rpcs that take, or return, such a message.
 	changed, takes, returns map[string]bool
+	// calls are the services of the rpcs of takes and returns, by the rpc's
+	// name, and procedures the generated constants that hold the path of one.
+	calls      map[string][]string
+	procedures map[string]bool
 	// ways are the names of the methods that can lead to it.
 	ways map[string]bool
 	// types are the names that generated Go code gives the messages that
@@ -103,8 +112,8 @@ type routes struct {
 }
 
 // mark says where a word counts (routes.near): wherever it stands, behind a
-// dot, behind one where its value is called or handed on, in quotes, or where a
-// package of the workspace has a descriptor of that name.
+// dot, behind one where its value is called or handed on, in quotes, behind a
+// "/", or where a package of the workspace has a descriptor of that name.
 type mark uint8
 
 const (
@@ -112,6 +121,7 @@ const (
 	markSelected
 	markAsked
 	markQuoted
+	markCalled
 	markHeld
 )
 
@@ -264,7 +274,7 @@ func (s *selection) meetingSources(of *protoChange) *protoSources {
 		p.changed[c.Path] = true
 	}
 	r := &routes{
-		in: s.in, dir: of.dir, changed: maps.Clone(of.names), takes: map[string]bool{}, returns: map[string]bool{}, types: map[string]map[string]bool{}, interfaces: map[string]bool{}, enums: map[string]bool{},
+		in: s.in, dir: of.dir, changed: maps.Clone(of.names), takes: map[string]bool{}, returns: map[string]bool{}, calls: map[string][]string{}, procedures: map[string]bool{}, types: map[string]map[string]bool{}, interfaces: map[string]bool{}, enums: map[string]bool{},
 		uses: s.dataUses(of), ways: map[string]bool{"Messages": true, "Enums": true, "RangeMessages": true, "RangeEnums": true},
 		visible: map[string]map[string]bool{}, differs: p.changed, funcs: map[string]map[string]*routeFunc{}, named: map[string]bool{}, methods: map[string]map[string]bool{},
 	}
@@ -328,6 +338,12 @@ func (r *routes) read(d protofile.Declared, file string, of *protoChange) {
 		if changed || d.Returns(of.names) {
 			r.returns[name] = true
 		}
+		if changed || d.Takes(of.names) || d.Returns(of.names) {
+			r.calls[name] = append(r.calls[name], d.Path[0])
+			service, rpc := goTypeName(d.Path[:1]), goTypeName(d.Path[1:])
+			// Connect's name for it, and gRPC's.
+			r.procedures[service+rpc+"Procedure"], r.procedures[service+"_"+rpc+"_FullMethodName"] = true, true
+		}
 	case "service":
 		if changed {
 			for _, way := range []string{"Services", "Methods", "Parent"} {
@@ -370,12 +386,13 @@ func (r *routes) gatherMarks(n newcomers) {
 	// A descriptor's variable has a name of any length (namesDescriptor).
 	r.starts['F'] = ^uint32(0)
 	add(markWord, "protoregistry")
-	for _, names := range []map[string]bool{r.changed, mapKeys(n.idents)} {
+	for _, names := range append(slices.Collect(maps.Values(r.types)), r.changed, r.interfaces, r.procedures, mapKeys(n.idents)) {
 		add(markWord, sortedKeys(names)...)
 	}
-	for _, names := range append(slices.Collect(maps.Values(r.types)), r.interfaces, n.lists, generatedFiles, descriptorGetters) {
+	for _, names := range []map[string]bool{n.lists, generatedFiles, descriptorGetters} {
 		add(markSelected, sortedKeys(names)...)
 	}
+	add(markCalled, slices.Collect(maps.Keys(r.calls))...)
 	add(markAsked, "Execute", "ExecuteTemplate", "NewTypes")
 	add(markAsked, sortedKeys(r.ways)...)
 	// The go command.
@@ -420,8 +437,7 @@ func (r *routes) landed(n newcomers) newcomers {
 // near reports whether a text of the package in dir, a file or a declaration,
 // may hold what can meet a change, by its words alone, as newcomers.near does.
 func (r *routes) near(n newcomers, dir string, src []byte) bool {
-	// Code of a generated package names its types bare.
-	if end := importsEnd(src); r.types[dir] != nil || importsReader(src[:end]) || mentionsAny(src[end:], r.places...) {
+	if end := importsEnd(src); importsReader(src[:end]) || mentionsAny(src[end:], r.places...) {
 		return true
 	}
 	kept, visible := n.code.kept[dir], r.visibleIn(n.code, dir)
@@ -440,6 +456,8 @@ func (r *routes) near(n newcomers, dir string, src []byte) bool {
 		dotted, as := start > 0 && src[start-1] == '.', r.marks[string(word)]
 		switch {
 		case as&markWord != 0, as&markSelected != 0 && dotted, len(word) > 5 && namesDescriptor(string(word)):
+			return true
+		case as&markCalled != 0 && start > 0 && src[start-1] == '/':
 			return true
 		case as&markQuoted != 0 && start > 0 && at < len(src) && src[at] == '"' && src[start-1] == '"':
 			return true
@@ -705,10 +723,11 @@ func (r *routes) flow(decl ast.Decl, imports descriptorImports, names bindings) 
 	return f
 }
 
-// meets says how a declaration of a file can meet what changed by a route, or
-// by the name of a Go type; "" where it cannot. reflects is set for a file that
-// imports the types of descriptors, and given where what is declared outside
-// the functions may be a value of that type for those that name it.
+// meets says how a declaration of a file can meet what changed by a route, by
+// the name of a Go type, or by a call made by hand; "" where it cannot.
+// reflects is set for a file that imports the types of descriptors, and given
+// where what is declared outside the functions may be a value of that type, or
+// the path of that call, for those that name it.
 func (r *routes) meets(decl ast.Decl, imports descriptorImports, names bindings, reflects bool) (how string, given bool) {
 	var flow *routeFlow
 	follow := func() *routeFlow {
@@ -717,13 +736,14 @@ func (r *routes) meets(decl ast.Decl, imports descriptorImports, names bindings,
 		}
 		return flow
 	}
+	_, function := decl.(*ast.FuncDecl)
 	named := func(dir, name string, at ast.Node) {
 		isType, service := r.types[dir][name], r.interfaces[name] && (dir == r.dir || strings.HasPrefix(dir, r.dir+"/"))
-		if isType || service {
-			_, function := decl.(*ast.FuncDecl)
-			if function || isType && follow().gives(at) {
-				how, given = "names "+name+", generated for what changed or holds it", !function
-			}
+		switch {
+		case (isType || service) && function, isType && follow().gives(at):
+			how, given = "names "+name+", generated for what changed or holds it", !function
+		case imports.test && r.procedures[name]:
+			how, given = "names "+name+", the path of an rpc that takes or returns what changed", !function
 		}
 	}
 	var visit func(ast.Node) bool
@@ -732,9 +752,14 @@ func (r *routes) meets(decl ast.Decl, imports descriptorImports, names bindings,
 			return false
 		}
 		switch x := node.(type) {
+		case *ast.BasicLit:
+			if call := r.called(x.Value); call != "" {
+				how, given = "names the path of "+call+", an rpc that takes or returns what changed", !function
+			}
 		case *ast.Ident:
-			// The generated package's own code names its types bare.
-			named(imports.dir, x.Name, x)
+			for _, dir := range imports.bare {
+				named(dir, x.Name, x)
+			}
 		case *ast.SelectorExpr:
 			q, ofPackage := names.imported(x.X)
 			switch {
@@ -752,6 +777,31 @@ func (r *routes) meets(decl ast.Decl, imports descriptorImports, names bindings,
 	}
 	ast.Inspect(decl, visit)
 	return how, given
+}
+
+// called returns the rpc of calls whose path a text holds, "" for none:
+// "desk.v1.OrderService/Place", or "/Place" where the text does not show whose
+// it is.
+func (r *routes) called(text string) string {
+	for at := range len(text) {
+		if text[at] != '/' {
+			continue
+		}
+		start, end := at, at+1
+		for start > 0 && wordBytes[text[start-1]] {
+			start--
+		}
+		for end < len(text) && wordBytes[text[end]] {
+			end++
+		}
+		service, rpc := text[start:at], text[at+1:end]
+		for _, of := range r.calls[rpc] {
+			if service == of || service == "" || start > 0 && text[start-1] == '%' {
+				return of + "/" + rpc
+			}
+		}
+	}
+	return ""
 }
 
 // gives reports whether a declaration outside the functions that names a type

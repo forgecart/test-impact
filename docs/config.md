@@ -722,6 +722,7 @@ A test can meet what changed without executing its code where it executed a func
 - hands a descriptor to a package outside the workspace, or to a method whose package its text does not show, or renders a template;
 - has the name of what changed or holds it in a text;
 - names its Go type, or a constant or a variable of the generated code that stands for something else now, or that no known generator writes (those of messages, of Connect's services and of gRPC's);
+- calls an rpc that takes or returns it by hand: it holds the path (`shop.v1.OrderService/Place`) in a text, or, in a test file, names the generated constant of it. What answers may be a program that no recording follows;
 - runs the go command on packages or loads them, or names a generated file, its package or a directory of generated code in a text;
 
 and where it opened a `go.mod` file, a file or a directory the tree does not hold, or executed generated code the plan cannot read.

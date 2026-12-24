@@ -44,7 +44,8 @@ import (
 // starts, and the places in its lists: what asks for either is found by the
 // third rule. A message that crosses to a process no recording follows is
 // written or read in the recorded one by the message's own code: the wire
-// changes for no test that did not execute it. And a function that went by
+// changes for no test that did not execute it, but for one that writes the
+// message by hand, whose call the third rule finds. And a function that went by
 // another name is one of those that no declaration of the file explains, which
 // count as changed (protogo.go).
 //
