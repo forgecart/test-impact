@@ -36,12 +36,12 @@ import (
 // base commit to the head, reaches none of its code:
 //
 //  1. no file of the module changed;
-//  2. no Go file changed of a package the module's packages import, test
-//     files' imports among them, directly or through others, but for a test
-//     file, which its own package's test binary alone holds, and no other file
-//     in or under such a package (goFileSeen says when a Go file counts as one
-//     of those), nor a file such a package is generated from (generatedBy,
-//     protoReach);
+//  2. no Go file changed of a package that the module's packages import, test
+//     files' imports among them, or that the programs of its tool lines build
+//     with, directly or through others, but for a test file, which its own
+//     package's test binary alone holds, and no other file in or under such a
+//     package (goFileSeen says when a Go file counts as one of those), nor a
+//     file such a package is generated from (generatedBy, protoReach);
 //  3. no file changed that every Go job reads (jobInputs, and the files
 //     that run every test, testimpact.FullRun), no project file of a
 //     directory the module lies under (testimpact.ProjectOf; the module's
