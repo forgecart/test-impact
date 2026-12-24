@@ -48,6 +48,8 @@ func TestHowAGoFileWritesAName(t *testing.T) {
 		{"a call of one with nothing, and a dot", "x.Half().Name", []string{"code", "member"}},
 		{"a call of one with something, and a dot", "x.Half(1).Name", []string{"code", "member", "call"}},
 		{"a selector that is divided", "x.Half / 2", []string{"code", "member"}},
+		{"a conversion, which looks like a call", "[]x.Half(nil)", []string{"code", "member", "call"}},
+		{"a selector before a comment, which may stand before what a call takes", "f(x.Half /* of it */, 1)", []string{"code", "member", "call"}},
 		{"the type of a parameter that takes many", "func f(x ...Half) {}", []string{"code"}},
 		{"a selector of what an index gives", "x[1:].Half", []string{"code", "member"}},
 		{"after a number", "x := 1.5 + Half", []string{"code"}},
@@ -164,10 +166,11 @@ func TestTheLevelsOfAPlanAskOnceWhatWasThere(t *testing.T) {
 }
 
 // What is read off the bytes of a file is what a parse of it says, for every
-// word of this repository's own files: which names it selects, which of them
-// it calls, but for a call with nothing and a dot behind it, which its strings
-// name after a dot, which it writes at all. Of the interface types a parse
-// finds no method that was not seen where one may stand.
+// word of this repository's own files: which names it selects, which its strings
+// name after a dot, which it writes at all. Of those that it calls, but for a
+// call with nothing and a dot behind it, and of the methods of its interface
+// types a parse finds none that was not seen. More may be: what is no call and
+// looks like one costs a parse.
 func TestHowAGoFileWritesItsNamesIsWhatAParseSays(t *testing.T) {
 	t.Parallel()
 	files, err := filepath.Glob("*.go")
@@ -246,7 +249,7 @@ func TestHowAGoFileWritesItsNamesIsWhatAParseSays(t *testing.T) {
 				}
 			}
 			for name := range got[how] {
-				if !names[name] && !(how == "code" && token.IsKeyword(name)) {
+				if how != "call" && !names[name] && !(how == "code" && token.IsKeyword(name)) {
 					t.Errorf("%s was seen to write %s as %s, which it does not", file, name, how)
 				}
 			}
