@@ -341,6 +341,10 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 			silent: teamTest,
 		},
 		{
+			name: "a text, and an example's output with it", was: files{showTest: shows("1")}, landed: files{showTest: shows("2"), notes: "another plan"},
+			change: files{showTest: shows("1") + "\nfunc more() {}\n", notes: tree[notes]}, want: files{show: output + "\n" + older(output, notes)},
+		},
+		{
 			name: "a text, and an import that the landing took", was: files{teamTest: driven}, landed: files{teamTest: tree[teamTest], notes: "another plan"},
 			change: files{teamTest: edit(t, driven, "TestBoot(t *testing.T) {}", "TestBoot(t *testing.T) { t.Log() }"), notes: tree[notes]},
 			want:   files{task: driverCame + "\n" + older(driverWent, notes), boot: "its test function changed in " + teamTest + "\n" + driverCame + "\n" + older(driverWent, notes)},
