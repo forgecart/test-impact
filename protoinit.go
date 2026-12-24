@@ -184,7 +184,7 @@ func (s *selection) protoVar(dir string, old bool, name string, answers *protoAn
 		answers.refused = changed + " changed, a Go file of the generated package"
 		return pureVar{}, false
 	}
-	declared := pureNames([][]byte{[]byte("package generated\n\nimport \"" + protoreflectPath + "\"\n\nvar " + name + " protoreflect.FileDescriptor\n\nfunc init() { " + name + " = nil }\n")})
+	declared := pureNames([][]byte{[]byte("package generated\n\nimport \"" + protoreflectPath + "\"\n\nvar " + name + " protoreflect.FileDescriptor\n\nfunc init() { " + name + " = nil }\n")}, nil)
 	known := s.resolver(dir, old)
 	v = pureVar{packageVar: declared.vars[name], key: dir + " " + name}
 	v.scope = newInitScope(v.imports, known, nilConversions{isStruct: known.structTypes(), bare: true})

@@ -5,7 +5,6 @@ package testimpact
 
 import (
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"go/types"
 	"path"
@@ -817,7 +816,7 @@ func assigned(file *ast.File) map[string]bool {
 // variables of the package too, of the names only one of its files
 // declares: one of a name two files declare (two builds of the package) is
 // none.
-func pureNames(files [][]byte) pureDecls {
+func pureNames(files [][]byte, syntax *syntaxes) pureDecls {
 	constants, convertible, other := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	typeNames, values := map[string]bool{}, map[string]bool{}
 	declared := map[string]bool{}
@@ -830,7 +829,7 @@ func pureNames(files [][]byte) pureDecls {
 		if src == nil {
 			continue
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+		file, err := syntax.parse(src)
 		if err != nil {
 			return pureDecls{}
 		}
