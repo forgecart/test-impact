@@ -162,6 +162,7 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 		ranDecide, ranBoard = "executed " + decider + " Decide, which changed", "executed " + board + " Board, which changed"
 		starting            = "its binary links the package libs/host/gate, which gets a new init function in " + starts
 		noInit              = "the test file " + moreTest + " of its package changed outside its test functions: it is gone: an init function of it changed, which runs as every test's process starts"
+		noMin               = "the test file " + moreTest + " of its package changed outside its test functions: min takes a predeclared name"
 		driver              = "the test file " + teamTest + " of its package changed outside its test functions: the import of example.com/driver "
 		driverCame          = driver + "came, and no other file of the package imports it: what it runs at start is new to every test (the map does not say what the test binary of e2e/team links)"
 		driverTakes         = "the test file " + teamTest + " of its package changed outside its test functions: an import of it takes a name that the package declared, and what kept its text may read the import now"
@@ -316,6 +317,11 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 		{
 			name: "a test file that the landing took", landed: files{teamTest: ""}, change: files{teamTest: tree[teamTest]},
 			want: files{task: "its test function is new in " + teamTest, boot: "its test function is new in " + teamTest},
+		},
+		{
+			// From the map's commit the file is new, and never held min.
+			name: "a helper that the landing brought with its test file", landed: files{moreTest: helps + "\nfunc min(a, b int) int { return a + b }\n"},
+			change: files{moreTest: helps}, want: files{task: noMin, boot: noMin},
 		},
 		// No test names what came again with it.
 		{name: "a test file of helpers that the landing took", was: files{moreTest: helps}, landed: files{moreTest: ""}, change: files{moreTest: helps}},
