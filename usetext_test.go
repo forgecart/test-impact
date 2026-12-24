@@ -476,12 +476,12 @@ func TestQuiet(t *testing.T) {}
 		map[string]string{"TestRunsIt": "actors", "TestQuiet": "actors"},
 	},
 	{
-		"what an initialiser hands on by a method that a test file gives a type of the package, for every test",
+		"what an initialiser sends and hands on by a method that a test file gives a type of the package, for every test",
 		map[string]string{"a_test.go": goFile("shop", `type double struct{}
 
 func (double) Run() { pg.Exec("DELETE FROM actors") }
 
-func (s *Store) enrol() bool { return Register(double{}) }
+func (s *Store) enrol() bool { pg.Exec("DELETE FROM tasks"); return Register(double{}) }
 
 var enrolled = (&Store{}).enrol()
 
@@ -489,7 +489,7 @@ func TestRunsIt(t *testing.T) { RunRegistered() }
 
 func TestQuiet(t *testing.T) {}
 `)},
-		map[string]string{"TestRunsIt": "actors", "TestQuiet": "actors"},
+		map[string]string{"TestRunsIt": "actors tasks", "TestQuiet": "actors tasks"},
 	},
 	{
 		"a function, a constant and a variable that an initialiser puts into fields of their names, for the tests that select them",
@@ -988,65 +988,78 @@ func TestAMethodOfATestFileIsReachedThroughItsType(t *testing.T) {
 }
 
 // A test on the shared database runs for every migration while its record names
-// nothing, and is judged by its names alone once it has one. So what only other
-// code may call never stands alone: nothing says that the test runs it. Beside
-// a name that the test's own text gives it counts, as on a database of the
-// test's own, and that it reads the catalogs always counts.
+// nothing, and is judged by its names alone once it has one. What the test
+// selects itself stands alone there. What only other code may call never does,
+// for nothing says that the test runs it: it counts beside a name that the
+// test's own text gives, as it does on a database of the test's own.
 func TestWhatOnlyOtherCodeMayCallNeverStandsAlone(t *testing.T) {
 	t.Parallel()
-	const quiet = "\n\nfunc TestQuiet(t *testing.T) {}\n\nfunc TestNames(t *testing.T) { pg.Exec(\"DELETE FROM lonely\") }\n"
-	for _, c := range []struct{ name, body, test, want string }{
+	for _, c := range []struct{ name, body, test, alone string }{
 		{
 			"a method that a test file gives a type of the package",
-			"func (s *Store) Empty() { pg.Exec(\"DELETE FROM actors\") }", "", "actors",
+			"func (s *Store) Empty() { pg.Exec(\"DELETE FROM actors\") }", "", "",
 		},
 		{
 			"what such a method leads to",
-			"func (s *Store) Empty() { empty() }\n\nfunc empty() { made().count() }\n\ntype fake struct{}\n\nfunc (fake) count() { pg.Exec(\"DELETE FROM actors\") }\n\nfunc made() fake { return fake{} }", "", "actors",
+			"func (s *Store) Empty() { empty() }\n\nfunc empty() { made().count() }\n\ntype fake struct{}\n\nfunc (fake) count() { pg.Exec(\"DELETE FROM actors\") }\n\nfunc made() fake { return fake{} }", "", "",
 		},
 		{
 			"a method of a type that the test hands to the code under test",
-			"type double struct{}\n\nfunc (double) Run() { pg.Exec(\"DELETE FROM actors\") }", "Drive(double{})", "actors",
+			"type double struct{}\n\nfunc (double) Run() { pg.Exec(\"DELETE FROM actors\") }", "Drive(double{})", "",
 		},
 		{
 			"what an initialiser hands to the code under test",
-			"type double struct{}\n\nfunc (double) Run() { pg.Exec(\"DELETE FROM actors\") }\n\nvar given = Register(double{})", "", "actors",
+			"type double struct{}\n\nfunc (double) Run() { pg.Exec(\"DELETE FROM actors\") }\n\nvar given = Register(double{})", "", "",
 		},
 		{
 			"what init hands to the code under test",
-			"type double struct{}\n\nfunc (double) Run() { pg.Exec(\"DELETE FROM actors\") }\n\nfunc init() { Register(double{}) }", "", "actors",
+			"type double struct{}\n\nfunc (double) Run() { pg.Exec(\"DELETE FROM actors\") }\n\nfunc init() { Register(double{}) }", "", "",
 		},
 		{
 			"what the initialiser of a variable without a name calls",
-			"var _ = prepare()\n\nfunc prepare() bool { pg.Exec(\"DELETE FROM actors\"); return true }", "", "actors",
+			"var _ = prepare()\n\nfunc prepare() bool { pg.Exec(\"DELETE FROM actors\"); return true }", "", "",
 		},
 		{
 			"a method by the name of a type that a type of the test holds",
-			"type fake struct{}\n\nfunc (fake) File() { pg.Exec(\"DELETE FROM actors\") }\n\ntype held struct{ *os.File }", "_ = held{}; Drive(fake{})", "actors",
+			"type fake struct{}\n\nfunc (fake) File() { pg.Exec(\"DELETE FROM actors\") }\n\ntype held struct{ *os.File }", "_ = held{}; Drive(fake{})", "",
 		},
 		{
 			"a method that a function calls which an initialiser has kept for the test",
-			"type fake struct{}\n\nfunc (fake) count() { pg.Exec(\"DELETE FROM actors\") }\n\nvar steps []func(any)\n\nvar kept = keep(func(value any) { value.(interface{ count() }).count() })\n\nfunc keep(step func(any)) bool { steps = append(steps, step); return true }", "steps[0](fake{})", "actors",
+			"type fake struct{}\n\nfunc (fake) count() { pg.Exec(\"DELETE FROM actors\") }\n\nvar steps []func(any)\n\nvar kept = keep(func(value any) { value.(interface{ count() }).count() })\n\nfunc keep(step func(any)) bool { steps = append(steps, step); return true }", "steps[0](fake{})", "",
 		},
 		{
 			"a method that a function calls which init has kept for the test",
-			"type fake struct{}\n\nfunc (fake) count() { pg.Exec(\"DELETE FROM actors\") }\n\nvar steps []func(any)\n\nfunc init() { steps = append(steps, func(value any) { value.(interface{ count() }).count() }) }", "steps[0](fake{})", "actors",
+			"type fake struct{}\n\nfunc (fake) count() { pg.Exec(\"DELETE FROM actors\") }\n\nvar steps []func(any)\n\nfunc init() { steps = append(steps, func(value any) { value.(interface{ count() }).count() }) }", "steps[0](fake{})", "",
+		},
+		{
+			"a method that the test selects itself",
+			"type fake struct{}\n\nfunc (fake) count() { pg.Exec(\"DELETE FROM actors\") }", "fake{}.count()", "actors",
+		},
+		{
+			"a method declared on an alias, that the test selects on the type itself",
+			"type fake struct{}\n\ntype same = fake\n\nfunc (same) count() { pg.Exec(\"DELETE FROM actors\") }", "fake{}.count()", "actors",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			tree := methodTree(map[string]string{"a_test.go": goFile("shop", c.body+quiet+"\nfunc TestRuns(t *testing.T) { "+c.test+" }\n\nfunc TestRunsAndNames(t *testing.T) { "+c.test+"; pg.Exec(\"DELETE FROM tasks\") }\n")})
+			tree := methodTree(map[string]string{"a_test.go": goFile("shop", c.body+"\n\nfunc TestRuns(t *testing.T) { "+c.test+" }\n\nfunc TestRunsAndNames(t *testing.T) { "+c.test+"; pg.Exec(\"DELETE FROM tasks\") }\n")})
 			own, shared := usesOf(t, tree, testimpact.UseLine{Database: "test_1"}), usesOf(t, tree, testimpact.UseLine{Database: "shared", Shared: true})
-			if got := tablesOf(own["TestRuns"].Named); got != c.want {
-				t.Errorf("on a database of its own TestRuns names %q, want %q", got, c.want)
+			if got := tablesOf(own["TestRuns"].Named); got != "actors" {
+				t.Errorf("on a database of its own TestRuns names %q, want actors", got)
 			}
-			if got := tablesOf(shared["TestRuns"].Named); got != "" {
-				t.Errorf("on the shared database TestRuns names %q, want nothing", got)
+			if got := tablesOf(shared["TestRuns"].Named); got != c.alone {
+				t.Errorf("on the shared database TestRuns names %q, want %q", got, c.alone)
 			}
-			if got, want := tablesOf(shared["TestRunsAndNames"].Named), c.want+" tasks"; got != want {
-				t.Errorf("on the shared database TestRunsAndNames names %q, want %q", got, want)
+			if got := tablesOf(shared["TestRunsAndNames"].Named); got != "actors tasks" {
+				t.Errorf("on the shared database TestRunsAndNames names %q, want actors and tasks", got)
 			}
 		})
+	}
+	// That it reads the catalogs only adds to what runs the test, and counts.
+	tree := methodTree(map[string]string{"a_test.go": goFile("shop", "func (s *Store) Empty() { pg.Exec(\"DELETE FROM actors USING pg_class\") }\n\nfunc TestRuns(t *testing.T) {}\n")})
+	use := usesOf(t, tree, testimpact.UseLine{Database: "shared", Shared: true})["TestRuns"]
+	if want := "a statement of its code reads the catalog (pg_class)"; len(use.Named) > 0 || use.Catalog != want {
+		t.Errorf("on the shared database TestRuns names %q with the mark %q, want nothing and the mark %q", use.Named, use.Catalog, want)
 	}
 }
 

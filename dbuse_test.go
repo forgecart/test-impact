@@ -798,6 +798,22 @@ func TestAMarkOfTheCatalogsStandsWhileSomethingGivesIt(t *testing.T) {
 	}
 }
 
+// What gives the mark of a test with two passes: a statement that it was seen
+// to send, in whichever pass, before the text of its code.
+func TestAMarkOfTheCatalogsIsThatOfEitherPass(t *testing.T) {
+	t.Parallel()
+	const code, sent = "a statement of its code reads the catalog (pg_class)", "a statement it sent reads the catalog (pg_index)"
+	marked := func(variant, mark string) *testimpact.Map {
+		return passShard(variant, testimpact.Recorded{Test: testimpact.Test{Package: "e2e/host", Name: "TestQuery", Passed: true, DB: &testimpact.DBUse{Catalog: mark}}}, nil, nil)
+	}
+	for _, marks := range [][3]string{{code, sent, sent}, {sent, code, sent}, {code, "", code}, {"", code, code}, {"", "", ""}} {
+		merged, err := testimpact.Merge([]*testimpact.Map{marked("", marks[0]), marked("proxy", marks[1])})
+		if err != nil || merged.Tests[0].DB.Catalog != marks[2] {
+			t.Errorf("Merge of two passes with the marks %q and %q: %+v, %v; want the mark %q", marks[0], marks[1], merged, err, marks[2])
+		}
+	}
+}
+
 // What the code of a recording reads is in its shards alone, for the map
 // that is made of them: all of it, or nothing where a shard does not say. A
 // function is not read whose shards all lack the catalog to read it against.

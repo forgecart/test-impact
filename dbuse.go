@@ -281,28 +281,32 @@ func joinCatalogs(catalogs ...*Catalog) *Catalog {
 	return joined
 }
 
-// unread adds to what a recording's catalog of a database says of the code the
-// functions whose text none of its shards has read against it. A shard in which
-// no test held the database has no catalog of it, and reads no text (nameUse).
-func (c *Catalog) unread(shards []*Map, database string) {
-	if c == nil || c.CodeReads == nil {
-		return
-	}
+// unread returns what the shards' catalogs of a database do not say, to be
+// joined with them: the functions whose text none of them has read against it.
+// A shard in which no test held the database has no catalog of it, and reads no
+// text (nameUse). nil where no shard has one.
+func unread(shards []*Map, database string) *Catalog {
+	var rest *Catalog
 	read := map[string]bool{}
 	for _, shard := range shards {
 		if shard.catalogOf(database) != nil {
+			rest = &Catalog{CodeReads: map[string]string{}}
 			for _, key := range shard.Funcs {
 				read[key] = true
 			}
 		}
 	}
+	if rest == nil {
+		return nil
+	}
 	for _, shard := range shards {
 		for _, key := range shard.Funcs {
 			if !read[key] {
-				c.CodeReads[key] = ""
+				rest.CodeReads[key] = ""
 			}
 		}
 	}
+	return rest
 }
 
 // joined returns the catalog as the map that Carry makes holds it: without
@@ -509,7 +513,7 @@ type ranBefore struct {
 // the test sent once is one it may send again.
 //
 // It also stays where the recording has not read all of that code
-// (ranBefore.unread, Catalog.unread), and where it does not say what the code
+// (ranBefore.unread, CodeReads), and where it does not say what the code
 // reads: c is nil where it lacks a pass that the map before holds.
 func (c *Catalog) stillReads(mark string, ran ranBefore) string {
 	if !strings.HasPrefix(mark, markOfCode) || c == nil || c.CodeReads == nil || ran.unread {

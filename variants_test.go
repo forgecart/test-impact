@@ -92,19 +92,6 @@ func TestMergeJoinsTheRecordsOfATestsPasses(t *testing.T) {
 		t.Errorf("Merge with a pass that failed: %+v, %v; want TestQuery failed and its use not known", merged, err)
 	}
 
-	// What gave the mark of a reader of the system catalogs: a statement that it
-	// was seen to send, in whichever pass, before the text of its code.
-	const code, sent = "a statement of its code reads the catalog (pg_class)", "a statement it sent reads the catalog (pg_index)"
-	marked := func(variant, mark string) *testimpact.Map {
-		return passShard(variant, testimpact.Recorded{Test: testimpact.Test{Package: "e2e/host", Name: "TestQuery", Passed: true, DB: &testimpact.DBUse{Catalog: mark}}}, nil, nil)
-	}
-	for _, marks := range [][3]string{{code, sent, sent}, {sent, code, sent}, {code, "", code}, {"", code, code}, {"", "", ""}} {
-		merged, err := testimpact.Merge([]*testimpact.Map{marked("", marks[0]), marked("proxy", marks[1])})
-		if err != nil || merged.Tests[0].DB.Catalog != marks[2] {
-			t.Errorf("Merge of two passes with the marks %q and %q: %+v, %v; want the mark %q", marks[0], marks[1], merged.Tests[0].DB, err, marks[2])
-		}
-	}
-
 	for _, again := range []*testimpact.Map{plain, proxy} {
 		if _, err := testimpact.Merge([]*testimpact.Map{plain, proxy, again}); !fail.Has(err, testimpact.CodeMap) || !strings.Contains(err.Error(), "TestQuery") {
 			t.Errorf("a pass of the variant %q recorded twice: %v, want %s", again.Variant, err, testimpact.CodeMap)
