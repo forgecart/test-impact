@@ -415,6 +415,7 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "one keeps them in a variable of another file", both: list("func List(v any) { all = reflect.TypeOf(v).Methods() }"), want: seen},
 		{name: "one keeps them in a field", both: list("func List(v any, to *struct{ all any }) { to.all = reflect.TypeOf(v).Methods() }"), want: seen},
 		{name: "one keeps what takes them", both: list("func List(v any) {\n\tat := reflect.ValueOf(v).Method\n\tprintln(at(0))\n}"), want: seen},
+		{name: "one keeps what takes them, of a variable that has the name of reflect", both: list("func List(reflect reflect.Value) {\n\tat := reflect.Method\n\tprintln(at(0))\n}"), want: seen},
 		{name: "one hands on what ranges over them", both: list("func List(v reflect.Value, to func(any)) { to(v.Methods) }"), want: seen},
 		{name: "one takes the first by what stands in parentheses", both: list("func List(v any) string { return (reflect.TypeOf(v).Method)(0).Name }"), want: seen},
 		{name: "one asks whether there is what takes them", both: list("func List(v reflect.Value) bool { return nil != v.Method }"), want: seen},
@@ -429,6 +430,8 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "one tells requests apart by it", both: list("func List(r *Request) any {\n\tswitch r.Method {\n\tcase \"GET\":\n\t\treturn nil\n\t}\n\treturn reflect.TypeOf(r)\n}"), want: compiled},
 		{name: "one sets it", both: list("func List(r *Request) any {\n\tr.n, r.Method = 1, \"GET\"\n\treturn reflect.TypeOf(r)\n}"), want: compiled},
 		{name: "one reads it in a file without reflect", both: map[string]string{"libs/u/list.go": "package u\n\nfunc List(r *Request) { println(r.Method) }\n"}, want: compiled},
+		{name: "one reads it in a file that only speaks of reflect", both: map[string]string{"libs/u/list.go": "package u\n\n// List needs no reflect.\nfunc List(r *Request) { println(r.Method) }\n"}, want: compiled},
+		{name: "one takes a method by a type of its package that has the name of one of reflect's", both: map[string]string{"libs/u/list.go": "package u\n\nfunc List(v Value) { Value.Method(v, 1, 2) }\n"}, want: compiled},
 		{name: "one keeps a descriptor's in a variable", both: list("func List(d Descriptor) {\n\tall := d.Methods()\n\tfor i := range all.Len() {\n\t\tprintln(all.Get(i))\n\t}\n}"), want: compiled},
 		{name: "one does both, by variables of one name", both: list("func List(v any, d Descriptor) {\n\tif all := d.Methods(); all.Len() == 0 {\n\t\treturn\n\t}\n\tall := reflect.TypeOf(v).Methods()\n\tfor m := range all {\n\t\tprintln(m.Name)\n\t}\n}"), want: seen},
 		{name: "a file without reflect asks for methods", both: map[string]string{"libs/u/list.go": "package u\n\nfunc List(d Descriptor) { println(d.Methods()) }\n"}, want: seen},
@@ -482,6 +485,14 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		}, with: func(m *testimpact.Map) {
 			executed("TestAlone", "libs/u/more.go#Far")(m)
 			executed("TestAlone", "libs/u/more.go#Own")(m)
+		}, want: []string{"libs/h TestIdle", "libs/w TestAlone"}},
+		{name: "one does that ran code of a package then which uses a variable of the type", both: map[string]string{
+			"libs/u/more.go": "package u\n\nimport \"example.com/repo/libs/h\"\n\nvar First = new(h.Handler)\n",
+			"libs/x/x.go":    "package x\n\nimport (\n\t\"reflect\"\n\n\t\"example.com/repo/libs/u\"\n)\n\nfunc Far(v any) int { return reflect.TypeOf(v).NumMethod() }\n\nfunc Own() { println(u.First) }\n",
+		}, with: func(m *testimpact.Map) {
+			m.Packages["libs/x"] = testimpact.Package{Imports: []string{"libs/u"}}
+			executed("TestAlone", "libs/x/x.go#Far")(m)
+			executed("TestAlone", "libs/x/x.go#Own")(m)
 		}, want: []string{"libs/h TestIdle", "libs/w TestAlone"}},
 
 		// The tests that may render a template that names it.
@@ -1099,6 +1110,7 @@ func TestMethodsAreReadFromTheCodeOutside(t *testing.T) {
 		{name: "one whose variable has the name of a package", path: "example.org/x", files: []string{"package x\n\nimport \"example.org/trace\"\n\nvar _ = trace.On\n\nfunc F(v any) {\n\ttrace := typeOf(v)\n\tprintln(trace.Method(0))\n}\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
 		{name: "one whose variable another file declares", path: "example.org/x", files: []string{"package x\n\nimport \"example.org/trace\"\n\nvar _ = trace.On\n\nfunc F() any { return typ.Method(0) }\n", "package x\n\nvar typ = typeOf(1)\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
 		{name: "one that names reflect's by its type", path: "example.org/x", files: []string{"package x\n\nimport \"reflect\"\n\nfunc F(v any) any { return reflect.Value.Method(reflect.ValueOf(v), 0) }\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
+		{name: "one that keeps reflect's, by its type", path: "example.org/x", files: []string{"package x\n\nimport \"reflect\"\n\nvar at = reflect.Value.Method\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
 		{name: "one that takes the method of a request, which is a field", path: "example.org/x", files: []string{"package x\n\nimport \"reflect\"\n\nfunc F(r Request, v any) { println(reflect.TypeOf(v).Name(), r.Method, r.Methods) }\n"}},
 		{name: "one that no compiler takes", path: "example.org/x", files: []string{"package x\n\nfunc F(d Descriptor) {\n\ta := 1, d.Methods()\n\td.MethodByName()\n}\n"}, want: testimpact.Methods{Listers: []string{"example.org/x"}}},
 		{name: "reflect", path: "reflect", files: []string{lists}},

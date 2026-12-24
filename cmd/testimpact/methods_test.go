@@ -166,7 +166,10 @@ func TestMergeOfNoRecordingKeepsWhatAChangedSourceNames(t *testing.T) {
 // carried all the same, and says no more what the code outside asks for.
 func TestMergeOfNoRecordingDerivesTheModulePrefix(t *testing.T) {
 	t.Parallel()
-	for name, work := range map[string]string{"a workspace": "go 1.27\n\nuse (\n\t./e2e\n\t./libs/p\n)\n", "no go.work": ""} {
+	for name, c := range map[string]struct{ work, file string }{
+		"a workspace": {"go 1.27\n\nuse (\n\t./e2e\n\t./libs/p\n)\n", "package p\n\nimport \"errors\"\n\nvar Lost = errors.New(\"lost\")\n"},
+		"no go.work":  {"", "package p\n\nfunc Lost() {}\n"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r, before := twoTests(t)
@@ -176,9 +179,9 @@ func TestMergeOfNoRecordingDerivesTheModulePrefix(t *testing.T) {
 			r.changed = "M\x00libs/p/p.go\x00"
 			r.commits = append([]string{secondCommit}, r.commits...)
 			r.history = []string{firstCommit, secondCommit}
-			r.write("libs/p/p.go", "package p\n\nimport \"errors\"\n\nvar Lost = errors.New(\"lost\")\n")
-			if work != "" {
-				r.write("go.work", work)
+			r.write("libs/p/p.go", c.file)
+			if c.work != "" {
+				r.write("go.work", c.work)
 			}
 			for _, dir := range []string{"e2e", "libs/p"} {
 				r.write(dir+"/go.mod", "module "+fixturePrefix+dir+"\n\ngo 1.27\n")
@@ -198,7 +201,7 @@ func TestMergeOfNoRecordingDerivesTheModulePrefix(t *testing.T) {
 			if m == nil {
 				t.Fatalf("the map: %s", problem)
 			}
-			if work == "" && m.Methods != nil || work != "" && (m.Methods == nil || !slices.Equal(m.Methods.Names, []string{"Close"})) {
+			if c.work == "" && m.Methods != nil || c.work != "" && (m.Methods == nil || !slices.Equal(m.Methods.Names, []string{"Close"})) {
 				t.Errorf("the map says %+v, want what the one before did only where the packages of the workspace are known", m.Methods)
 			}
 		})
