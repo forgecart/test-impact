@@ -142,22 +142,21 @@ var finders = map[string]routed{"FindDescriptorByName": aDescriptor, "FindMessag
 // that did not execute the code generated for what changed and can meet it
 // otherwise.
 func (s *selection) pickMeeting(of *protoChange, every []int, what string) bool {
-	executed, left := map[int]bool{}, map[int]string{}
-	for f := range of.funcs {
-		for _, at := range s.ix.byFunc[f] {
-			executed[at] = true
+	left := map[int]string{}
+	for at, t := range s.in.Map.Tests {
+		if of.readers[t.Package].helper != "" {
+			left[at] = "a test file of its package reads the descriptor of " + of.file + ", which changed in " + what + ", and it can meet that too: "
 		}
 	}
 	for _, f := range every {
 		for _, at := range s.ix.byFunc[f] {
-			if !executed[at] {
-				left[at] = "executed code generated from " + of.file + ", which changed in " + what + ", and can meet that without executing the code generated for it: "
-			}
+			left[at] = "executed code generated from " + of.file + ", which changed in " + what + ", and can meet that without executing the code generated for it: "
 		}
 	}
-	for at, t := range s.in.Map.Tests {
-		if of.readers[t.Package].helper != "" && !executed[at] && left[at] == "" {
-			left[at] = "a test file of its package reads the descriptor of " + of.file + ", which changed in " + what + ", and it can meet that too: "
+	for f := range of.funcs {
+		for _, at := range s.ix.byFunc[f] {
+			// It executed the code generated for what changed, and runs.
+			delete(left, at)
 		}
 	}
 	if len(left) == 0 {
@@ -1108,8 +1107,8 @@ func (f *routeFlow) madeBefore(id *ast.Ident) bool {
 // unregistered reports whether a mention of a descriptor is reached only where
 // the registry holds no message of its name: in the else of a search for it,
 // or after one that returned what it found. A test that is asked executed code
-// generated from the file, so what the test links has registered all that the
-// file declares.
+// generated from the file, or is of a package whose test files name its
+// descriptor, so what the test links has registered all that the file declares.
 func (f *routeFlow) unregistered(id *ast.Ident) bool {
 	for node := ast.Node(id); f.parent[node] != nil; node = f.parent[node] {
 		switch at := f.parent[node].(type) {

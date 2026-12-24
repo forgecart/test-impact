@@ -64,8 +64,9 @@ import (
 //     cannot be read; or code that landed since then can meet what changed,
 //     which no record shows (landedSight);
 //   - the generated code is part of what one test process builds for the
-//     others (Shared), or the map is imported, whose tests run code that no
-//     recording follows.
+//     others (Shared), or a generator nobody knows wrote some that runs as the
+//     process starts, and may note anything of the file there;
+//   - the map is imported, whose tests run code that no recording follows.
 //
 // A change in comments and spacing alone changes no code that runs and no
 // descriptor, which holds no comment: it reaches the tests that opened the
@@ -344,7 +345,7 @@ func (s *selection) readImporters(of *protoChange, is protofile.File, before []p
 // that is not enough.
 func (s *selection) generatedFor(of *protoChange, file string) (whole string) {
 	dir, pkg, ok := goPackage(s.in.Source.New(file), s.in.Config)
-	holds := len(of.held[file]) > 0
+	holds := file == of.file || len(of.held[file]) > 0
 	switch {
 	case !ok && holds:
 		return file + ", which holds what changed, names no go_package of the workspace"
@@ -366,6 +367,9 @@ func (s *selection) generatedFor(of *protoChange, file string) (whole string) {
 			_, fn := splitKey(s.in.Map.Funcs[at])
 			switch {
 			case registration(fn):
+				if by == anotherGenerator && holds {
+					return name + ", generated from " + file + " by a generator nobody knows, runs code as the process starts"
+				}
 			case names.changed(by, fn):
 				of.funcs[at] = file
 			}

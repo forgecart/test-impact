@@ -570,6 +570,7 @@ func TestTheTestsBesideAHelperThatReadsTheDescriptorAreAsked(t *testing.T) {
 	}{
 		{name: "no helper", desk: shelf, tests: "func TestIdle(t *testing.T) { _ = deskv1.File_desk_v1_desk_proto.Path() }\n", see: "file.Messages().Get(0)"},
 		{name: "a helper", desk: shelf, tests: "func fields() any { return deskv1.File_desk_v1_desk_proto.Messages() }\n", see: "file.Messages().Get(0)", apart: "a test file of its package reads the descriptor of " + deskFile + ", which changed in Shelf, and it can meet that too: executed " + seeFile + " See, which asks more than its name of what it is led to (Messages)"},
+		{name: "a variable that no test names", desk: shelf, tests: "var file = deskv1.File_desk_v1_desk_proto\n", see: "file.Messages().Get(0)", apart: "a test file of its package reads the descriptor of " + deskFile + ", which changed in Shelf, and it can meet that too: executed " + seeFile + " See, which asks more than its name of what it is led to (Messages)"},
 		{name: "a helper, and it asks for nothing that changed", desk: shelf, tests: "func fields() any { return deskv1.File_desk_v1_desk_proto.Messages() }\n", see: "file.Path()"},
 		{name: "a helper, and all of the file changed", desk: deskEdit("package desk.v1;", "package desk.v2;"), tests: "func fields() any { return deskv1.File_desk_v1_desk_proto.Messages() }\n", see: "file.Path()", apart: "the test file e2e/a/a_test.go of its package reads the descriptor of " + deskFile + " outside its test functions, which changed"},
 		{name: "a test function, and all of the file changed", desk: deskEdit("package desk.v1;", "package desk.v2;"), tests: "func TestIdle(t *testing.T) { _ = deskv1.File_desk_v1_desk_proto.Path() }\n", see: "file.Path()"},
@@ -579,6 +580,21 @@ func TestTheTestsBesideAHelperThatReadsTheDescriptorAreAsked(t *testing.T) {
 		if reason := reasons["e2e/a TestApart"]; reason != c.apart {
 			t.Errorf("%s: TestApart is picked for %q, want %q", c.name, reason, c.apart)
 		}
+	}
+}
+
+// A test that executed the code generated for what changed runs for that alone:
+// what else it can meet is not asked.
+func TestATestThatExecutedWhatChangedIsNotAskedWhatElseItCanMeet(t *testing.T) {
+	t.Parallel()
+	_, _, plan := deskCase{desk: shelf, more: map[string]string{seeFile: seeing("file.Messages().Get(0)")}, change: func(in *testimpact.Input) {
+		at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestSees" })
+		in.Map.Funcs = append(in.Map.Funcs, deskGen+"/desk.pb.go#Shelf.ProtoReflect")
+		in.Map.Tests[at].Executed = append(in.Map.Tests[at].Executed, len(in.Map.Funcs)-1)
+	}}.plan(t)
+	at := slices.IndexFunc(plan.Picks, func(pick testimpact.Pick) bool { return pick.Name == "TestSees" })
+	if at < 0 || len(plan.Picks[at].All) != 1 {
+		t.Errorf("TestSees is picked for %+v of %q, want for the code it executed alone", plan.Picks[max(at, 0)], plan.PickReasons)
 	}
 }
 

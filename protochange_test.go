@@ -362,6 +362,20 @@ func TestAProtoFileThatChangedAsAWholeReachesEveryTestOfItsCode(t *testing.T) {
 			why: deskGen + "/desk.pb.go, generated from " + deskFile + ", is part of what one test process builds for the others",
 		},
 		{
+			name: "it changed in a service alone",
+			deskCase: deskCase{desk: deskEdit("option deprecated = true;", "option deprecated = false;"), change: func(in *testimpact.Input) {
+				in.Config.Shared = []testimpact.Share{{Paths: []string{deskGen + "/deskv1connect/"}, Package: "libs/see", Entry: "See"}}
+			}},
+			why: deskGen + "/deskv1connect/desk.connect.go, generated from " + deskFile + ", is part of what one test process builds for the others",
+		},
+		{
+			name: "code of a generator nobody knows that runs as the process starts",
+			deskCase: deskCase{desk: shelf, change: func(in *testimpact.Input) {
+				in.Map.Funcs = append(in.Map.Funcs, deskGen+"/desk.pb.rules.go#init")
+			}},
+			why: deskGen + "/desk.pb.rules.go, generated from " + deskFile + " by a generator nobody knows, runs code as the process starts",
+		},
+		{
 			name:     "a landing changed it too, and nobody can read the change's base",
 			deskCase: deskCase{desk: shelf, change: func(in *testimpact.Input) { in.Since = in.Changes }},
 			why:      "it changed before the change too, and the change's base cannot be read",
@@ -502,15 +516,16 @@ func TestCodeOfOtherGeneratorsIsToldByTheNamesInIt(t *testing.T) {
 		{"a stub for the whole service, which holds no message", response, stubs + "RegisterOrderServiceServer", false},
 		{"a file of a longer name", field, deskGen + "/desk_notes.pb.go#Note.GetText", false},
 		{"a service that has the changed one's name, of a file that imports it", service, "gen/billing/v1/billingv1connect/billing.connect.go#orderServiceClient.Sum", false},
+		{"what runs as the process starts, of a file that holds nothing that changed", field, "gen/billing/v1/billing.pb.rules.go#init", false},
 	} {
-		got, reasons, _ := deskCase{desk: c.desk, more: map[string]string{billingFile: billingProto + "\nservice OrderService {\n  rpc Sum(Rate) returns (Rate);\n}\n", "proto/desk/v1/desk_notes.proto": "syntax = \"proto3\";\npackage desk.v1;\noption go_package = \"example.com/repo/gen/desk/v1;deskv1\";\nmessage Memo {}\n"}, change: func(in *testimpact.Input) {
+		got, reasons, plan := deskCase{desk: c.desk, more: map[string]string{billingFile: billingProto + "\nservice OrderService {\n  rpc Sum(Rate) returns (Rate);\n}\n", "proto/desk/v1/desk_notes.proto": "syntax = \"proto3\";\npackage desk.v1;\noption go_package = \"example.com/repo/gen/desk/v1;deskv1\";\nmessage Memo {}\n"}, change: func(in *testimpact.Input) {
 			// TestRate's own code is of another file.
 			at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestRate" })
 			in.Map.Funcs = append(in.Map.Funcs, c.executed)
 			in.Map.Tests[at].Executed = append(in.Map.Tests[at].Executed, len(in.Map.Funcs)-1)
 		}}.plan(t)
-		if slices.Contains(got, "TestRate") != c.want {
-			t.Errorf("%s: a test that executed %s is picked = %v, want %v (reasons %q)", c.name, c.executed, !c.want, c.want, reasons)
+		if slices.Contains(got, "TestRate") != c.want || len(plan.Notes) > 0 {
+			t.Errorf("%s: a test that executed %s is picked = %v, want %v (reasons %q, notes %q)", c.name, c.executed, !c.want, c.want, reasons, plan.Notes)
 		}
 	}
 }
