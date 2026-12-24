@@ -253,7 +253,7 @@ func (s *selection) pickReaders(keyed *keyReach, funcs []int, why string) bool {
 			}
 			more, ok := keyed.spread[at]
 			if !ok {
-				if keyed.moved {
+				if keyed.moved || keyed.landed {
 					keyed.left[at] = true
 				}
 				continue

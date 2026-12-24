@@ -19,7 +19,8 @@ import (
 // through a function that sees every key (KeyedEmbed.Every), and by its name. So
 // where all that a change does to the file is to add keys, such a test runs only
 // where its binary may hold code that uses such a function, or that names a key
-// that came (newKeySeen). That is read by name off the tree under test, every file
+// that came (newKeySeen). So is a value that it edits, where the way of the test may
+// have changed with another key of the file (keysSince). That is read by name off the tree under test, every file
 // of every build, and errs wide. Of the test files of the test's own package only
 // what the test comes to by name counts (testReaders).
 //

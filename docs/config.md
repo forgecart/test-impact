@@ -616,6 +616,7 @@ The tests of the embedding package, for their part, have to read every file thro
 #### A key that came, and an older record
 
 A landing after the map's commit may have brought a test to functions that its record does not hold.
+A key that a landing changed in a file that the change edits too is the landing's, not the change's: it makes the records of the tests that may ask for it older than their code, and where the change edits another value, those of them whose binary may hold code that names its key run (but at the level `stale=came`).
 Where all that a change does to a keyed file is to add keys, such a test that executed a reader runs only where its test binary may hold code that names a changed key, that uses a function of `every`, or that does not parse.
 So the tests whose binary holds code that names the key stay picked, whether they come to that code or not.
 

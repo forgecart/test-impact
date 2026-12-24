@@ -51,8 +51,9 @@ import (
 //   - the tests of a package whose test files name the key, the same way;
 //   - where code that came after the map's commit names the key, a package
 //     or a function that a landing brought, the tests whose record is older
-//     than the code they run (namedSince); where a key came or went, those of
-//     them that executed a reader and may ask for it (keysSince).
+//     than the code they run (namedSince); where a key came or went, or a
+//     landing changed the file too, those of them that executed a reader and
+//     may ask for it (keysSince).
 //
 // What named a key that went may have gone with it: the functions and the
 // test files are read for it at the map's commit too.
@@ -98,10 +99,12 @@ type keyReach struct {
 	// those that may ask for one only because a test executes the function
 	// that does in one run and not in another (RuleSometimes).
 	tests, spread map[int]string
-	// moved says that a key came or went; left are then the tests that
-	// executed a reader and that no changed key is seen to reach (keysSince).
-	moved bool
-	left  map[int]bool
+	// moved says that a key came or went, and landed that a landing changed
+	// the file too, whose keys the change does not answer for; left are then
+	// the tests that executed a reader and that no changed key is seen to
+	// reach (keysSince).
+	moved, landed bool
+	left          map[int]bool
 	// added says that all the change does to the file is to add keys (onlyAdds).
 	added bool
 	// entry is the config's entry of the file, and names finds what names a
@@ -116,16 +119,7 @@ type keyReach struct {
 // keyedOf returns what the changed file c, which the package in dir
 // embeds, reaches by its keys; nil where the config lists no such file.
 func (s *selection) keyedOf(dir string, c Change) *keyReach {
-	if s.in.Config == nil {
-		return nil
-	}
-	var entry *KeyedEmbed
-	for i := range s.in.Config.KeyedEmbeds {
-		if anyMatches(s.in.Config.KeyedEmbeds[i].Paths, c.Path) {
-			entry = &s.in.Config.KeyedEmbeds[i]
-			break
-		}
-	}
+	entry := s.keyedEntry(c.Path)
 	if entry == nil {
 		return nil
 	}
@@ -146,23 +140,38 @@ func (s *selection) keyedOf(dir string, c Change) *keyReach {
 	return &r
 }
 
-// readKeyReach reads the keys that differ between the map's commit and the
+// keyedEntry returns the config's entry of a file that it lists as keyed, nil
+// for any other.
+func (s *selection) keyedEntry(file string) *KeyedEmbed {
+	if s.in.Config == nil {
+		return nil
+	}
+	for i := range s.in.Config.KeyedEmbeds {
+		if anyMatches(s.in.Config.KeyedEmbeds[i].Paths, file) {
+			return &s.in.Config.KeyedEmbeds[i]
+		}
+	}
+	return nil
+}
+
+// readKeyReach reads the keys that differ between the change's base and the
 // tree under test (a key whose value changed, one that came and one that
-// went), and the tests that may have asked for them.
+// went), and the tests that may have asked for them. The base is the map's
+// commit's version, unless a landing changed the file since: a key that the
+// change left as the base has it is that landing's then. Its gate judged it,
+// and it marks the records older than their code (selectSince), for which the
+// file is compared from the map's commit to the base.
 func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyReach {
 	before, problem := objectKeys(s.in.Source.Old(c.Path))
 	if problem != "" {
 		return &keyReach{problem: "it " + problem + " at the map's commit"}
 	}
-	// A landing may have changed the file since: what the change makes of its
-	// keys counts too, where that is what the map's commit has.
-	base := before
 	if s.twice[c.Path] {
-		if base, problem = objectKeys(s.before(c.Path)); problem != "" {
+		if before, problem = objectKeys(s.before(c.Path)); problem != "" {
 			return &keyReach{problem: "it " + problem + " at the change's base"}
 		}
 	}
-	after, problem := objectKeys(s.in.Source.New(c.Path))
+	after, problem := objectKeys(s.judged(c.Path))
 	if problem != "" {
 		return &keyReach{problem: "it " + problem + " in the tree under test"}
 	}
@@ -176,30 +185,28 @@ func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyRe
 		}
 	}
 	changed, went, came := map[string]bool{}, map[string]bool{}, false
-	for _, was := range []map[string][]byte{before, base} {
-		for k, v := range was {
-			now, kept := after[k]
-			if !kept {
-				went[k] = true
-			}
-			// One that went has no value now.
-			if !bytes.Equal(v, now) {
-				changed[k] = true
-			}
+	for k, v := range before {
+		now, kept := after[k]
+		if !kept {
+			went[k] = true
 		}
-		for k := range after {
-			if _, had := was[k]; !had {
-				changed[k], came = true, true
-			}
+		// One that went has no value now.
+		if !bytes.Equal(v, now) {
+			changed[k] = true
+		}
+	}
+	for k := range after {
+		if _, had := before[k]; !had {
+			changed[k], came = true, true
 		}
 	}
 	now := s.namesOf(changed, false)
-	r := &keyReach{tests: map[int]string{}, spread: map[int]string{}, moved: came || len(went) > 0, entry: entry, names: now}
+	r := &keyReach{tests: map[int]string{}, spread: map[int]string{}, moved: came || len(went) > 0, landed: s.againstBase(c.Path), entry: entry, names: now}
 	byPackage := map[string][]int{}
 	for at, t := range s.in.Map.Tests {
 		byPackage[t.Package] = append(byPackage[t.Package], at)
 	}
-	r.added = s.onlyAdds(base, after)
+	r.added = s.onlyAdds(before, after)
 	r.mark(byPackage[dir], "is a test of "+dir+", which holds the files to its rules")
 	now.testFiles(byPackage, r)
 	// A function of Every is asked where no key changed too: one that
@@ -420,6 +427,10 @@ func (s *selection) namedSince(file string, came map[string]bool) string {
 // test may ask for the key through a function that stood already, and that its record
 // does not hold (stale). Where the change only adds keys to the file, and names tell
 // which code may see one (unnamed), that code is looked for (newKeySeen).
+//
+// So it is for a value that the change edits in a file that a landing changed too
+// (keyReach.landed), of the tests that the landing's keys reach: one may take another
+// way by the value that landed, to code that asks for the change's.
 func (s *selection) keysSince(file string) map[int]string {
 	asks := map[int]string{}
 	for _, of := range sortedKeys(mapKeys(s.keyed)) {
@@ -428,7 +439,10 @@ func (s *selection) keysSince(file string) map[int]string {
 		}
 		r, wide := s.keyed[of], "it may ask for that through a function its record does not hold"
 		left := slices.Sorted(maps.Keys(r.left))
-		if r.added {
+		if old := s.landedReach(of, r); old != nil {
+			left = slices.DeleteFunc(left, func(at int) bool { return old.tests[at] == "" && old.spread[at] == "" })
+		}
+		if r.added || r.landed && !r.moved {
 			blind := once(s, "unnamed "+of, Change{Path: file}, func() string { return s.unnamed(r.entry) })
 			if blind == "" {
 				for _, at := range left {
@@ -443,6 +457,29 @@ func (s *selection) keysSince(file string) map[int]string {
 		firstReason(asks, left, wide)
 	}
 	return asks
+}
+
+// landedReach returns what the keys that landed in the keyed file of reach, where the
+// change edits values of it and no more; nil where it does more, or where these
+// keys cannot be followed.
+func (s *selection) landedReach(of string, r *keyReach) *keyReach {
+	if r.moved || !r.landed || len(r.left) == 0 {
+		return nil
+	}
+	if old := s.older().keyed[of]; old != nil && old.problem == "" {
+		return old
+	}
+	return nil
+}
+
+// keysMoved reports whether a key of a changed keyed file came or went.
+func (s *selection) keysMoved(file string) bool {
+	for of, r := range s.keyed {
+		if r.moved && strings.HasSuffix(of, " "+file) {
+			return true
+		}
+	}
+	return false
 }
 
 // askedSince is namedSince for one of the packages landed returns and for
