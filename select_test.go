@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -928,6 +930,83 @@ func TestAPackageThatStoodAtTheMapsCommitDidNotComeAfterIt(t *testing.T) {
 				}
 				if !slices.Equal(got, c.want) {
 					t.Errorf("picked %q, want %q", got, c.want)
+				}
+			})
+		}
+	}
+}
+
+// A package comes with its first Go file that is no test file, and that the
+// tests are built with: only then may code of another package run it. So a test
+// file that lands in a directory brings none, whatever the change touches below
+// it; and one that held test files alone, or files no build of the tests takes,
+// holds no package before that, whether the map knows its tests or not.
+func TestAPackageComesWithItsFirstFileThatAnotherMayRun(t *testing.T) {
+	t.Parallel()
+	const (
+		tests  = "package web\n\nfunc TestWeb(t *testing.T) {}\n"
+		routes = "package web\n\nfunc Routes() int { return 1 }\n"
+	)
+	cases := []struct {
+		name string
+		// own is set where the map holds a test of apps/web, which the change
+		// reaches anyhow.
+		own bool
+		// old are files of apps/web at the map's commit, and since those that
+		// landed; touched is what the change touches.
+		old, since map[string]string
+		touched    string
+		came       bool
+	}{
+		{name: "a test file in a directory of test files", old: map[string]string{"web_test.go": tests}, since: map[string]string{"more_test.go": tests}, touched: "testdata/README.md"},
+		{name: "a test file in a directory of test files that the map knows", own: true, old: map[string]string{"web_test.go": tests}, since: map[string]string{"more_test.go": tests}, touched: "testdata/README.md"},
+		{name: "a directory of test files", since: map[string]string{"web_test.go": tests, "testdata/README.md": "a"}, touched: "testdata/README.md"},
+		{name: "a directory of data", since: map[string]string{"web.json": "{}"}, touched: "web.json"},
+		{name: "a file for the tests' system beside test files", old: map[string]string{"web_test.go": tests}, since: map[string]string{"web_" + runtime.GOOS + ".go": routes}, touched: "web_" + runtime.GOOS + ".go", came: true},
+		{name: "the first other file of a directory of test files that the map knows", own: true, old: map[string]string{"web_test.go": tests}, since: map[string]string{"routes.go": routes}, touched: "routes.go", came: true},
+		{name: "the first file that is no program of its own", old: map[string]string{"gen.go": "//go:build ignore\n\npackage main\n"}, since: map[string]string{"routes.go": routes}, touched: "routes.go", came: true},
+		{name: "the first file for the tests' system", old: map[string]string{"web_plan9.go": routes}, since: map[string]string{"routes.go": routes}, touched: "routes.go", came: true},
+		{name: "a second file", old: map[string]string{"web.go": "package web\n"}, since: map[string]string{"routes.go": routes}, touched: "routes.go"},
+		{name: "a second file of a package that the map knows by its own tests", own: true, old: map[string]string{"web.go": "package web\n", "web_test.go": tests}, since: map[string]string{"routes.go": routes}, touched: "routes.go"},
+		{name: "a Go file among the test data, which is no test file of a package", since: map[string]string{"testdata/x_test.go": routes, "testdata/y.txt": "a"}, touched: "testdata/y.txt", came: true},
+	}
+	for _, c := range cases {
+		for _, constraints := range []testimpact.Constraints{testimpact.ConstraintsGate, testimpact.ConstraintsAll} {
+			t.Run(c.name+" with "+string(constraints), func(t *testing.T) {
+				t.Parallel()
+				cfg := fixtureConfig(t)
+				cfg.Build.Constraints = constraints
+				recs := []testimpact.Recorded{{Test: testimpact.Test{Package: "libs/core", Name: "TestLib", Passed: true}, Funcs: []string{"libs/core/core.go#F"}}}
+				packages := map[string]testimpact.Package{"libs/core": {}}
+				if c.own {
+					recs = append(recs, testimpact.Recorded{Test: testimpact.Test{Package: "apps/web", Name: "TestWeb", Passed: true}})
+					packages["apps/web"] = testimpact.Package{}
+				}
+				in := testimpact.Input{
+					Config: cfg, Map: testimpact.Build("c0", "libs/core", nil, recs, packages), Tests: map[string][]string{"libs/core": {"TestLib"}, "apps/web": {"TestWeb"}},
+					Changes: []testimpact.Change{{Path: "apps/web/" + c.touched, Status: 'M'}}, Since: []testimpact.Change{{Path: "libs/core/core.go", Status: 'M'}},
+				}
+				old, updated := map[string]string{"libs/core/core.go": "package core\n\nfunc F() int { return 1 }\n"}, map[string]string{"libs/core/core.go": "package core\n\nfunc F() int { return 2 }\n"}
+				for name, text := range c.old {
+					old["apps/web/"+name], updated["apps/web/"+name] = text, text
+				}
+				for name, text := range c.since {
+					updated["apps/web/"+name] = text
+					in.Since = append(in.Since, testimpact.Change{Path: "apps/web/" + name, Status: 'A'})
+				}
+				in.Source = source{old: old, updated: updated}
+				var got []string
+				for _, pick := range selectPlan(t, in).Picks {
+					if pick.Name == "TestLib" {
+						got = append(got, pick.Reason)
+					}
+				}
+				var want []string
+				if dir := path.Dir("apps/web/" + c.touched); c.came {
+					want = []string{"its record is older than the code it runs (executed libs/core/core.go F, which changed, since the map's commit), and the change touches apps/web/" + c.touched + " in " + dir + ", a package that came after the map's commit"}
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("TestLib picked for %q, want %q", got, want)
 				}
 			})
 		}

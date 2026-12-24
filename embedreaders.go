@@ -74,9 +74,10 @@ import (
 // links the package); where no //go:embed variable of the package's source
 // takes the file, or a test file's does as well as one of the package's
 // own (test code is no function of the map); where a Go file of the package
-// does not parse, or changed in more than its comments since the map's
-// commit (the map's functions are those of its commit) or, where a landing
-// changed it too, since the change's base (sameFunctions); where the map
+// does not parse, or a landing changed one in more than its comments since
+// the map's commit, whose functions the map holds (sameFunctions), or the
+// change edited one in more than its functions, declarations and imports, or
+// one that is generated code or imports "C" (codeEdit); where the map
 // holds no function of the package, is an imported one (its tests ran
 // against one program, which may have read the files for another test), or
 // the config lists a Go file of the package as Shared (one test process
@@ -85,6 +86,13 @@ import (
 // initialiser that calls (each runs when every process that links the
 // package starts), is handed to reflect or unsafe, is named by a
 // //go:linkname directive, or is named by a test file of the package.
+//
+// Where the change alone edits Go files of the package, brings some or takes
+// some away, the readers are looked for in the package as the map's commit has
+// it too (embedVar.past). A test runs as it did when it was recorded until it
+// comes to code that changed, whose own rule picks it, or until it reads the
+// file: by a function of that version, which its record holds. A reader that
+// the change brought it comes to only through code that changed.
 //
 // A changed function among the readers that a test executes only sometimes
 // (Map.Sometimes) reaches every test that executed the package, as the
@@ -102,6 +110,11 @@ type embedSource struct {
 	// //go:embed directives of its test files.
 	vars       []embedVar
 	testEmbeds []*testEmbed
+	// past are the variables as the map's commit had them, with those of
+	// their readers that vars does not name, where the change alone edited Go
+	// files of the package; pastProblem is their problem.
+	past        []embedVar
+	pastProblem string
 	// goPatterns are the patterns of every //go:embed directive of the
 	// package's Go files that are no test files, a variable before it or
 	// not.
@@ -152,6 +165,8 @@ type embedVar struct {
 	// problem says why they cannot be told.
 	readers []string
 	problem string
+	// past is set for a variable as the map's commit had it.
+	past bool
 }
 
 // parsedFile is a Go file of a package, parsed with its comments, and the
@@ -188,6 +203,9 @@ func (s *selection) pickEmbedded(dir string, c Change, wide string) bool {
 	listed := s.keyedOf(dir, c)
 	for _, v := range vars {
 		takes := "which can read " + v.name + " of " + dir + ", whose //go:embed patterns take " + c.Path + ", which changed"
+		if v.past {
+			takes = "which could read " + v.name + " of " + dir + " at the map's commit, where its //go:embed patterns took " + c.Path + ", which changed"
+		}
 		for _, key := range v.readers {
 			at, ok := s.ix.place[key]
 			if !ok {
@@ -517,23 +535,26 @@ func (s *selection) embedReaders(dir string, c Change) ([]embedVar, string) {
 	}
 	src := s.embedSourceOf(dir)
 	rel := strings.TrimPrefix(c.Path, dir+"/")
+	takes := func(patterns []string) bool {
+		return slices.ContainsFunc(patterns, func(p string) bool { return patternTakes(p, rel) })
+	}
 	for _, e := range src.testEmbeds {
-		if slices.ContainsFunc(e.patterns, func(p string) bool { return patternTakes(p, rel) }) {
+		if takes(e.patterns) {
 			return nil, ""
 		}
 	}
-	var vars []embedVar
-	for _, v := range src.vars {
-		if slices.ContainsFunc(v.patterns, func(p string) bool { return patternTakes(p, rel) }) {
-			vars = append(vars, v)
-		}
-	}
+	others := func(v embedVar) bool { return !takes(v.patterns) }
+	vars := slices.DeleteFunc(slices.Clone(src.vars), others)
 	if len(vars) == 0 {
 		return nil, ""
 	}
 	if src.problem != "" {
 		return nil, src.problem
 	}
+	if src.pastProblem != "" {
+		return nil, src.pastProblem
+	}
+	vars = append(vars, slices.DeleteFunc(slices.Clone(src.past), others)...)
 	for _, v := range vars {
 		if v.problem != "" {
 			return nil, v.problem
@@ -574,23 +595,74 @@ func (s *selection) readEmbedSource(dir string) *embedSource {
 			src.testEmbeds = append(src.testEmbeds, &testEmbed{file: f.path, pkg: f.file.Name.Name, name: d.name, patterns: d.patterns})
 		}
 	}
+	if src.vars, src.problem = embedVars(files, tests); src.problem != "" || len(src.vars) == 0 {
+		return src
+	}
+	edited := false
+	if src.problem, edited = s.embedPackageProblem(dir, files); src.problem == "" && edited {
+		src.past, src.pastProblem = s.pastEmbedVars(dir, src.vars)
+	}
+	return src
+}
+
+// embedVars returns the //go:embed variables of files, the Go files of a
+// package that are no test files, each with the functions that can read it;
+// tests are its test files. problem says why none can be followed, "" where
+// they can.
+func embedVars(files, tests []parsedFile) (vars []embedVar, problem string) {
 	for _, f := range files {
 		for _, d := range embedDirectives(f.file) {
 			if d.name == "" {
-				src.problem = "a //go:embed directive of " + f.path + " stands before no variable of its own"
-				return src
+				return vars, "a //go:embed directive of " + f.path + " stands before no variable of its own"
 			}
-			src.vars = append(src.vars, embedVar{name: d.name, patterns: d.patterns})
+			vars = append(vars, embedVar{name: d.name, patterns: d.patterns})
 		}
 	}
-	if len(src.vars) == 0 {
-		return src
+	for i := range vars {
+		vars[i].readers, vars[i].problem = readersOf(vars[i].name, files, tests)
 	}
-	src.problem = s.embedPackageProblem(dir, files)
-	for i := range src.vars {
-		src.vars[i].readers, src.vars[i].problem = readersOf(src.vars[i].name, files, tests)
+	return vars, ""
+}
+
+// pastEmbedVars returns the //go:embed variables of the package in dir as the
+// map's commit had them (embedVars), without the readers that now, those of the
+// tree under test, name too.
+func (s *selection) pastEmbedVars(dir string, now []embedVar) (vars []embedVar, problem string) {
+	const past = "at the map's commit "
+	read := func(test bool) (files []parsedFile) {
+		for _, name := range s.filesAtMap(dir, test) {
+			body := s.in.Source.Old(name)
+			if body == nil {
+				// It came since.
+				continue
+			}
+			f, ok := parseForEmbeds(name, body)
+			if !ok && problem == "" {
+				problem = past + name + " does not parse"
+			}
+			files = append(files, f)
+		}
+		return files
 	}
-	return src
+	files, tests := read(false), read(true)
+	if problem != "" {
+		return nil, problem
+	}
+	if vars, problem = embedVars(files, tests); problem != "" {
+		return nil, past + problem
+	}
+	for i := range vars {
+		v := &vars[i]
+		if v.past = true; v.problem != "" {
+			v.problem = past + v.problem
+		}
+		v.readers = slices.DeleteFunc(v.readers, func(key string) bool {
+			return slices.ContainsFunc(now, func(is embedVar) bool {
+				return is.name == v.name && slices.Equal(is.patterns, v.patterns) && slices.Contains(is.readers, key)
+			})
+		})
+	}
+	return vars, ""
 }
 
 // parsedFiles returns the Go files of the package in dir as the tree under test
@@ -612,29 +684,34 @@ func (s *selection) parsedFiles(dir string) (files, tests []parsedFile) {
 }
 
 // embedPackageProblem says why no variable of the package in dir can be
-// followed, whatever its source says; "" for no reason.
-func (s *selection) embedPackageProblem(dir string, files []parsedFile) string {
+// followed, whatever its source says; "" for no reason. edited says that the
+// change, and no landing, edited the code of the package (codeEdit): the map
+// knows its functions as the map's commit has them then (pastEmbedVars).
+func (s *selection) embedPackageProblem(dir string, files []parsedFile) (why string, edited bool) {
 	if s.in.Map.Imported {
-		return "the map is an imported one, whose tests ran against one program that may have read the files for another test"
+		return "the map is an imported one, whose tests ran against one program that may have read the files for another test", false
 	}
 	if len(s.ix.byDir[dir]) == 0 {
-		return "the map holds no function of the package"
+		return "the map holds no function of the package", false
 	}
-	for _, list := range [][]Change{s.in.Changes, s.in.Since} {
-		for _, c := range list {
-			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !strings.HasSuffix(c.Path, "_test.go") && !s.sameFunctions(c) {
-				return c.Path + " changed since the map's commit, whose functions the map holds"
-			}
+	for at, c := range slices.Concat(s.in.Changes, s.in.Since) {
+		if path.Dir(c.Path) != dir || !strings.HasSuffix(c.Path, ".go") || strings.HasSuffix(c.Path, "_test.go") || s.sameFunctions(c) {
+			continue
+		}
+		// A test whose record is older than a function that a landing changed
+		// may come to another reader now, which its record does not hold.
+		if edited = at < len(s.in.Changes) && s.codeEdit(c); !edited {
+			return c.Path + " changed since the map's commit, whose functions the map holds", false
 		}
 	}
 	if s.in.Config != nil {
 		for _, f := range files {
 			if _, shared := s.in.Config.sharedBy(f.path); shared {
-				return f.path + " is part of what one test process builds for the others (shared)"
+				return f.path + " is part of what one test process builds for the others (shared)", false
 			}
 		}
 	}
-	return ""
+	return "", edited
 }
 
 // sameFunctions reports whether a changed Go file of a package holds, for
@@ -667,6 +744,22 @@ func (s *selection) embedPackageProblem(dir string, files []parsedFile) string {
 // recorded with.
 func (s *selection) sameFunctions(c Change) bool {
 	return s.commentsOnly(c) && !generatedMark(s.in.Source.Old(c.Path)) && !generatedMark(s.in.Source.New(c.Path))
+}
+
+// codeEdit reports whether the rules of a changed Go file say for certain what
+// the change did to its code: it edited functions, declarations or imports, and
+// no directive, build constraint or what a name stands for (GoChange.File).
+// Of generated code, for which see sameFunctions, and of a file that imports
+// "C" they do not say it, nor where they see no difference in versions that
+// are not the same (GoChange.Empty).
+func (s *selection) codeEdit(c Change) bool {
+	for _, src := range [][]byte{s.in.Source.Old(c.Path), s.in.Source.New(c.Path)} {
+		if specs, _ := importSpecs(src); src != nil && (generatedMark(src) || importsPath(specs, "C")) {
+			return false
+		}
+	}
+	change, _ := s.changeOf(c, false)
+	return !change.File && !change.Empty()
 }
 
 // generatedMark reports whether a Go file carries the mark of generated

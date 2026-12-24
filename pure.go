@@ -119,10 +119,12 @@ import (
 // whether it may panic. Each reads its string argument and nothing else,
 // returns a new value, writes no package-level state, takes no function and
 // calls no method of a value: regexp.MustCompile and MustCompilePOSIX panic
-// on a pattern that does not compile; errors.New does not fail.
+// on a pattern that does not compile; errors.New does not fail, nor does
+// godebug.New, which the standard library alone can call (outside.go).
 var pureCalls = map[string]map[string]bool{
-	"regexp": {"MustCompile": true, "MustCompilePOSIX": true},
-	"errors": {"New": false},
+	"regexp":           {"MustCompile": true, "MustCompilePOSIX": true},
+	"errors":           {"New": false},
+	"internal/godebug": {"New": false},
 }
 
 // pureTypeReads are the methods of the reflect.Type that the standard

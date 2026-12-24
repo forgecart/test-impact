@@ -191,6 +191,16 @@ type resolved struct {
 // files, and no other file, into a directory of their own and lists the
 // modules there: no source is read, and none is needed.
 func resolve(g *git, src *trees, old bool) (map[string]resolved, error) {
+	files, err := moduleFilesOf(g, src, old)
+	if err != nil {
+		return nil, err
+	}
+	return resolveFiles(g.ctx, g.programs, files)
+}
+
+// moduleFilesOf returns the module files of a tree, the map's commit (old) or
+// the tree under test, by their path.
+func moduleFilesOf(g *git, src *trees, old bool) (map[string][]byte, error) {
 	var listing [][]byte
 	switch {
 	case old:
@@ -230,7 +240,7 @@ func resolve(g *git, src *trees, old bool) (map[string]resolved, error) {
 			}
 		}
 	}
-	return resolveFiles(g.ctx, g.programs, files)
+	return files, nil
 }
 
 // otherSum returns the "<module> <version>" that two go.sum files give a
@@ -262,13 +272,10 @@ func otherSum(before, after []byte) string {
 	return differ[0]
 }
 
-// resolveFiles writes module files, by their path in the repository, into
-// a directory of their own and asks the go command there for the versions
-// the workspace is built from.
-//
-// env are settings of the go command beyond those below, for a test that
-// brings a proxy of files and a module cache of its own.
-func resolveFiles(ctx context.Context, programs programs, files map[string][]byte, env ...string) (map[string]resolved, error) {
+// goInModules writes module files, by their path in the repository, into a
+// directory of their own and runs the go command there. env are its settings
+// beyond those below.
+func goInModules(ctx context.Context, programs programs, files map[string][]byte, env []string, arguments ...string) ([]byte, error) {
 	dir, err := os.MkdirTemp("", "testimpact-build-")
 	if err != nil {
 		return nil, fail.Wrap(err, codeRead, "make a directory for the module files")
@@ -284,11 +291,20 @@ func resolveFiles(ctx context.Context, programs programs, files map[string][]byt
 		}
 	}
 	// env: the go command with the network off, this directory's workspace
-	// file, no settings or flags of the caller's (GOENV=off, as the
-	// release build has it) and no other toolchain fetched.
-	args := append([]string{"GOENV=off", "GOPROXY=off", "GOFLAGS=", "GOTOOLCHAIN=local", "GOWORK=" + filepath.Join(dir, "go.work")}, env...)
-	args = append(args, "go", "list", "-m", "-f", "{{.Path}}\t{{.Version}}\t{{with .Replace}}{{.Path}} {{.Version}}{{end}}\t{{.Main}}", "all")
-	out, err := programs.output(ctx, dir, false, "env", args...)
+	// file and no settings or flags of the caller's (GOENV=off, as the
+	// release build has it).
+	args := append([]string{"GOENV=off", "GOPROXY=off", "GOFLAGS=", "GOWORK=" + filepath.Join(dir, "go.work")}, env...)
+	return programs.output(ctx, dir, false, "env", append(append(args, "go"), arguments...)...)
+}
+
+// resolveFiles asks the go command for the versions the workspace of these
+// module files is built from.
+//
+// env are settings of the go command beyond those of goInModules, for a test
+// that brings a proxy of files and a module cache of its own.
+func resolveFiles(ctx context.Context, programs programs, files map[string][]byte, env ...string) (map[string]resolved, error) {
+	// No other toolchain is fetched.
+	out, err := goInModules(ctx, programs, files, append([]string{"GOTOOLCHAIN=local"}, env...), "list", "-m", "-f", "{{.Path}}\t{{.Version}}\t{{with .Replace}}{{.Path}} {{.Version}}{{end}}\t{{.Main}}", "all")
 	if err != nil {
 		return nil, fail.Wrap(err, codeProgram, "go list -m all")
 	}

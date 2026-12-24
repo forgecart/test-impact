@@ -336,10 +336,11 @@ func TestAnEmbeddedFileBesideACommentEditReachesItsReaders(t *testing.T) {
 	}
 }
 
-// Where a Go file of the package differs from the map's commit in more than
-// its comments, or in a comment that is more than one, the map may know its
-// functions by other names or hold too few of them: every test that executed
-// the package runs.
+// Where a landing changed a Go file of the package in more than its comments,
+// or the change did in what no rule of functions follows for certain (a
+// directive, a build constraint, a comment that is more than one, generated
+// code), the map may know its functions by other names or hold too few of them:
+// every test that executed the package runs.
 func TestAnEmbeddedFileBesideMoreThanACommentEditReachesThePackage(t *testing.T) {
 	t.Parallel()
 	const file = "libs/catalog/catalog.go"
@@ -362,9 +363,6 @@ func TestAnEmbeddedFileBesideMoreThanACommentEditReachesThePackage(t *testing.T)
 		name  string
 		files goFilesOf
 	}{
-		{"a comment and a function's body", goFilesOf{updated: is(edit("return 1", "return 2 /* one more */"))}},
-		{"a comment and the reader's name", goFilesOf{updated: is(comment + renamed)}},
-		{"a comment, and another Go file's code", goFilesOf{updated: map[string]string{file: comment + catalogGo(""), describe: split}}},
 		{
 			// From the base of the change the file differs in a comment
 			// alone; the map knows the reader by the name it had before.
@@ -379,6 +377,12 @@ func TestAnEmbeddedFileBesideMoreThanACommentEditReachesThePackage(t *testing.T)
 			goFilesOf{base: is(edit("return 1", "return 2"))},
 		},
 		{"the change took it back beside a comment", goFilesOf{base: is(edit("return 1", "return 2")), updated: is(comment + catalogGo(""))}},
+		{
+			// TestHelperA came to no reader when it was recorded, and comes to
+			// one now, by what the landing did.
+			"a landing changed the code, and the change more of the file",
+			goFilesOf{base: is(edit("return 1", "return len(Load(\"a.json\"))")), updated: is(strings.Replace(edit("return 1", "return len(Load(\"a.json\"))"), "return b", "return b[:]", 1))},
+		},
 		{"a Go file came", goFilesOf{updated: map[string]string{"libs/catalog/doc.go": comment + "package catalog\n"}}},
 		{"a Go file went", goFilesOf{mapped: map[string]string{"libs/catalog/doc.go": comment + "package catalog\n"}}},
 		{"a comment whose new line ends the statement before it", goFilesOf{mapped: is(edit("return 1", "return 1 /* and */ + 1")), updated: is(edit("return 1", "return 1 /* and\n*/ + 1"))}},
@@ -408,6 +412,69 @@ func TestAnEmbeddedFileBesideMoreThanACommentEditReachesThePackage(t *testing.T)
 			}
 			if want := "changed since the map's commit, whose functions the map holds"; !strings.Contains(why, want) {
 				t.Errorf("why the readers were not told = %q, want it to hold %q", why, want)
+			}
+		})
+	}
+}
+
+// Where the change alone edits the code of the package beside the embedded file,
+// the file reaches the tests that executed one of its readers, as the map's
+// commit has the package or as the tree under test does: the others that
+// executed the package run only where they executed what changed.
+func TestAnEmbeddedFileBesideAnEditOfTheChangeReachesItsReadersInBothVersions(t *testing.T) {
+	t.Parallel()
+	const (
+		file     = "libs/catalog/catalog.go"
+		describe = "libs/catalog/describe.go"
+		text     = "// Package catalog holds the texts.\n"
+		calls    = "package catalog\n\nfunc Describe() string { return string(Load(\"a.json\")) }\n"
+		reads    = "func Load(name string) []byte {\n\tb, _ := catalogFiles.ReadFile(\"data/\" + name)\n\treturn b\n}\n\n"
+		readers  = "TestDescribe TestLoad"
+		every    = "TestDescribe TestHelperA TestHelperB TestLoad"
+	)
+	edit := func(old, updated string) string {
+		if !strings.Contains(catalogGo(""), old) {
+			t.Fatalf("catalog.go holds no %q", old)
+		}
+		return strings.Replace(catalogGo(""), old, updated, 1)
+	}
+	exported := strings.ReplaceAll(catalogGo(""), "catalogFiles", "CatalogFiles")
+	atStart := catalogGo("\nfunc init() { _, _ = catalogFiles.ReadFile(\"data/a.json\") }\n")
+	cases := []struct {
+		name  string
+		files goFilesOf
+		want  string
+		why   string // part of why the readers were not told, "" where they were
+	}{
+		{"a function of another file", goFilesOf{updated: map[string]string{describe: strings.Replace(calls, "}", "+ \".\" }", 1)}}, readers, ""},
+		{"a comment beside it", goFilesOf{updated: map[string]string{file: text + catalogGo(""), describe: strings.Replace(calls, "}", "+ \".\" }", 1)}}, readers, ""},
+		{"a function that some tests executed", goFilesOf{updated: map[string]string{file: edit("return 1", "return 2")}}, every, ""},
+		{"the reader got another name", goFilesOf{updated: map[string]string{file: strings.ReplaceAll(catalogGo(""), "Load", "Read"), describe: strings.ReplaceAll(calls, "Load", "Read")}}, readers, ""},
+		{"the reader went to a file that came", goFilesOf{updated: map[string]string{file: edit(reads, ""), "libs/catalog/load.go": "package catalog\n\n" + reads}}, readers, ""},
+		{"the reader came from a file that went", goFilesOf{mapped: map[string]string{file: edit(reads, ""), "libs/catalog/load.go": "package catalog\n\n" + reads}}, readers, ""},
+		{"it reads the file no more", goFilesOf{updated: map[string]string{file: edit("b, _ := catalogFiles.ReadFile(\"data/\" + name)\n\treturn b", "return nil")}}, readers, ""},
+		{"the variable got another name", goFilesOf{updated: map[string]string{file: strings.ReplaceAll(catalogGo(""), "catalogFiles", "texts")}}, readers, ""},
+		{"a reader came", goFilesOf{updated: map[string]string{file: catalogGo("\nfunc List() int { e, _ := catalogFiles.ReadDir(\".\"); return len(e) }\n")}}, readers, ""},
+		{"a function came to read it", goFilesOf{updated: map[string]string{file: edit("return 1", "return len(Load(\"a.json\")) + len(catalogFiles)")}}, every, ""},
+		{"any package may read it now", goFilesOf{updated: map[string]string{file: exported}}, every, "CatalogFiles is exported, and any package may read it"},
+		{"any package could read it before", goFilesOf{mapped: map[string]string{file: exported}}, every, "at the map's commit CatalogFiles is exported, and any package may read it"},
+		{"it is read as every process starts now", goFilesOf{updated: map[string]string{file: atStart}}, every + " TestOther", "an init function of libs/catalog/catalog.go reads catalogFiles when every process that links the package starts"},
+		{"it was read as every process started", goFilesOf{mapped: map[string]string{file: atStart}}, every + " TestOther", "at the map's commit an init function of libs/catalog/catalog.go reads catalogFiles when every process that links the package starts"},
+		{
+			"a test file named it",
+			goFilesOf{mapped: map[string]string{"libs/catalog/export_test.go": "package catalog\n\nvar Files = catalogFiles\n"}, updated: map[string]string{describe: strings.Replace(calls, "}", "+ \".\" }", 1)}},
+			every, "at the map's commit the test file libs/catalog/export_test.go names catalogFiles, and test code is no function of the map",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got, why := selectBeside(t, c.files)
+			if want := strings.Fields(c.want); !slices.Equal(got, want) {
+				t.Errorf("picked %q, want %q", got, want)
+			}
+			if !strings.Contains(why, c.why) || (c.why == "") != (why == "") {
+				t.Errorf("why the readers were not told = %q, want it to hold %q", why, c.why)
 			}
 		})
 	}

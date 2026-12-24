@@ -26,6 +26,10 @@ func NameUseWalks(cfg *Config, m *Map, src TextSource) int {
 // path, by which the order check sorts packages.
 var PathToPrefix = pathToPrefix
 
+// OwnStart is ownStart: variables of the standard library whose values are made
+// at start by code that only reads.
+var OwnStart = ownStart
+
 // FuncTokens returns the tokens of a function of the file, by name, as the
 // blocks of its layout count them.
 func FuncTokens(f *FileFuncs, name string) ([]string, bool) {
