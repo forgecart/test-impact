@@ -108,6 +108,9 @@ func TestAMigrationReachesTheTestsThatDropOrAlterWhatItRefersTo(t *testing.T) {
 		{"a table that owns a sequence, by a default", "DROP TABLE archive", "CREATE TABLE archive_notes (id bigint DEFAULT nextval('archive_id_seq'));\n", "table public.archive, with which the sequence public.archive_id_seq goes", "CREATE TABLE archive_notes"},
 		{"a table with partitions, by a view on one", "DROP TABLE archive", "CREATE VIEW archive_titles AS SELECT title FROM archive_2024;\n", "table public.archive, with which the table public.archive_2024 goes", "CREATE VIEW archive_titles"},
 		{"a table among several statements", "SELECT * FROM tasks; DROP TABLE archive; SELECT 1", foreignKey, "table public.archive", "CREATE TABLE archive_notes"},
+		{"a table, by the words between", "ALTER TABLE IF EXISTS ONLY archive DISABLE TRIGGER ALL", foreignKey, "table public.archive", "CREATE TABLE archive_notes"},
+		{"a table that becomes a partition, by a foreign key", "ALTER TABLE visits ATTACH PARTITION archive DEFAULT", foreignKey, "table public.archive", "CREATE TABLE archive_notes"},
+		{"a function's owner, by a default", "ALTER FUNCTION next_number() OWNER TO other", "CREATE TABLE archive_notes (id bigint DEFAULT next_number());\n", "function public.next_number", "CREATE TABLE archive_notes"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -117,12 +120,16 @@ func TestAMigrationReachesTheTestsThatDropOrAlterWhatItRefersTo(t *testing.T) {
 				"TestReads": "SELECT next_number(), nextval('numbers'), archive.state::archive_state FROM archive JOIN archive_view ON true JOIN archive_2024 ON true",
 				// It drops something else, beside a statement that names them.
 				"TestAltersOther": "DROP TABLE tasks; SELECT next_number(), archive_guard() FROM archive, archive_view, numbers, archive_2024",
+				// Of what an ALTER names behind its object nothing is altered: a column
+				// of the same name, a type, a function, the table that a key refers to.
+				"TestAltersBeside": "ALTER TABLE tasks ADD COLUMN archive archive_state DEFAULT next_number() REFERENCES archive, ADD COLUMN archive_view bigint DEFAULT nextval('numbers'); ALTER TABLE tasks DROP COLUMN archive_2024; ALTER ROLE archive SET archive_guard = numbers; DROP POLICY mine ON archive",
+				"TestDropsAColumn": "DROP COLUMN archive",
 			})
 			_, reasons := archivePlan(t, m, tests, c.migration)
 			if got, want := reasons["TestAlters"], "a statement of its code drops or alters the "+c.altered+", to which "+archiveMigration+" makes something refer ("+c.by+")"; got != want {
 				t.Errorf("a test that runs %s is picked because %q, want %q", c.statement, got, want)
 			}
-			for _, name := range []string{"TestReads", "TestAltersOther"} {
+			for _, name := range []string{"TestReads", "TestAltersOther", "TestAltersBeside", "TestDropsAColumn"} {
 				if reason, picked := reasons[name]; picked {
 					t.Errorf("%s is picked because %q, want it left out: it drops and alters nothing the migration refers to", name, reason)
 				}
@@ -169,6 +176,9 @@ func TestAStatementATestSentSaysWhatItDropsOrAlters(t *testing.T) {
 		"TestOwn":      use(false, "ALTER TABLE public.archive DROP COLUMN title", "SELECT * FROM visits"),
 		"TestFunction": use(false, "DROP FUNCTION public.next_number"),
 		"TestReads":    use(true, "SELECT * FROM archive"),
+		// A column of a table's name, and a table whose name is a key word's.
+		"TestColumn":    use(false, `ALTER TABLE IF EXISTS public.tasks ADD COLUMN archive bigint DEFAULT public.next_number()`),
+		"TestPartition": use(false, `ALTER TABLE "table" ATTACH PARTITION "public"."archive" FOR VALUES IN ($1)`),
 	}
 	var recorded []testimpact.Recorded
 	var names []string
@@ -185,10 +195,12 @@ func TestAStatementATestSentSaysWhatItDropsOrAlters(t *testing.T) {
 	m.Catalog = archiveCatalog()
 	testimpact.NameUse(exampleConfig(t), m, textSource{})
 	for name, want := range map[string][2][]string{
-		"TestShared":   {{"table public.archive", "table public.tasks"}, {"table public.archive"}},
-		"TestOwn":      {{"table public.archive", "table public.visits"}, {"table public.archive"}},
-		"TestFunction": {{"function public.next_number"}, {"function public.next_number"}},
-		"TestReads":    {{"table public.archive"}, nil},
+		"TestShared":    {{"table public.archive", "table public.tasks"}, {"table public.archive"}},
+		"TestOwn":       {{"table public.archive", "table public.visits"}, {"table public.archive"}},
+		"TestFunction":  {{"function public.next_number"}, {"function public.next_number"}},
+		"TestReads":     {{"table public.archive"}, nil},
+		"TestColumn":    {{"function public.next_number", "table public.archive", "table public.tasks"}, {"table public.tasks"}},
+		"TestPartition": {{"table public.archive"}, {"table public.archive"}},
 	} {
 		if got := testNamed(t, m, name).DB; !slices.Equal(got.Named, want[0]) || !slices.Equal(got.Alters, want[1]) {
 			t.Errorf("%s names %q and alters %q, want %q and %q", name, got.Named, got.Alters, want[0], want[1])
@@ -196,7 +208,7 @@ func TestAStatementATestSentSaysWhatItDropsOrAlters(t *testing.T) {
 	}
 	slices.Sort(names)
 	_, reasons := archivePlan(t, m, map[string][]string{"e2e/drops": names}, "CREATE TABLE archive_notes (archive_id bigint REFERENCES archive);\n")
-	for name, want := range map[string]bool{"TestShared": true, "TestOwn": true, "TestFunction": false, "TestReads": false} {
+	for name, want := range map[string]bool{"TestShared": true, "TestOwn": true, "TestFunction": false, "TestReads": false, "TestColumn": false, "TestPartition": true} {
 		if reason, picked := reasons[name]; picked != want {
 			t.Errorf("%s is picked: %t (%q), want %t", name, picked, reason, want)
 		}
