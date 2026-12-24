@@ -571,19 +571,18 @@ func TestQuiet(t *testing.T) {}
 		map[string]string{"TestRunsIt": "actors tasks", "TestQuiet": "actors tasks"},
 	},
 	{
-		"what the initialiser of a variable without a name calls beside one with a name, for every test",
-		map[string]string{"a_test.go": goFile("shop", `var ready, _ = true, prepare()
-
-var _, open = check(), true
+		"what the initialisers of two files call for a variable without a name beside one with a name, for every test",
+		map[string]string{
+			"a_test.go": goFile("shop", `var ready, _ = true, prepare()
 
 func prepare() error { pg.Exec("DELETE FROM actors"); return nil }
-
-func check() error { pg.Exec("DELETE FROM tasks"); return nil }
 
 func TestReady(t *testing.T) { _ = ready }
 
 func TestQuiet(t *testing.T) {}
-`)},
+`),
+			"b_test.go": goFile("shop", "var _, open = check(), true\n\nfunc check() error { pg.Exec(\"DELETE FROM tasks\"); return nil }\n"),
+		},
 		map[string]string{"TestReady": "actors tasks", "TestQuiet": "actors tasks"},
 	},
 	{
