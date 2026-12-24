@@ -1048,7 +1048,7 @@ For what it does in some tests alone, a test is picked that can
 
 - by a statement whose verb is put in too (`fmt.Sprintf("%s %s", verb, table)`) or is written by itself, or one that names no table: by an operator that the database has of its own, or by the type of a column that a query declares (`AS x(was orders)`), or one whose table is put in where only a part of a query stands in parentheses (`FROM (%s)`);
 - by an `UPDATE` of a key that is not named `id` and that other tables follow (`ON UPDATE CASCADE`);
-- by a `DROP` or an `ALTER` of an object that the change does not touch and only refers to, by a new foreign key, view, column or default: the database refuses it from then on (a test with an up-to-date record is missed there too);
+- by a `DROP` or an `ALTER` of an object that the change does not touch and only refers to, by a new foreign key, view, column or default: the database refuses it from then on (an up-to-date record says what its test drops or alters);
 - by a walk over a folder above the migrations that the call does not name, in code that does not hold the end of an SQL file's name;
 - by an SQL file elsewhere, or by one of typed queries, of which no path in the code shows the name or a folder, or that the code finds by reading one folder after the other (`os.ReadDir`);
 - by a statement whose whole text, or whose table, comes from outside the code: the environment, a row, or a file that is no SQL file and that stood when the map was recorded or lies with no package;
