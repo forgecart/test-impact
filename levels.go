@@ -41,9 +41,9 @@ const (
 	RuleSometimes RuleID = "sometimes"
 	// RuleStale is a record older than the code it runs: at its widest it
 	// is picked again for a changed migration, fixture or roles file that its
-	// code can come to a use of (olduse.go), for a
-	// keyed file it read and of which a key came or went, for a data file
-	// that a test file of its package embeds, and for a file in
+	// code can come to a use of (olduse.go), for a keyed file it read and of
+	// which a key came or went that it may ask for, for a data file that a test
+	// file of its package embeds, and for a file in
 	// a package that came after the map's commit (one of which the
 	// repository held no Go file but test files at the map's commit). For a
 	// change that takes back what landed it is at every level (takenback.go).
