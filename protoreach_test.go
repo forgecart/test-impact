@@ -593,8 +593,8 @@ func TestTheTestsBesideAHelperThatReadsTheDescriptorAreAsked(t *testing.T) {
 		apart string
 	}{
 		{name: "no helper", desk: shelf, tests: "func TestIdle(t *testing.T) { _ = deskv1.File_desk_v1_desk_proto.Path() }\n", see: "file.Messages().Get(0)"},
-		{name: "a helper", desk: shelf, tests: "func fields() any { return deskv1.File_desk_v1_desk_proto.Messages() }\n", see: "file.Messages().Get(0)", apart: "a test file of its package reads the descriptor of " + deskFile + ", which changed in Shelf, and it can meet that too: executed " + seeFile + " See, which asks more than its name of what it is led to (Messages)"},
-		{name: "a variable that no test names", desk: shelf, tests: "var file = deskv1.File_desk_v1_desk_proto\n", see: "file.Messages().Get(0)", apart: "a test file of its package reads the descriptor of " + deskFile + ", which changed in Shelf, and it can meet that too: executed " + seeFile + " See, which asks more than its name of what it is led to (Messages)"},
+		{name: "a helper", desk: shelf, tests: "func fields() any { return deskv1.File_desk_v1_desk_proto.Messages() }\n", see: "file.Messages().Get(0)", apart: "a test file of its package reads the descriptor of " + deskFile + ", which changed in Shelf, and can meet that without executing the code generated for it: executed " + seeFile + " See, which asks more than its name of what it is led to (Messages)"},
+		{name: "a variable that no test names", desk: shelf, tests: "var file = deskv1.File_desk_v1_desk_proto\n", see: "file.Messages().Get(0)", apart: "a test file of its package reads the descriptor of " + deskFile + ", which changed in Shelf, and can meet that without executing the code generated for it: executed " + seeFile + " See, which asks more than its name of what it is led to (Messages)"},
 		{name: "a helper, and it asks for nothing that changed", desk: shelf, tests: "func fields() any { return deskv1.File_desk_v1_desk_proto.Messages() }\n", see: "file.Path()"},
 		{name: "a helper, and all of the file changed", desk: deskEdit("package desk.v1;", "package desk.v2;"), tests: "func fields() any { return deskv1.File_desk_v1_desk_proto.Messages() }\n", see: "file.Path()", apart: "the test file e2e/a/a_test.go of its package reads the descriptor of " + deskFile + " outside its test functions, which changed"},
 		{name: "a test function, and all of the file changed", desk: deskEdit("package desk.v1;", "package desk.v2;"), tests: "func TestIdle(t *testing.T) { _ = deskv1.File_desk_v1_desk_proto.Path() }\n", see: "file.Path()"},
@@ -619,6 +619,74 @@ func TestATestThatExecutedWhatChangedIsNotAskedWhatElseItCanMeet(t *testing.T) {
 	at := slices.IndexFunc(plan.Picks, func(pick testimpact.Pick) bool { return pick.Name == "TestSees" })
 	if at < 0 || len(plan.Picks[at].All) != 1 {
 		t.Errorf("TestSees is picked for %+v of %q, want for the code it executed alone", plan.Picks[max(at, 0)], plan.PickReasons)
+	}
+}
+
+// A test that reads a Go type by reflection executes nothing of it. It ran for
+// another changed proto file, whose code it did execute, as long as each was
+// judged as a whole: it is asked of all of them.
+func TestATestOfOneChangedProtoFileIsAskedOfTheOthers(t *testing.T) {
+	t.Parallel()
+	const stockFile = "proto/stock/v1/stock.proto"
+	stock := "syntax = \"proto3\";\npackage stock.v1;\noption go_package = \"example.com/repo/gen/stock/v1;stockv1\";\nmessage Box {}\n"
+	box := fileEdit{stock, edited(stock, "message Box {}", "message Box {\n  string size = 1;\n}")}
+	rate := fileEdit{billingProto, edited(billingProto, "message Rate {\n  string id = 1;", "message Rate {\n  string id = 1;\n  string note = 2;")}
+	sees := func(name string) string {
+		return "package see\n\nimport (\n\t\"reflect\"\n\n\tbillingv1 \"example.com/repo/gen/billing/v1\"\n\tdeskv1 \"example.com/repo/gen/desk/v1\"\n\tstockv1 \"example.com/repo/gen/stock/v1\"\n)\n\nfunc See() int { return reflect.TypeFor[" + name + "]().NumField() }\n"
+	}
+	const (
+		comment = "// Place."
+		ran     = "executed code generated from " + deskFile
+		reads   = "a test file of its package reads the descriptor of " + deskFile
+		names   = " without executing the code generated for it: executed " + seeFile + " See, which names "
+		more    = ", generated for what changed or holds it"
+	)
+	helper := "package a\n\nimport deskv1 \"example.com/repo/gen/desk/v1\"\n\nfunc path() string { return deskv1.File_desk_v1_desk_proto.Path() }\n"
+	for _, c := range []struct {
+		name, desk, see, tests string
+		changed                map[string]fileEdit
+		// want holds what the picks of TestSees and of TestApart say, which executed
+		// See: the first executed code of the desk's file too.
+		sees, apart []string
+	}{
+		{name: "the file after it", desk: shelf, see: "stockv1.Box", changed: map[string]fileEdit{stockFile: box}, sees: []string{ran + ", which changed too, and can meet what changed in " + stockFile + " (Box)" + names + "Box" + more}},
+		{name: "the file before it", desk: shelf, see: "billingv1.Rate", changed: map[string]fileEdit{billingFile: rate}, sees: []string{ran + ", which changed too, and can meet what changed in " + billingFile + " (Rate)" + names + "Rate" + more}},
+		{name: "a comment in its own", desk: deskEdit("// Place places one.", comment), see: "stockv1.Box", changed: map[string]fileEdit{stockFile: box}, sees: []string{ran + ", which changed too, and can meet what changed in " + stockFile + " (Box)" + names + "Box" + more}},
+		{
+			name: "a comment, and a helper that reads its descriptor", desk: deskEdit("// Place places one.", comment), see: "stockv1.Box", tests: helper, changed: map[string]fileEdit{stockFile: box},
+			sees:  []string{ran + ", which changed too, and can meet what changed in " + stockFile + " (Box)" + names + "Box" + more},
+			apart: []string{reads + ", which changed too, and can meet what changed in " + stockFile + " (Box)" + names + "Box" + more},
+		},
+		{
+			name: "its own, beside a helper that reads the descriptor of the file before it", desk: shelf, see: "deskv1.Shelf", tests: strings.ReplaceAll(helper, "desk", "billing"),
+			changed: map[string]fileEdit{billingFile: {billingProto, billingProto + "// None.\n"}},
+			sees:    []string{ran + ", which changed in Shelf, and can meet that" + names + "Shelf" + more},
+			apart:   []string{"a test file of its package reads the descriptor of " + billingFile + ", which changed too, and can meet what changed in " + deskFile + " (Shelf)" + names + "Shelf" + more},
+		},
+		{name: "comments in both", desk: deskEdit("// Place places one.", comment), see: "stockv1.Box", changed: map[string]fileEdit{stockFile: {stock, stock + "// None.\n"}}},
+		{name: "all of its own", desk: deskEdit("package desk.v1;", "package desk.v2;"), see: "stockv1.Box", changed: map[string]fileEdit{stockFile: box}, sees: []string{"executed gen/desk/v1/desk.pb.go Rest.ProtoReflect, generated from " + deskFile + ", which changed"}},
+		// As ever: nothing that it executed was generated from the file.
+		{name: "the other alone", see: "stockv1.Box", changed: map[string]fileEdit{stockFile: box}},
+	} {
+		more := map[string]string{seeFile: sees(c.see)}
+		if c.tests != "" {
+			more["e2e/a/a_test.go"] = c.tests
+		}
+		_, _, plan := deskCase{desk: c.desk, more: more, changed: c.changed}.plan(t)
+		says := map[string][]string{}
+		for _, pick := range plan.Picks {
+			for _, at := range pick.All {
+				says[pick.Name] = append(says[pick.Name], plan.PickReasons[at])
+			}
+		}
+		if !slices.Equal(says["TestSees"], c.sees) || !slices.Equal(says["TestApart"], c.apart) {
+			t.Errorf("%s: TestSees is picked for %q, want %q, and TestApart for %q, want %q", c.name, says["TestSees"], c.sees, says["TestApart"], c.apart)
+		}
+		for file := range c.changed {
+			if met := strings.Contains(strings.Join(c.sees, ""), "what changed in "+file); slices.Contains(plan.Unreached, file) == met {
+				t.Errorf("%s: %s reaches a test: %t, and the plan leaves %q unreached", c.name, file, met, plan.Unreached)
+			}
+		}
 	}
 }
 

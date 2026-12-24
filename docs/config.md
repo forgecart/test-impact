@@ -718,7 +718,7 @@ Generated code and what it is generated from.
 
 - the tests that executed the code generated for a message, an enum or a service that changed, came or went, or for what holds one, directly or through others, in this file or in one that imports it: a message by a field, a `oneof`, a map or a declaration within it, an rpc by its request or its response;
 - the tests that name the variable the generated code declares for the file's descriptor, directly or through a helper of their test files;
-- of the tests that executed other code generated from the file (the package its `go_package` names, the registration every process runs left out), and of the others of a package with such a helper, those that can meet what changed without executing its code;
+- of the other tests that executed code generated from the file, or from another `.proto` file that the change touches (the package its `go_package` names, the registration every process runs left out), and of the others of a package with such a helper, those that can meet what changed without executing its code;
 - one test more where code may not compile and none runs that would show it: one that links the generated code; and one of each package of which a test executed code of the file, where something of the file went or is another, or a service has other rpcs.
 
 A test can meet what changed without executing its code where it executed a function, or its test files hold one, that
@@ -733,7 +733,7 @@ A test can meet what changed without executing its code where it executed a func
 and where it opened a `go.mod` file, a file or a directory the tree does not hold, or executed generated code the plan cannot read.
 
 All of this is read off the test's record. Where a landing since the map's commit changed the code that the test runs, the test may come to what changed through a function that its record does not hold.
-So such a test runs too if it executed any code generated from the file, or is of a package with such a helper, unless the level is `stale=came` ([levels](levels.md)).
+So where one of these tests has such a record, it runs too, unless the level is `stale=came` ([levels](levels.md)).
 
 A change of comments and spacing picks only the tests that read files: those that opened the `.proto` file, and of those that executed code generated from it the ones that opened a file the tree does not hold, or executed or used what another generator wrote, which may copy a comment into a text.
 

@@ -151,11 +151,12 @@
 //     brought (mayFail);
 //   - it executed generated code whose source changed: the query of a
 //     changed .sql file, or the code of what changed in a .proto file or
-//     holds that. One that executed other code of the .proto file is picked
-//     where it can meet the change without that (protochange.go has the rule
-//     and every fallback to all that executed code of the file). One under
-//     testdata, or outside Generated.Proto.Root where the config names one,
-//     is a fixture that generates nothing (ProtoSource);
+//     holds that. One that executed other code of the .proto file, or of
+//     another one of the change, is picked where it can meet the change
+//     without that (protochange.go has the rule and every fallback to all
+//     that executed code of the file). One under testdata, or outside
+//     Generated.Proto.Root where the config names one, is a fixture that
+//     generates nothing (ProtoSource);
 //   - it shows whether what a .proto file generates now, or a package that
 //     uses it, still compiles, where no other test does (compileProtos);
 //   - it reads the descriptor of a changed .proto file: its test function,

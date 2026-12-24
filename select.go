@@ -567,12 +567,12 @@ type selection struct {
 	// names as values (valuesIn), nil for one whose file does not parse.
 	builders map[string]*builderReach
 	values   map[string]map[string]bool
-	// protoCompiles are the changed proto files whose code the compiler alone
-	// may refuse (compileProtos), and protoLeft, by the file, the tests that
-	// were asked whether they can meet what changed in one, for they executed
-	// none of the code generated for it (pickMeeting).
-	protoCompiles []protoCompile
-	protoLeft     map[string]map[int]string
+	// protoReads are the changed proto files as they were read, for what is
+	// asked of all of them (meetProtos, compileProtos), and protoLeft, by the
+	// file, the tests that were asked whether they can meet what changed in one,
+	// for they executed none of the code generated for it.
+	protoReads []protoRead
+	protoLeft  map[string]map[int]string
 	// seedCalls are the calls of Seed's rule that wait for the stand-in
 	// (seedsOf); standIns are the stand-ins resolveSeeds picked, and
 	// dropped the tests a stand-in answered for.
@@ -910,6 +910,7 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 			plan.Unreached = append(plan.Unreached, c.Path)
 		}
 	}
+	s.meetProtos(&plan)
 	// A version that moved beside a proto file runs every test (below).
 	s.compileProtos(&plan)
 	if in.BuildList != nil && in.BuildList.Problem == "" {
@@ -1145,7 +1146,7 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		if left := s.keysSince(c.Path); !s.narrowed(RuleStale, levelCame) {
 			ask(c.Path, ", which it read and of which a key came or went: it may ask for that through a function its record does not hold", func(at int) bool { return left[at] })
 		}
-		// So is which part of a proto file a test meets (pickMeeting). Where each
+		// So is which part of a proto file a test meets (meetProtos). Where each
 		// of the tests that are asked runs in any case, nothing is read.
 		if left := s.protoLeft[c.Path]; !s.narrowed(RuleStale, levelCame) {
 			ask(c.Path, ", in a part that the record does not show its test to meet: the test may come to that through a function its record does not hold", func(at int) bool { return left[at] != "" && s.picks[at] == nil })

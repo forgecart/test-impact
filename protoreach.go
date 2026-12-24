@@ -148,23 +148,67 @@ const (
 // with what they return.
 var finders = map[string]routed{"FindDescriptorByName": aDescriptor, "FindMessageByName": aType, "FindMessageByURL": aType, "FindEnumByName": aType}
 
-// pickMeeting picks, of the tests that executed code generated from a changed
-// proto file (every are its functions) and of those of a package whose test
-// files hold a helper that reads its descriptor (descriptorReaders), the ones
-// that did not execute the code generated for what changed and can meet it
-// otherwise.
-func (s *selection) pickMeeting(of *protoChange, every []int, what string) bool {
-	left := map[int]string{}
+// meetProtos asks the tests that executed code generated from a changed proto
+// file, and those of a package whose test files hold a helper that reads the
+// descriptor of one (descriptorReaders), how they can meet what changed in each
+// of these files, and picks the ones that can (meetProto). A test is asked of a
+// file that it executed nothing of too: it may read a Go type of that one by
+// reflection, and ran for the other file as long as each was judged as a whole.
+func (s *selection) meetProtos(plan *Plan) {
+	part := func(r protoRead) bool { return !r.of.same && r.of.whole == "" }
+	if !slices.ContainsFunc(s.protoReads, part) {
+		return
+	}
+	// of says of each file what each test has of it. Every one runs already
+	// that has something of a file which is judged as a whole.
+	of := make([]map[int]string, len(s.protoReads))
+	for i, r := range s.protoReads {
+		if r.of.whole == "" {
+			of[i] = s.testsOf(r)
+		}
+	}
+	for i, r := range s.protoReads {
+		if !part(r) {
+			continue
+		}
+		left, what := map[int]string{}, r.of.what()
+		for j, tests := range of {
+			for at, has := range tests {
+				switch {
+				case j == i:
+					left[at] = has + ", which changed in " + what + ", and can meet that without executing the code generated for it: "
+				case left[at] == "":
+					left[at] = has + ", which changed too, and can meet what changed in " + r.of.file + " (" + what + ") without executing the code generated for it: "
+				}
+			}
+		}
+		if s.meetProto(r.of, left) {
+			plan.Unreached = slices.DeleteFunc(plan.Unreached, func(file string) bool { return file == r.of.file })
+		}
+	}
+}
+
+// testsOf returns the tests that executed code generated from a changed proto
+// file, and those of a package with a helper that reads its descriptor, each
+// with which it is.
+func (s *selection) testsOf(r protoRead) map[int]string {
+	tests, readers := map[int]string{}, s.readersOf(r.of)
 	for at, t := range s.in.Map.Tests {
-		if of.readers[t.Package].helper != "" {
-			left[at] = "a test file of its package reads the descriptor of " + of.file + ", which changed in " + what + ", and it can meet that too: "
+		if of := readers[t.Package]; of.helper != "" || of.all != "" {
+			tests[at] = "a test file of its package reads the descriptor of " + r.of.file
 		}
 	}
-	for _, f := range every {
+	for _, f := range r.every {
 		for _, at := range s.ix.byFunc[f] {
-			left[at] = "executed code generated from " + of.file + ", which changed in " + what + ", and can meet that without executing the code generated for it: "
+			tests[at] = "executed code generated from " + r.of.file
 		}
 	}
+	return tests
+}
+
+// meetProto picks those of the tests in left that did not execute the code
+// generated for what changed in a proto file and can meet it otherwise.
+func (s *selection) meetProto(of *protoChange, left map[int]string) bool {
 	for f := range of.funcs {
 		for _, at := range s.ix.byFunc[f] {
 			// It executed the code generated for what changed, and runs.

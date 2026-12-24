@@ -31,12 +31,13 @@ import (
 //     holder's code too, and an enum's values are read through the message
 //     that holds them, without a call of the enum's own code;
 //   - the tests that read its descriptor by its variable (descriptorReaders);
-//   - of the other tests that executed code generated from it, and of those
-//     of a package where a helper of the test files reads its descriptor, the
-//     ones that can meet what changed without executing its code
-//     (protoreach.go), and those whose record is older than the code they run,
-//     which does not say what they execute by now (stale; at the level
-//     stale=came such a record is trusted, as for a key of a keyed file);
+//   - of the other tests that executed code generated from it, or from another
+//     proto file that the change touches, and of those of a package where a
+//     helper of the test files reads the descriptor of one, the ones that can
+//     meet what changed without executing its code (protoreach.go), and those
+//     whose record is older than the code they run, which does not say what
+//     they execute by now (stale; at the level stale=came such a record is
+//     trusted, as for a key of a keyed file);
 //   - where none of a binary runs that may not be built any more, one test
 //     that shows whether it is (compileProtos).
 //
@@ -145,6 +146,7 @@ func (s *selection) protoFile(c Change, plan *Plan) (reached, judged bool) {
 	every := s.generatedFuncs(c.Path, gen)
 	judged = len(every) > 0
 	of := s.protoChange(c.Path, gen, pkg)
+	s.protoReads = append(s.protoReads, protoRead{of, every})
 	if of.same {
 		return s.textReaders(of, every), judged
 	}
@@ -154,7 +156,7 @@ func (s *selection) protoFile(c Change, plan *Plan) (reached, judged bool) {
 		})
 		return s.descriptorReaders(of) || reached, judged
 	}
-	what := strings.Join(slices.Sorted(maps.Keys(of.change.Changed)), ", ")
+	what := of.what()
 	for _, at := range slices.Sorted(maps.Keys(of.funcs)) {
 		key, from := s.in.Map.Funcs[at], c.Path+", which changed in "+what
 		if of.funcs[at] != c.Path {
@@ -176,12 +178,20 @@ func (s *selection) protoFile(c Change, plan *Plan) (reached, judged bool) {
 			reached = spread() || reached
 		}
 	}
-	reached = s.descriptorReaders(of) || reached
-	reached = s.pickMeeting(of, every, what) || reached
-	if ran := s.packagesThatRan(every); len(ran) > 0 {
-		s.protoCompiles = append(s.protoCompiles, protoCompile{of, ran})
-	}
-	return reached, judged
+	// The others are asked once every changed file is read (meetProtos).
+	return s.descriptorReaders(of) || reached, judged
+}
+
+// protoRead is a changed proto file as protoFile judged it, with the functions
+// generated from it.
+type protoRead struct {
+	of    *protoChange
+	every []int
+}
+
+// what names what changed in a proto file.
+func (of *protoChange) what() string {
+	return strings.Join(slices.Sorted(maps.Keys(of.change.Changed)), ", ")
 }
 
 // protoChange works out what a changed proto file does to the code generated
@@ -463,26 +473,14 @@ func (s *selection) queryPackages() map[string]bool {
 // cannot be told, or where what runs as its process starts names it; and, for a
 // change of all of the file, where any declaration but a test function names
 // it: the others of the package read descriptors more often than most, and are
-// not asked how they can meet such a change (pickMeeting). Only test files are
+// not asked how they can meet such a change (meetProtos). Only test files are
 // read: the code that hands the descriptor to a server when it starts is the
 // registration every process runs, and a test reaches a server's calls through
 // the generated code it executes.
 func (s *selection) descriptorReaders(of *protoChange) bool {
-	if of.readers == nil {
-		of.readers = map[string]descriptorTests{}
-		names := map[string]bool{}
-		for _, name := range DescriptorVars(of.file) {
-			names[name] = true
-		}
-		for dir := range s.in.Tests {
-			if tests := s.readDescriptor(of, dir, names); tests.all != "" || tests.helper != "" || len(tests.tests) > 0 {
-				of.readers[dir] = tests
-			}
-		}
-	}
-	reached := false
-	for _, dir := range slices.Sorted(maps.Keys(of.readers)) {
-		readers := of.readers[dir]
+	reached, every := false, s.readersOf(of)
+	for _, dir := range slices.Sorted(maps.Keys(every)) {
+		readers := every[dir]
 		if of.whole != "" {
 			readers.all = cmp.Or(readers.all, readers.helper)
 		}
@@ -495,6 +493,25 @@ func (s *selection) descriptorReaders(of *protoChange) bool {
 		}
 	}
 	return reached
+}
+
+// readersOf returns the tests that read the descriptor of a proto file by its
+// variable, by the directory of their package, once for all levels.
+func (s *selection) readersOf(of *protoChange) map[string]descriptorTests {
+	if of.readers != nil {
+		return of.readers
+	}
+	of.readers = map[string]descriptorTests{}
+	names := map[string]bool{}
+	for _, name := range DescriptorVars(of.file) {
+		names[name] = true
+	}
+	for dir := range s.in.Tests {
+		if tests := s.readDescriptor(of, dir, names); tests.all != "" || tests.helper != "" || len(tests.tests) > 0 {
+			of.readers[dir] = tests
+		}
+	}
+	return of.readers
 }
 
 // readDescriptor returns the tests of the package in dir that read the
@@ -541,13 +558,6 @@ func (s *selection) readDescriptor(of *protoChange, dir string, names map[string
 	return readers
 }
 
-// protoCompile is a changed proto file whose generated code has to compile
-// again, and the packages of which some test executed code of it.
-type protoCompile struct {
-	of  *protoChange
-	ran map[string]bool
-}
-
 // packagesThatRan returns the packages of which a test executed one of some
 // functions.
 func (s *selection) packagesThatRan(funcs []int) map[string]bool {
@@ -570,13 +580,20 @@ func (s *selection) packagesThatRan(funcs []int) map[string]bool {
 // runs of each package of which some executed code generated from the file.
 // A narrower level takes a test that the widest one picks, where it picks any.
 func (s *selection) compileProtos(plan *Plan) {
-	for _, c := range s.protoCompiles {
+	for _, c := range s.protoReads {
+		if c.of.same || c.of.whole != "" {
+			continue
+		}
+		ran := s.packagesThatRan(c.every)
+		if len(ran) == 0 {
+			continue
+		}
 		shows := map[string][]int{}
 		why := "it is built with the code generated from " + c.of.file + ", which changed, and no other test that is runs"
 		if c.of.change.Lost {
 			why = "its package may use what " + c.of.file + ", which changed, declares no more or in another way, and no other test of it runs"
 			for at, t := range s.in.Map.Tests {
-				if c.ran[t.Package] {
+				if ran[t.Package] {
 					shows[t.Package] = append(shows[t.Package], at)
 				}
 			}
