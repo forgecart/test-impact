@@ -118,10 +118,20 @@ func firstImport(extra map[string]string, paths ...string) (source, []testimpact
 }
 
 // olderProbe is a migration a change adds: every test whose record is older
-// than the code it runs runs for it, and no other test of these maps, so a
-// change of it alone picks exactly the records the files since the map's
-// commit made older.
+// than the code it runs runs for it where the tree does not hold the test's
+// code, as those of these maps, and no other test of them, so a change of it
+// alone picks exactly the records the files since the map's commit made older.
 const olderProbe = "db/migrations/team/2.sql"
+
+// probeOlder has the change add a file to a package that came after the map's
+// commit: every test whose record is older than the code it runs runs for it,
+// whatever its code can come to, and no other test of these maps.
+func probeOlder(in *testimpact.Input, updated map[string]string) {
+	const landed, probe = "libs/probe/doc.go", "libs/probe/probe.go"
+	updated[landed], updated[probe] = "// Package probe came with a landing.\npackage probe\n", "package probe\n\nconst Probe = 1\n"
+	in.Since = append(slices.Clone(in.Since), testimpact.Change{Path: landed, Status: 'A'})
+	in.Changes = append(slices.Clone(in.Changes), testimpact.Change{Path: probe, Status: 'A'})
+}
 
 // reasonsOf returns the first reason of every pick.
 func reasonsOf(plan testimpact.Plan) []string {
@@ -902,7 +912,7 @@ func TestAQuietFirstTimeImportSinceTheMapMakesNoRecordStale(t *testing.T) {
 			t.Errorf("an init function in libs/f %v: picked %q (%q), want %q", init, got, reasonsOf(plan), want)
 		}
 		if inner := "its binary links the package libs/i, which imports " + mp + "libs/f for the first time in libs/i/a.go: libs/f/f.go has an init function"; init && len(got) > 0 &&
-			reasonsOf(plan)[0] != "its record is older than the code it runs ("+inner+", since the map's commit), and the change touches "+olderProbe+", which reaches a test by what its record says it used of its database" {
+			!strings.HasPrefix(reasonsOf(plan)[0], "its record is older than the code it runs ("+inner+", since the map's commit), and the change touches "+olderProbe+", which reaches a test by what its record says it used of its database") {
 			t.Errorf("reason %q, want the stale reason around %q", reasonsOf(plan)[0], inner)
 		}
 	}

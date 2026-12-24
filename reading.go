@@ -75,6 +75,19 @@ type reading struct {
 	came  map[string]bool
 	// syntax keeps the Go files parsed last.
 	syntax *syntaxes
+	// nameUses are the names of each database as a map of tests that used
+	// them (usesOfNames), and dbReaches what each changed file of a database
+	// reaches a test by (reachOf).
+	nameUses  map[string]*nameUses
+	dbReaches map[string]*dbReach
+	// counted are the uses of each database that the server counted, as an
+	// input of their own (countedUses).
+	counted map[string]Input
+	// oldCode is the code of the tests whose record is older than it
+	// (codeOf), nil until one is asked about, and oldUses what each changed
+	// file of a database can reach them by (usesNow).
+	oldCode *oldCode
+	oldUses map[string]map[int]string
 }
 
 // newReading reads what every selection of in starts from: the map's index,
@@ -89,7 +102,8 @@ func newReading(in Input) *reading {
 		clauses: map[string]string{}, pure: map[string]pureDecls{}, embedded: map[string]*embedSource{}, testDecls: map[string]*testRefs{},
 		builders: map[string]*builderReach{}, values: map[string]map[string]bool{},
 		changes: map[changeKey]kept[changeRead]{}, users: map[usersKey]kept[[]fileUses]{}, landings: map[string]kept[landingRead]{}, answers: map[question]kept[any]{},
-		grew: map[string]kept[bool]{},
+		grew:     map[string]kept[bool]{},
+		nameUses: map[string]*nameUses{}, dbReaches: map[string]*dbReach{}, oldUses: map[string]map[int]string{}, counted: map[string]Input{},
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {
