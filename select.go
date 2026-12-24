@@ -1103,7 +1103,7 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		}
 		// So may such a package, or a function that landed since, ask for a
 		// changed key of a keyed file.
-		if asks := s.namedSince(c.Path, came); asks != "" {
+		if asks := once(s, "asked for since", c, func() string { return s.namedSince(c.Path, came) }); asks != "" {
 			ask(c.Path, ", "+asks, every)
 		}
 		// Which test asks for a key is read off what its record says it
@@ -1612,7 +1612,7 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 // of it runs too, though comments are no code otherwise (changedChecks).
 func (s *selection) testFile(c Change) bool {
 	reached := s.testFileCode(c)
-	for _, name := range s.changedChecks(c) {
+	for _, name := range once(s, "checks", c, func() []string { return s.changedChecks(c) }) {
 		reached = s.pickTest(path.Dir(c.Path), name, "the output its example checks changed in "+c.Path) || reached
 	}
 	return reached
@@ -1653,26 +1653,26 @@ func (s *selection) changedChecks(c Change) []string {
 // testFileCode: the code of a changed test file (testFile).
 func (s *selection) testFileCode(c Change) bool {
 	dir := path.Dir(c.Path)
-	updated := s.in.Source.New(c.Path)
 	change, _ := s.changeOf(c, false)
-	head := s.headChanged(c)
+	head := once(s, "head", c, func() bool { return s.headChanged(c) })
 	if change.Empty() && !head {
 		return false
 	}
-	onlyTests := !head && !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0 && !s.startsTests(dir)
+	onlyTests := !head && !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0 && !once(s, "starts tests", Change{Path: dir}, func() bool { return s.startsTests(dir) })
+	held := once(s, "functions", c, func() []string { return ParseFuncs(s.in.Source.New(c.Path)).Names() })
 	var changed []string
 	for _, fn := range append(append([]string(nil), change.Funcs...), change.Added...) {
 		switch {
 		case !isTestName(fn):
 			onlyTests = false
-		case updated != nil && funcIn(updated, fn):
+		case contains(held, fn):
 			changed = append(changed, fn)
 		}
 		// A test function the new tree no longer has is gone, not changed.
 	}
 	if !onlyTests {
 		reached, why := s.testFileDecls(c, dir)
-		if why == "" && s.takesName(c, dir) {
+		if why == "" && once(s, "takes a name", c, func() bool { return s.takesName(c, dir) }) {
 			why = "an import of it takes a name that the package declared, and what kept its text may read the import now"
 		}
 		if why == "" {
@@ -1800,10 +1800,6 @@ func isTestName(name string) bool {
 // IsTestName reports whether name can be that of a function go test runs
 // by name.
 func IsTestName(name string) bool { return isTestName(name) && !strings.Contains(name, ".") }
-
-func funcIn(src []byte, name string) bool {
-	return contains(ParseFuncs(src).Names(), name)
-}
 
 func contains(values []string, value string) bool {
 	for _, v := range values {
@@ -1960,12 +1956,17 @@ func (s *selection) goFile(c Change) bool {
 // whose builders may reach the change (reachesChange), or of a package a
 // test lost a function of (Test.Lost).
 func (s *selection) sharedFile(c Change) bool {
+	dir := path.Dir(c.Path)
+	shares, lost := s.in.Config.sharesOf(c.Path), s.ix.lost[dir]
+	if len(shares)+len(lost) == 0 {
+		return false
+	}
 	change, _ := s.changeOf(c, false)
 	if change.Empty() {
 		return false
 	}
 	reached := false
-	for _, share := range s.in.Config.sharesOf(c.Path) {
+	for _, share := range shares {
 		// A change to the bodies of functions alone that no builder of the
 		// share reaches is judged as any Go file is (builders.go).
 		if ok, changed := s.reachesChange(share, c, change); !ok {
@@ -1975,8 +1976,7 @@ func (s *selection) sharedFile(c Change) bool {
 		}
 		reached = s.pickShared(share, c, change, c.Path+" changed") || reached
 	}
-	dir := path.Dir(c.Path)
-	for _, at := range s.ix.lost[dir] {
+	for _, at := range lost {
 		reached = s.pick(at, c.Path+" changed, in a package a function of which it executed and the tree no longer has under that name") || reached
 	}
 	return reached
@@ -2210,7 +2210,7 @@ func (s *selection) structIn(dir string, old bool) func(string) bool {
 			for _, file := range s.in.Source.GoFiles(dir) {
 				files = append(files, read(file))
 			}
-			structs = structTypes(files)
+			structs = structTypes(files, s.read.syntax)
 			if s.structs == nil {
 				s.structs = map[string]map[string]bool{}
 			}
@@ -2228,6 +2228,7 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 	cfg := s.in.Config
 	return &typeResolver{
 		carries:  s.in.Carries && !old,
+		syntax:   s.read.syntax,
 		dirOf:    cfg.PackageDir,
 		declares: s.declaredIn(dir, old),
 		structs:  s.structIn(dir, old),
@@ -2333,7 +2334,7 @@ func (s *selection) pureIn(dir string, old bool) pureDecls {
 	for _, file := range append(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)...) {
 		files = append(files, read(file))
 	}
-	decls := pureNames(files)
+	decls := pureNames(files, s.read.syntax)
 	if s.pure == nil {
 		s.pure = map[string]pureDecls{}
 	}
@@ -2389,7 +2390,7 @@ func (s *selection) readInterfaces(dir string, old bool, read func(string) []byt
 		}
 		files = append(files, src)
 	}
-	names, readable := interfaceMethods(files)
+	names, readable := interfaceMethods(files, s.read.syntax)
 	if !readable {
 		return nil
 	}
@@ -2411,7 +2412,7 @@ func (s *selection) wentFrom(dir string) func(string) bool {
 		went := false
 		for _, c := range append(slices.Clone(s.in.Changes), s.in.Since...) {
 			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !strings.HasSuffix(c.Path, "_test.go") {
-				defined, declared := declaredTypes(s.in.Source.Old(c.Path))[name]
+				defined, declared := declaredTypes(s.in.Source.Old(c.Path), s.read.syntax)[name]
 				if declared && !defined {
 					return false
 				}
@@ -2449,7 +2450,7 @@ func (s *selection) declaredIn(dir string, old bool) func(string) bool {
 				if src == nil {
 					continue
 				}
-				parsed, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+				parsed, err := s.read.syntax.parse(src)
 				if err != nil {
 					// The empty name stands for every name.
 					names[""] = true
