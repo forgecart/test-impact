@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -47,7 +48,22 @@ var Spans = spans
 // SelectReached is Select, and returns too the tests a rule but the
 // database's reached by code, in the selection or its stale pass, by
 // "<package> <name>".
-var SelectReached = selectReached
+func SelectReached(in Input) (Plan, map[string]bool) {
+	plan, reached := selectReached(in)
+	if reached == nil {
+		return plan, nil
+	}
+	return plan, reached()
+}
+
+// OnlyGrew is onlyGrew of a changed file of the task runner.
+func OnlyGrew(in Input, c Change) bool { return (&selection{in: in}).onlyGrew(c) }
+
+// Covers reports whether an input that came to a list of a project's file, or
+// of nx.json, may take a file (arrival.covers).
+func Covers(input, project, file string) bool {
+	return arrivalOf(plainInput.FindStringSubmatch(strconv.Quote(input)), said{}.root(project)).covers(file, false)
+}
 
 // Widened and Narrowed are widened and narrowed: the place on a ladder a
 // level moves to, for a ladder longer than any rule has yet.
@@ -76,8 +92,9 @@ func SelectAfter(plan Plan, in Input) Plan {
 }
 
 // SinceRead is the selection of the files since the map's commit that the
-// selections of a plan share (readSince), for a test to see it is made once.
-func SinceRead(plan Plan) any { return plan.read.since }
+// selections of a plan share (readSince), for a test to see it is made once;
+// nil where none of them asked for it.
+func SinceRead(plan Plan) *sinceRead { return plan.read.since }
 
 // KeptNotes lets two selections of one plan take a reading that makes a note
 // (keep), the second of them twice, and returns the notes of each and how
@@ -126,6 +143,11 @@ func DiffFromBase(old, base, updated []byte) (change GoChange, landed []string) 
 	held, _ := readGo(base, nil)
 	return diffGo(old, updated, nil, nil, held), landedOnly(old, updated, held)
 }
+
+// TookBack is tookBack: what a change took back of a file, by its versions at
+// the map's commit, at the change's base and in the tree under test: names, or
+// the whole.
+var TookBack = tookBack
 
 // ReachOfTestFile is the reading of a package's test files (testrefs.go) on
 // its own. files are the package's Go files, test files among them, as both

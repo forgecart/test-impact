@@ -80,7 +80,7 @@ The widest level is the rule as it always was.
 | rule | ladder, widest first | what the narrower level does |
 |---|---|---|
 | `sometimes` | `package` → `function` | a function a test executes only in some runs picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came` → `came` | a record older than the code it runs (landings came after the map's commit) is picked again only for a file in a package that came after the map's commit, a data file that a test file of its package embeds, or a key of a keyed file that code newer than the map names, not for a migration, fixture or roles file, nor for every key that came or went |
+| `stale` | `db+came` → `came` | a record older than the code it runs (landings came after the map's commit) is picked again only for a change that takes back what landed, a file in a package that came after the map's commit, a data file that a test file of its package embeds, or a key of a keyed file that code newer than the map names, not for a migration, fixture or roles file, nor for every key that came or went |
 | `registration` | `readers+probe` → `readers` | an `init` function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker` → `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive` → `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |
@@ -134,14 +134,16 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | a migration, fixture or roles file, with a test kit | the tests that used an object the file touches, or one that depends on it |
 | an sqlc query file (`generated.sqlc`) | the tests that executed the changed `Queries.<name>` methods |
 | a Go file's comments alone (not a test file) | no test for its code, and no `fullRun` rule takes it; the tests that opened it still run |
+| comments alone, or inputs that only grew, in `nx.json` or a project file (with the `nx` section), where the new inputs name files that the change does not touch, and no code generator has the file itself among its inputs by name | no `fullRun` rule takes it; the tests that opened it still run |
 | a function a test executes only in some runs | every test that executed its package (level `sometimes`) |
 | a Go file under the paths of state one test process builds and others use (`shared`) | every test that executed the share's entry |
 
-Three cases are about the map rather than the change:
+Four cases are about the map rather than the change:
 
 - A test the map does not hold, new or never recorded, always runs.
 - A recording may carry from the map before every test it does not pick (`plan` without `-base`, `merge -previous -plan`). Its plan also picks the tests whose record would no longer say all they run at start: every test whose binary runs a pure initialiser that calls a function of the workspace, or an `init` function that registers into a listed registry, where one is new or changed. And it picks the cheapest test where a binary links a package for the first time and nothing else is recorded: what the binaries link is read with a recording.
 - Records older than the landings since the map's commit are trusted, but picked again where the change touches a migration, fixture or roles file, a data file that a test file of their package embeds, or a package that came after the map's commit, or a key of a keyed file that such a package, or a function a landing added, names, or, for the tests that read the file, any key that came or went (level `stale`); the backstop names what such a record misses.
+- A change may take back what landed since the map's commit: a revert, an edit that ends at the old text, a file that came and goes again. Held against the map's commit that is no change, yet a test that has come to rest on the landing fails. So where one of these is as at the map's commit again and was not at the change's base, every test whose record is older than the code it runs is picked, at every level: a function, a block of one that the map can judge, a declaration, a typed query, or a file that holds none of these. A file that is back as a whole makes no record older by itself, unless a landed file that decides how every test runs, such as a `go.mod`, stays. What a change takes back of a test file picks the tests that name it. Where a change takes back all that landed, no record is older than its code: the tree is the recorded one again, but for what the change does beside. What is not seen is under [Limitations](#limitations).
 
 ## Install
 
@@ -377,6 +379,8 @@ Notes:
 - A child process of the test's own binary that ends before the test does is recorded with the test.
   Functions that other programs execute, or a child process killed or still running when the test ends, are not recorded; the files they open are.
 - A test is judged by what it did when recorded: a path it takes only in some runs counts once a recording has seen it.
+- Code that a landing since the map's commit changed, and that a change changes again without taking it back, picks the tests whose record holds it, or that execute code naming a declaration of it. A test that has come to execute a function of it since then is missed until it is recorded again.
+  So is what a change takes back of something that is compared as one, where another part of it differs from the map's commit: a block of a function whose signature changed too or that holds a label, one of a file's `init` functions, one entry of a table, one key of a JSON file, one line of a text.
 - A file that a test file embeds picks the tests of the package that name its variable. A test that comes to it in a way no name shows, such as a child process of the test binary started without `-test.run`, is missed ([the ways](docs/config.md#embedded-files)).
 - A change of comments and blank lines alone picks no test for the code it moves: one that asserts a line number of that code (`runtime.Caller`, a stack trace, the `file:line` of a log) is missed.
 - A test that lists what a `.proto` file declares, such as every call of a service, is picked for a new declaration where a lookup in the file's descriptor comes or changes with it ([which tests, and which not](docs/config.md#generated)).
@@ -392,7 +396,7 @@ Notes:
 These make the whole plan full, so every test of the module runs, with the reason:
 
 - no map it can trust: none, one of another module, one whose commit the clone does not hold or, with `-trunk`, that the trunk does not hold, or, with `-variant`, one that holds no recording of the variant;
-- a change to `go.work`, `go.work.sum`, `.testimpact.yaml` or a path the config's `fullRun` lists;
+- a change to `go.work`, `go.work.sum`, `.testimpact.yaml` or a path the config's `fullRun` lists, but for a Go file's comments and, in Nx's own files, comments and inputs that only grew ([Nx](docs/nx.md#changes-to-nxs-own-files));
 - with the `nx` section, a change to the module's project file, or to one of a directory above or inside it, beyond its comments and the `inputs` of a `test` or `lint` target that leaves no files ([Nx](docs/nx.md#changes-to-nxs-own-files));
 - a changed file outside the module that no rule covers, with `otherFiles: full`, the default;
 - a `go.mod` or `go.sum` whose module versions cannot be worked out, or a moved module the selector itself is built with;

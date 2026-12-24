@@ -250,7 +250,7 @@ func (s *selection) typedQueries(c Change, plan *Plan) bool {
 		}
 	}
 	if len(queryOuts) > 0 {
-		before, after := Queries(s.in.Source.Old(c.Path)), Queries(s.in.Source.New(c.Path))
+		before, after := Queries(s.in.Source.Old(c.Path)), Queries(s.judged(c.Path))
 		for _, out := range sortedSet(queryOuts) {
 			reached = s.queriesOf(c.Path, out, before, after) || reached
 		}

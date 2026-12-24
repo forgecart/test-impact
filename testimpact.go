@@ -32,7 +32,19 @@
 // with what landed in it too. Where that cannot be told (B does not hold
 // the file or holds one that does not parse, the change from B makes a name
 // of the file mean something else, or the Source does not read B:
-// BaseSource), the file is compared from M as a whole. The files
+// BaseSource), the file is compared from M as a whole. What the change
+// takes back of a landing is as M has it, so no rule of a change sees it
+// from there, yet a test that has come to rest on the landing fails: a
+// revert, an edit that ends at M's text, a file that came and goes again.
+// Where the change takes back a function, a block of one that the map can
+// judge, a declaration, a typed query, or a file that holds none of these,
+// every test whose record is older than the code it runs is picked; a file
+// that is back as a whole makes none older, unless a landed file that decides
+// how every test runs stays. What it takes back of a test file reaches the
+// tests that name it; and a file that came or went, the statements of a
+// migration and the versions of modules are compared from B too. None of
+// that, and no record is older, where the change takes back all that landed:
+// H is M again then, but for what the change does beside (takenback.go). The files
 // that differ between M and B and that the change does not touch
 // (Input.Since) keep the selection honest about the map's age, and pick
 // nothing by themselves: the tests they reach by the rules below (FullRun,
@@ -40,9 +52,11 @@
 // than the code they now run, and such a test is picked for that only
 // where a file of the change says what no record can answer: a migration,
 // a fixture or the roles, which reach a test by what its record says it
-// used of its database, a project file of the module whose targets run as
-// before (SameRuns), or a data file that a test file of the test's package
-// embeds (embedreaders.go), which reach one by what its record says it opened,
+// used of its database, a file of the task runner that would run every test did
+// its targets not run as before (SameRuns, onlyGrew; nx.json, or the file of a
+// project the module is none of, only where a recorded test of the module opened
+// it), or a data file that a test file of the test's package embeds
+// (embedreaders.go), which reach one by what its record says it opened,
 // or a file in or under a package that came between
 // M and B: one of which M holds no Go file that the tests are built with but
 // test files, that got another since, and that no recorded test of another
@@ -60,7 +74,10 @@
 // binary links nearly every package). What such a record misses is named
 // after the landing: a recording of every test after every push to the
 // trunk, held against what the gate selected (testimpact backstop
-// -selections), names a failed test the selection left out. Without a base (B = M) the change is everything since the map's
+// -selections), names a failed test the selection left out. But a file of the
+// task runner such as the above picks every test that opened another file
+// that differs between M and B too, for that one may lead the test to it
+// (toldSince). Without a base (B = M) the change is everything since the map's
 // commit, as the recording after a landing reads it. A test runs only for
 // a reason that names it:
 //
@@ -233,7 +250,10 @@
 // they run as it was (SameRuns), as a new input of its target test does.
 // Where no test opened such a file, it does not reach the tests of the
 // package it stands in either, as another file does; one in testdata does.
-// A project file the config lists under fullRun runs every test everywhere.
+// A project file the config lists under fullRun runs every test everywhere,
+// as nx.json there does, but where the change is in comments and in inputs
+// that only grew, where the new ones name files that the change does not touch
+// and no generator has the file itself among its inputs by name (onlyGrew).
 //
 // For a file that decides merely how the tests run, one green run of every
 // test is enough (Rule.Once): where an earlier commit of the change was tested
@@ -1078,7 +1098,10 @@ func Merge(shards []*Map) (*Map, error) {
 			kinds[name] = append(kinds[name], c)
 		}
 	}
-	m.Catalog = joinCatalogs(catalogs...)
+	for name := range kinds {
+		kinds[name] = append(kinds[name], unread(shards, name))
+	}
+	m.Catalog = joinCatalogs(append(catalogs, unread(shards, ""))...)
 	m.Catalogs = joinKindCatalogs(kinds)
 	return m, nil
 }
@@ -1183,6 +1206,11 @@ func joinPackage(a, b Package) Package {
 // the test executed before and not this time is marked whatever the
 // versions. So is what a test did in one recording alone because the landing
 // rewrote it: Rewritten names the marks of these that no test needs.
+//
+// One thing goes that a recording does not give again: the mark of a test that
+// reads the system catalogs, which runs the test for every migration. It goes
+// where the recording has read all that the test ever ran, and nothing of it
+// gives the mark any more (joinUse).
 //
 // What a test of the map before says of the way Seed seeded its databases
 // is read once more where the record says it seeded and not how (an older
@@ -1303,6 +1331,24 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		return keys, sets, lost
 	}
 	seedWay := seedWayOf(previous, cfg.Database.LegacySeed)
+	// held are the functions that the recording's binaries hold, and their
+	// packages.
+	held := map[string]bool{}
+	for _, key := range fresh.Funcs {
+		file, _ := splitKey(key)
+		held[key], held[path.Dir(file)] = true, true
+	}
+	// read are the catalogs of the recording by database kind, for what they
+	// say of the code it read (Catalog.stillReads): none where it lacks a pass
+	// of the tests that the map before holds and the config declares, whose
+	// code it has not read.
+	read := map[string]*Catalog{"": fresh.Catalog}
+	maps.Copy(read, fresh.Catalogs)
+	if slices.ContainsFunc(cfg.Variants, func(v Variant) bool {
+		return slices.Contains(previous.Variants, v.Name) && !slices.Contains(fresh.Variants, v.Name)
+	}) {
+		read = nil
+	}
 	var tests []Recorded
 	recorded := map[string]bool{}
 	for _, t := range fresh.Tests {
@@ -1361,11 +1407,22 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 			before := ownReads(cfg, previous, was.Read)
 			own := append(without(rec.Read, rec.ReadBeside), without(before, was.ReadBeside)...)
 			rec.ReadBeside = without(append(append([]string(nil), rec.ReadBeside...), was.ReadBeside...), own)
+			code := ranBefore{funcs: keys, lost: append(slices.Clone(lost), was.Lost...)}
+			code.unread = slices.ContainsFunc(keys, func(key string) bool {
+				// What the protobuf compiler writes sends no statement, and
+				// is not known to go with the message (gone).
+				file, _ := splitKey(key)
+				return !held[key] && !strings.HasSuffix(file, ".pb.go")
+			}) || slices.ContainsFunc(code.lost, func(dir string) bool {
+				return !held[dir]
+			}) || slices.ContainsFunc(before, func(file string) bool {
+				return strings.HasSuffix(file, ".sql") && !slices.Contains(rec.Read, file)
+			})
 			rec.Read = append(append([]string(nil), rec.Read...), before...)
 			// What it has ever been seen to use of its database grows the
-			// same way (dbuse.go).
-			rec.DB = joinUse(rec.DB, seedWay(was))
-			rec.DBs = joinUses(rec.DBs, was.DBs)
+			// same way, but for what joinUse says (dbuse.go).
+			rec.DB = joinUse(rec.DB, seedWay(was), read[""], code)
+			rec.DBs = joinUses(rec.DBs, was.DBs, read, code)
 			// A recording of the test clears what an earlier one lost; what
 			// this landing took away is lost now.
 			rec.Lost = lost
@@ -1458,12 +1515,12 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	m.SetLinked(links)
 	// What each test used of its database rides with the test (Test.DB).
 	// The catalog is the recording's, where it holds one: it is of the
-	// landing's commit.
-	m.Catalog = joinCatalogs(fresh.Catalog, previous.Catalog)
+	// landing's commit. What it says of the code was for this join alone.
+	m.Catalog = joinCatalogs(fresh.Catalog.joined(), previous.Catalog.joined())
 	kinds := map[string][]*Catalog{}
 	for _, from := range []*Map{fresh, previous} {
 		for name, c := range from.Catalogs {
-			kinds[name] = append(kinds[name], c)
+			kinds[name] = append(kinds[name], c.joined())
 		}
 	}
 	m.Catalogs = joinKindCatalogs(kinds)

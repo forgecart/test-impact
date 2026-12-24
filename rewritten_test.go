@@ -15,8 +15,8 @@ import (
 
 const rewrittenFile = "libs/p/p.go"
 
-// goFile is a Go file of a package that imports what its text names of these.
-func goFile(pkg, text string) string {
+// goFileWith is a Go file of a package that imports what its text names of these.
+func goFileWith(pkg, text string) string {
 	imports := ""
 	for _, importPath := range []string{"bufio", "embed", "fmt", "maps", "math/rand/v2", "os", "os/exec", "regexp", "slices", "strings", "sync", "testing", "time", mp + "libs/p", mp + "libs/q"} {
 		name := strings.TrimSuffix(importPath, "/v2")
@@ -72,10 +72,10 @@ func rewrittenKey(fn string) string {
 // trees are the workspace before the landing and after it.
 func (c rewritten) trees() (old, updated map[string]string) {
 	test := func(pkg, name, body string) string {
-		return goFile(pkg, "func "+name+"(t *testing.T) {\n"+body+"\n}\n\n"+c.helpers)
+		return goFileWith(pkg, "func "+name+"(t *testing.T) {\n"+body+"\n}\n\n"+c.helpers)
 	}
 	old = map[string]string{
-		rewrittenFile: goFile("p", cmp.Or(c.p, loading)), "libs/q/q.go": goFile("q", c.q),
+		rewrittenFile: goFileWith("p", cmp.Or(c.p, loading)), "libs/q/q.go": goFileWith("q", c.q),
 		"e2e/a/a_test.go": test("a", "TestF", c.was), "e2e/b/b_test.go": test("b", "TestG", c.other),
 	}
 	updated = map[string]string{"e2e/a/a_test.go": test("a", "TestF", cmp.Or(c.is, "p.Load()"))}
@@ -107,7 +107,7 @@ func (c rewritten) marks(t *testing.T, change func(before, fresh *testimpact.Map
 	m, err := testimpact.Carry(in.Config, before, fresh, false, in.Tests, func(key string) bool {
 		file, fn, _ := strings.Cut(key, "#")
 		text, held := updated[file]
-		return held && !strings.Contains(text, strings.TrimPrefix(fn, "T.")+"(")
+		return held && fn != testimpact.VarsFunc && !strings.Contains(text, strings.TrimPrefix(fn, "T.")+"(")
 	}, nil)
 	if err != nil {
 		t.Fatalf("Carry: %v", err)
@@ -213,6 +213,7 @@ func TestAMarkOfARewrittenTestGoesWhereNoOtherRunComesToTheFunction(t *testing.T
 		{name: "an init function calls it", p: loading + "\nfunc init() { read() }\n", want: "read"},
 		{name: "an initialiser does", p: "var n = read()\n\nfunc Load() { read() }\n\nfunc read() int { return 1 }\n", want: "read"},
 		{name: "a blank variable holds it", p: loading + "\nvar _ = read\n", other: "_ = len(os.Args)"},
+		{name: "a function literal of a variable", p: "var load = func() {}\n\nfunc Load() { load() }\n", has: "Load " + testimpact.VarsFunc, want: testimpact.VarsFunc},
 		{name: "a method that is not exported", p: "type T struct{}\n\nfunc Load() { T{}.read() }\n\nfunc (T) read() {}\n", has: "Load T.read"},
 		{name: "an exported method, and what only it leads to", p: "type T struct{}\n\nfunc Load() { T{}.Read() }\n\nfunc (T) Read() { T{}.fill() }\n\nfunc (T) fill() {}\n", has: "Load T.Read T.fill", want: "T.Read T.fill"},
 	}
@@ -258,6 +259,9 @@ func TestAMarkOfARewrittenTestStaysForWhatTheMapsSay(t *testing.T) {
 				tree["e2e/a/a_test.go"] = strings.Replace(tree["e2e/a/a_test.go"], "package a\n", "package a_test\n", 1)
 				tree["e2e/a/a.go"] = "package a\n"
 			}
+		}},
+		{rewritten{name: "a test file of another test does not parse", want: "Load read"}, func(_, _ *testimpact.Map, in *testimpact.Input) {
+			in.Source.(source).updated["e2e/b/more_test.go"] = "package b\n\nfunc { p.Load() }\n"
 		}},
 		{rewritten{name: "the old test file does not parse", want: "Load read"}, func(_, _ *testimpact.Map, in *testimpact.Input) {
 			in.Source.(source).old["e2e/a/a_test.go"] = "package a\n\nfunc {\n"

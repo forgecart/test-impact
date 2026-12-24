@@ -44,7 +44,8 @@ const (
 	// that a test file of its package embeds, and for a file in
 	// a package that came after the map's commit (one of which the
 	// repository held no Go file but test files at the map's commit, and
-	// holds another now).
+	// holds another now). For a change that takes back what landed it is at
+	// every level (takenback.go).
 	RuleStale RuleID = "stale"
 	// RuleRegistration is an init function that only registers into a
 	// listed registry: at its widest it reaches the readers' tests and the

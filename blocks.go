@@ -528,6 +528,19 @@ func (b *bodies) decl(name string) *ast.FuncDecl {
 	return found
 }
 
+// sum names the text of the function of that name (sumOf), "" where the file
+// does not declare exactly one.
+func (b *bodies) sum(name string) string {
+	if b == nil {
+		return ""
+	}
+	fn := b.decl(name)
+	if fn == nil {
+		return ""
+	}
+	return sumOf(b.text(fn.Pos(), fn.End()))
+}
+
 func (b *bodies) offset(pos token.Pos) int { return b.fset.Position(pos).Offset }
 
 // text joins the tokens that start in [from, to).
