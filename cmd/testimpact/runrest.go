@@ -209,6 +209,7 @@ type restRun struct {
 	plan           *recordingPlan
 	count          int
 	ownTimeout     bool
+	printed        bool
 	stdout, stderr io.Writer
 	ended          map[string]ranTest
 	calls          int
@@ -292,7 +293,9 @@ func (r *restRun) play(c restCall) {
 					if s := state.tests[name]; s != nil {
 						t.Seed = r.cfg.SeedFailure(s.text.String())
 					}
-					t.Output = kept(state.printed(name), os.Environ())
+					if r.printed {
+						t.Output = kept(state.printed(name), os.Environ())
+					}
 				}
 				r.ended[t.ID] = t
 			}
@@ -412,7 +415,8 @@ type restFlags struct {
 	// packages are the packages named by -packages; nil without it.
 	packages []string
 	count    int
-	dryRun   bool
+	// printed keeps in the file what each failed test printed (kept).
+	dryRun, printed bool
 }
 
 // runRest is run -rest: it runs one shard's part of the rest, or that of
@@ -461,7 +465,7 @@ func runRest(ctx context.Context, w world, cfg *testimpact.Config, f restFlags, 
 	}
 	r := &restRun{
 		ctx: ctx, w: w, cfg: cfg, root: f.root, module: p.Module, plan: p, count: f.count, ownTimeout: goflagNamed(w.getenv("GOFLAGS"), "timeout"),
-		stdout: stdout, stderr: stderr, ended: map[string]ranTest{},
+		stdout: stdout, stderr: stderr, ended: map[string]ranTest{}, printed: f.printed,
 	}
 	calls := restCalls(parts, p.known)
 	if f.dryRun {

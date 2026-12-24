@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -59,6 +60,8 @@ func TestWhatIsKeptHoldsNoSecretOfTheEnvironment(t *testing.T) {
 		"PATH=/usr/local/bin", "HOME=/home/of-the-run", "PWD=/home/of-the-run/work", "GITHUB_REPOSITORY=o/r-long-name", "GOPRIVATE=example.com/of-ours", "GIT_AUTHOR_NAME=Some Body", "COMPASS=north-north-east", "PATTERN=TestLong.*", "EMPTY_TOKEN=", "SHORT_KEY=eleven",
 		"API_TOKEN=tok-12345678", "LONGER_TOKEN=tok-12345678-and-more", "DB_PASSWORD=hunter2hunter2", "ClientSecret=c9a4e1f0aa", "AWS_ACCESS_KEY_ID=AKIAEXAMPLE1",
 		"SIGNING_KEY=" + key, "OLD_KEYS=k1-0123456", "NPM_AUTH=dXNlcjpwYXNz", "SMTP_PASS=swordfish-9", "GH_PAT=pat-12345678", "PGPASSPHRASE=open sesame now", "MY_CREDENTIALS={\"id\": \"0123456789\"}",
+		"CHAT_WEBHOOK_URL=https://hooks.example/services/T0/B0/x1y2z3", "SENTRY_DSN=https://k@o1.ingest.example/7", "MYSQL_PWD=tr0ub4dor", "OLDPWD=/home/of-the-run/before", "SESSION_COOKIE=c00k1e-monster",
+		"ODD_SECRET=say \"friend\"&enter", "DATABASE_URL=postgres://me:p@ss-word@db.local/x",
 	}
 	for printed, want := range map[string]string{
 		"token tok-12345678, longer tok-12345678-and-more.": "token [secret], longer [secret].",
@@ -71,11 +74,29 @@ func TestWhatIsKeptHoldsNoSecretOfTheEnvironment(t *testing.T) {
 		// A password in an address, whatever variable holds it.
 		"dial postgres://me:p%40ss@db.local:5432/x?a=b": "dial postgres://me:[secret]@db.local:5432/x?a=b",
 		"dial amqps://:only-password@mq/":               "dial amqps://:[secret]@mq/",
+		"dial postgres://me:in@my@other.db/x":           "dial postgres://me:[secret]@other.db/x",
+		// What Go says of a request that failed holds its whole address.
+		`Post "https://hooks.example/services/T0/B0/x1y2z3": EOF`: `Post "[secret]": EOF`,
+		"at https://k@o1.ingest.example/7 or tr0ub4dor":           "at [secret] or [secret]",
+		"jar c00k1e-monster": "jar [secret]",
+		`quoted "say \"friend\"&enter", sent say+%22friend%22%26enter`: `quoted "[secret]", sent [secret]`,
+		// The password of an address that a variable holds, alone too.
+		"postgres://me:p@ss-word@db.local/x with p@ss-word": "postgres://me:[secret]@db.local/x with [secret]",
+		// What the text itself shows to be a secret, whatever holds it.
+		"get https://0123456789abcdef0123@o1.example/7":           "get https://[secret]@o1.example/7",
+		"get https://api.example/v1?api_key=AAAA&page=2":          "get https://api.example/v1?api_key=[secret]&page=2",
+		"host=db user=me password=pw1 dbname=x":                   "host=db user=me password=[secret] dbname=x",
+		`{"user":"me","password":"pw1"}`:                          `{"user":"me","password":"[secret]"}`,
+		"Authorization: Bearer abc.def":                           "Authorization: Bearer [secret]",
+		`map[Authorization:[Basic bWU6cHc=] Accept:[*/*]]`:        `map[Authorization:[Basic [secret]] Accept:[*/*]]`,
+		"claims of eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmVk": "claims of [secret]",
 		// What is none stays.
 		"at /home/of-the-run/work in o/r-long-name with eleven": "at /home/of-the-run/work in o/r-long-name with eleven",
 		"example.com/of-ours/a_test.go by Some Body":            "example.com/of-ours/a_test.go by Some Body",
 		"TestLong.* goes north-north-east":                      "TestLong.* goes north-north-east",
 		"get http://localhost:8080/a/b@v1.2.3 and x@y.z":        "get http://localhost:8080/a/b@v1.2.3 and x@y.z",
+		"in /home/of-the-run/before of ssh://git@example.com/x": "in /home/of-the-run/before of ssh://git@example.com/x",
+		"the password is wrong, the key too; monkey=1 ?page=2":  "the password is wrong, the key too; monkey=1 ?page=2",
 	} {
 		if got := kept(printed, environ); got != want {
 			t.Errorf("of %q is kept %q; want %q", printed, got, want)
@@ -100,6 +121,14 @@ func TestARunKeepsWhatAFailedTestPrintedWithoutItsSecrets(t *testing.T) {
 	if err := r.do(io.Discard, "record", "-root", r.root, "-module", "e2e", "-out", out); !fail.Has(err, codeFailed) {
 		t.Fatalf("record: %v, want two failed tests", err)
 	}
+	for name, test := range recordedBy(t, out) {
+		if test.Output != "" {
+			t.Errorf("the shard keeps %q of %s; want nothing without -printed", test.Output, name)
+		}
+	}
+	if err := r.do(io.Discard, "record", "-root", r.root, "-module", "e2e", "-printed", "-out", out); !fail.Has(err, codeFailed) {
+		t.Fatalf("record -printed: %v, want two failed tests", err)
+	}
 	got := recordedBy(t, out)
 	if want := "not C with [secret]\n--- FAIL: TestC (0.00s)"; got["TestC"].Output != want || got["TestA"].Output != "" {
 		t.Errorf("the shard keeps %q of the failed test and %q of the one that passed; want %q and nothing", got["TestC"].Output, got["TestA"].Output, want)
@@ -114,8 +143,11 @@ func TestARunKeepsWhatAFailedTestPrintedWithoutItsSecrets(t *testing.T) {
 	w.programs.ends["libs/b TestD"], w.programs.die["libs/b TestD"] = "fail", true
 	w.programs.says["libs/b TestD"] = "panic: D"
 	ran, _, err := w.run(t.Context())
-	if !fail.Has(err, codeFailed) {
-		t.Fatalf("run -rest: %v, want two failed tests", err)
+	if !fail.Has(err, codeFailed) || slices.ContainsFunc(ran.Tests, func(t ranTest) bool { return t.Output != "" }) {
+		t.Fatalf("run -rest: %v, want two failed tests, and nothing kept without -printed: %+v", err, ran.Tests)
+	}
+	if ran, _, err = w.run(t.Context(), "-printed"); !fail.Has(err, codeFailed) {
+		t.Fatalf("run -rest -printed: %v, want two failed tests", err)
 	}
 	kept := map[string]string{}
 	for _, test := range ran.Tests {

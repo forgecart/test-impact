@@ -150,9 +150,20 @@ func (g *tellGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		i.saying(change.Body)
 		w.WriteHeader(http.StatusCreated)
 	default:
-		var said []map[string]string
+		type user struct {
+			Login string `json:"login"`
+		}
+		type comment struct {
+			Body string `json:"body"`
+			User user   `json:"user"`
+		}
+		var said []comment
 		for _, text := range i.said {
-			said = append(said, map[string]string{"body": text})
+			by, words, ok := strings.Cut(text, "|")
+			if !ok {
+				by, words = actions, text
+			}
+			said = append(said, comment{Body: words, User: user{Login: by}})
 		}
 		_ = json.NewEncoder(w).Encode(said)
 		return
@@ -361,6 +372,10 @@ func TestTellSaysAFurtherSightingOnTheOpenIssueAndRaisesItByOne(t *testing.T) {
 		{"four comments", told(5, tellX, "priority:p1").saying(five[:4]...), testimpact.ClassFlake, []string{"POST /issues/5/comments"}, "priority:p1"},
 		{"enough said", told(5, tellX, "priority:p1").saying(five...), testimpact.ClassFlake, nil, "priority:p1"},
 		{"what others say there", told(5, tellX, "priority:p1").saying("a", "b", "c", "d", "e", "f"), testimpact.ClassFlake, []string{"POST /issues/5/comments"}, "priority:p1"},
+		// Anyone may write in the issues of a public repository, and knows the page
+		// of a run before it ends.
+		{"what a stranger says in the words of this run", told(5, tellX, "priority:p2").saying("stranger|Seen in " + tellRun + ", the run of every test after a merge, at " + tellCommit + "."), testimpact.ClassFlake, []string{"POST /issues/5/labels", "POST /issues/5/comments"}, "priority:p1"},
+		{"five that a stranger says", told(5, tellX, "priority:p1").saying("stranger|Seen in a", "stranger|Seen in b", "stranger|Seen in c", "stranger|Seen in d", "stranger|Seen in e"), testimpact.ClassFlake, []string{"POST /issues/5/comments"}, "priority:p1"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

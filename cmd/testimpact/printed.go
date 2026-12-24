@@ -6,15 +6,19 @@ package main
 // What a failed test printed, as a run hands it to tell: its last lines, or
 // those that say why its process crashed. GitHub masks a repository's secrets
 // in the log of a run, and nowhere else: not in a file the run keeps, and not
-// in an issue. So they are kept without what the run can tell to be a secret:
-// the value of each variable of its environment that is one by its name, and
-// the password in an address. What a test read from a file or was given by a
-// server it cannot tell: docs/after-merge.md says what the caller does.
+// in an issue. So nothing is kept that is not asked for (record -printed), and
+// then without what the run can tell to be a secret: the value of each variable
+// of its environment that is one by its name, the password in an address that a
+// variable holds, and what stands in the text where a password or a key does
+// (secretForms). What a test read from a file or was given by a server it cannot
+// tell otherwise: docs/after-merge.md says what the caller does.
 
 import (
 	"cmp"
+	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -33,9 +37,21 @@ const (
 
 var (
 	// secretName finds the variables whose value is a secret.
-	secretName = regexp.MustCompile(`(?i)token|secret|passw|passphrase|credential|keys?(_|$)|(^|_)(auth|pass|pat)(_|$)`)
-	// addressPassword finds the password in scheme://user:password@host.
-	addressPassword = regexp.MustCompile(`(://[^\s:/@]*:)[^\s/@]+@`)
+	secretName = regexp.MustCompile(`(?i)token|secret|passw|passphrase|credential|webhook|cookie|keys?(_|$)|(^|_)(auth|pass|pat|dsn|jwt)(_|$)|_pwd(_|$)`)
+	// secretForms find a secret by what stands before it, which the first group
+	// holds, and the second what stands behind it: the password in
+	// scheme://user:password@host, up to the last "@" before the path; a key alone
+	// in scheme://key@host, by its length; a parameter of an address; a password
+	// in the settings of a connection; the header of a request, and the token
+	// that it holds.
+	secretForms = []*regexp.Regexp{
+		regexp.MustCompile(`(://[^\s:/?#@]*:)[^\s/?#]+(@)`),
+		regexp.MustCompile(`(://)[^\s:/?#@]{16,}(@)`),
+		regexp.MustCompile(`(?i)([?&][a-z0-9_.-]*(?:key|token|secret|passw(?:or)?d|signature|sig)=)[^\s&#"'<>]+()`),
+		regexp.MustCompile(`(?i)(\bpass(?:word|wd)["']?\s*[=:]\s*["']?)[^\s,;&"']+()`),
+		regexp.MustCompile(`(?i)(\bauthorization["']?\s*[=:]\s*["'\[]*(?:(?:basic|bearer|token)\s+)?)[^\s,"'\]]+()`),
+		regexp.MustCompile(`()\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*()`),
+	}
 	// crash finds the line in which a Go process says why it ends. Every
 	// goroutine may follow it, hundreds of lines.
 	crash = regexp.MustCompile(`(?m)^(panic|fatal error|SIG[A-Z]+): `)
@@ -58,17 +74,27 @@ func kept(output string, environ []string) string {
 	}
 	text = unshown.ReplaceAllString(text, "")
 	var secrets []string
+	secret := func(value string) {
+		if len(value) < shortestSecret {
+			return
+		}
+		// As it is, in quotes (%q) and in an address.
+		quoted := strconv.Quote(value)
+		secrets = append(secrets, value, quoted[1:len(quoted)-1], url.QueryEscape(value), url.PathEscape(value))
+	}
 	for _, variable := range environ {
 		name, value, _ := strings.Cut(variable, "=")
+		if address, err := url.Parse(value); err == nil && address.User != nil {
+			password, _ := address.User.Password()
+			secret(password)
+		}
 		if !secretName.MatchString(name) {
 			continue
 		}
 		// A key of several lines is taken out line by line: a test may print
 		// it with something before each.
 		for line := range strings.Lines(value) {
-			if line = strings.TrimSpace(line); len(line) >= shortestSecret {
-				secrets = append(secrets, line)
-			}
+			secret(strings.TrimSpace(line))
 		}
 	}
 	// The longest first: a secret may hold another one.
@@ -76,7 +102,9 @@ func kept(output string, environ []string) string {
 	for _, secret := range secrets {
 		text = strings.ReplaceAll(text, secret, takenOut)
 	}
-	text = addressPassword.ReplaceAllString(text, "${1}"+takenOut+"@")
+	for _, form := range secretForms {
+		text = form.ReplaceAllString(text, "${1}"+takenOut+"${2}")
+	}
 	// Last, or half a secret would be left at the cut.
 	if over := len(text) - keptBytes; over > 0 {
 		text = "[…]" + strings.ToValidUTF8(text[over:], "")

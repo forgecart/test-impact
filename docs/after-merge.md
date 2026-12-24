@@ -74,6 +74,7 @@ A job may die or never start. Its tests have not run, and nothing says that they
 
 A test that fails here fails after its change has landed: no pull request is red for it. `testimpact tell` files an issue of the repository for it.
 It runs once, in a job of its own after all others: it needs `issues: write`, and no job that runs tests should hold that.
+Run it only when a job before it failed or was cut. It takes a run that names no failed test for one that gave no verdict, and files that.
 
 | the class `attribute` gave | label | while the issue is open, each further failure |
 |---|---|---|
@@ -93,20 +94,31 @@ It runs once, in a job of its own after all others: it needs `issues: write`, an
 
 ### What an issue shows, and secrets
 
-An issue shows what the test printed: its last 40 lines or, where its process crashed, 40 lines from the reason on, and 8,000 bytes of them at most.
+An issue shows what the test printed, where `record` and `run -rest` are given `-printed`: its last 40 lines or, where its process crashed, 40 lines from the reason on, and 8,000 bytes of them at most.
 That text, the test's name and the reason of its class are shown as code, so nothing in them is markup, names a person or refers to another issue.
 
 GitHub masks a secret in the log of a run, and nowhere else: not in an artifact, and not in an issue.
-So `record` and `run -rest` take secrets out of these lines before they write them to a file:
+So neither command keeps these lines without being asked, and both take secrets out before they write them to a file:
 
-- the value of an environment variable that is a secret by its name: it holds `token`, `secret`, `passw`, `passphrase` or `credential`, or one of its words is `auth`, `pass` or `pat`, or ends in `key` or `keys`. The case does not matter, and the value has eight characters or more;
-- the password in an address, `scheme://user:password@host`.
+- the value of an environment variable that is a secret by its name: it holds `token`, `secret`, `passw`, `passphrase`, `credential`, `webhook` or `cookie`, or one of its words is `auth`, `pass`, `pat`, `dsn` or `jwt`, or ends in `key` or `keys`, or it ends in `_pwd`. The case does not matter, and the value has eight characters or more. It is found in quotes and in an address too;
+- the password of an address that any variable holds, such as `DATABASE_URL`;
+- what the text itself shows to be a secret: the password in `scheme://user:password@host`, a key of 16 characters or more in `scheme://key@host`, a parameter such as `?api_key=`, what follows `password=`, the `Authorization` of a request, a JSON web token.
 
 They cannot tell a secret that a test reads from a file or gets from a server. So hand the tests of this run a secret only in a variable with such a name, and none that opens what a reader of the repository's issues and artifacts must not open.
 
 ### The job
 
-Two additions to the [workflow below](#a-complete-workflow). The job `judge` keeps what it judged, after its step `judge`:
+Three additions to the [workflow below](#a-complete-workflow). The job `record` keeps what a failed test printed. Without this the issues show no output, and all else in them stays:
+
+```diff
+-            testimpact record -module "$module" -plan "$plan" -shard "$shard/$shards" \
++            testimpact record -printed -module "$module" -plan "$plan" -shard "$shard/$shards" \
+               -out "shards/$slug.$shard.json.gz" || status=1
+-            testimpact run -rest -plan "$plan" -shard "$shard/$shards" \
++            testimpact run -rest -printed -plan "$plan" -shard "$shard/$shards" \
+```
+
+The job `judge` keeps what it judged, after its step `judge`:
 
 ```yaml
       - if: ${{ !cancelled() && steps.judge.outputs.slug != '' }}

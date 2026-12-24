@@ -9,6 +9,9 @@ package main
 // in it what the run itself found out: whether it fails again or passed when
 // it ran again (attribute.go), the landing that broke it, what it printed.
 //
+// It is for a run that ended red: one that names no failed test it takes for one
+// that gave no verdict.
+//
 // How urgent an issue is follows from the class alone (urgencyOf). A test
 // that a landing broke is the most urgent: every later plan of its module
 // picks it, and every one of those gates is red. A test that passed when it
@@ -639,13 +642,18 @@ func (t *teller) alone(f finding, filed int) error {
 func (t *teller) again(f finding, open issue) error {
 	said := []string{open.Body}
 	if open.Comments > 0 {
-		comments, err := list[struct{ Body string }](t, fmt.Sprintf("/issues/%d/comments?per_page=100", open.Number), 0)
+		comments, err := list[struct {
+			Body string
+			User struct{ Login string }
+		}](t, fmt.Sprintf("/issues/%d/comments?per_page=100", open.Number), 0)
 		if err != nil {
 			return err
 		}
 		for _, c := range comments {
-			// What others write there says nothing of a sighting.
-			if strings.HasPrefix(c.Body, seenIn) {
+			// What others write there says nothing of a sighting: in a public
+			// repository anyone may, and the page of a run is known before it
+			// ends.
+			if strings.EqualFold(c.User.Login, t.creator) && strings.HasPrefix(c.Body, seenIn) {
 				said = append(said, c.Body)
 			}
 		}

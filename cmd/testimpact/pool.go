@@ -616,7 +616,7 @@ func (p *pool) finish(e ended) (again *waiting) {
 	}
 	_, _ = fmt.Fprintf(r.stdout, "testimpact: recorded %s %s: %s, %d ms, %d functions, %d files opened, %s, %d MiB, %d ms of processor\n",
 		p.dir, t.name, state, rec.Millis, len(rec.Funcs), len(rec.Read), where, rec.PeakKiB/kib, rec.CPUMillis)
-	if !rec.Passed {
+	if !rec.Passed && r.printed {
 		// What tell shows in its issue (Test.Output).
 		rec.Output = kept(output, os.Environ())
 	}
