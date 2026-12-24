@@ -1016,7 +1016,8 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 // touches now or to code that the change changes too, or does not say whether
 // it can (olduse.go; but at the level stale=came), a file of the task runner whose
 // targets run as before (asBefore; one that is not the module's own, where a
-// recorded test opened it; toldSince asks the other files a test opened), or a
+// recorded test opened it; toldSince asks the other files a test opened), where
+// the test's code may open it (inputuse.go), or a
 // data file that a test file of the test's package embeds (pickTestEmbedded),
 // which reach a test by what its record says it opened, or a file in or under a
 // package that came after the map's commit, which no record knows: one that no
@@ -1141,7 +1142,14 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 			// But nx.json, and the file of a project the module is none of,
 			// are of every module: where no recorded test of this one opened
 			// the file, an older record is trusted as for any other.
-			ask(c.Path, ", which reaches a test by what its record says it opened", every)
+			// What the test may open now its code says (inputuse.go).
+			pickOlder(c.Path, func(at int) string {
+				now := s.opensNow(c.Path)[at]
+				if now == "" {
+					return ""
+				}
+				return "touches " + c.Path + ", which reaches a test by what its record says it opened, and " + now
+			})
 			continue
 		}
 		// A file in or under a package that came after the map's commit is

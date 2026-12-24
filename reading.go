@@ -88,6 +88,11 @@ type reading struct {
 	// file of a database can reach them by (usesNow).
 	oldCode *oldCode
 	oldUses map[string]map[int]string
+	// openers is the code of the packages named by its key, by what it says of the
+	// files it opens (openersOf), and oldOpens why the tests with an older record
+	// may open each changed file of the task runner (opensNow).
+	openers  map[string]*openers
+	oldOpens map[string]map[int]string
 }
 
 // newReading reads what every selection of in starts from: the map's index,
@@ -104,6 +109,7 @@ func newReading(in Input) *reading {
 		changes: map[changeKey]kept[changeRead]{}, users: map[usersKey]kept[[]fileUses]{}, landings: map[string]kept[landingRead]{}, answers: map[question]kept[any]{},
 		grew:     map[string]kept[bool]{},
 		nameUses: map[string]*nameUses{}, dbReaches: map[string]*dbReach{}, oldUses: map[string]map[int]string{}, counted: map[string]Input{},
+		openers: map[string]*openers{}, oldOpens: map[string]map[int]string{},
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {

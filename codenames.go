@@ -121,6 +121,8 @@ type codeIndex struct {
 	clauses map[string][]string
 	kept    map[string][]byte
 	units   []*codeUnit
+	// each, where it is set, is told of every declaration as it is read.
+	each func(f *codeFile, u *codeUnit, node ast.Node)
 	// queries are the typed queries by name, outs the query files of each
 	// package sqlc generates, by its directory.
 	queries map[string][]*codeUnit
@@ -925,6 +927,9 @@ func (f *codeFile) unit(node ast.Node, name string, kind byte) *codeUnit {
 	r := &unitReader{codeFile: f, u: u, seen: map[mention]bool{}, parts: map[ast.Node]bool{}}
 	r.local, r.foreign = f.locals(node)
 	ast.Walk(r, node)
+	if f.ix.each != nil {
+		f.ix.each(f, u, node)
+	}
 	return u
 }
 
@@ -1721,9 +1726,10 @@ func (ix *codeIndex) startUnits() map[string][]*codeUnit {
 // codeStart is what a unit of start code does when it runs: the variables it
 // may leave something in, and the units that count as run by every test of a
 // binary that links it: all it names where it opens a database, and
-// otherwise what it hands to code outside the workspace.
+// otherwise what it hands to code outside the workspace. ran is the unit itself
+// and what it calls.
 type codeStart struct {
-	keeps, roots []*codeUnit
+	keeps, roots, ran []*codeUnit
 }
 
 // startOf follows the calls of a unit of start code: of a function by its
@@ -1791,5 +1797,6 @@ func (ix *codeIndex) startOf(u *codeUnit) *codeStart {
 	if opens {
 		s.roots = append(s.roots, u)
 	}
+	s.ran = queue
 	return s
 }
