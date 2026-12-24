@@ -623,7 +623,11 @@ func newOpenPath(s string) openPath {
 	if path.Ext(path.Base(s)) != "" {
 		parts = parts[:len(parts)-1]
 	}
-	named := func(i int) bool { return strings.Trim(parts[i], ".") != "" && !strings.ContainsAny(parts[i], pathOpen) }
+	named := func(i int) bool {
+		// Of a line of words the last one before the "/" alone belongs to a path.
+		part := parts[i][strings.LastIndexAny(parts[i], " \t\n")+1:]
+		return strings.Trim(part, ".") != "" && !strings.ContainsAny(part, pathOpen)
+	}
 	end := len(parts)
 	for end > 0 && !named(end-1) {
 		end--

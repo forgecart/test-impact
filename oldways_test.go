@@ -155,6 +155,8 @@ func TestAnOldRecordRunsForAnSQLFileByThePathToIt(t *testing.T) {
 		{name: "by its path without the end", body: "println(\"seeds/ask\")", files: seeds, want: ops},
 		{name: "by a path to another file without the end", body: "println(\"more/ask\")", files: seeds},
 		{name: "a folder of its name alone", body: "println(\"seeds\")", files: seeds},
+		{name: "a line of words that ends in such a name", body: "println(\"%q is no path of a folder, such as libs/ops/\")", files: seeds},
+		{name: "a line of words that ends in a path", imports: format, body: of + "fmt.Sprintf(\"psql -f %s/seeds/%s.sql\", x, x)", files: seeds, want: ops},
 		{name: "in the testdata of its package", imports: join, body: of + "filepath.Join(x, \"seeds\")", files: map[string]string{"e2e/a/testdata/seeds/ask.sql": asks}, want: "may open e2e/a/testdata/seeds/ask.sql, " + namesTasks},
 		{name: "in the testdata of another package", imports: join, body: of + "filepath.Join(x, \"seeds\")", files: others},
 		{name: "in the testdata of another package, by its name without the end", body: "println(\"ask\")", files: others},
