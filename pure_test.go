@@ -73,6 +73,8 @@ func pureTree(v string) map[string]string {
 			"func FirstOf(msgs ...string) *Error { return New(NotFound, msgs[0]) }\n\n" +
 			"func Passed(msgs ...string) *Error { return Joined(msgs...) }\n\n" +
 			"func HookedAll(code Code, hooks ...func()) *Error { return New(code, \"hooked\") }\n\n" +
+			"type Four *[4]int\n\nfunc AsFour(xs ...int) Four { return Four(xs) }\n\n" +
+			"type Pair = *[2]byte\n\nfunc AsPair(b []byte) Pair { return Pair(b) }\n\n" +
 			"func Same[T any](v T) T { return v }\n\n" +
 			"func First(msgs []string) *Error { return New(NotFound, msgs[0]) }\n\n" +
 			"func Named() (err *Error) { return New(NotFound, \"named\") }\n\n" +
@@ -403,6 +405,19 @@ func TestAnInitialiserThatIsNotPureReachesEveryLinker(t *testing.T) {
 			old:  "var pattern = regexp.MustCompile(digits)",
 			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.FirstOf()",
 			why:  "the initialiser of made is not pure: it calls g.FirstOf, whose result is not pure: it evaluates msgs[0], which may fail or act at run time",
+		},
+		{
+			// The slice is too short, and every process of the binary dies.
+			name: "a variadic function of the workspace that makes its slice a pointer to an array",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.AsFour(1, 2, 3, 4)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.AsFour(1, 2, 3)",
+			why:  "the initialiser of made is not pure: it calls g.AsFour, whose result is not pure: it calls Four, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a function of the workspace that makes a slice a pointer to an array, by an alias",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.AsPair([]byte(\"ab\"))",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.AsPair([]byte(\"a\"))",
+			why:  "the initialiser of made is not pure: it calls g.AsPair, whose result is not pure: it calls Pair, which is not known to act on its arguments alone",
 		},
 		{
 			name: "a variadic function of the workspace that takes functions",
