@@ -1018,9 +1018,11 @@ Such a file does keep the job of every module that builds with the package besid
   Such a line may run a program over any file. So in a repository that has one, every changed Go file keeps these jobs, as any other changed file does.
 - The package embeds it with `//go:embed`, or may, for some of the package's code is not in the tree or does not parse.
 - It is a symbolic link, or one of the repository leads to it or, where it lies below the package, to a directory above it.
-- It lies below the package, in a module that `go.work` does not use, or in one that a `replace` takes for a module of another path. A package may then import it by a path that does not say where it lies.
-  In `go.work` or the `go.mod` of a module it uses, a `replace` by an absolute path, one outside the repository or one over a symbolic link may take any module.
-- It lies below the package, and a program that a `tool` line of a `go.mod` names builds with it. In a workspace `go tool` runs the tools of every module.
+- It lies below the package, in a module that `go.work` does not use.
+- It lies below the package, and code whose imports `prune` does not read may lead to it. It reads those of the modules of `go.work`, each by the path that says its directory.
+  So these jobs stay in a repository where a `go.mod` or `go.work` file replaces another path by a directory, or takes in a directory that is no module of `go.work`. They stay too where a module of another repository requires one of the workspace.
+  A file for `-modfile` counts with any `replace` by a directory, and so does the `go.mod` of a module outside `go.work` that has a `tool` line. Without one, such a module speaks for itself alone.
+- It lies below the package, and a program that a `tool` line of a `go.mod` names builds with it, or with code that is not in the repository. In a workspace `go tool` runs the tools of every module.
 - It imports other packages than before from outside the standard library, and the `go.mod` of the module replaces the file's module by its directory. `go mod tidy` then counts what the file imports for the module's `go.sum`, and `go mod tidy -diff` can fail.
 
 A renamed file counts under both names.
@@ -1029,7 +1031,7 @@ A renamed file counts under both names.
 
 - A linter that opens the test files of the packages a module imports. Name what it opens as an input of the target in the module's project file, such as `{workspaceRoot}/libs/store/*_test.go`: `prune` takes the path up to its first star, and a change there keeps the module's job. `jobInputs` takes a single file or a whole directory, and keeps every job.
 - A program of the module that `./...` passes over, for it lies under `testdata` or a directory whose name starts with `_` or `.`, and that a check of the job names (`go vet ./testdata/prog`). What only such a program imports is not counted: name it as an input too.
-- A program of another module that a target or a script starts, such as a generator, with no `//go:generate` line and no `tool` line that says so. Name its code, and what it reads, as an input of the target or in `jobInputs`. An entry in `generated.from` keeps a job only where the file lies in or below a package that the module builds with.
+- A program of another module that a target or a script starts, such as a generator, unless a `//go:generate` line or a `tool` line of the module's own `go.mod` says so. Name its code, and what it reads, as an input of the target or in `jobInputs`. An entry in `generated.from` keeps a job only where the file lies in or below a package that the module builds with.
 - A package that a module imports through a symbolic link, by the path that a `replace` gives its module, or from a module that `go.work` does not use. Where it lies below no package that the module builds with, name its directory in `jobInputs`.
 - All that `go mod tidy` reads. It also takes the `go.mod` of each replaced module, and packages that only the tests of the packages a module builds with import. Where it is checked, check it for every module in a job of its own.
 

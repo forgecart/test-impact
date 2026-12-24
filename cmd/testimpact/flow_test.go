@@ -93,9 +93,11 @@ type clone struct {
 	// covdataFails makes it fail.
 	covdata      [][]string
 	covdataFails bool
-	// work is what go list answers for the packages of the workspace.
-	work   string
-	binary map[string]testRun
+	// work is what go list answers for the packages of the workspace, and graph
+	// what go mod graph does; brokenGraph makes that one give no answer.
+	work, graph string
+	brokenGraph bool
+	binary      map[string]testRun
 	// links are the modules the command itself is built with.
 	links []string
 	// blind is set when the command cannot read what it is built with.
@@ -342,6 +344,11 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 			return nil, refused
 		}
 		return c.asked(c.work, args), nil
+	case line == "env GOFLAGS= go mod graph":
+		if c.brokenGraph {
+			return nil, refused
+		}
+		return []byte(c.graph), nil
 	case name == "env" && strings.Contains(line, " go list -m "):
 		return resolveLikeGo(dir)
 	case strings.HasPrefix(line, "go list "):

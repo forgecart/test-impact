@@ -40,15 +40,17 @@ func (w *realWorkspace) goIn(dir string, args ...string) error {
 	return nil
 }
 
-// servesDep makes the go command take modules from a proxy of the test's own,
-// which has one, example.org/dep at v1.0.0.
-func (w *realWorkspace) servesDep() {
+// serves makes the go command take modules from a proxy of the test's own, which
+// has one, example.org/<name> at v1.0.0: a go.mod with the lines required, and a
+// Go file.
+func (w *realWorkspace) serves(name, required, body string) {
 	w.t.Helper()
-	const mod = "module example.org/dep\n\ngo 1.27\n"
+	module := "example.org/" + name
+	mod := "module " + module + "\n\ngo 1.27\n" + required
 	var zipped bytes.Buffer
 	archive := zip.NewWriter(&zipped)
-	for name, text := range map[string]string{"go.mod": mod, "dep.go": "package dep\n"} {
-		file, err := archive.Create("example.org/dep@v1.0.0/" + name)
+	for file, text := range map[string]string{"go.mod": mod, name + ".go": body} {
+		file, err := archive.Create(module + "@v1.0.0/" + file)
 		if err == nil {
 			_, err = file.Write([]byte(text))
 		}
@@ -60,7 +62,7 @@ func (w *realWorkspace) servesDep() {
 		w.t.Fatalf("pack the module: %v", err)
 	}
 	proxy := filepath.Join(w.dir, "proxy")
-	versions := filepath.Join(proxy, "example.org", "dep", "@v")
+	versions := filepath.Join(proxy, "example.org", name, "@v")
 	if err := os.MkdirAll(versions, 0o700); err != nil {
 		w.t.Fatalf("make the proxy: %v", err)
 	}
@@ -134,7 +136,7 @@ func TestTheJobThatATestFileOfAnotherModuleBreaksStays(t *testing.T) {
 				"libs/b/y/y.go": "package y\n\nimport _ \"example.org/dep\"\n",
 			},
 			prepare: func(w *realWorkspace) error {
-				w.servesDep()
+				w.serves("dep", "", "package dep\n")
 				for _, module := range []string{"libs/b", "libs/a"} {
 					if err := w.goIn(module, "mod", "tidy"); err != nil {
 						return err
@@ -208,11 +210,11 @@ func TestTheJobThatATestFileOfAnotherModuleBreaksStays(t *testing.T) {
 			},
 			changed: map[string]string{"libs/b/x/more/more.go": "package more\n"},
 			check:   func(w *realWorkspace) error { return w.goIn("libs/a", "build", "./...") },
-			why:     "libs/b/x/more/more.go changed, in the package libs/b/x that the module builds with: a replace of libs/a/go.mod may take its module in by another path",
+			why:     "libs/b/x/more/more.go changed, in the package libs/b/x that the module builds with: libs/a/go.mod takes in a module whose imports are not read, and which may import its package",
 		},
 		{
-			// go.work uses neither fork nor own. The map knows both, and not that
-			// own imports more: a landing has it do so.
+			// go.work uses neither fork nor own, and own came to import more
+			// since the map was recorded.
 			name: "a package of a module outside go.work came to import it",
 			files: map[string]string{
 				"go.work":               neighbours["go.work"] + "\nreplace (\n\texample.org/fork => ./fork\n\t" + fixturePrefix + "own => ./own\n)\n",
@@ -227,7 +229,7 @@ func TestTheJobThatATestFileOfAnotherModuleBreaksStays(t *testing.T) {
 			landed:  map[string]string{"own/own.go": "package own\n\nimport \"" + fixturePrefix + "libs/b/x/more\"\n\nfunc Own() int { return more.More() }\n"},
 			changed: map[string]string{"libs/b/x/more/more.go": "package more\n"},
 			check:   func(w *realWorkspace) error { return w.goIn("libs/a", "build", "./...") },
-			why:     "libs/b/x/more/more.go changed, in the package libs/b/x/more that the module builds with",
+			why:     "libs/b/x/more/more.go changed, in the package libs/b/x that the module builds with: go.work takes in a module whose imports are not read, and which may import its package",
 		},
 		{
 			// The tool line stands in the go.mod of libs/b, and go tool runs
@@ -240,7 +242,23 @@ func TestTheJobThatATestFileOfAnotherModuleBreaksStays(t *testing.T) {
 			},
 			changed: map[string]string{"libs/b/x/more/more.go": "package more\n"},
 			check:   func(w *realWorkspace) error { return w.goIn("libs/a", "tool", "say") },
-			why:     "libs/b/x/more/more.go changed, in the package libs/b/x that the module builds with: a tool that libs/b/go.mod names builds with its package, and go tool may run it here",
+			why:     "libs/b/x/more/more.go changed, in the package libs/b/x that the module builds with: a tool that libs/b/go.mod names may build with its package, and go tool may run it here",
+		},
+		{
+			// It is built with the package as the workspace has it. go tool
+			// writes the go.sum before the map is recorded.
+			name: "a program of another repository, which a tool line names, imports it",
+			files: map[string]string{
+				"libs/a/go.mod":         neighbours["libs/a/go.mod"] + "\ntool example.org/gen\n\nrequire example.org/gen v1.0.0\n",
+				"libs/b/x/more/more.go": "package more\n\nfunc More() {}\n",
+			},
+			prepare: func(w *realWorkspace) error {
+				w.serves("gen", "\nrequire "+fixturePrefix+"libs/b v1.0.0\n", "package main\n\nimport \""+fixturePrefix+"libs/b/x/more\"\n\nfunc main() { more.More() }\n")
+				return w.goIn("libs/a", "tool", "gen")
+			},
+			changed: map[string]string{"libs/b/x/more/more.go": "package more\n"},
+			check:   func(w *realWorkspace) error { return w.goIn("libs/a", "tool", "gen") },
+			why:     "libs/b/x/more/more.go changed, in the package libs/b/x that the module builds with: example.org/gen@v1.0.0 requires " + fixturePrefix + "libs/b@v1.0.0, and may import its package",
 		},
 	}
 	for _, c := range cases {
