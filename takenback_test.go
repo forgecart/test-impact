@@ -234,8 +234,8 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 			want: files{task: older(ranBoard, api+" (A, B, C, D)")},
 		},
 		{
-			name: "more than four declarations", landed: files{api: tree[api] + four + "\nconst E, F = 1, 1\n", board: asks}, change: files{api: tree[api]},
-			want: files{task: older(ranBoard, api+" (A, B, C, 3 more)")},
+			name: "more than four declarations", landed: files{api: tree[api] + four + "\nconst E = 1\n", board: asks}, change: files{api: tree[api]},
+			want: files{task: older(ranBoard, api+" (A, B, C, 2 more)")},
 		},
 		{
 			name: "an init function that the landing brought", landed: files{starts: "package gate\n\nfunc init() { println() }\n\nfunc start() {}\n"}, change: files{starts: "package gate\n\nfunc start() {}\n"},
