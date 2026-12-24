@@ -501,10 +501,11 @@ func TestAnInitFunctionThatOnlyALandingHoldsIsReadThere(t *testing.T) {
 }
 
 // What the change took back of a file is read once for a plan: not again for
-// each test that runs for it, nor for the selections at other levels.
+// each test that runs for it, nor for the selections at other levels. So is a
+// test file that a landing changed too, which is judged from two versions.
 func TestAPlanReadsAFileTakenBackOnce(t *testing.T) {
 	t.Parallel()
-	const file, came = "libs/host/gate/count.go", "libs/host/gate/more.go"
+	const file, came, test = "libs/host/gate/count.go", "libs/host/gate/more.go", "e2e/host/host_test.go"
 	// The change leaves More as the landing wrote it.
 	counts := func(n, more string) string {
 		return "package gate\n\nfunc Count() int { return " + n + " }\n\nfunc More() int { return " + more + " }\n"
@@ -518,13 +519,14 @@ func TestAPlanReadsAFileTakenBackOnce(t *testing.T) {
 		}
 		addFunc(m, file+"#Count", counting...)
 		in := landing{
-			map[string]string{file: counts("2", "2"), came: "package gate\n\nfunc Came() {}\n"}, map[string]string{file: counts("1", "2"), came: ""},
+			map[string]string{file: counts("2", "2"), came: "package gate\n\nfunc Came() {}\n", test: edit(t, tree[test], "helper() {}", "helper() { println() }")},
+			map[string]string{file: counts("1", "2"), came: "", test: tree[test]},
 		}.input(t, m, tests, treeWith(tree, map[string]string{file: counts("1", "1")}))
 		trees, asked := in.Source.(landedSource), map[string]int{}
 		in.Source = countedSource{source: trees.source, base: trees.base, asked: asked}
 		in = withTrust(in, map[testimpact.RuleID][]string{testimpact.RuleStale: {"db+came", "came"}})
-		if got := len(selectPlan(t, in).Picks); got != count {
-			t.Errorf("picked %d tests, want the %d that count", got, count)
+		if got := len(selectPlan(t, in).Picks); got != count+1 {
+			t.Errorf("picked %d tests, want the %d that count and the one that names helper", got, count)
 		}
 		clear(asked)
 		plan := testimpact.SelectAfter(testimpact.Plan{}, in)
