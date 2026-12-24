@@ -84,11 +84,10 @@ type textFile struct {
 	// types are the types of a test file by name, and aliases the type that
 	// each alias among them stands for, where a method may be declared on it
 	// (carriesMethods). made are its variables whose initialisers call or
-	// receive (inert), but for those with a blank name among their names,
-	// which are in blank.
-	types       map[string]*textUnit
-	aliases     map[string]string
-	made, blank []*textUnit
+	// receive (inert).
+	types   map[string]*textUnit
+	aliases map[string]string
+	made    []*textUnit
 	// whole stands for a file that does not parse: all its text.
 	whole *textUnit
 }
@@ -152,16 +151,10 @@ func (ix *textIndex) readText(dir string, parsed parsedFile, structs func(name s
 					if value == nil || s.Type != nil || len(s.Values) > 0 {
 						value = f.unit(s, test)
 					}
-					blank := false
 					for _, name := range s.Names {
 						f.decls[name.Name] = value
-						blank = blank || name.Name == "_"
 					}
-					switch {
-					case !test || d.Tok != token.VAR || inert(s, nilConversions{isStruct: structs, bare: true}):
-					case blank:
-						f.blank = append(f.blank, value)
-					default:
+					if test && d.Tok == token.VAR && !inert(s, nilConversions{isStruct: structs, bare: true}) {
 						f.made = append(f.made, value)
 					}
 				case *ast.TypeSpec:
@@ -279,8 +272,8 @@ type testText struct {
 	// their types and by their own.
 	methods        []*textMethod
 	byType, byName map[string][]*textMethod
-	// whole, made and blank are those of the files (textFile).
-	whole, made, blank []*textUnit
+	// whole and made are those of the files (textFile).
+	whole, made []*textUnit
 	// start is the walk over what every test runs before its own function
 	// (startOf).
 	start *textWalk
@@ -326,7 +319,7 @@ type textIndex struct {
 	// sent are what each statement a test sent names (statement), read once
 	// for every test that sent it.
 	sent map[string]*textNames
-	// walks counts the walks made: one from each unit asked for, and two for
+	// walks counts the walks made: one from each unit asked for, and one for
 	// what every test of a package runs first (startOf); this package's
 	// tests hold it to that.
 	walks int
@@ -452,7 +445,7 @@ func (ix *textIndex) testsOf(dir string) *testText {
 	t.aside = own == nil
 	implied, parsed := interfaceMethods(sources(others), nil)
 	for _, f := range files {
-		t.made, t.blank = append(t.made, f.made...), append(t.blank, f.blank...)
+		t.made = append(t.made, f.made...)
 		for _, units := range []map[string]*textUnit{f.decls, f.types} {
 			for name, unit := range units {
 				if name != "_" {
@@ -483,8 +476,8 @@ func (ix *textIndex) testsOf(dir string) *testText {
 // came by: those it met by themselves, those that were selected, and all.
 type textWalk struct {
 	// found are the objects named by the text that the walk goes through, and
-	// lent those named by what only other code may call (lends, startOf) and by
-	// what that leads to: the test may not run it.
+	// lent those named by what is lent (lends, startOf) and by what that leads
+	// to: nothing says that the test runs a statement on them.
 	found, lent          *textNames
 	met, selected, names map[string]bool
 	// before is a walk whose names count as met; nil for none.
@@ -591,30 +584,25 @@ func (ix *textIndex) walk(t *testText, start, lent []*textUnit, before *textWalk
 // its own function, or may run whatever its function names:
 //
 //   - each init function and TestMain;
-//   - an initialiser that calls or receives where a name of its specification
-//     is blank, which no test can name;
+//   - each initialiser that calls or receives: it may put a function into a
+//     field or a variable of any name, where a test calls it;
 //   - each method that code outside the test files may call and whose type is
 //     not the test files' own: a value of it may come from any code (as
-//     testRefs.lent has it);
-//   - the methods that any other initialiser leads to which calls or receives:
-//     it may hand such code a value of each type it names. What else it names
-//     is not counted, for it says more of the tests that name its variable
-//     than of every test. A test that selects a name it has met reaches the
-//     declaration of that name (walk).
+//     testRefs.lent has it).
 //
-// All but the first are lent.
+// All but the first are lent. The strings of an initialiser may be the cases
+// of a test, which only the tests send that name its variable.
 func (ix *textIndex) startOf(t *testText) *textWalk {
 	if t.start != nil {
 		return t.start
 	}
-	before := ix.walk(t, t.made, nil, nil)
-	lent := slices.Clone(t.blank)
+	lent := slices.Clone(t.made)
 	for _, m := range t.methods {
-		if m.called && m.types == nil || before.selects(m) || before.lends(m) {
+		if m.called && m.types == nil {
 			lent = append(lent, m.unit)
 		}
 	}
-	t.start = ix.walk(t, slices.Concat(t.whole, t.funcs["TestMain"], t.funcs["init"]), lent, before)
+	t.start = ix.walk(t, slices.Concat(t.whole, t.funcs["TestMain"], t.funcs["init"]), lent, nil)
 	return t.start
 }
 
@@ -909,13 +897,13 @@ func nameUse(cfg *Config, m *Map, src TextSource) *textIndex {
 		// was only handed because it was opened while the test ran beside
 		// other tests (Test.ReadBeside) may be another test's, or its own:
 		// the record cannot tell. Nor can the text of the package's test
-		// files tell of a method that is lent whether the test runs it
-		// (textWalk). What these name is taken wherever a name can only add
-		// to what runs the test, which is everywhere but one place: a test
-		// on the shared database whose record names nothing runs for every
-		// migration, and names it may not owe to its own code would have it
-		// judged by them alone. There the handed names are added to names of
-		// the test's own, and never stand in their place.
+		// files tell whether the test runs what is lent to it (textWalk).
+		// What these name is taken wherever a name can only add to what runs
+		// the test, which is everywhere but one place: a test on the shared
+		// database whose record names nothing runs for every migration, and
+		// names it may not owe to its own code would have it judged by them
+		// alone. There the handed names are added to names of the test's own,
+		// and never stand in their place.
 		var handed []*textNames
 		for _, file := range t.Read {
 			if strings.HasSuffix(file, ".sql") {

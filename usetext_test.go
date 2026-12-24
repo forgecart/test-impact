@@ -69,9 +69,9 @@ func TestATestFilesInitAndTestMainAreReadOnceForEveryTest(t *testing.T) {
 			t.Errorf("%s names %q, want %q", test.Name, got, want)
 		}
 	}
-	// One walk from each test function, and two for what every test runs
+	// One walk from each test function, and one for what every test runs
 	// first.
-	if got, want := walks, count+2+2; got != want {
+	if got, want := walks, count+2+1; got != want {
 		t.Errorf("walks of the text = %d, want %d", got, want)
 	}
 }
@@ -492,14 +492,14 @@ func TestQuiet(t *testing.T) {}
 		map[string]string{"TestRunsIt": "actors tasks", "TestQuiet": "actors tasks"},
 	},
 	{
-		"a function, a constant and a variable that an initialiser puts into fields of their names, for the tests that select them",
+		"a function, a constant and a variable that an initialiser puts into fields, of any name, for every test",
 		map[string]string{"a_test.go": goFile("shop", `type till struct {
-	empty       func()
-	rows, lines string
+	run      func()
+	one, two string
 }
 
-func fill(h *till, run func(), one, other string) bool {
-	h.empty, h.rows, h.lines = run, one, other
+func fill(h *till, run func(), one, two string) bool {
+	h.run, h.one, h.two = run, one, two
 	return true
 }
 
@@ -513,15 +513,15 @@ const rows = "tasks"
 
 var lines = "audit"
 
-func TestFunction(t *testing.T) { open.empty() }
+func TestFunction(t *testing.T) { open.run() }
 
-func TestConstant(t *testing.T) { pg.Exec("DELETE FROM " + open.rows) }
+func TestConstant(t *testing.T) { pg.Exec("DELETE FROM " + open.one) }
 
-func TestVariable(t *testing.T) { pg.Exec("DELETE FROM " + open.lines) }
+func TestVariable(t *testing.T) { pg.Exec("DELETE FROM " + open.two) }
 
-func TestNeither(t *testing.T) { _ = open }
+func TestQuiet(t *testing.T) {}
 `)},
-		map[string]string{"TestFunction": "actors", "TestConstant": "tasks", "TestVariable": "audit", "TestNeither": ""},
+		map[string]string{"TestFunction": "actors audit tasks", "TestConstant": "actors audit tasks", "TestVariable": "actors audit tasks", "TestQuiet": "actors audit tasks"},
 	},
 	{
 		"a constant that the package's code puts into a field of its name as the process starts, for the tests that select it",
@@ -539,7 +539,7 @@ func TestNeither(t *testing.T) { _ = All }
 		map[string]string{"TestHeld": "holds", "TestNeither": ""},
 	},
 	{
-		"what an initialiser names itself, for the tests that name its variable",
+		"what an initialiser that calls names itself, for every test",
 		map[string]string{"a_test.go": goFile("shop", `func listed(all ...string) []string { return all }
 
 var emptied = listed("actors", "tasks")
@@ -552,7 +552,7 @@ func TestEmpties(t *testing.T) {
 
 func TestQuiet(t *testing.T) {}
 `)},
-		map[string]string{"TestEmpties": "actors tasks", "TestQuiet": ""},
+		map[string]string{"TestEmpties": "actors tasks", "TestQuiet": "actors tasks"},
 	},
 	{
 		"what the initialiser of a variable without a name calls, for every test",
@@ -1016,8 +1016,16 @@ func TestWhatOnlyOtherCodeMayCallNeverStandsAlone(t *testing.T) {
 			"type double struct{}\n\nfunc (double) Run() { pg.Exec(\"DELETE FROM actors\") }\n\nfunc init() { Register(double{}) }", "", "",
 		},
 		{
-			"what the initialiser of a variable without a name calls",
-			"var _ = prepare()\n\nfunc prepare() bool { pg.Exec(\"DELETE FROM actors\"); return true }", "", "",
+			"what an initialiser calls",
+			"var ready = prepare()\n\nfunc prepare() bool { pg.Exec(\"DELETE FROM actors\"); return true }", "", "",
+		},
+		{
+			"a function that an initialiser puts into a field of another name",
+			"type till struct{ run func() }\n\nvar open = &till{}\n\nvar filled = fill(empty)\n\nfunc fill(run func()) bool { open.run = run; return true }\n\nfunc empty() { pg.Exec(\"DELETE FROM actors\") }", "open.run()", "",
+		},
+		{
+			"a function that an initialiser puts into a field of its name, which the test selects",
+			"type till struct{ empty func() }\n\nvar open = &till{}\n\nvar filled = fill(empty)\n\nfunc fill(run func()) bool { open.empty = run; return true }\n\nfunc empty() { pg.Exec(\"DELETE FROM actors\") }", "open.empty()", "actors",
 		},
 		{
 			"a method by the name of a type that a type of the test holds",
