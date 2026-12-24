@@ -403,7 +403,7 @@ func TestAMethodOfATypeThatMayStandInAFileNotReadIsFollowed(t *testing.T) {
 }
 
 // A landing since the map's commit is judged alike, for which records are
-// older than their code: a migration of the change picks those again.
+// older than their code (probeOlder).
 func TestALandingThatTookAMethodWithItsTypeLeavesTheRecordsOfOtherCode(t *testing.T) {
 	t.Parallel()
 	const desk = "package desk\n\nimport \"example.com/repo/libs/queue\"\n\nfunc Read(q queue.Lister) int { return q.Jobs() }\n"
@@ -421,17 +421,17 @@ func TestALandingThatTookAMethodWithItsTypeLeavesTheRecordsOfOtherCode(t *testin
 			if c.body == "" {
 				delete(updated, "libs/queue/fast.go")
 			}
-			updated["db/migrations/team/2.sql"] = "CREATE TABLE marks (id int PRIMARY KEY);\n"
-			plan := selectPlan(t, testimpact.Input{
+			in := testimpact.Input{
 				Config: exampleConfig(t),
 				Map: testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
 					{Test: testimpact.Test{Package: "e2e/x", Name: "TestDesk", Passed: true}, Funcs: []string{"libs/desk/desk.go#Read"}},
 				}, map[string]testimpact.Package{"e2e/x": {Imports: []string{"libs/desk"}}, "libs/desk": {Imports: []string{"libs/queue"}}, "libs/queue": {}}),
-				Tests:   map[string][]string{"e2e/x": {"TestDesk"}},
-				Source:  source{old: old, updated: updated},
-				Changes: []testimpact.Change{{Path: "db/migrations/team/2.sql", Status: 'A'}},
-				Since:   []testimpact.Change{{Path: "libs/queue/fast.go", Status: c.status}},
-			})
+				Tests:  map[string][]string{"e2e/x": {"TestDesk"}},
+				Source: source{old: old, updated: updated},
+				Since:  []testimpact.Change{{Path: "libs/queue/fast.go", Status: c.status}},
+			}
+			probeOlder(&in, updated)
+			plan := selectPlan(t, in)
 			if got := len(plan.Picks) > 0; got != c.want {
 				t.Errorf("picked %+v, want TestDesk: %v", plan.Picks, c.want)
 			}

@@ -52,10 +52,12 @@
 // than the code they now run, and such a test is picked for that only
 // where a file of the change says what no record can answer: a migration,
 // a fixture or the roles, which reach a test by what its record says it
-// used of its database, a file of the task runner that would run every test did
-// its targets not run as before (SameRuns, onlyGrew; nx.json, or the file of a
-// project the module is none of, only where a recorded test of the module opened
-// it), or a data file that a test file of the test's package embeds
+// used of its database, where the test's code can come to a use of what the
+// file touches now, or does not say whether it can (olduse.go), a file of the
+// task runner that would run every test did its targets not run as before
+// (SameRuns, onlyGrew; nx.json, or the file of a project the module is none of,
+// only where a recorded test of the module opened it), or a data file that a
+// test file of the test's package embeds
 // (embedreaders.go), which reach one by what its record says it opened,
 // or a file in or under a package that came between
 // M and B: one of which M holds no Go file that the tests are built with but
@@ -213,7 +215,8 @@
 //     in the files since the map's commit (the cheapest test of a binary
 //     that the rule of init functions above picks for its start is none).
 //     Of the others only those run that used what Seed's writes reach
-//     (dbuse.go has every fallback);
+//     (dbuse.go has every fallback). Where the record is older than the code
+//     the test runs, the names in that code count beside it (olduse.go);
 //   - its own test function changed, or that of a test whose name it hands
 //     on in a package whose test files start a test in a child process
 //     (startsTests); it names, directly or through other declarations of its
