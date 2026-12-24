@@ -988,10 +988,10 @@ func TestAMethodOfATestFileIsReachedThroughItsType(t *testing.T) {
 }
 
 // A test on the shared database runs for every migration while its record names
-// nothing, and is judged by its names alone once it has one. What the test
-// selects itself stands alone there. What only other code may call never does,
-// for nothing says that the test runs it: it counts beside a name that the
-// test's own text gives, as it does on a database of the test's own.
+// nothing, and is judged by its names alone once it has one. What its own text
+// and that of init and TestMain name stands alone there. What only other code
+// may call never does, for nothing says that the test runs it: it counts beside
+// a name of the former, as it does on a database of the test's own.
 func TestWhatOnlyOtherCodeMayCallNeverStandsAlone(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, body, test, alone string }{
@@ -1030,6 +1030,10 @@ func TestWhatOnlyOtherCodeMayCallNeverStandsAlone(t *testing.T) {
 		{
 			"a method that a function calls which init has kept for the test",
 			"type fake struct{}\n\nfunc (fake) count() { pg.Exec(\"DELETE FROM actors\") }\n\nvar steps []func(any)\n\nfunc init() { steps = append(steps, func(value any) { value.(interface{ count() }).count() }) }", "steps[0](fake{})", "",
+		},
+		{
+			"what init names itself, which every test of the package runs",
+			"func init() { pg.Exec(\"DELETE FROM actors\") }", "", "actors",
 		},
 		{
 			"a method that the test selects itself",
