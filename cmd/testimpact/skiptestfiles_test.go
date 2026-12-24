@@ -57,6 +57,12 @@ func replacing(c *clone, by string) {
 	c.add("libs/a/go.mod", "module "+fixturePrefix+"libs/a\n\ngo 1.27\n\nrequire "+fixturePrefix+"libs/b v0.0.0\n\nreplace "+fixturePrefix+"libs/b => "+by+"\n")
 }
 
+// toolLine is the go.mod of a module, with a tool line that names a package of
+// the workspace.
+func toolLine(module, program string) string {
+	return "module " + fixturePrefix + module + "\n\ngo 1.27\n\ntool " + fixturePrefix + program + "\n"
+}
+
 // The go command builds a package from the Go files of its own directory, and a
 // test file into the test binary of that directory alone. So a changed one of
 // these keeps the job of its own module and no other.
@@ -145,6 +151,42 @@ func TestAChangedGoFileThatIsNoCodeOfThePackageKeepsItsOwnModulesJobAlone(t *tes
 			edit: func(c *clone) {
 				c.add("libs/b/x/cases/cases.go", "package cases\n")
 				c.change("libs/b/x/cases/cases.go", "")
+			},
+		},
+		{
+			name: "code of a package below, whose module the go.mod of another replaces by its directory",
+			edit: func(c *clone) { replacing(c, "../b"); c.change("libs/b/x/cases/cases.go", "package cases\n") },
+		},
+		{
+			name: "a test file beside the code, whose module a replace takes in by another path",
+			edit: func(c *clone) {
+				c.add("tools/pin/go.mod", "module pin\n\ngo 1.27\n\nreplace example.org/old => ../../libs/b\n")
+				changeTest(c)
+			},
+		},
+		{
+			name: "code of a package below, beside a program that a tool line names",
+			edit: func(c *clone) {
+				c.add("libs/b/go.mod", toolLine("libs/b", "libs/b/x/cmd/say"))
+				c.add("libs/b/x/cmd/say/main.go", "package main\n")
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			},
+		},
+		{
+			name: "code of a package below, in a repository with files that end like a go.mod and hold none",
+			edit: func(c *clone) {
+				c.add("libs/c/x/testdata/bad/go.mod", "module {{.Name}} {{.Version}}\n")
+				c.add("libs/c/theme.mod", "M.K. 4CHN\n")
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			},
+		},
+		{
+			name: "code of a package below, in a repository with symbolic links to other directories",
+			edit: func(c *clone) {
+				c.symlinks = []string{"libs/a/c", "libs/a/root"}
+				c.add("libs/a/c", "../c/y")
+				c.add("libs/a/root", "/") // a go.mod lies in the way of any import through it
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
 			},
 		},
 		// The go command passes over these directories, and no package is built
@@ -410,6 +452,10 @@ func TestAGoFileThatMoreThanItsOwnPackageTakesKeepsTheJobsThatBuildWithThePackag
 			edit: func(c *clone) { replacing(c, "../b"); c.change(testOfB, importing("golang.org/x/mod/semver")) }, want: []string{"libs/a", "libs/b"}, why: testOfB + tidies,
 		},
 		{
+			name: "it imports another module, and a go.mod replaces its own by an absolute path",
+			edit: func(c *clone) { replacing(c, "/libs/b"); c.change(testOfB, importing("golang.org/x/mod/semver")) }, want: []string{"libs/a", "libs/b"}, why: testOfB + tidies,
+		},
+		{
 			name: "it imports another module no longer",
 			edit: func(c *clone) {
 				replacing(c, "../b")
@@ -434,6 +480,13 @@ func TestAGoFileThatMoreThanItsOwnPackageTakesKeepsTheJobsThatBuildWithThePackag
 		},
 
 		// It is a file of another package too, or an input of another module.
+		{
+			name: "a new one that is a symbolic link", packages: map[string]listedPackage{"libs/b/x": {TestGoFiles: []string{"more_test.go", "x_test.go"}}},
+			edit: func(c *clone) {
+				c.symlinks = []string{"libs/b/x/more_test.go"}
+				c.change("libs/b/x/more_test.go", "../../c/x/x_test.go")
+			}, why: "libs/b/x/more_test.go" + stays + ": it is a symbolic link",
+		},
 		{
 			name: "a symbolic link leads to it",
 			edit: func(c *clone) {
@@ -460,6 +513,88 @@ func TestAGoFileThatMoreThanItsOwnPackageTakesKeepsTheJobsThatBuildWithThePackag
 				c.add("libs/a/x/cases.go", "../../b/x/cases/cases.go")
 				c.change("libs/b/x/cases/cases.go", "package cases\n")
 			}, why: "libs/b/x/cases/cases.go" + stays + ": the symbolic link libs/a/x/cases.go may lead to it",
+		},
+		{
+			// A package of libs/a may be imported by it, though "./..." passes it over.
+			name: "a symbolic link leads to a directory above code of a package below",
+			edit: func(c *clone) {
+				c.symlinks = []string{"libs/a/b"}
+				c.add("libs/a/b", "../b/x")
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			}, why: "libs/b/x/cases/cases.go" + stays + ": the symbolic link libs/a/b may lead to it",
+		},
+		{
+			name: "a symbolic link leads to a directory above it, and its path ends in two dots",
+			edit: func(c *clone) {
+				c.symlinks = []string{"libs/a/b"}
+				c.add("libs/a/b", "../b/x/y/..")
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			}, why: "libs/b/x/cases/cases.go" + stays + ": the symbolic link libs/a/b may lead to it",
+		},
+		{
+			name: "a symbolic link leads to a directory above it, and its path ends in one dot",
+			edit: func(c *clone) {
+				c.symlinks = []string{"libs/a/b"}
+				c.add("libs/a/b", "../b/x/.")
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			}, why: "libs/b/x/cases/cases.go" + stays + ": the symbolic link libs/a/b may lead to it",
+		},
+
+		// The module may build with the package below though no import shows it.
+		{
+			name: "a replace of the workspace file takes its module in by another path",
+			edit: func(c *clone) {
+				c.add("go.work", c.blobs[secondCommit+":go.work"]+"\nreplace example.org/old => ./libs/b\n")
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			}, why: "libs/b/x/cases/cases.go" + stays + ": a replace of go.work may take its module in by another path",
+		},
+		{
+			name: "a replace leads to a symbolic link, which may lead to its module",
+			edit: func(c *clone) {
+				c.symlinks = []string{"tools/old"}
+				c.add("tools/old", "../libs/b")
+				c.add("go.work", c.blobs[secondCommit+":go.work"]+"\nreplace example.org/old => ./tools/old\n")
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			}, why: "libs/b/x/cases/cases.go" + stays + ": a replace of go.work may take its module in by another path",
+		},
+		{
+			// The path starts at the root of the machine, not of the tree.
+			name: "a replace by an absolute path may lead to its module",
+			edit: func(c *clone) {
+				c.add("go.work", c.blobs[secondCommit+":go.work"]+"\nreplace example.org/old => /libs/c\n")
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			}, why: "libs/b/x/cases/cases.go" + stays + ": a replace of go.work may take its module in by another path",
+		},
+		{
+			// -modfile hands the go command such a file.
+			name: "a tool line names it in a file beside the go.mod",
+			edit: func(c *clone) {
+				c.add("libs/c/tools.mod", toolLine("libs/c", "libs/b/x/cases"))
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			}, why: "libs/b/x/cases/cases.go" + stays + ": a tool that libs/c/tools.mod names builds with its package, and go tool may run it here",
+		},
+		{
+			// go list does not name the program: a pattern passes testdata over.
+			name: "a tool line names a program of testdata that imports it",
+			edit: func(c *clone) {
+				c.add("libs/c/go.mod", toolLine("libs/c", "libs/c/x/testdata/say"))
+				c.add("libs/c/x/testdata/say/main.go", importing(fixturePrefix+"libs/b/x/cases"))
+				c.change("libs/b/x/cases/cases.go", "package cases\n")
+			}, want: []string{"libs/a", "libs/b", "libs/c", "libs/t", "libs/u"}, why: "libs/b/x/cases/cases.go" + stays + ": a tool that libs/c/go.mod names builds with its package, and go tool may run it here",
+		},
+		{
+			// The go command of the job may take it all the same.
+			name: "the go.mod of a module holds a line that is not known",
+			edit: func(c *clone) {
+				c.add("libs/c/go.mod", "module "+fixturePrefix+"libs/c\n\ngo 1.27\n\nlater x\n")
+				changeTest(c)
+			}, want: everyJob, why: "libs/c/go.mod does not parse",
+		},
+		{
+			// go list -deps names a package that is not there, for the import.
+			name: "the module imports a package that is not there", packages: map[string]listedPackage{"libs/a/x": {Imports: []string{"libs/b/x", "libs/b/made"}}, "libs/b/made": {DepOnly: true, Error: &struct{ Err string }{"no required module provides it"}}},
+			edit: changeTest, want: []string{"libs/a", "libs/b", "libs/u"},
+			why: "it imports libs/b/made, which is not there when the matrix is made, no rule of generated code answers for (gen.go), and not in the module's map: what that package imports is not known",
 		},
 		{
 			name: "git does not list the symbolic links",
@@ -499,6 +634,26 @@ func TestAGoFileThatMoreThanItsOwnPackageTakesKeepsTheJobsThatBuildWithThePackag
 				t.Errorf("the job of libs/a stays with %q, want it to end with %q", log["libs/a"], c.why)
 			}
 		})
+	}
+}
+
+// go list names no package of testdata, for a pattern of the go command passes it
+// over. The map names the one that a test of libs/a imported when it was recorded.
+// What that one came to import since, directly or through another, the tree says.
+func TestAPackageOfTestdataThatCameToImportOthersSinceTheMapKeepsTheJob(t *testing.T) {
+	t.Parallel()
+	const first, second, third = "libs/b/x/testdata/first", "libs/b/x/testdata/second", "libs/b/x/testdata/third"
+	r := testFileWorkspace(t, map[string]listedPackage{"libs/a/x": {TestImports: []string{first}}})
+	r.add(first+"/first.go", importing(fixturePrefix+second))
+	r.add(second+"/second.go", importing(fixturePrefix+third))
+	r.add(third+"/third.go", "package x\n")
+	r.change(third+"/third.go", "package x\n\nvar more int\n")
+	got, log := jobsKept(t, r, map[string][]string{"libs/a": {first}})
+	if want := []string{"libs/a", "libs/b"}; !slices.Equal(got, want) {
+		t.Errorf("the jobs that stay are %q, want %q\n%v", got, want, log)
+	}
+	if want := third + "/third.go changed, in the package " + third + " that the module builds with"; log["libs/a"] != want {
+		t.Errorf("the job of libs/a stays with %q, want %q", log["libs/a"], want)
 	}
 }
 

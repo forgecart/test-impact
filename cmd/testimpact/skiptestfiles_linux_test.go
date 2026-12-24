@@ -75,11 +75,12 @@ func (w *realWorkspace) servesDep() {
 	w.world.programs = programs
 }
 
-// A changed test file of libs/b/x can break what the job of libs/a runs, in a way
-// that no test of libs/a shows. The real go and git say so here: the check of the
-// job passes before the change and fails after it. So the job has to stay, with a
-// map recorded before the change and an empty plan. The first case is the change of
-// a test file that breaks nothing, and whose job goes.
+// A changed test file of libs/b/x, or code in a directory below, can break what
+// the job of libs/a runs, in a way that no test of libs/a shows. The real go and
+// git say so here: the check of the job passes before the change and fails after
+// it. So the job has to stay, with a map recorded before the change and an empty
+// plan. The first case is the change of a test file that breaks nothing, and whose
+// job goes.
 func TestTheJobThatATestFileOfAnotherModuleBreaksStays(t *testing.T) {
 	t.Parallel()
 	const reads = "libs/b/x/x_test.go changed, in the package libs/b/x that the module builds with: "
@@ -89,8 +90,12 @@ func TestTheJobThatATestFileOfAnotherModuleBreaksStays(t *testing.T) {
 		files   map[string]string
 		prepare func(w *realWorkspace) error
 		change  string // the changed test file
-		check   func(w *realWorkspace) error
-		why     string // why the job of libs/a stays, "" where it goes
+		// changed are the files of a change that is not that one, and landed
+		// those that a landing changed before it, since the map was recorded.
+		changed, landed map[string]string
+		link            [2]string // a symbolic link, and the path it holds
+		check           func(w *realWorkspace) error
+		why             string // why the job of libs/a stays, "" where it goes
 	}{
 		{
 			name:   "none",
@@ -154,6 +159,89 @@ func TestTheJobThatATestFileOfAnotherModuleBreaksStays(t *testing.T) {
 			check:  func(w *realWorkspace) error { return w.goIn("libs/a", "build", "-tags", "spec", "./...") },
 			why:    reads + "go list names it as no test file of a package whose code loads",
 		},
+
+		// Code of a directory below the package, which libs/a builds all the same.
+		{
+			name: "a package is imported through a link to its directory",
+			files: map[string]string{
+				"libs/b/x/more/more.go": "package more\n\nfunc More() int { return 1 }\n",
+				"libs/a/x/more.go":      "package x\n\nimport \"" + fixturePrefix + "libs/a/more\"\n\nvar _ = more.More\n",
+			},
+			link:    [2]string{"libs/a/more", "../b/x/more"},
+			changed: map[string]string{"libs/b/x/more/more.go": "package more\n"},
+			check:   func(w *realWorkspace) error { return w.goIn("libs/a", "build", "./...") },
+			why:     "libs/b/x/more/more.go changed, in the package libs/b/x that the module builds with: the symbolic link libs/a/more may lead to it",
+		},
+		{
+			name: "a package is of a module that a replace takes in",
+			files: map[string]string{
+				"go.work":               neighbours["go.work"] + "\nreplace example.org/fork => ./libs/b/x/fork\n",
+				"libs/a/go.mod":         neighbours["libs/a/go.mod"] + "\nrequire example.org/fork v0.0.0\n",
+				"libs/a/x/fork.go":      "package x\n\nimport \"example.org/fork\"\n\nvar _ = fork.Fork\n",
+				"libs/b/x/fork/go.mod":  "module example.org/fork\n\ngo 1.27\n",
+				"libs/b/x/fork/fork.go": "package fork\n\nfunc Fork() int { return 1 }\n",
+			},
+			changed: map[string]string{"libs/b/x/fork/fork.go": "package fork\n"},
+			check:   func(w *realWorkspace) error { return w.goIn("libs/a", "build", "./...") },
+			why:     "libs/b/x/fork/fork.go changed, in the package libs/b/x that the module builds with: it is of a module that go.work does not use, and a replace may take that in",
+		},
+		{
+			// The map knows fakes and not that it imports more: a landing has
+			// it do so, and go list names neither.
+			name: "a package of testdata came to import it",
+			files: map[string]string{
+				"libs/a/x/x_test.go":               "package x\n\nimport (\n\t\"testing\"\n\n\t\"" + fixturePrefix + "libs/b/x/testdata/fakes\"\n)\n\nfunc TestTwice(t *testing.T) { t.Log(fakes.Fake()) }\n",
+				"libs/b/x/testdata/fakes/fakes.go": "package fakes\n\nfunc Fake() int { return 1 }\n",
+				"libs/b/x/testdata/more/more.go":   "package more\n\nfunc More() int { return 1 }\n",
+			},
+			landed:  map[string]string{"libs/b/x/testdata/fakes/fakes.go": "package fakes\n\nimport \"" + fixturePrefix + "libs/b/x/testdata/more\"\n\nfunc Fake() int { return more.More() }\n"},
+			changed: map[string]string{"libs/b/x/testdata/more/more.go": "package more\n"},
+			check:   func(w *realWorkspace) error { return w.goIn("libs/a", "vet", "./...") },
+			why:     "libs/b/x/testdata/more/more.go changed, in the package libs/b/x/testdata/more that the module builds with",
+		},
+		{
+			name: "a replace takes its module in by another path",
+			files: map[string]string{
+				"libs/a/go.mod":         neighbours["libs/a/go.mod"] + "\nrequire example.org/old v0.0.0\n\nreplace example.org/old => ../b\n",
+				"libs/a/x/more.go":      "package x\n\nimport \"example.org/old/x/more\"\n\nvar _ = more.More\n",
+				"libs/b/x/more/more.go": "package more\n\nfunc More() int { return 1 }\n",
+			},
+			changed: map[string]string{"libs/b/x/more/more.go": "package more\n"},
+			check:   func(w *realWorkspace) error { return w.goIn("libs/a", "build", "./...") },
+			why:     "libs/b/x/more/more.go changed, in the package libs/b/x that the module builds with: a replace of libs/a/go.mod may take its module in by another path",
+		},
+		{
+			// go.work uses neither fork nor own. The map knows both, and not that
+			// own imports more: a landing has it do so.
+			name: "a package of a module outside go.work came to import it",
+			files: map[string]string{
+				"go.work":               neighbours["go.work"] + "\nreplace (\n\texample.org/fork => ./fork\n\t" + fixturePrefix + "own => ./own\n)\n",
+				"fork/go.mod":           "module example.org/fork\n\ngo 1.27\n\nrequire " + fixturePrefix + "own v0.0.0\n",
+				"fork/fork.go":          "package fork\n\nimport \"" + fixturePrefix + "own\"\n\nfunc Fork() int { return own.Own() }\n",
+				"own/go.mod":            "module " + fixturePrefix + "own\n\ngo 1.27\n\nrequire " + fixturePrefix + "libs/b v0.0.0\n",
+				"own/own.go":            "package own\n\nfunc Own() int { return 1 }\n",
+				"libs/a/go.mod":         neighbours["libs/a/go.mod"] + "\nrequire example.org/fork v0.0.0\n",
+				"libs/a/x/fork.go":      "package x\n\nimport \"example.org/fork\"\n\nvar _ = fork.Fork\n",
+				"libs/b/x/more/more.go": "package more\n\nfunc More() int { return 1 }\n",
+			},
+			landed:  map[string]string{"own/own.go": "package own\n\nimport \"" + fixturePrefix + "libs/b/x/more\"\n\nfunc Own() int { return more.More() }\n"},
+			changed: map[string]string{"libs/b/x/more/more.go": "package more\n"},
+			check:   func(w *realWorkspace) error { return w.goIn("libs/a", "build", "./...") },
+			why:     "libs/b/x/more/more.go changed, in the package libs/b/x/more that the module builds with",
+		},
+		{
+			// The tool line stands in the go.mod of libs/b, and go tool runs
+			// the program in libs/a too.
+			name: "a program that a tool line of another module names imports it",
+			files: map[string]string{
+				"libs/b/go.mod":            neighbours["libs/b/go.mod"] + "\ntool " + fixturePrefix + "libs/b/x/cmd/say\n",
+				"libs/b/x/cmd/say/main.go": "package main\n\nimport \"" + fixturePrefix + "libs/b/x/more\"\n\nfunc main() { more.More() }\n",
+				"libs/b/x/more/more.go":    "package more\n\nfunc More() {}\n",
+			},
+			changed: map[string]string{"libs/b/x/more/more.go": "package more\n"},
+			check:   func(w *realWorkspace) error { return w.goIn("libs/a", "tool", "say") },
+			why:     "libs/b/x/more/more.go changed, in the package libs/b/x that the module builds with: a tool that libs/b/go.mod names builds with its package, and go tool may run it here",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -161,6 +249,12 @@ func TestTheJobThatATestFileOfAnotherModuleBreaksStays(t *testing.T) {
 			files := maps.Clone(neighbours)
 			maps.Copy(files, c.files)
 			w := newRealWorkspace(t, files)
+			if c.link[0] != "" {
+				if err := os.Symlink(c.link[1], filepath.Join(w.root, filepath.FromSlash(c.link[0]))); err != nil {
+					t.Fatalf("make the link: %v", err)
+				}
+				w.commit(nil)
+			}
 			base := w.git("rev-parse", "HEAD")
 			if c.prepare != nil {
 				if err := c.prepare(w); err != nil {
@@ -182,7 +276,13 @@ func TestTheJobThatATestFileOfAnotherModuleBreaksStays(t *testing.T) {
 				return printed
 			}
 			run("record", "-module", "libs/a", "-jobs", "1", "-out", recorded)
-			w.commit(map[string]string{testOfB: c.change})
+			if c.landed != nil {
+				base = w.commit(c.landed)
+			}
+			if c.changed == nil {
+				c.changed = map[string]string{testOfB: c.change}
+			}
+			w.commit(c.changed)
 			if err := c.check(w); (err != nil) != (c.why != "") {
 				t.Fatalf("the job of libs/a after the change says %v, want it red: %t", err, c.why != "")
 			}
