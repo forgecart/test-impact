@@ -409,32 +409,42 @@ type KeepingSource interface {
 func (s *selection) mayRender(tests []int, files ...string) {
 	st := s.standing()
 	for _, file := range files {
-		_, code := s.in.Map.Packages[path.Dir(file)]
-		if len(tests) == 0 || strings.HasSuffix(file, "/") || code && strings.HasSuffix(file, ".go") {
+		if len(tests) == 0 || strings.HasSuffix(file, "/") {
 			continue
 		}
 		names, read := st.named[file]
 		if !read {
-			texts, _ := s.found(file)
-			for _, text := range texts {
-				if !st.wanted.mayStandIn(text) {
-					continue
-				}
-				wordsAfterDots(text, func(word []byte) {
-					if name, ok := st.wanted.find(word); ok && !slices.Contains(names, name) {
-						names = append(names, name)
-					}
-				})
+			if _, known := s.in.Map.Packages[path.Dir(file)]; !known || !strings.HasSuffix(file, ".go") {
+				names = s.namedAfterDots(file)
 			}
 			st.named[file] = names
-			if source, keeps := s.in.Source.(KeepingSource); keeps {
-				source.Drop(file)
-			}
 		}
 		for _, name := range names {
 			st.naming[name] = append(st.naming[name], tests...)
 		}
 	}
+}
+
+// namedAfterDots returns those of the methods looked for (wanted) that a file
+// names after a dot, as the change found it. It is asked once, and the source
+// need not keep the file.
+func (s *selection) namedAfterDots(file string) (names []string) {
+	wanted := &s.standing().wanted
+	texts, _ := s.found(file)
+	for _, text := range texts {
+		if !wanted.mayStandIn(text) {
+			continue
+		}
+		wordsAfterDots(text, func(word []byte) {
+			if name, ok := wanted.find(word); ok && !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		})
+	}
+	if source, keeps := s.in.Source.(KeepingSource); keeps {
+		source.Drop(file)
+	}
+	return names
 }
 
 // reads reports whether a test is one of those that the picks are held to
