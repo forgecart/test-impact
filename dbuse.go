@@ -48,6 +48,14 @@ import (
 //     on its tables, and a function on what its body names);
 //   - it updated or removed rows of a table that a new foreign key of the
 //     file refers to, or truncates it: the new key is checked then;
+//   - a statement of its code drops or alters an object to which something
+//     the file makes or alters refers: the table behind a new foreign key or
+//     one that a new view reads, the type of a new column, the function or
+//     the sequence of a new default. PostgreSQL refuses to drop what another
+//     object depends on, and to alter some of it, so a statement that ran
+//     before the change may fail after it. No count holds a DROP or an ALTER:
+//     both are read from its code and from what it sent (DBUse.Alters), which
+//     a record of an earlier version does not say;
 //   - it wrote rows of a table (the counts tell an insert, an update and a
 //     delete from a scan; a truncate is read from its code) to which rows
 //     the change brings now refer: the file writes rows into a table whose
@@ -425,8 +433,8 @@ func (m *Map) database(name string) *Map {
 // were withheld, nameUse), the names of the recording before would stand in
 // for them and narrow the test to what it named then: a name its file has
 // gained since would run it no more. So such a test keeps no names from
-// before, nor the tables among them that its statements were seen to
-// truncate, and runs for every migration until a recording names its own.
+// before, nor those among them that its statements were seen to truncate, drop
+// or alter, and runs for every migration until a recording names its own.
 //
 // The mark of a reader of the system catalogs (DBUse.Catalog) is the other
 // exception: it runs the test for every migration, and stays only while
@@ -447,7 +455,7 @@ func joinUse(fresh, was *DBUse, read *Catalog, ran ranBefore) *DBUse {
 	fresh, was = fresh.seedWay(), was.seedWay()
 	if strings.HasPrefix(fresh.Unsure, sharedUse) && len(fresh.Named) == 0 {
 		before := *was
-		before.Named, before.Truncates = nil, nil
+		before.Named, before.Truncates, before.Alters = nil, nil, nil
 		was = &before
 	}
 	union := func(a, b []string) []string {
@@ -466,6 +474,7 @@ func joinUse(fresh, was *DBUse, read *Catalog, ran ranBefore) *DBUse {
 		Scanned: union(fresh.Scanned, was.Scanned), Inserted: union(fresh.Inserted, was.Inserted),
 		Changed: union(fresh.Changed, was.Changed), Sequences: union(fresh.Sequences, was.Sequences),
 		Named: union(fresh.Named, was.Named), Truncates: union(fresh.Truncates, was.Truncates),
+		Alters:  union(fresh.Alters, was.Alters),
 		Catalog: joinMarks(fresh.Catalog, read.stillReads(was.Catalog, ran)),
 	}
 }
@@ -573,6 +582,7 @@ func unionUse(a, b *DBUse) *DBUse {
 		Scanned: union(a.Scanned, b.Scanned), Inserted: union(a.Inserted, b.Inserted),
 		Changed: union(a.Changed, b.Changed), Sequences: union(a.Sequences, b.Sequences),
 		Named: union(a.Named, b.Named), Truncates: union(a.Truncates, b.Truncates),
+		Alters:  union(a.Alters, b.Alters),
 		Catalog: joinMarks(a.Catalog, b.Catalog),
 	}
 }
@@ -790,9 +800,12 @@ type DBUse struct {
 	// Named are the objects, by key, that the text of a statement names in
 	// a function the test executed or in its own test code, or in a
 	// statement the kit saw it send (statements); Truncates the tables
-	// among them that a TRUNCATE names (NameUse).
+	// among them that a TRUNCATE names, and Alters the objects among them
+	// that a DROP drops or an ALTER alters (NameUse), which a record of an
+	// earlier version lacks.
 	Named     []string `json:"named,omitempty"`
 	Truncates []string `json:"truncates,omitempty"`
+	Alters    []string `json:"alters,omitempty"`
 	// Catalog names what of the system catalogs a statement of its code,
 	// or one it sent, reads, or which function of the database that reads
 	// them or builds its statements it calls, or what code a statement it
@@ -1033,10 +1046,12 @@ type dbGraph struct {
 	digests map[string]string
 	// users are the tests that used each object, with how; changers those
 	// that updated, deleted or truncate rows of each table; writers those
-	// that wrote rows of it in any way, with how.
+	// that wrote rows of it in any way, with how; alterers those whose code
+	// drops or alters each object.
 	users    map[string]map[int]string
 	changers map[string]map[int]bool
 	writers  map[string]map[int]string
+	alterers map[string]map[int]bool
 	// named are the tests on the shared database, judged by what their
 	// statements name (DBUse.shared); namers those among them that name
 	// each object.
@@ -1174,7 +1189,7 @@ func newDBGraph(m *Map, byNames bool, schema string) *dbGraph {
 		named: map[int]bool{}, namers: map[string]map[int]bool{}, seedRoots: map[string]map[string]bool{},
 		hooked: map[string]string{}, hookedTypes: map[string]string{}, computed: map[string]string{}, effects: map[string]seedEffects{},
 		bodies: map[string][]string{}, bodyNames: map[string][]string{}, lateDeps: map[string][]string{}, lateChildren: map[string][]string{},
-		lateTriggered: map[string]bool{},
+		lateTriggered: map[string]bool{}, alterers: map[string]map[int]bool{},
 	}
 	c := m.Catalog
 	defer func() {
@@ -1267,6 +1282,12 @@ func newDBGraph(m *Map, byNames bool, schema string) *dbGraph {
 			g.change(at, named)
 			wrote(at, named, "a statement of its code truncates it")
 		}
+		for _, named := range t.DB.Alters {
+			if g.alterers[named] == nil {
+				g.alterers[named] = map[int]bool{}
+			}
+			g.alterers[named][at] = true
+		}
 	}
 	return g
 }
@@ -1324,10 +1345,7 @@ func (g *dbGraph) namedBy(tokens []sqlToken, i int) []string {
 		}
 		return nil
 	}
-	name := tok.text
-	if i >= 2 && tokens[i-1].punct(".") && tokens[i-2].name() {
-		name = tokens[i-2].text + "." + name
-	}
+	name := nameAt(tokens, i)
 	var out []string
 	if i+1 < len(tokens) && tokens[i+1].punct("(") {
 		if k, ok := g.functions[name]; ok {
@@ -1342,6 +1360,46 @@ func (g *dbGraph) namedBy(tokens []sqlToken, i int) []string {
 	}
 	if k, ok := g.indexes[name]; ok && k != "" {
 		out = append(out, k)
+	}
+	return out
+}
+
+// nameAt returns the name that ends with the token at i, with its schema if
+// it has one.
+func nameAt(tokens []sqlToken, i int) string {
+	if i >= 2 && tokens[i-1].punct(".") && tokens[i-2].name() {
+		return tokens[i-2].text + "." + tokens[i].text
+	}
+	return tokens[i].text
+}
+
+// mentionedBy is namedBy where a function may also be named without an
+// opening parenthesis: DROP FUNCTION f, or SUBTYPE_DIFF = f of a range type.
+func (g *dbGraph) mentionedBy(tokens []sqlToken, i int) []string {
+	out := g.namedBy(tokens, i)
+	if !tokens[i].name() {
+		return out
+	}
+	if k, ok := g.functions[nameAt(tokens, i)]; ok && !contains(out, k) {
+		out = append(out, k)
+	}
+	return out
+}
+
+// goesWith returns an object and the tables whose DROP takes it along: the
+// one that owns a sequence, and the one a partition is of. What refers to the
+// object is in the way of those too.
+func (g *dbGraph) goesWith(object string) []string {
+	out := []string{object}
+	for i := 0; i < len(out); i++ {
+		if kind := kindOf(out[i]); kind != KindTable && kind != KindSequence {
+			continue
+		}
+		for _, owner := range slices.Sorted(slices.Values(g.dependsOn()[out[i]])) {
+			if kindOf(owner) == KindTable && !contains(out, owner) {
+				out = append(out, owner)
+			}
+		}
 	}
 	return out
 }
@@ -1539,6 +1597,7 @@ func (s *selection) db(name string) *dbState {
 				f.triggers = append(f.triggers, one.triggers...)
 				f.writes = append(f.writes, one.writes...)
 				f.hooks = append(f.hooks, one.hooks...)
+				f.refers = append(f.refers, one.refers...)
 				f.global, f.full, f.unknown = first(f.global, one.global), first(f.full, one.full), first(f.unknown, one.unknown)
 			}
 			g.files[c.Path] = f
@@ -2477,6 +2536,28 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 			}
 		}
 	}
+	// What the file makes or alters refers to: PostgreSQL may refuse, from
+	// now on, the statements that drop or alter it.
+	referredTo := map[string]bool{}
+	for _, statement := range f.refers {
+		for i := range statement.tokens {
+			for _, object := range d.graph.mentionedBy(statement.tokens, i) {
+				if referredTo[object] {
+					continue
+				}
+				referredTo[object] = true
+				for _, altered := range d.graph.goesWith(object) {
+					along := ""
+					if altered != object {
+						along = ", with which the " + object + " goes"
+					}
+					for _, at := range slices.Sorted(maps.Keys(d.graph.alterers[altered])) {
+						reached = s.pick(at, "a statement of its code drops or alters the "+altered+along+", to which "+c.Path+" makes something refer ("+statement.what+")") || reached
+					}
+				}
+			}
+		}
+	}
 	if problem != "" {
 		every(applied + ", and " + c.Path + " " + did + ": " + problem)
 		return reached, handled
@@ -2509,6 +2590,15 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 	refers := ""
 	if len(parents) > 0 {
 		refers = "; its new foreign keys refer to: " + strings.Join(parents, ", ") + " (they reach who updates, deletes or truncates rows there)"
+	}
+	var others []string
+	for _, object := range sortedKeys(referredTo) {
+		if d.graph.recorded[object] && !seen[object] {
+			others = append(others, object)
+		}
+	}
+	if len(others) > 0 {
+		refers += "; what it makes or alters may refer to: " + strings.Join(others, ", ") + " (they reach who drops or alters them)"
 	}
 	plan.Notes = append(plan.Notes, c.Path+" "+did+" and touches: "+strings.Join(touched, ", ")+refers+
 		". A test that neither used one of these or what depends on it, in its own statements or in Seed, nor reads the catalogs, nor applies the file itself, sent no statement the file can change the answer of; the tests of code that changes with it are picked for that code.")
