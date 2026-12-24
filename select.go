@@ -1193,9 +1193,9 @@ func (s *selection) anyHeld(of func(at int) bool) bool {
 
 // cameSince returns the directories of the Go packages that came after the
 // map's commit: a Go file that is no test file was added to the directory
-// since, the map knows no test of another package that links it, and the
-// repository held no such file of it at the map's commit that a build of the
-// tests takes (heldGo). That the map does not know a package says nothing of
+// since, or edited so that a build of the tests takes it, the map knows no test
+// of another package that links it, and the repository held no such file of it
+// at the map's commit that a build of the tests takes (heldGo). That the map does not know a package says nothing of
 // when it came: the map's packages are those the module's tests build with,
 // and a package of the repository that no test of the module builds with, as
 // an application package beside a library module, is one the map does not know
@@ -1209,7 +1209,12 @@ func (s *selection) cameSince() map[string]bool {
 	}
 	came := map[string]bool{}
 	for _, c := range s.in.Since {
-		if dir := path.Dir(c.Path); c.Status == 'A' && strings.HasSuffix(c.Path, ".go") && !packageTestFile(c.Path) && !came[dir] && !s.linkedByOthers(dir) && !s.heldGo(dir) {
+		dir := path.Dir(c.Path)
+		if c.Status == 'D' || !strings.HasSuffix(c.Path, ".go") || packageTestFile(c.Path) || came[dir] || s.linkedByOthers(dir) {
+			continue
+		}
+		// An edit brings a package where a build takes the file since, which none did.
+		if (c.Status == 'A' || s.in.Config.somePass(c.Path, s.before(c.Path))) && !s.heldGo(dir) {
 			came[dir] = true
 		}
 	}
