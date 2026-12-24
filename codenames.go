@@ -5,6 +5,7 @@ package testimpact
 
 import (
 	"bytes"
+	"cmp"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -124,14 +125,18 @@ type codeIndex struct {
 	// packages.
 	applies, trees map[string]bool
 	// kit are the functions of the code that sets a database up, by
-	// directory and name, the methods under ".", kitTypes its types and
-	// kitUnits its declarations by key, and does what each function of it does
-	// (kitDoes). landed are the files that differ from the map's commit.
+	// directory and name, the methods under ".", kitUnits its declarations by
+	// key, and does what each function of it does (kitDoes). landed are the
+	// files that differ from the map's commit.
 	kit      map[string]map[string][]kitFunc
-	kitTypes map[string]ast.Expr
 	kitUnits map[string][]*codeUnit
 	does     map[string]*kitWork
 	landed   map[string]bool
+	// asked are the names of the methods that an interface of any other code
+	// asks for: by one of these a package can call the code that sets a database
+	// up without knowing it. fields are the names of the fields of the structs:
+	// what is selected by one of these and not called is taken for the field.
+	asked, fields map[string]bool
 	// linked are the packages each test binary links, begun what each unit of
 	// start code does (startOf), and startRoots what of it counts as run by
 	// every test of a binary (started).
@@ -144,99 +149,109 @@ type codeIndex struct {
 
 // kitFunc is a function of the code that sets a database up that other
 // packages can call: a method too, but of a type that is not exported only
-// where an exported declaration gives the type out. params are the types of its
-// parameters; where rest is set the last takes every argument from there on.
+// where an exported declaration gives the type out, and a variable that holds
+// one. params are what its parameters can tell it; where rest is set the last
+// takes every argument from there on. generic is set where it has type parameters.
 type kitFunc struct {
-	key    string
-	params []ast.Expr
-	rest   bool
+	key           string
+	params        []told
+	rest, generic bool
+}
+
+// told is what a value can tell the function that it is handed to of the table
+// that is meant. names is set where the value may name one: a text, or a value of
+// a type with methods or of another package. typed is set where only its type may,
+// for who looks at that (any), and picks where the value may choose one, as a
+// number does too.
+type told struct{ names, typed, picks bool }
+
+func (t told) plus(u told) told {
+	return told{t.names || u.names, t.typed || u.typed, t.picks || u.picks}
 }
 
 // kitCall is a call of one: of the package in dir, or by the name of a method
-// alone, where dir is ".". open is set where it hands it a text that does not
-// stand written out in the call, and steers where it hands it a text, a number or
-// the like.
+// alone, where dir is ".". told is what the arguments can tell it, of those that
+// stand written out in the call only which table they choose, and texts are the
+// constants of these. value is set where the function is named and not called
+// there: it may be handed on, and get any.
 type kitCall struct {
-	dir, key     string
-	open, steers bool
+	dir, key string
+	told     told
+	texts    []string
+	value    bool
 }
 
 // kitWork is what a function of the code that sets a database up does with one,
-// itself or by one of that code that it calls: whether it may send a statement,
-// whether a statement of its own is not all there, so that a text that it is
-// handed may be the name of a relation, and whether it is not as it was when the
-// map was recorded. alone are the names that it holds as a text of their own.
+// itself or by one of that code that it calls: whether it may send a statement;
+// whether one is not all there or not read, so that what it is handed may name the
+// table; whether it looks at the types of values; and whether it is not as it was
+// when the map was recorded. alone are the names that it holds as a text of their
+// own.
 type kitWork struct {
-	sends, open, came bool
-	alone             map[string]bool
+	sends, open, looks, came bool
+	alone                    map[string]bool
+}
+
+// kitReader reads the functions of the code that sets a database up. types are
+// the types that it declares, by directory and name, and from the packages that
+// its files import, by file and name.
+type kitReader struct {
+	ix    *codeIndex
+	types map[string]kitType
+	from  map[string]string
+}
+
+// kitType is a type as the file that declares it writes it.
+type kitType struct {
+	file string
+	expr ast.Expr
 }
 
 // readKit reads the functions of the code that sets a database up.
 func (ix *codeIndex) readKit() {
-	hidden, given := map[string][]*ast.FuncDecl{}, map[string]bool{}
-	of := func(dir string) map[string][]kitFunc {
-		if ix.kit[dir] == nil {
-			ix.kit[dir] = map[string][]kitFunc{}
-		}
-		return ix.kit[dir]
-	}
-	take := func(dir, file string, fn *ast.FuncDecl) {
-		k := kitFunc{key: file + "#" + funcName(fn)}
-		for _, field := range fn.Type.Params.List {
-			typ := field.Type
-			if t, ok := typ.(*ast.Ellipsis); ok {
-				typ, k.rest = t.Elt, true
-			}
-			for range max(1, len(field.Names)) {
-				k.params = append(k.params, typ)
-			}
-		}
-		if fn.Recv != nil {
-			dir = "."
-		}
-		of(dir)[fn.Name.Name] = append(of(dir)[fn.Name.Name], k)
-	}
-	gives := func(dir string, n ast.Node) {
+	r := &kitReader{ix: ix, types: map[string]kitType{}, from: map[string]string{}}
+	// given are the types that an exported declaration gives out.
+	given := map[string]bool{}
+	gives := func(file string, n ast.Node) {
 		ast.Inspect(n, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok {
-				given[dir+"#"+id.Name] = true
+				given[path.Dir(file)+"#"+id.Name] = true
 			}
 			return true
 		})
 	}
-	for dir, files := range ix.dirs {
-		for _, file := range files {
+	var files []string
+	parsed := map[string]*ast.File{}
+	for _, dir := range sortedKeys(mapKeys(ix.dirs)) {
+		for _, file := range ix.dirs[dir] {
 			if !ix.cfg.setupCode(file) {
 				continue
 			}
+			ix.kit[dir] = map[string][]kitFunc{}
 			// Another file than one of Go holds no declaration.
-			parsed, _ := parser.ParseFile(token.NewFileSet(), "", ix.read(file, true), parser.SkipObjectResolution)
-			of(dir)
-			for _, decl := range parsed.Decls {
+			f, _ := parser.ParseFile(token.NewFileSet(), "", ix.read(file, true), parser.SkipObjectResolution)
+			files, parsed[file] = append(files, file), f
+			for _, imp := range f.Imports {
+				target, _ := strconv.Unquote(imp.Path.Value)
+				r.from[file+"#"+ix.importName(imp, target)] = target
+			}
+			for _, decl := range f.Decls {
 				switch d := decl.(type) {
 				case *ast.FuncDecl:
-					if !d.Name.IsExported() {
-						continue
-					}
-					if typ, _, _ := strings.Cut(funcName(d), "."); !ast.IsExported(typ) {
-						hidden[file+"#"+typ] = append(hidden[file+"#"+typ], d)
-						continue
-					}
-					take(dir, file, d)
-					if d.Type.Results != nil {
-						gives(dir, d.Type.Results)
+					if typ, _, _ := strings.Cut(funcName(d), "."); ast.IsExported(typ) && d.Name.IsExported() && d.Type.Results != nil {
+						gives(file, d.Type.Results)
 					}
 				case *ast.GenDecl:
 					for _, spec := range d.Specs {
 						switch spec := spec.(type) {
 						case *ast.TypeSpec:
-							ix.kitTypes[dir+"#"+spec.Name.Name] = spec.Type
+							r.types[dir+"#"+spec.Name.Name] = kitType{file, spec.Type}
 							if spec.Name.IsExported() {
-								gives(dir, spec.Type)
+								gives(file, spec.Type)
 							}
 						case *ast.ValueSpec:
 							if slices.ContainsFunc(spec.Names, (*ast.Ident).IsExported) {
-								gives(dir, spec)
+								gives(file, spec)
 							}
 						}
 					}
@@ -244,62 +259,107 @@ func (ix *codeIndex) readKit() {
 			}
 		}
 	}
-	for at, methods := range hidden {
-		file, typ := splitKey(at)
-		if given[path.Dir(file)+"#"+typ] {
-			for _, fn := range methods {
-				take(path.Dir(file), file, fn)
+	for _, file := range files {
+		for _, decl := range parsed[file].Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				typ, _, _ := strings.Cut(funcName(d), ".")
+				if d.Name.IsExported() && (ast.IsExported(typ) || given[path.Dir(file)+"#"+typ]) {
+					r.takes(file, funcName(d), d.Name.Name, d.Recv != nil, d.Type)
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					if spec, ok := spec.(*ast.ValueSpec); ok {
+						for i, value := range spec.Values {
+							if fn, ok := value.(*ast.FuncLit); ok {
+								r.takes(file, spec.Names[0].Name, spec.Names[i].Name, false, fn.Type)
+							}
+						}
+					}
+				}
 			}
 		}
 	}
 }
 
-// carries reports whether a value of a type that the code in dir writes can hold
-// a text, or with values set a number or the like too: such a value itself, or a
-// list, a map or a struct of that code with one. A function and what comes from
-// elsewhere hold none.
-func (ix *codeIndex) carries(dir string, typ ast.Expr, values bool, seen map[string]bool) bool {
+// takes notes a function of a file by the name of its unit and its own.
+func (r *kitReader) takes(file, unit, name string, method bool, typ *ast.FuncType) {
+	k, dir := kitFunc{key: file + "#" + unit, generic: typ.TypeParams != nil}, path.Dir(file)
+	for _, field := range typ.Params.List {
+		typ := field.Type
+		if t, ok := typ.(*ast.Ellipsis); ok {
+			typ, k.rest = t.Elt, true
+		}
+		for range max(1, len(field.Names)) {
+			k.params = append(k.params, r.tells(file, typ, map[string]bool{}))
+		}
+	}
+	if method {
+		dir = "."
+	}
+	if r.ix.kit[dir] == nil {
+		r.ix.kit[dir] = map[string][]kitFunc{}
+	}
+	r.ix.kit[dir][name] = append(r.ix.kit[dir][name], k)
+}
+
+// tells returns what a value of a type that a file of that code writes can tell
+// it: a type of its own by its parts. A function and most of what comes from outside
+// the workspace tell nothing.
+func (r *kitReader) tells(file string, typ ast.Expr, seen map[string]bool) told {
+	var all told
+	parts := func(file string, types ...ast.Expr) told {
+		for _, typ := range types {
+			all = all.plus(r.tells(file, typ, seen))
+		}
+		return all
+	}
 	switch t := typ.(type) {
 	case *ast.Ident:
-		at := dir + "#" + t.Name
-		if of, ok := ix.kitTypes[at]; ok {
-			was := seen[at]
-			seen[at] = true
-			return !was && ix.carries(dir, of, values, seen)
+		at := path.Dir(file) + "#" + t.Name
+		if of, ok := r.types[at]; ok {
+			if !seen[at] {
+				seen[at] = true
+				parts(of.file, of.expr)
+			}
+			return all
 		}
-		return t.Name == "string" || values
-	case *ast.StarExpr:
-		return ix.carries(dir, t.X, values, seen)
-	case *ast.ArrayType:
-		return ix.carries(dir, t.Elt, values, seen)
-	case *ast.MapType:
-		return ix.carries(dir, t.Key, values, seen) || ix.carries(dir, t.Value, values, seen)
+		// A text, or a parameter of the function's that stands for a type, where it is
+		// neither any nor a number.
+		return told{names: t.Name != "any" && !numbers[t.Name], typed: t.Name == "any", picks: true}
+	case *ast.InterfaceType:
+		return told{names: len(t.Methods.List) > 0, typed: true, picks: true}
+	case *ast.SelectorExpr:
+		if id, ok := t.X.(*ast.Ident); ok && quiet(r.from[file+"#"+id.Name], t.Sel.Name) {
+			return told{}
+		}
 	case *ast.StructType:
-		return slices.ContainsFunc(t.Fields.List, func(f *ast.Field) bool { return ix.carries(dir, f.Type, values, seen) })
+		for _, field := range t.Fields.List {
+			parts(file, field.Type)
+		}
+		return all
+	case *ast.StarExpr:
+		return parts(file, t.X)
+	case *ast.ArrayType:
+		return parts(file, t.Elt)
+	case *ast.MapType:
+		return parts(file, t.Key, t.Value)
+	case *ast.FuncType, *ast.ChanType:
+		return told{}
 	}
-	return false
+	return told{names: true, typed: true, picks: true}
 }
 
-// written reports whether an argument stands written out, with every text that
-// it holds.
-func written(e ast.Expr) bool {
-	switch x := e.(type) {
-	case *ast.BasicLit:
-		return true
-	case *ast.Ident:
-		return x.Name == "true" || x.Name == "false" || x.Name == "nil"
-	case *ast.UnaryExpr:
-		return written(x.X)
-	case *ast.CompositeLit:
-		_, keys := x.Type.(*ast.MapType)
-		return !slices.ContainsFunc(x.Elts, func(e ast.Expr) bool {
-			if pair, ok := e.(*ast.KeyValueExpr); ok {
-				return keys && !written(pair.Key) || !written(pair.Value)
-			}
-			return !written(e)
-		})
-	}
-	return false
+// numbers are the types of Go whose values hold no text.
+var numbers = map[string]bool{
+	"bool": true, "error": true, "int": true, "int8": true, "int16": true, "int32": true, "int64": true, "uint": true, "uint8": true, "uint16": true, "uint32": true,
+	"uint64": true, "uintptr": true, "float32": true, "float64": true, "complex64": true, "complex128": true,
+}
+
+// quiet reports whether a value of a type from outside the workspace names no
+// table: what a test and its database's library are handed everywhere.
+func quiet(from, name string) bool {
+	return slices.Contains([]string{"testing", "context", "time", "sync", "log", "log/slog"}, from) || databaseLibrary(from) && name != "Identifier"
 }
 
 // kitDoes says what a function of the code that sets a database up does with
@@ -314,7 +374,8 @@ func (ix *codeIndex) kitDoes(key string) *kitWork {
 	for queue := []string{key}; len(queue) > 0; queue = queue[1:] {
 		for _, u := range ix.kitUnits[queue[0]] {
 			does.sends = does.sends || u.text.sends || u.text.blind != ""
-			does.open = does.open || u.text.unmade() != ""
+			does.open = does.open || u.text.unmade() != "" || u.text.blind != ""
+			does.looks = does.looks || u.text.looks
 			does.came = does.came || u.came
 			maps.Copy(does.alone, u.text.alone)
 			var calls []string
@@ -359,7 +420,7 @@ func newCodeIndex(cfg *Config, src Source, files []string, want *sought) *codeIn
 	ix := &codeIndex{
 		cfg: cfg, src: src, want: want, dirs: map[string][]string{}, pkgs: map[string]*codePkg{}, tests: map[string]*codePkg{},
 		clauses: map[string]string{}, kept: map[string][]byte{}, queries: map[string][]*codeUnit{}, outs: map[string][]string{}, applies: map[string]bool{}, trees: map[string]bool{},
-		kit: map[string]map[string][]kitFunc{}, kitTypes: map[string]ast.Expr{}, kitUnits: map[string][]*codeUnit{}, does: map[string]*kitWork{}, landed: map[string]bool{},
+		kit: map[string]map[string][]kitFunc{}, kitUnits: map[string][]*codeUnit{}, does: map[string]*kitWork{}, landed: map[string]bool{}, asked: map[string]bool{}, fields: map[string]bool{},
 		linked: map[string]map[string]bool{}, begun: map[*codeUnit]*codeStart{}, startRoots: map[string][]*codeUnit{},
 	}
 	for _, file := range files {
@@ -552,24 +613,14 @@ func (ix *codeIndex) file(p *codePkg, name string) {
 			p.unread = first(p.unread, name+" holds C code")
 			continue
 		}
-		local := ""
-		if imp.Name != nil {
-			local = imp.Name.Name
-		}
+		local := ix.importName(imp, target)
 		dir, inner := ix.cfg.PackageDir(target)
 		if !inner {
-			if local == "" {
-				if local = path.Base(target); majorVersion(local) {
-					local = path.Base(path.Dir(target))
-				}
-			}
 			f.outside[local] = target
 			continue
 		}
 		p.imports[dir] = true
 		switch local {
-		case "":
-			f.imports[ix.clause(dir)] = dir
 		case ".":
 			f.dots = append(f.dots, dir)
 		case "_":
@@ -604,6 +655,22 @@ func (ix *codeIndex) file(p *codePkg, name string) {
 			p.unread = first(p.unread, name+" ties a function to one of "+to+" (go:linkname)")
 		}
 	}
+}
+
+// importName returns the name by which a file calls the package that it imports
+// from target.
+func (ix *codeIndex) importName(imp *ast.ImportSpec, target string) string {
+	if imp.Name != nil {
+		return imp.Name.Name
+	}
+	if dir, inner := ix.cfg.PackageDir(target); inner {
+		return ix.clause(dir)
+	}
+	name := path.Base(target)
+	if majorVersion(name) {
+		name = path.Base(path.Dir(target))
+	}
+	return name
 }
 
 // codeFile is a Go file while it is read: the workspace's packages it
@@ -822,6 +889,20 @@ func (r *unitReader) mention(dir, name string, called bool) {
 	}
 }
 
+// from returns where a selected name is of: the directory of a package of the
+// workspace, "" for a package from outside, and "." for a value.
+func (r *unitReader) from(x *ast.SelectorExpr) string {
+	id, ok := x.X.(*ast.Ident)
+	if !ok {
+		return "."
+	}
+	dir, inner := r.imports[id.Name]
+	if !inner && (r.outside[id.Name] != "" || r.foreign[id.Name]) {
+		return ""
+	}
+	return cmp.Or(dir, ".")
+}
+
 // name notes the name an expression gives, called or not, and reports
 // whether the expression is one: a plain name, or one selected.
 func (r *unitReader) name(e ast.Expr, called bool) bool {
@@ -854,9 +935,27 @@ func (r *unitReader) Visit(n ast.Node) ast.Visitor {
 	switch x := n.(type) {
 	case *ast.Ident:
 		r.name(x, false)
+		for _, dir := range r.dots {
+			r.kitCalls(dir, x.Name, nil, nil)
+		}
 	case *ast.SelectorExpr:
 		r.name(x, false)
+		r.kitCalls(r.from(x), x.Sel.Name, nil, nil)
 		return nil
+	case *ast.TypeAssertExpr:
+		r.u.text.looks = true
+	case *ast.StructType:
+		for _, field := range x.Fields.List {
+			for _, id := range field.Names {
+				r.ix.fields[id.Name] = true
+			}
+		}
+	case *ast.InterfaceType:
+		for _, method := range x.Methods.List {
+			for _, id := range method.Names {
+				r.ix.asked[id.Name] = r.ix.asked[id.Name] || !r.setup
+			}
+		}
 	case *ast.Field:
 		// The names of fields and of parameters name nothing.
 		if x.Type != nil {
@@ -880,6 +979,7 @@ func (r *unitReader) Visit(n ast.Node) ast.Visitor {
 		text, _ := constant(x)
 		if strings.Contains(text, "%") {
 			r.ix.want.text(&r.u.text, verbs(text))
+			r.u.text.looks = r.u.text.looks || strings.Contains(text, "%T")
 		}
 		if !r.parts[x] {
 			r.ix.want.text(&r.u.text, text)
@@ -922,18 +1022,18 @@ func constant(e ast.Expr) (string, bool) {
 func (r *unitReader) call(x *ast.CallExpr) {
 	r.puts(x)
 	fun := ast.Unparen(x.Fun)
+	var types []ast.Expr
 	switch index := fun.(type) {
 	case *ast.IndexExpr:
-		fun = index.X
-		ast.Walk(r, index.Index)
+		fun, types = index.X, []ast.Expr{index.Index}
 	case *ast.IndexListExpr:
-		fun = index.X
-		for _, e := range index.Indices {
-			ast.Walk(r, e)
-		}
+		fun, types = index.X, index.Indices
+	}
+	for _, e := range types {
+		ast.Walk(r, e)
 	}
 	args := *r
-	kit := ""
+	kit := "."
 	switch f := fun.(type) {
 	case *ast.FuncLit:
 		// Called where it stands: its body runs with the declaration.
@@ -941,18 +1041,10 @@ func (r *unitReader) call(x *ast.CallExpr) {
 		ast.Walk(r, f.Body)
 	case *ast.SelectorExpr:
 		id, _ := f.X.(*ast.Ident)
-		switch {
-		case id != nil && r.imports[id.Name] != "":
-			kit = r.imports[id.Name]
-		case id != nil && (r.outside[id.Name] != "" || r.foreign[id.Name]):
-			args.handed = true
-		default:
-			args.handed, kit = true, "."
-			r.u.text.sends = r.u.text.sends || slices.Contains(sendingMethods, f.Sel.Name)
-		}
-		if !r.setup {
-			r.kitCalls(kit, f.Sel.Name, x.Args)
-		}
+		kit = r.from(f)
+		args.handed = kit == "" || kit == "."
+		r.u.text.sends = r.u.text.sends || kit == "." && slices.Contains(sendingMethods, f.Sel.Name)
+		r.kitCalls(kit, f.Sel.Name, x, types)
 		for _, arg := range x.Args {
 			switch {
 			case id != nil && slices.Contains([]string{"os", "path", "path/filepath", "io/fs"}, r.outside[id.Name]):
@@ -966,7 +1058,7 @@ func (r *unitReader) call(x *ast.CallExpr) {
 		r.name(f, true)
 	case *ast.Ident:
 		for _, dir := range r.dots {
-			r.kitCalls(dir, f.Name, x.Args)
+			r.kitCalls(dir, f.Name, x, types)
 		}
 		r.name(f, true)
 	default:
@@ -983,20 +1075,105 @@ func (r *unitReader) call(x *ast.CallExpr) {
 }
 
 // kitCalls notes a call of a function of the code that sets a database up, for
-// each that it can be of.
-func (r *unitReader) kitCalls(dir, name string, args []ast.Expr) {
-	for _, k := range r.ix.kit[dir][name] {
-		if dir == "." && len(args) != len(k.params) && !(k.rest && len(args) >= len(k.params)-1) {
-			continue
-		}
-		call, file := kitCall{dir: dir, key: k.key}, strings.SplitN(k.key, "#", 2)[0]
-		for i, arg := range args {
-			typ := k.params[min(i, len(k.params)-1)]
-			call.open = call.open || !written(arg) && r.ix.carries(path.Dir(file), typ, false, map[string]bool{})
-			call.steers = call.steers || r.ix.carries(path.Dir(file), typ, true, map[string]bool{})
-		}
-		r.u.calls = append(r.u.calls, call)
+// each that it can be of, but not one by that code itself. call is nil where the
+// function is named and not called, and types are the type arguments of the call.
+func (r *unitReader) kitCalls(dir, name string, call *ast.CallExpr, types []ast.Expr) {
+	if r.setup {
+		return
 	}
+	for _, k := range r.ix.kit[dir][name] {
+		found := kitCall{dir: dir, key: k.key, value: call == nil}
+		found.told.names = k.generic && call == nil || slices.ContainsFunc(types, func(e ast.Expr) bool { return !r.plain(e) })
+		each := call == nil
+		if !each && len(call.Args) == 1 && len(k.params) > 1 {
+			// "f(g())" hands on all that g returns.
+			_, each = call.Args[0].(*ast.CallExpr)
+		}
+		switch {
+		case each:
+			for _, t := range k.params {
+				found.told = found.told.plus(t)
+			}
+		case len(call.Args) != len(k.params) && !(k.rest && len(call.Args) >= len(k.params)-1):
+			continue
+		default:
+			for i, arg := range call.Args {
+				t := k.params[min(i, len(k.params)-1)]
+				if id, ok := arg.(*ast.Ident); ok && id.Name == "nil" || r.tree(arg) {
+					// Nothing, or the files of a database, which that code reads
+					// for every test alike.
+					continue
+				}
+				if r.written(arg) {
+					t = told{picks: t.picks}
+					found.texts = append(found.texts, texts(arg)...)
+				}
+				found.told = found.told.plus(t)
+			}
+		}
+		r.u.calls = append(r.u.calls, found)
+	}
+}
+
+// texts returns the string constants in an expression.
+func texts(e ast.Expr) []string {
+	var found []string
+	ast.Inspect(e, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			text, _ := constant(lit)
+			found = append(found, text)
+		}
+		return true
+	})
+	return found
+}
+
+// written reports whether an argument stands written out with all that it can
+// name: a constant that is no path of a file, or a list, a map or a value of the
+// code that sets a database up made of such parts.
+func (r *unitReader) written(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		text, _ := constant(x)
+		return !strings.Contains(text, "/") && !slices.Contains(dataFiles, path.Ext(text))
+	case *ast.Ident:
+		return x.Name == "true" || x.Name == "false" || x.Name == "nil"
+	case *ast.UnaryExpr:
+		// A value by its address, a number below zero.
+		return r.written(x.X)
+	case *ast.CompositeLit:
+		_, keys := x.Type.(*ast.MapType)
+		return r.plain(x.Type) && !slices.ContainsFunc(x.Elts, func(e ast.Expr) bool {
+			if pair, ok := e.(*ast.KeyValueExpr); ok {
+				return keys && !r.written(pair.Key) || !r.written(pair.Value)
+			}
+			return !r.written(e)
+		})
+	}
+	return false
+}
+
+// dataFiles are the extensions of files from which a test's rows are read.
+var dataFiles = []string{".yaml", ".yml", ".json", ".csv", ".tsv", ".toml", ".xml", ".txt"}
+
+// plain reports whether the type of a value that is written out names no table:
+// one of Go, or of the code that sets a database up.
+func (r *unitReader) plain(typ ast.Expr) bool {
+	switch t := typ.(type) {
+	case nil:
+		return true
+	case *ast.Ident:
+		return t.Name == "string" || t.Name == "any" || numbers[t.Name]
+	case *ast.SelectorExpr:
+		return r.ix.kit[r.from(t)] != nil
+	case *ast.StarExpr:
+		return r.plain(t.X)
+	case *ast.ArrayType:
+		return r.plain(t.Elt)
+	case *ast.MapType:
+		return r.plain(t.Key) && r.plain(t.Value)
+	}
+	return false
 }
 
 // tree reports whether the expression names, or calls, a declaration of a
@@ -1137,26 +1314,17 @@ func (ix *codeIndex) resolve() {
 		if u.setup {
 			continue
 		}
-		var calls []kitCall
+		u.calls = slices.DeleteFunc(u.calls, func(call kitCall) bool {
+			_, name := splitKey(call.key)
+			name = name[strings.LastIndexByte(name, '.')+1:]
+			return call.value && call.dir == "." && ix.fields[name] || !ix.holdsKit(u.pkg) && (call.value || !ix.asked[name])
+		})
 		for _, call := range u.calls {
-			if !ix.holdsKit(u.pkg) {
-				continue
-			}
-			calls, u.names = append(calls, call), true
-			if call.open && ix.kitDoes(call.key).open {
+			if does := ix.kitDoes(call.key); does.open && (call.told.names || call.told.typed && does.looks) {
 				u.text.open = first(u.text.open, "a name it hands to "+show(call.key))
 			}
 		}
-		for _, m := range u.mentions {
-			if of := ix.kit[m.dir]; of != nil && m.dir != "." {
-				u.names = true
-				for _, k := range of[m.name] {
-					// It may be handed on, and called elsewhere.
-					calls = append(calls, kitCall{dir: m.dir, key: k.key})
-				}
-			}
-		}
-		u.calls = calls
+		u.names = len(u.calls) > 0 || slices.ContainsFunc(u.mentions, func(m mention) bool { return m.dir != "." && ix.kit[m.dir] != nil })
 	}
 	for _, starts := range ix.startUnits() {
 		for _, u := range starts {
@@ -1185,6 +1353,21 @@ func (ix *codeIndex) unreadIn(dir string) string {
 		why = first(why, ix.pkg(d).unread)
 	}
 	return why
+}
+
+// startsAnew returns a unit of start code of the code that sets a database up
+// that the test binary of the package in dir links, that may send a statement,
+// and that is not as it was when the map was recorded, itself or one that it
+// calls: no record says what every test of the binary does by it. nil for none.
+func (ix *codeIndex) startsAnew(dir string) *codeUnit {
+	for _, d := range sortedKeys(ix.link(dir)) {
+		for _, u := range ix.pkg(d).starts {
+			if does := ix.kitDoes(u.file + "#" + u.name); does.sends && does.came {
+				return u
+			}
+		}
+	}
+	return nil
 }
 
 // roots returns what every run of the test runs: the test, TestMain, and of
@@ -1218,8 +1401,8 @@ func (ix *codeIndex) started(dir string) []*codeUnit {
 // reached returns, by the units' ids, one of the units given that each unit
 // can come to in the test binary of the package in dir; nil for none. The
 // code that sets every test's database up alike comes to nothing by the
-// functions that apply a database's files, and with walled to nothing at
-// all.
+// functions that apply a database's files, and with walled none of the units
+// given that is of that code counts.
 func (ix *codeIndex) reached(dir string, targets map[*codeUnit]string, walled bool) []*codeUnit {
 	to := make([]*codeUnit, len(ix.units))
 	if len(targets) == 0 {
@@ -1234,15 +1417,12 @@ func (ix *codeIndex) reached(dir string, targets map[*codeUnit]string, walled bo
 		}
 	}
 	for _, u := range ix.units {
-		if targets[u] != "" {
+		if targets[u] != "" && !(walled && u.setup) {
 			add(u, u)
 		}
 	}
 	for i := 0; i < len(queue); i++ {
 		u := queue[i]
-		if walled && u.setup {
-			continue
-		}
 		applies := ix.applies[u.file+"#"+u.name]
 		for _, by := range ix.named[u.id] {
 			if !applies || !by.setup {

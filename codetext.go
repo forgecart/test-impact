@@ -66,8 +66,9 @@ type codeText struct {
 	// folder is a folder or a file of a database that it opens by its path.
 	folder string
 	// opens is set where it opens a connection to a database, and sends where
-	// it may send a statement at all.
-	opens, sends bool
+	// it may send a statement at all; looks where it, or a library that it uses,
+	// looks at the type of a value.
+	opens, sends, looks bool
 }
 
 // unmade returns the part of a statement of the unit that is not all there; ""
@@ -95,11 +96,12 @@ func showHoles(s string) string {
 }
 
 // statementMakers are parts of the import paths of the libraries that make
-// statements of Go values: the name of the table is a type's, or a word
-// handed to a function of theirs.
+// statements of Go values or of files of rows: the name of the table is a type's,
+// a word handed to a function of theirs, or a file's.
 var statementMakers = []string{
-	"gorm.io/", "xorm.io/", "uptrace/bun", "go-pg/pg", "entgo.io/ent", "/sqlboiler", "/squirrel", "/goqu", "sqlbuilder",
-	"go-jet/jet", "/gorp", "upper/db", "gobuffalo/pop", "beego/orm", "client/orm", "stephenafamo/bob", "gocraft/dbr",
+	"gorm.io/", "/gorm", "xorm.io/", "/xorm", "uptrace/bun", "go-pg/pg", "entgo.io/ent", "facebook/ent", "/sqlboiler", "/squirrel", "/goqu", "sqlbuilder",
+	"go-jet/jet", "/gorp", "upper/db", "gobuffalo/pop", "beego/orm", "client/orm", "stephenafamo/bob", "gocraft/dbr", "go-rel/rel", "bokwoon95/sq", "leporo/sqlf",
+	"/testfixtures", "/polluter",
 }
 
 // databaseLibrary reports whether the package opens connections to a
@@ -118,7 +120,9 @@ func (w *sought) outside(t *codeText, from, name string) {
 		t.sends = true
 		t.opens = t.opens || strings.HasPrefix(name, "Open") || strings.HasPrefix(name, "Connect") || strings.HasPrefix(name, "New")
 	case slices.ContainsFunc(statementMakers, func(part string) bool { return strings.Contains(from, part) }):
-		t.blind = first(t.blind, "has "+from+" make its statements")
+		t.blind, t.looks = first(t.blind, "has "+from+" make its statements"), true
+	case from == "reflect":
+		t.looks = true
 	}
 	if host, _, _ := strings.Cut(from, "/"); strings.Contains(host, ".") && !databaseLibrary(from) && !w.linked[from] {
 		// What it sends by itself, no recorded test can have shown.

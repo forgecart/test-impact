@@ -60,6 +60,28 @@ func (r *dbReach) touched(name string) string {
 	return first(first(r.relations[name], r.functions[name]), first(r.others[name], r.removed[name]))
 }
 
+// like returns an object that the file touches and whose name may be made of a
+// word of a text, as "invoices" is of "Invoice"; "" for none.
+func (r *dbReach) like(text string) string {
+	plain := strings.NewReplacer("_", "", "$", "")
+	for _, word := range textWords(text) {
+		for _, part := range strings.Split(word.text, ".") {
+			stem := strings.TrimSuffix(plain.Replace(part), "y")
+			if len(stem) < 3 {
+				continue
+			}
+			for _, names := range []map[string]string{r.relations, r.functions, r.others, r.removed} {
+				for _, name := range sortedKeys(mapKeys(names)) {
+					if strings.Contains(plain.Replace(name), stem) {
+						return names[name]
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // nameUses is a map with a test for every object of a database, which used all
 // that a statement that names the object can use: the rules of a changed file
 // (dbChange) are asked about it as about any other map.
@@ -602,21 +624,37 @@ const notKnown = "what its code can come to now is not known: "
 // used what the file touches (countedUses).
 func (s *selection) judge(c Change, r *dbReach, used map[int]bool, ix *codeIndex) func(at int) string {
 	e := s.evidence(c, r, used, ix)
-	byPackage := map[string]func(roots []*codeUnit) string{}
+	const comes = "its code can come to "
+	// binary is a package's test binary: every says why each of its tests may be
+	// reached, "" where uses says it of the roots of one.
+	type binary struct {
+		every string
+		uses  func(roots []*codeUnit) string
+	}
+	binaries := map[string]*binary{}
 	return func(at int) string {
 		dir, name := s.in.Map.Tests[at].Package, s.in.Map.Tests[at].Name
-		if why := ix.unreadIn(dir); why != "" {
-			return notKnown + why
+		b := binaries[dir]
+		if b == nil {
+			b = &binary{}
+			binaries[dir] = b
+			if why := ix.unreadIn(dir); why != "" {
+				b.every = notKnown + why
+			} else if u := ix.startsAnew(dir); u != nil {
+				b.every = comes + u.file + " " + u.name + ", which sets a database up as the binary starts, and not as it did when the map was recorded"
+			} else {
+				b.uses = e.in(ix, dir)
+			}
+		}
+		if b.every != "" {
+			return b.every
 		}
 		roots, ok := ix.roots(dir, name)
 		if !ok {
 			return notKnown + "no test file of " + dir + " declares " + name
 		}
-		if byPackage[dir] == nil {
-			byPackage[dir] = e.in(ix, dir)
-		}
-		if why := byPackage[dir](roots); why != "" {
-			return "its code can come to " + why
+		if why := b.uses(roots); why != "" {
+			return comes + why
 		}
 		return ""
 	}
@@ -627,9 +665,9 @@ func (s *selection) judge(c Change, r *dbReach, used map[int]bool, ix *codeIndex
 type oldEvidence struct {
 	// named have a statement that names it, and read are those whose doing
 	// with a database is not read (codeText.unmade, codeText.blind), and those
-	// that read the file. What of the second the code that sets every database
-	// up alike does counts for the tests of that code alone: for the others the
-	// cheapest tests that hold a database answer, as for every changed file
+	// that read the file. The second count for the tests of the code that sets
+	// every database up alike alone, where they are of that code: for the others
+	// the cheapest tests that hold a database answer, as for every changed file
 	// (dbChange), and the records for what it does in some of them (kitCalls).
 	named, read map[*codeUnit]string
 }
@@ -704,14 +742,10 @@ func (r *dbReach) handed(u *codeUnit) string {
 // the function as it is now, and must not have used what the file touches. What
 // they cannot answer for is a function that does another thing for another
 // argument, so one that is handed any may not hold the name of what the file
-// touches either.
+// touches either, nor be handed a word of which it may make one.
 func (s *selection) kitCalls(ix *codeIndex, u *codeUnit, r *dbReach, used map[int]bool) string {
 	for _, call := range u.calls {
 		does := ix.kitDoes(call.key)
-		if call.dir == "." && !does.sends {
-			// Known by its name alone, it is a method of many other types.
-			continue
-		}
 		ran, without := false, false
 		if place, ok := s.ix.place[call.key]; ok && !does.came {
 			for _, at := range s.ix.byFunc[place] {
@@ -722,16 +756,24 @@ func (s *selection) kitCalls(ix *codeIndex, u *codeUnit, r *dbReach, used map[in
 		}
 		what := "calls " + show(call.key) + ", which sets a database up"
 		switch {
+		case call.dir == "." && !does.sends:
+			// Known by its name alone, it is a method of many other types.
 		case !ran:
 			return what + " and which no recorded test ran as it is now"
 		case !without:
 			return what + ", and every recorded test that ran it used what the file touches"
-		case !call.steers:
+		}
+		if !call.told.picks {
 			continue
 		}
 		for _, name := range sortedKeys(does.alone) {
 			if why := r.touched(name); why != "" {
 				return what + " and holds the name of " + why
+			}
+		}
+		for _, text := range call.texts {
+			if why := r.like(text); why != "" && does.open {
+				return what + " and may make the name of " + why + " of " + strconv.Quote(text)
 			}
 		}
 	}

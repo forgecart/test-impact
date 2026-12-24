@@ -945,7 +945,7 @@ A text is a string constant, one put together from constants, a file that `//go:
 
 **Where the code does not say it.** Then the test is picked too, and the reason names the place:
 
-- a statement whose table is put in when it is made (`"DELETE FROM " + table`, `FROM %s`, `FROM {{.Table}}`), or that a library makes of Go values, such as an ORM;
+- a statement whose table is put in when it is made (`"DELETE FROM " + table`, `FROM %s`, `FROM {{.Table}}`), or that a library makes of Go values or of files of rows, where the tool knows it for one by its import path (gorm, ent, bun, sqlboiler, squirrel, testfixtures and the like);
 - a read of the system catalog (`pg_class`, `information_schema`);
 - a path to the folder of the changed file, or a function of `filesMap`;
 - the start of another program;
@@ -958,20 +958,21 @@ And the records hold this reading to account.
 Every test that runs the code it was recorded with, and that the server counted to have used what the file touches, has to come to a name of it as well.
 Where one does not, something uses the table that no text shows, and every test with an older record is picked.
 
-**The code of `setupCode`** counts for the names in its statements like any other.
+**The code of `setupCode`** counts for the names in its statements like any other, and so does all code elsewhere that it calls.
 What else it does is not read as the test's own: the cheapest tests that hold a database run for every migration, and answer for what it does in every test.
 For what it does in some tests alone, a test is picked that can
 
-- come to a function of it that no recorded test ran as it is now, or with which every recorded test used the changed table;
-- hand it the name of the table, or a text that does not stand written out in the call;
-- hand a text or a number to a function of it that holds the name of the table (`dbtest.Fill(t, dbtest.Orders)`).
+- come to a function of it that no recorded test ran as it is now, or with which every recorded test used the changed table, or to start code of it that sends a statement and is not as it was;
+- hand it the name of the table, or a word of which it may make that name (`dbtest.Fill(t, "Invoice")`);
+- hand it a text that does not stand written out in the call, a file of rows, or a value of a type of another package, where a statement of it is not all there;
+- hand a text, a number or the like to a function of it that holds the name of the table (`dbtest.Fill(t, dbtest.Orders)`).
 
 **What is missed.** A test with an older record that comes to a changed table in one of these ways alone, and whose record does not show the use:
 
 - by a statement whose whole text, or whose table, comes from outside the code: a file that is no SQL file, the environment, a row;
-- by a package outside the workspace that was linked before and names the table itself, where no recorded test of the module shows that use;
+- by a package outside the workspace that was linked before, that is none of those above, and that makes the statement or names the table itself, where no recorded test of the module shows that use;
 - by code that a generator other than sqlc writes, and that the tree under test does not hold;
-- by an option of the `setupCode` that is a field, or a method that sends nothing itself, and that no recorded test used;
+- by an option of the `setupCode` that is a field, or a method that sends nothing itself, and that no recorded test used, or by a method of it that is handed on as a value and has the name of a field;
 - by a program that something else than the test starts.
 
 ### `kit`
