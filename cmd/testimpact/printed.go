@@ -42,14 +42,15 @@ var (
 	// holds, and the second what stands behind it: the password in
 	// scheme://user:password@host, up to the last "@" before the path; a key alone
 	// in scheme://key@host, by its length; a parameter of an address; a password
-	// in the settings of a connection; the header of a request, and the token
-	// that it holds.
+	// in the settings of a connection; the header of a request, to the end of its
+	// line, but for the name of a known scheme: a word of another may be the secret
+	// itself; and the token that it holds.
 	secretForms = []*regexp.Regexp{
 		regexp.MustCompile(`(://[^\s:/?#@]*:)[^\s/?#]+(@)`),
 		regexp.MustCompile(`(://)[^\s:/?#@]{16,}(@)`),
 		regexp.MustCompile(`(?i)([?&][a-z0-9_.-]*(?:key|token|secret|passw(?:or)?d|signature|sig)=)[^\s&#"'<>]+()`),
-		regexp.MustCompile(`(?i)(\bpass(?:word|wd)["']?\s*[=:]\s*["']?)[^\s,;&"']+()`),
-		regexp.MustCompile(`(?i)(\bauthorization["']?\s*[=:]\s*["'\[]*(?:(?:basic|bearer|token)\s+)?)[^\s,"'\]]+()`),
+		regexp.MustCompile(`(?i)(pass(?:word|wd)["']?\s*[=:]\s*["']?)[^\s,;&"']+()`),
+		regexp.MustCompile(`(?i)(\bauthorization["']?\s*[=:]\s*["'\[]*(?:(?:basic|bearer|token|apikey|digest|negotiate|ntlm|oauth|aws4-hmac-sha256)[ \t]+)?)[^\n\]]+()`),
 		regexp.MustCompile(`()\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*()`),
 	}
 	// crash finds the line in which a Go process says why it ends. Every
