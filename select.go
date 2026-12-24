@@ -1003,7 +1003,7 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 // Tooling and the module files left out: they decide how every test runs,
 // not what one executes). A file of the change among them is judged from
 // the map's commit already, what landed in it with the change, unless the
-// change was judged by what it did to the file alone (landedOf), or took
+// change was judged by what it did to the file alone (landedOf, readKeyReach), or took
 // something of the file back (takenBack): then the file reaches them by what
 // landed in it, from the map's commit to the change's base, but one that is
 // back as a whole reaches none (stillLanded). All of them are
@@ -1025,8 +1025,8 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 // file that the tests are built with but test files at the map's commit
 // (heldGo), and holds one now; and a keyed file of which such a
 // package, or a function that a landing added to another, names a changed
-// key (namedSince), or of which a key came or went, for the tests that read
-// it and may ask for that (keysSince; but at the level stale=came). A file of the
+// key (namedSince), or of which a key came or went, or which a landing changed
+// too, for the tests that read it and may ask for that (keysSince; but at the level stale=came). A file of the
 // change that picks one is reached. Which records are old is judged at every rule's
 // widest level. For any other file of the change an older record is trusted
 // as it stands: its test runs where the record reaches the file by the rules
@@ -1170,9 +1170,12 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		// executed, as what a test uses of its database is: at the same
 		// level an older record is trusted for a key that came or went.
 		if !s.narrowed(RuleStale, levelCame) {
-			asks := s.keysSince(c.Path)
+			asks, what := s.keysSince(c.Path), "came or went"
+			if len(asks) > 0 && !s.keysMoved(c.Path) {
+				what = "changed its value"
+			}
 			for _, why := range slices.Compact(slices.Sorted(maps.Values(asks))) {
-				ask(c.Path, ", which it read and of which a key came or went: "+why, func(at int) bool { return asks[at] == why })
+				ask(c.Path, ", which it read and of which a key "+what+": "+why, func(at int) bool { return asks[at] == why })
 			}
 		}
 		// So is which part of a proto file a test meets (meetProtos). Where each
@@ -1277,11 +1280,11 @@ func (s *selection) selectSince(changes []Change, landings map[string]*landing) 
 	var scratch Plan
 	back := slices.ContainsFunc(changes, s.takesBack)
 	for _, c := range since {
-		if touched[c.Path] && landings[c.Path] == nil && s.takenBack(c.Path) == "" {
+		if touched[c.Path] && landings[c.Path] == nil && s.takenBack(c.Path) == "" && (!s.twice[c.Path] || s.keyedEntry(c.Path) == nil) {
 			// The change's own file, judged from the map's commit already,
 			// what landed in it with the change. One the change judged by
-			// what it did to it alone (landedOf) is judged here by what
-			// landed in it.
+			// what it did to it alone (landedOf, readKeyReach) is judged
+			// here by what landed in it.
 			continue
 		}
 		if tool, ok := s.in.Config.toolOf(c.Path); ok {
