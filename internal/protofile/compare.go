@@ -29,19 +29,31 @@ func (d Declared) Name() string { return strings.Join(d.Path, ".") }
 func (d Declared) Members() []string { return without(d.Statement.own(), nil) }
 
 // Declared returns what a file declares, each before what stands in it.
-func (f File) Declared() []Declared { return declaredIn(nil, f.Statements) }
+func (f File) Declared() []Declared { return declaredIn(Declared{}, f.Statements) }
 
-func declaredIn(within []string, statements []Statement) []Declared {
+// declaredIn returns what some statements declare that stand in a declaration,
+// or in the file, which is the zero one.
+func declaredIn(within Declared, statements []Statement) []Declared {
 	var out []Declared
 	for _, s := range statements {
-		kind, name := s.declares()
+		kind, name := s.declaresIn(within.Kind)
 		if kind == "" {
 			continue
 		}
-		at := append(slices.Clip(within), name)
-		out = append(append(out, Declared{Kind: kind, Path: at, Statement: s}), declaredIn(at, s.Body)...)
+		d := Declared{Kind: kind, Path: append(slices.Clip(within.Path), name), Statement: s}
+		out = append(append(out, d), declaredIn(d, s.Body)...)
 	}
 	return out
+}
+
+// declaresIn is declares for a statement that stands in a declaration of a
+// kind, "" for the file. What no compiler takes there declares nothing.
+func (s Statement) declaresIn(in string) (kind, name string) {
+	kind, name = s.declares()
+	if kind == "rpc" && in == "service" || kind == "service" && in == "" || (kind == "message" || kind == "enum") && (in == "" || in == "message") {
+		return kind, name
+	}
+	return "", ""
 }
 
 // declares returns the kind and the name of what a statement declares, ""
@@ -144,7 +156,7 @@ func Compare(old, updated File) Comparison {
 			return c
 		}
 	}
-	if !c.compare(nil, old.Statements, updated.Statements) {
+	if !c.compare(Declared{}, old.Statements, updated.Statements) {
 		c.Whole = "its declarations stand in another order"
 	}
 	return c
@@ -155,7 +167,7 @@ func Compare(old, updated File) Comparison {
 func settings(statements []Statement) []Statement {
 	var out []Statement
 	for _, s := range statements {
-		switch kind, _ := s.declares(); kind {
+		switch kind, _ := s.declaresIn(""); kind {
 		case "":
 			out = append(out, s)
 		case "message":
@@ -170,7 +182,7 @@ func settings(statements []Statement) []Statement {
 func extensions(statements []Statement) []Statement {
 	var out []Statement
 	for _, s := range statements {
-		if kind, _ := s.declares(); kind == "message" {
+		if kind, _ := s.declaresIn("message"); kind == "message" {
 			out = append(out, extensions(s.Body)...)
 		} else if s.extends() {
 			out = append(out, s)
@@ -195,8 +207,8 @@ func grouped(statements []Statement) bool {
 // body: that of the file, or of the message within names. It reports whether
 // those that both hold stand in the same order, among their own kind: each
 // kind has a list of its own.
-func (c *Comparison) compare(within []string, old, updated []Statement) (ordered bool) {
-	was, is := declarations(old), declarations(updated)
+func (c *Comparison) compare(within Declared, old, updated []Statement) (ordered bool) {
+	was, is := declarations(within, old), declarations(within, updated)
 	for _, at := range slices.Sorted(maps.Keys(was)) {
 		s, now := was[at].Statement, is[at].Statement
 		if _, both := is[at]; !both {
@@ -204,20 +216,19 @@ func (c *Comparison) compare(within []string, old, updated []Statement) (ordered
 			c.Lost = true
 			continue
 		}
-		path := append(slices.Clip(within), was[at].Path...)
 		before, after := s.own(), now.own()
-		inOrder := c.compare(path, s.Body, now.Body)
+		inOrder := c.compare(was[at], s.Body, now.Body)
 		if !inOrder || !slices.Equal(s.Tokens, now.Tokens) || !slices.EqualFunc(before, after, Statement.equal) {
-			name, went := strings.Join(path, "."), without(before, after)
+			name, went := was[at].Name(), without(before, after)
 			c.Changed[name] = true
 			c.Lost = c.Lost || len(went) > 0
 			came := slices.DeleteFunc(without(after, before), func(member string) bool { return slices.Contains(went, member) })
 			c.Members[name] = append(went, came...)
-			c.rpcs(path, s, now)
+			c.rpcs(name, s, now)
 		}
 		// An option of a message may hold for all that is declared within it.
 		if was[at].Kind == "message" && !slices.EqualFunc(options(before), options(after), Statement.equal) {
-			for _, d := range declaredIn(path, slices.Concat(s.Body, now.Body)) {
+			for _, d := range declaredIn(was[at], slices.Concat(s.Body, now.Body)) {
 				c.Changed[d.Name()] = true
 			}
 		}
@@ -230,7 +241,7 @@ func (c *Comparison) compare(within []string, old, updated []Statement) (ordered
 	order := func(statements []Statement, other map[string]Declared) []string {
 		var names []string
 		for _, kind := range []string{"message", "enum", "service"} {
-			for _, d := range declaredIn(nil, statements) {
+			for _, d := range declaredIn(within, statements) {
 				if at := d.Kind + " " + d.Name(); d.Kind == kind && other[at].Kind != "" {
 					names = append(names, at)
 				}
@@ -247,7 +258,7 @@ func (c *Comparison) compare(within []string, old, updated []Statement) (ordered
 func (s Statement) own() []Statement {
 	kind, _ := s.declares()
 	return slices.DeleteFunc(slices.Clone(s.Body), func(inner Statement) bool {
-		declared, _ := inner.declares()
+		declared, _ := inner.declaresIn("message")
 		return kind == "message" && declared != ""
 	})
 }
@@ -258,7 +269,7 @@ func options(statements []Statement) []Statement {
 }
 
 // whole notes a declaration that came or went, and all that stands in it.
-func (c *Comparison) whole(within []string, s Statement) {
+func (c *Comparison) whole(within Declared, s Statement) {
 	c.Moved = true
 	for _, d := range declaredIn(within, []Statement{s}) {
 		if d.Kind == "rpc" {
@@ -271,8 +282,9 @@ func (c *Comparison) whole(within []string, s Statement) {
 
 // rpcs notes the rpcs that one version of a declaration does not hold as the
 // other does, and all of them where something else of the service differs.
-func (c *Comparison) rpcs(path []string, old, updated Statement) {
-	isRPC := func(s Statement) bool { kind, _ := s.declares(); return kind == "rpc" }
+func (c *Comparison) rpcs(name string, old, updated Statement) {
+	in, _ := old.declares()
+	isRPC := func(s Statement) bool { kind, _ := s.declaresIn(in); return kind == "rpc" }
 	other := func(s Statement) []Statement { return slices.DeleteFunc(slices.Clone(s.Body), isRPC) }
 	all := !slices.EqualFunc(other(old), other(updated), Statement.equal)
 	for _, versions := range [][2]Statement{{old, updated}, {updated, old}} {
@@ -281,7 +293,7 @@ func (c *Comparison) rpcs(path []string, old, updated Statement) {
 				continue
 			}
 			if all || !slices.ContainsFunc(versions[1].Body, s.equal) {
-				c.RPCs[strings.Join(path, ".")+"."+s.Tokens[1]] = true
+				c.RPCs[name+"."+s.Tokens[1]] = true
 			}
 			c.Lost = c.Lost || !slices.ContainsFunc(versions[1].Body, func(o Statement) bool { return slices.Equal(o.Tokens, s.Tokens) })
 		}
@@ -289,12 +301,12 @@ func (c *Comparison) rpcs(path []string, old, updated Statement) {
 }
 
 // declarations are the messages, the enums and the services among some
-// statements, by their kind and name.
-func declarations(statements []Statement) map[string]Declared {
+// statements of a declaration, by their kind and name.
+func declarations(within Declared, statements []Statement) map[string]Declared {
 	out := map[string]Declared{}
-	for _, s := range statements {
-		if kind, name := s.declares(); kind != "" && kind != "rpc" {
-			out[kind+" "+name] = Declared{Kind: kind, Path: []string{name}, Statement: s}
+	for _, d := range declaredIn(within, statements) {
+		if d.Kind != "rpc" && len(d.Path) == len(within.Path)+1 {
+			out[d.Kind+" "+d.Name()] = d
 		}
 	}
 	return out
@@ -400,7 +412,7 @@ func (f File) Registers() []string {
 	}
 	var out []string
 	for _, s := range f.Statements {
-		kind, name := s.declares()
+		kind, name := s.declaresIn("")
 		if kind != "" {
 			out = append(out, pkg+name)
 		}

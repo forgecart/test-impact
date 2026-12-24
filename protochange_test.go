@@ -5,6 +5,8 @@ package testimpact_test
 
 import (
 	"maps"
+	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -659,5 +661,50 @@ func TestAMessageIsHeldThroughFilesAndFiles(t *testing.T) {
 	}}.plan(t)
 	if want := []string{"TestBills", "TestCard", "TestInvoice", "TestOrder", "TestPlace", "TestRate", "TestRaw", "TestVoucher"}; !slices.Equal(got, want) {
 		t.Errorf("picked %q, want %q (reasons %q, notes %q)", got, want, reasons, plan.Notes)
+	}
+}
+
+// A proto file that no compiler takes gets a plan too, whether it is the changed
+// one or one that imports it: one in which something stands where it may not,
+// and some whose words are changed at random, from a fixed seed, but for those
+// that say where the code goes.
+func TestADamagedProtoFileHasAPlan(t *testing.T) {
+	t.Parallel()
+	within := "message Rest { service Place { rpc Do(PlaceRequest) returns (PlaceResponse); } }"
+	for _, c := range []deskCase{
+		{desk: deskEdit("message Rest {}", within)},
+		{desk: deskEdit("service ReturnService {", "message ReturnService {")},
+		{desk: deskEdit("service ReturnService {", "enum ReturnService {")},
+		{desk: shelf, more: map[string]string{billingFile: edited(billingProto, "service BillingService {", "message BillingService {")}},
+	} {
+		if got, reasons, _ := c.plan(t); !slices.Contains(got, "TestRaw") {
+			t.Errorf("picked %q for a changed file (reasons %q)", got, reasons)
+		}
+	}
+	random := rand.New(rand.NewPCG(3, 4))
+	kinds := []string{"service", "rpc", "message", "enum", "oneof", "extend", "group", "option"}
+	extra := append([]string{"{", "}", ";", "(", ")", "=", ".", "import"}, kinds...)
+	damaged := func(file string) string {
+		at := strings.Index(file, "service ")
+		words := regexp.MustCompile(`"[^"]*"|\w+|[^\w\s]`).FindAllString(strings.ReplaceAll(file[at:], "// Place places one.", ""), -1)
+		for range random.IntN(3) {
+			switch at := random.IntN(len(words)); random.IntN(6) {
+			case 0:
+				words[at] = extra[random.IntN(len(extra))]
+			case 1:
+				words = slices.Delete(words, at, at+1)
+			case 2:
+				words = slices.Insert(words, at, extra[random.IntN(len(extra))])
+			default:
+				// One kind of declaration in the place of another.
+				if next := slices.IndexFunc(words[at:], func(word string) bool { return slices.Contains(kinds, word) }); next >= 0 {
+					words[at+next] = kinds[random.IntN(len(kinds))]
+				}
+			}
+		}
+		return file[:at] + strings.Join(words, " ")
+	}
+	for range 300 {
+		deskCase{desk: damaged(deskProto), more: map[string]string{deskFile: damaged(deskProto), billingFile: damaged(billingProto)}}.plan(t)
 	}
 }

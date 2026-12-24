@@ -116,8 +116,12 @@ func TestAFileIsComparedDeclarationByDeclaration(t *testing.T) {
 		{"message A { option (group) = { b: 1 }; string c = 1; }", "message A { option (group) = { b: 1 }; string c = 2; }", "A, lost, members c"},
 		// Each oneof is held against itself, and an extension may stand deep.
 		{"message A { oneof b { string c = 1; } oneof d { string e = 2; string f = 3; } }", "message A { oneof b { string c = 1; } oneof d { string e = 4; string f = 3; } }", "A, lost, members d e"},
-		// No compiler takes one without a name.
+		// No compiler takes a oneof without a name, nor any of these where it
+		// stands: they say something of what they stand in.
 		{"message A { oneof { string b = 1; } }", "message A { oneof { string b = 2; } }", "A"},
+		{"message A { rpc B(C) returns (D); }", "message A { rpc B(D) returns (D); }", "A"},
+		{"message A { service B { rpc C(D) returns (E); } }", "message A { service B { rpc C(E) returns (E); } }", "A"},
+		{"service A { message B {} }", "service A { message B { string c = 1; } }", "A"},
 		{"message A { message B { extend C { string d = 100; } } }", "message A { message B {} }", `whole: "extend C" went`},
 		{"enum A { option allow_alias = true; B = 0; C = 0; }", "enum A { option allow_alias = false; B = 0; C = 0; }", "A"},
 	} {
@@ -302,6 +306,9 @@ func TestADamagedFileIsComparedToo(t *testing.T) {
 			if d.Members(); d.Kind == "rpc" {
 				d.Takes(names)
 				d.Returns(names)
+			}
+			if at := len(d.Path); d.Kind == "rpc" && at != 2 || d.Kind == "service" && at != 1 {
+				t.Fatalf("the %s %s stands where none may:\n%s", d.Kind, d.Name(), text)
 			}
 		}
 	}
