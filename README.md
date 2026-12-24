@@ -134,6 +134,7 @@ See [docs/levels.md](docs/levels.md) for the evidence, the classes and the CI wi
 | a migration, fixture or roles file, with a test kit | the tests that used an object the file touches, or one that depends on it |
 | an sqlc query file (`generated.sqlc`) | the tests that executed the changed `Queries.<name>` methods |
 | a Go file's comments alone (not a test file) | no test for its code, and no `fullRun` rule takes it; the tests that opened it still run |
+| comments alone, or inputs that only grew, in `nx.json` or a project file (with the `nx` section), where the new inputs name files that the change does not touch, and no code generator has the file itself among its inputs by name | no `fullRun` rule takes it; the tests that opened it still run |
 | a function a test executes only in some runs | every test that executed its package (level `sometimes`) |
 | a Go file under the paths of state one test process builds and others use (`shared`) | every test that executed the share's entry |
 
@@ -392,7 +393,7 @@ Notes:
 These make the whole plan full, so every test of the module runs, with the reason:
 
 - no map it can trust: none, one of another module, one whose commit the clone does not hold or, with `-trunk`, that the trunk does not hold, or, with `-variant`, one that holds no recording of the variant;
-- a change to `go.work`, `go.work.sum`, `.testimpact.yaml` or a path the config's `fullRun` lists;
+- a change to `go.work`, `go.work.sum`, `.testimpact.yaml` or a path the config's `fullRun` lists, but for a Go file's comments and, in Nx's own files, comments and inputs that only grew ([Nx](docs/nx.md#changes-to-nxs-own-files));
 - with the `nx` section, a change to the module's project file, or to one of a directory above or inside it, beyond its comments and the `inputs` of a `test` or `lint` target that leaves no files ([Nx](docs/nx.md#changes-to-nxs-own-files));
 - a changed file outside the module that no rule covers, with `otherFiles: full`, the default;
 - a `go.mod` or `go.sum` whose module versions cannot be worked out, or a moved module the selector itself is built with;
