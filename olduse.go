@@ -213,16 +213,17 @@ func (s *selection) countedUses(c Change) map[int]bool {
 // renamed returns the relations and the functions that a file of the change or a
 // landing gives another name, by key, each with the keys of its other names. (A
 // type of a new name is one that no rule knows: it reaches every test.) A view that
-// such a file makes has what its statement names there, and a table and the
-// partition that it takes in each other: the catalog knows none of it.
+// such a file makes has what its statement names there, a table what a policy on it
+// names, and a table and the partition that it takes in each other: the catalog knows
+// none of it.
 func (s *selection) renamed(database string) map[string][]string {
 	g := s.db(database).graph
 	out := map[string][]string{}
 	for _, file := range sortedKeys(mapKeys(g.files)) {
 		tokens, _ := scanSQL(string(s.in.Source.New(file)))
 		for _, st := range splitStatements(tokens) {
-			if view, body := madeView(st); view != "" {
-				k := g.relations[strings.ToLower(view)]
+			if on, body := hangs(st); on != "" {
+				k := first(g.relations[on], g.relations[strings.ToLower(on)])
 				for i := range body {
 					for _, named := range g.namedBy(body, i) {
 						if named != k && !contains(out[k], named) {
@@ -265,10 +266,19 @@ func (s *selection) renamed(database string) map[string][]string {
 	return out
 }
 
-// madeView returns the name of the view that a statement makes, and the tokens
-// that say what it reads; "" for another statement.
-func madeView(st []sqlToken) (view string, body []sqlToken) {
+// hangs returns the name of the view that a statement makes, or of the table that it
+// gives a policy, and the tokens that say what it reads; "" for another statement.
+func hangs(st []sqlToken) (on string, body []sqlToken) {
 	c := &cursor{t: st}
+	if (c.word("create") || c.word("alter")) && c.word("policy") {
+		c.name()
+		if !c.word("on") {
+			return "", nil
+		}
+		on, _ = c.name()
+		return on, st[c.i:]
+	}
+	c = &cursor{t: st}
 	if !c.word("create") {
 		return "", nil
 	}
@@ -279,8 +289,8 @@ func madeView(st []sqlToken) (view string, body []sqlToken) {
 		return "", nil
 	}
 	c.words("if", "not", "exists")
-	view, _ = c.name()
-	return view, st[c.i:]
+	on, _ = c.name()
+	return on, st[c.i:]
 }
 
 // useOf returns what a statement that names the object can use: the object,
@@ -562,7 +572,7 @@ func (s *selection) codeOf(tests []int) *oldCode {
 func (s *selection) soughtNames() *sought {
 	w := &sought{
 		relations: map[string]bool{}, functions: map[string]bool{}, others: map[string]bool{}, schemas: map[string]bool{},
-		holders: map[string]bool{}, folders: map[string]bool{}, linked: map[string]bool{},
+		holders: map[string]bool{}, folders: map[string]bool{}, linked: map[string]bool{}, loads: map[string][]*usingFile{},
 	}
 	for _, p := range s.in.Map.Paths {
 		w.linked[p] = true
@@ -609,7 +619,24 @@ func (s *selection) usingFiles(ix *codeIndex, files []string) {
 	cfg := s.in.Config
 	for _, file := range files {
 		sql := strings.HasSuffix(file, ".sql")
-		if cfg.dbKind(file) != "" || !sql && (!ix.landed[file] || strings.HasSuffix(file, ".go") || slices.Contains(notStatements, path.Ext(file))) {
+		if kind := cfg.dbKind(file); kind != "" {
+			// Who opens a changed one a path to it says (sought.path).
+			if kind == "roles" || slices.Contains(ix.want.changed, file) {
+				continue
+			}
+			f := &usingFile{path: file, owner: ix.owner(file), of: cfg.dbOf(file), db: true}
+			ix.want.text(&f.text, string(s.in.Source.New(file)))
+			if f.text.uses() {
+				ix.want.files = append(ix.want.files, f)
+				name := strings.TrimSuffix(path.Base(file), path.Ext(file))
+				ix.want.loads[name] = append(ix.want.loads[name], f)
+				for _, name := range strings.Split(path.Dir(file), "/") {
+					ix.want.holders[name] = true
+				}
+			}
+			continue
+		}
+		if !sql && (!ix.landed[file] || strings.HasSuffix(file, ".go") || slices.Contains(notStatements, path.Ext(file))) {
 			continue
 		}
 		var outs []string
@@ -632,7 +659,7 @@ func (s *selection) usingFiles(ix *codeIndex, files []string) {
 		} else {
 			f.text.named = ix.want.words(path.Base(file) + " " + string(s.in.Source.New(file)))
 		}
-		if len(f.text.named) == 0 && f.text.blind == "" && f.text.unmade() == "" || !sql && f.owner == "" {
+		if !f.text.uses() || !sql && f.owner == "" {
 			continue
 		}
 		ix.want.files = append(ix.want.files, f)
@@ -751,6 +778,10 @@ type oldEvidence struct {
 	// using are the files whose text names it, and unsure those whose text does
 	// not say what it uses.
 	using, unsure map[*usingFile]string
+	// trees are the variables that embed the changed file, or one of a database that is
+	// in using or unsure. They count for the code that comes to one but by the code that
+	// sets every database up alike.
+	trees map[*codeUnit]string
 	// anew says of a function whether it may do another thing than when the map was
 	// recorded, and in some tests alone: where every recorded test that held a database
 	// ran it, the cheapest of them answer for it too (dbChange).
@@ -773,8 +804,12 @@ func changedWith(ix *codeIndex) *oldEvidence {
 // evidence returns the units that tell of a use of what the changed file c touches,
 // by r. used are the tests that used that (countedUses).
 func (s *selection) evidence(c Change, r *dbReach, used map[int]bool, ix *codeIndex) *oldEvidence {
-	e := &oldEvidence{named: map[*codeUnit]string{}, read: map[*codeUnit]string{}, using: map[*usingFile]string{}, unsure: map[*usingFile]string{}}
+	e := &oldEvidence{named: map[*codeUnit]string{}, read: map[*codeUnit]string{}, using: map[*usingFile]string{}, unsure: map[*usingFile]string{}, trees: map[*codeUnit]string{}}
+	database := s.in.Config.dbOf(c.Path)
 	for _, f := range ix.want.files {
+		if f.db && f.of != database {
+			continue
+		}
 		if why := r.uses(f.text.named); why != "" {
 			e.using[f] = "names " + why
 		}
@@ -792,11 +827,17 @@ func (s *selection) evidence(c Change, r *dbReach, used map[int]bool, ix *codeIn
 		return is
 	}
 	readers := map[string]string{}
-	if fm := s.in.Config.forDatabase(s.in.Config.dbOf(c.Path)).Database.FilesMap; fm != nil && s.in.Config.dbKind(c.Path) == "migration" {
+	fm := s.in.Config.forDatabase(database).Database.FilesMap
+	if fm != nil && s.in.Config.dbKind(c.Path) == "migration" {
 		readers[fm.EmbeddedOpen], readers[fm.Migrate] = "reads the embedded migrations", "applies migrations"
 	}
 	for _, u := range ix.units {
 		t := &u.text
+		if len(u.embedded) > 0 && (fm == nil || !fm.Exclusive) {
+			if why := u.holds(c.Path, ix.want.files, e); why != "" {
+				e.trees[u] = why
+			}
+		}
 		if r.opens && t.opens {
 			e.named[u] = "opens a connection to a database, and " + r.every
 			continue
@@ -806,6 +847,9 @@ func (s *selection) evidence(c Change, r *dbReach, used map[int]bool, ix *codeIn
 		}
 		if why := r.handed(u); why != "" {
 			e.named[u] = first(e.named[u], "may hand the name of "+why+" to the code that sets a database up")
+		}
+		if why := e.loads(u); why != "" {
+			e.named[u] = first(e.named[u], "may hand "+why+" to the code that sets a database up")
 		}
 		if why := u.opens(u.dir, ix.want.files, e.using); why != "" {
 			e.named[u] = first(e.named[u], why)
@@ -847,8 +891,42 @@ func (u *codeUnit) opens(from string, files []*usingFile, of map[*usingFile]stri
 		return ""
 	}
 	for _, f := range files {
-		if of[f] != "" && slices.ContainsFunc(u.text.paths, func(p openPath) bool { return f.takenBy(from, from == u.dir, p) }) {
+		if of[f] != "" && !(f.db && u.setup) && slices.ContainsFunc(u.text.paths, func(p openPath) bool { return f.takenBy(from, from == u.dir, p) }) {
 			return "may open " + f.path + ", which " + of[f]
+		}
+	}
+	return ""
+}
+
+// holds says why a variable that embeds files counts for the changed file: it embeds
+// that, or another of the database whose text uses what it touches, or may; "" where it
+// does not.
+func (u *codeUnit) holds(changed string, files []*usingFile, e *oldEvidence) string {
+	if u.embeds(changed) {
+		return "embeds " + changed
+	}
+	for _, f := range files {
+		if why := first(e.using[f], e.unsure[f]); why != "" && f.db && u.embeds(f.path) {
+			return "embeds " + f.path + ", which " + why
+		}
+	}
+	return ""
+}
+
+// loads says of a unit that names or calls the code that sets a database up which file
+// of the database it may hand to it by its name, with what the file does; "" for none.
+func (e *oldEvidence) loads(u *codeUnit) string {
+	if !u.names || u.setup {
+		return ""
+	}
+	for _, v := range append([]*codeUnit{u}, u.next...) {
+		if v != u && v.kind != unitConst && v.kind != unitVar {
+			continue
+		}
+		for _, f := range v.text.loads {
+			if why := first(e.using[f], e.unsure[f]); why != "" {
+				return f.path + ", which " + why + ","
+			}
 		}
 	}
 	return ""
@@ -856,10 +934,10 @@ func (u *codeUnit) opens(from string, files []*usingFile, of map[*usingFile]stri
 
 // handed returns an object that the file touches and whose name the unit holds
 // as a text of its own, or names a constant or a variable for, where it names or
-// calls the code that sets a database up: that may put the name into a
-// statement; "" for none.
+// calls the code that sets a database up, which may put the name into a statement, or
+// has the library of the database read types by their names; "" for none.
 func (r *dbReach) handed(u *codeUnit) string {
-	if !u.names {
+	if !u.names && !u.text.types {
 		return ""
 	}
 	for _, v := range append([]*codeUnit{u}, u.next...) {
@@ -942,7 +1020,7 @@ func (e *oldEvidence) in(ix *codeIndex, dir string) func(roots []*codeUnit) stri
 	}
 	lying := e.lying(ix, dir)
 	walled := !ix.cfg.setupCode(dir + "/kit.go")
-	named, read := e.named, ix.reached(dir, e.read, walled)
+	named, read := e.named, ix.reached(dir, e.read, walled, false)
 	if walled {
 		// What the code that sets a database up calls of the others may do another
 		// thing since a landing, in some of the tests alone.
@@ -953,7 +1031,7 @@ func (e *oldEvidence) in(ix *codeIndex, dir string) func(roots []*codeUnit) stri
 			}
 		}
 	}
-	all := []found{{named, ix.reached(dir, named, false)}, {e.read, read}, {lying, ix.reached(dir, lying, false)}}
+	all := []found{{named, ix.reached(dir, named, false, false)}, {e.read, read}, {lying, ix.reached(dir, lying, false, false)}, {e.trees, ix.reached(dir, e.trees, false, true)}}
 	return func(roots []*codeUnit) string {
 		for _, f := range all {
 			for _, u := range roots {

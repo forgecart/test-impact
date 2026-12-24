@@ -217,6 +217,7 @@ func TestAnOldRecordRunsForAMigrationThatItsCodeCanComeTo(t *testing.T) {
 	store := func(text string) map[string]string {
 		return map[string]string{storeFile: "package store\n\n" + text}
 	}
+	tree := map[string]string{"db/embed.go": "package db\n\nimport \"embed\"\n\n//go:embed migrations\nvar Tree embed.FS\n", "db/migrations/team/0.sql": "INSERT INTO slots VALUES (1);\n"}
 	holdAll(t, []oldUse{
 		{name: "in the test itself", body: "_ = \"SELECT id FROM tasks\"", want: "e2e/a/a_test.go TestOld, " + namesTasks},
 		{name: "nowhere", body: "_ = \"SELECT id FROM slots\""},
@@ -265,7 +266,9 @@ func TestAnOldRecordRunsForAMigrationThatItsCodeCanComeTo(t *testing.T) {
 		{name: "in a table of functions", imports: []string{storePath}, body: "store.Do(\"reads\")", files: store("var does = map[string]func() string{\"reads\": Reads}\n\nfunc Do(name string) { does[name]() }\n\n" + readsIt), want: namesTasks},
 		{name: "in an exported method that the package calls by its name, of a type that the test does not come to", imports: []string{storePath}, body: "store.Run(nil)", files: store("type Rows struct{}\n\nfunc (Rows) All() string { return \"SELECT id FROM tasks\" }\n\nfunc Run(r interface{ All() string }) { r.All() }\n")},
 		{name: "in a script that is embedded", imports: []string{storePath}, body: "_ = store.Text", files: alongside(store("import _ \"embed\"\n\n//go:embed page.js\nvar Text string\n"), "libs/store/page.js", "import list from tasks;\n")},
-		{name: "in the migrations that are embedded", imports: []string{`"` + mp + `db"`}, body: "_ = db.Tree", files: map[string]string{"db/embed.go": "package db\n\nimport \"embed\"\n\n//go:embed migrations\nvar Tree embed.FS\n", "db/migrations/team/0.sql": "INSERT INTO tasks VALUES (1);\n"}},
+		{name: "in the migrations that a variable embeds", imports: []string{`"` + mp + `db"`}, body: "_ = db.Tree", files: tree, want: "db/embed.go Tree, which embeds " + oldMigration},
+		{name: "in the migrations that a variable embeds, where the config names all that reads them", imports: []string{`"` + mp + `db"`}, body: "_ = db.Tree", files: tree, edit: func(in *testimpact.Input) { in.Config.Database.FilesMap.Exclusive = true }},
+		{name: "in the fixtures that a variable embeds", imports: []string{`"` + mp + `db"`}, body: "_ = db.Tree", files: map[string]string{"db/embed.go": "package db\n\nimport \"embed\"\n\n//go:embed fixtures\nvar Tree embed.FS\n", "db/fixtures/demo.sql": "INSERT INTO tasks VALUES (1);\n"}, want: "db/embed.go Tree, which embeds db/fixtures/demo.sql, " + namesTasks},
 		{name: "in a file that is embedded", imports: []string{storePath}, body: "_ = store.Text", files: alongside(store("import _ \"embed\"\n\n//go:embed sql/*.sql\nvar Text string\n"), "libs/store/sql/ask.sql", "SELECT id\nFROM tasks;\n"), want: namesTasks},
 		{name: "in a file beside the code that embeds it", imports: []string{storePath}, body: "_ = store.Text", files: alongside(store("import _ \"embed\"\n\n//go:embed ask.sql\nvar Text string\n"), "libs/store/ask.sql", "SELECT id FROM tasks;\n"), want: namesTasks},
 		{name: "in a file that lies beside one that is embedded", imports: []string{storePath}, body: "_ = store.Text", files: alongside(store("import _ \"embed\"\n\n//go:embed sql/ask.sql\nvar Text string\n"), "libs/store/sql/ask.sql", "SELECT id FROM slots;\n", "libs/store/sql/other.sql", "SELECT id FROM tasks;\n")},

@@ -3,7 +3,11 @@
 
 package testimpact_test
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/forgecart/test-impact"
+)
 
 // These cases hold more ways by which code comes to a table without a line that
 // names it plainly. In each of the first a real test broke by the migration.
@@ -60,7 +64,7 @@ func TestAnOldRecordRunsForATableThatATextNamesInAnotherForm(t *testing.T) {
 		taken = "which has a statement that takes a name when it is made"
 		hands = "a name it hands on"
 	)
-	pgx := []string{`"` + pgxPath + `"`}
+	pgx, restarts := []string{`"` + pgxPath + `"`}, map[string]string{oldMigration: "ALTER SEQUENCE task_numbers RESTART;\n"}
 	holdAll(t, []oldUse{
 		{name: "refreshed", body: "_ = \"REFRESH MATERIALIZED VIEW open_tasks\"", want: "which names"},
 		{name: "refreshed beside its readers", body: "_ = \"REFRESH MATERIALIZED VIEW CONCURRENTLY open_tasks\"", want: "which names"},
@@ -68,6 +72,15 @@ func TestAnOldRecordRunsForATableThatATextNamesInAnotherForm(t *testing.T) {
 		{name: "another in two parentheses", body: "_ = \"SELECT 1 FROM ((slots CROSS JOIN audit) CROSS JOIN slots_old)\""},
 		{name: "the type of a row", body: "_ = \"SELECT CAST(NULL AS tasks)\"", want: namesTasks},
 		{name: "the name of a column", body: "_ = \"SELECT 1 FROM (SELECT 1 AS tasks) x\""},
+		{name: "given to a role", body: "_ = \"GRANT ALL ON tasks TO app\"", want: namesTasks},
+		{name: "given to a role, another", body: "_ = \"GRANT ALL ON slots TO app\""},
+		{name: "a word of a sentence about it", body: "_ = \"the comment on tasks, and a grant or a cluster of tasks\""},
+		{name: "ordered by an index", body: "_ = \"CLUSTER tasks\"", want: namesTasks},
+		{name: "by a comment on a column", body: "_ = \"COMMENT ON COLUMN tasks.id IS 'x'\"", want: namesTasks},
+		{name: "by a comment on a column of its name", body: "_ = \"COMMENT ON COLUMN slots.tasks IS 'x'\""},
+		{name: "behind a schema in quotes", body: "_ = `SELECT 1 FROM \"public\".tasks`", want: namesTasks},
+		{name: "behind a schema in quotes, another", body: "_ = `SELECT 1 FROM \"public\".slots`"},
+		{name: "behind the name of the database", body: "_ = \"SELECT 1 FROM app.public.tasks\"", want: namesTasks},
 		{name: "counted", body: "_ = \"ANALYZE tasks\"", want: namesTasks},
 		{name: "counted, another", body: "_ = \"ANALYZE slots\""},
 		{name: "cleaned", body: "_ = \"VACUUM FULL tasks\"", want: namesTasks},
@@ -76,6 +89,10 @@ func TestAnOldRecordRunsForATableThatATextNamesInAnotherForm(t *testing.T) {
 		{name: "by a sequence that is handed on", body: "_ = \"SELECT nextval($1)\"", want: "which hands nextval a name from elsewhere"},
 		{name: "by a sequence that is put in", imports: []string{`"fmt"`}, body: "_ = fmt.Sprintf(\"SELECT nextval('%s')\", t.Name())", want: "which hands nextval a name from elsewhere"},
 		{name: "by a sequence", body: "_ = \"SELECT nextval('slot_numbers')\""},
+		{name: "by its sequence in quotes", body: "_ = `SELECT nextval('public.\"task_numbers\"')`", change: restarts, want: "which names the sequence public.task_numbers"},
+		{name: "by another sequence in quotes", body: "_ = `SELECT nextval('\"slot_numbers\"')`", change: restarts},
+		{name: "by a sequence behind its schema that is put in", imports: []string{`"fmt"`}, body: "_ = fmt.Sprintf(\"SELECT nextval('public.%s')\", t.Name())", want: "which hands nextval a name from elsewhere"},
+		{name: "by a sequence that the statement puts together", body: "_ = \"SELECT nextval('task_' || $1)\"", want: "which hands nextval a name from elsewhere"},
 		{name: "by the sequence of a table, behind another function", body: "_ = \"SELECT setval(pg_get_serial_sequence('slots', 'id'), 1)\""},
 		{name: "by the sequence of the table, behind another function", body: "_ = \"SELECT setval(pg_get_serial_sequence('tasks', 'id'), 1)\"", want: namesTasks},
 		{name: "by a sequence that a block computes", body: "_ = \"DO $$ DECLARE x text; BEGIN PERFORM nextval(x); END $$\"", want: "which hands nextval a name from elsewhere"},
@@ -94,6 +111,55 @@ func TestAnOldRecordRunsForATableThatATextNamesInAnotherForm(t *testing.T) {
 		{name: "of a text that is taken apart", imports: []string{pgx[0], `"strings"`}, body: "x := \"slots\"; _ = pgx.Identifier(strings.Split(x, \".\"))", want: hands},
 		{name: "by a list that is copied into", imports: pgx, body: "var c *pgx.Conn; c.CopyFrom(t.Context(), []string{\"tasks\"}, nil, nil)", want: namesTasks},
 		{name: "by a list that is copied into, another", imports: pgx, body: "var c *pgx.Conn; c.CopyFrom(t.Context(), []string{\"slots\"}, nil, nil)"},
+		{name: "by the type of its rows, which the library reads", imports: pgx, body: "var c *pgx.Conn; c.LoadType(t.Context(), \"tasks\")", want: "which may hand the name of the table public.tasks"},
+		{name: "by the types of rows, which the library reads", imports: pgx, body: "var c *pgx.Conn; c.LoadTypes(t.Context(), []string{\"tasks\"})", want: "which may hand the name of the table public.tasks"},
+		{name: "by the type of other rows, which the library reads", imports: pgx, body: "var c *pgx.Conn; c.LoadType(t.Context(), \"slots\")"},
+	})
+}
+
+// A name is put into a statement in every place where that of a table can stand, and
+// what is put in elsewhere is none.
+func TestAnOldRecordRunsForANameThatIsPutInWhereOneCanStand(t *testing.T) {
+	t.Parallel()
+	const taken = "which has a statement that takes a name when it is made"
+	put := func(name, text, want string) oldUse {
+		return oldUse{name: name, imports: []string{`"fmt"`}, body: "x := t.Name(); _ = fmt.Sprintf(`" + text + "`, x)", want: want}
+	}
+	holdAll(t, []oldUse{
+		put("counted", "ANALYZE %s", taken+" (ANALYZE {})"),
+		put("cleaned", "VACUUM (FULL, ANALYZE) %s", taken),
+		put("cleaned and counted", "VACUUM FULL ANALYZE %s", taken),
+		put("ordered by an index", "CLUSTER %s", taken),
+		put("given to a role", "GRANT SELECT ON %s TO app", taken+" (ON {})"),
+		put("taken from a role", "REVOKE ALL ON %s FROM app", taken),
+		put("under an index", "CREATE INDEX ON %s (id)", taken),
+		put("under a trigger", "DROP TRIGGER x ON %s", taken),
+		put("under a policy", "CREATE POLICY x ON %s", taken),
+		put("by an index", "DROP INDEX IF EXISTS %s", taken),
+		put("by a comment on a column", "COMMENT ON COLUMN %s.id IS 'x'", taken),
+		put("the pattern of a table", "CREATE TEMP TABLE x (LIKE %s INCLUDING ALL)", taken+" (LIKE {})"),
+		put("above a new partition", "CREATE TABLE x PARTITION OF %s DEFAULT", taken+" (OF {})"),
+		put("the partition that a table takes in", "ALTER TABLE x ATTACH PARTITION %s DEFAULT", taken),
+		put("the parent of a new table", "CREATE TABLE x () INHERITS (%s)", taken),
+		put("the parent of a table", "ALTER TABLE x INHERIT %s", taken),
+		put("the second that is emptied", "TRUNCATE slots, %s", taken+" (slots, {})"),
+		put("the second that is read", "SELECT 1 FROM slots s, %s x WHERE s.id = x.id", taken),
+		put("in quotes behind a schema in quotes", `DELETE FROM "public"."%s"`, taken+` (FROM "public"."{})`),
+		put("the type of a row", "SELECT NULL::%s", taken+" (NULL::{})"),
+		put("a statement in small letters", "truncate %s", taken+" (truncate {})"),
+
+		put("the condition of a join", "SELECT 1 FROM slots JOIN slots_old ON %s", ""),
+		put("what a column is compared with", "SELECT 1 FROM slots WHERE a LIKE %s", ""),
+		put("a statement to explain", "EXPLAIN ANALYZE %s", ""),
+		put("a column", "SELECT a, %s FROM slots", ""),
+		put("a column that gets a value", "INSERT INTO slots (a, %s) VALUES (1, 2)", ""),
+		put("a column to sort by", "SELECT 1 FROM slots ORDER BY a, %s", ""),
+		put("the type of a value", "SELECT $1::%s FROM slots", ""),
+		put("a role", "GRANT SELECT ON slots TO %s", ""),
+		put("the name of an index", "CREATE INDEX %s ON slots (id)", ""),
+		put("a word of a sentence", "truncate %s to 80 letters", ""),
+		put("a word of a list in a sentence", "tags, %s: no word from the table", ""),
+		put("beside a comment that ends in such a word", "-- a trigger waits on it. A row\nCREATE INDEX i ON slots (id) -- %s", ""),
 	})
 }
 
@@ -125,6 +191,7 @@ func TestAnOldRecordRunsForAnSQLFileByThePathToIt(t *testing.T) {
 	below := map[string]string{"e2e/a/sub/sub.go": "package sub\n", "e2e/a/sub/ask.sql": asks}
 	others := map[string]string{storeFile: "package store\n", "libs/store/testdata/a/seeds/ask.sql": asks}
 	queries := map[string]string{"libs/team/queries/tasks.sql": "-- name: ListTasks :many\nSELECT id FROM tasks;\n"}
+	const repo = "package a\n\nimport \"path/filepath\"\n\nfunc repo(parts ...string) string {\n\treturn filepath.Join(append([]string{\"..\", \"..\"}, parts...)...)\n}\n"
 	join, format := []string{`"path/filepath"`}, []string{`"fmt"`}
 	const of = "x := t.Name(); _ = "
 	holdAll(t, []oldUse{
@@ -156,6 +223,13 @@ func TestAnOldRecordRunsForAnSQLFileByThePathToIt(t *testing.T) {
 		{name: "by a path to another file without the end", body: "println(\"more/ask\")", files: seeds},
 		{name: "a folder of its name alone", body: "println(\"seeds\")", files: seeds},
 		{name: "a line of words that ends in such a name", body: "println(\"%q is no path of a folder, such as libs/ops/\")", files: seeds},
+		{name: "by paths that stand in one text", imports: []string{`"strings"`}, body: "for _, name := range strings.Fields(\"seeds/ask seeds/more\") { println(name + \".sql\") }", files: seeds, want: ops},
+		{name: "by a function that joins the parts of a path", body: of + "repo(\"ops\", \"seeds\", x+\".sql\")", files: alongside(seeds, "e2e/a/repo_test.go", repo), want: ops},
+		{name: "by a function that joins the parts of a path to another folder", body: of + "repo(\"ops\", \"more\", x+\".sql\")", files: alongside(seeds, "e2e/a/repo_test.go", repo)},
+		{name: "in a folder with a point in its name", imports: join, body: of + "filepath.Join(x, \"seeds.d\")", files: map[string]string{"ops/seeds.d/ask.sql": asks}, want: "may open ops/seeds.d/ask.sql, " + namesTasks},
+		{name: "above the package, by the end of its name", body: of + "\"../\" + x + \".sql\"", files: map[string]string{"e2e/ask.sql": asks}, want: "may open e2e/ask.sql, " + namesTasks},
+		{name: "above another package, by the end of its name", body: of + "\"../\" + x + \".sql\"", files: map[string]string{"libs/ask.sql": asks}},
+		{name: "behind the root, in a folder by its constant", body: "const dir = \"seeds\"; " + of + "x + \"/\" + dir + \"/\" + x + \".sql\"", files: seeds, want: "which walks over SQL files from a folder that it does not name"},
 		{name: "a line of words that ends in a path", imports: format, body: of + "fmt.Sprintf(\"psql -f %s/seeds/%s.sql\", x, x)", files: seeds, want: ops},
 		{name: "in the testdata of its package", imports: join, body: of + "filepath.Join(x, \"seeds\")", files: map[string]string{"e2e/a/testdata/seeds/ask.sql": asks}, want: "may open e2e/a/testdata/seeds/ask.sql, " + namesTasks},
 		{name: "in the testdata of another package", imports: join, body: of + "filepath.Join(x, \"seeds\")", files: others},
@@ -187,11 +261,46 @@ func TestAnOldRecordRunsForAWalkOverTheMigrations(t *testing.T) {
 			files: root, want: "e2e/a/a_test.go TestOld, which walks over SQL files from a folder that it does not name"},
 		{name: "over the SQL files of a file system", imports: []string{`"io/fs"`, `"os"`, `"strings"`}, body: "fs.WalkDir(os.DirFS(root), \".\", func(p string, _ fs.DirEntry, _ error) error { println(strings.HasSuffix(p, \".sql\")); return nil })",
 			files: root, want: "which walks over SQL files from a folder that it does not name"},
+		{name: "over the SQL files of a file system that a variable holds", imports: []string{`"io/fs"`, `"os"`, `"strings"`}, body: "tree := os.DirFS(root); fs.WalkDir(tree, \".\", func(p string, _ fs.DirEntry, _ error) error { println(strings.HasSuffix(p, \".sql\")); return nil })",
+			files: root, want: "which walks over SQL files from a folder that it does not name"},
+		{name: "over the SQL files of every folder, by a pattern", imports: join, body: "filepath.Glob(\"../../*/*/*/*.sql\")", want: "which walks over SQL files from a folder that it does not name"},
 		{name: "over the files of another kind", imports: join, body: "filepath.WalkDir(root, func(p string, _ fs.DirEntry, _ error) error { println(filepath.Ext(p) == \".go\"); return nil })", files: root},
 		{name: "over the SQL files of a folder of its own", imports: join, body: "filepath.WalkDir(\"testdata\", func(p string, _ fs.DirEntry, _ error) error { println(filepath.Ext(p) == \".sql\"); return nil })"},
 		{name: "over the SQL files beside it", imports: join, body: "filepath.WalkDir(\".\", func(p string, _ fs.DirEntry, _ error) error { println(filepath.Ext(p) == \".sql\"); return nil })"},
 		{name: "over the SQL files that the test holds", imports: []string{`"io/fs"`, `"strings"`}, body: "fs.WalkDir(files, \".\", func(p string, _ fs.DirEntry, _ error) error { println(strings.HasSuffix(p, \".sql\")); return nil })",
 			files: map[string]string{"e2e/a/files_test.go": "package a\n\nimport \"embed\"\n\n//go:embed testdata\nvar files embed.FS\n", "e2e/a/testdata/ask.sql": "SELECT 1 FROM slots"}},
+	})
+}
+
+// A fixture that the change leaves as it is uses tables too: for a test whose code opens
+// it by itself, or hands its name to the code that sets a database up. What that code
+// applies for every test tells none from another.
+func TestAnOldRecordRunsForAFixtureThatItsCodeApplies(t *testing.T) {
+	t.Parallel()
+	const (
+		asks  = "INSERT INTO tasks VALUES (1);\n"
+		opens = "may open db/fixtures/demo.sql, " + namesTasks
+		hands = "which may hand db/fixtures/demo.sql, " + namesTasks + ", to the code that sets a database up"
+	)
+	fixtures := map[string]string{"db/fixtures/demo.sql": asks, "db/fixtures/more.sql": "INSERT INTO slots VALUES (1);\n"}
+	kit := alongside(fixtures, "libs/pkg/dbtest/dbtest.go", "package dbtest\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n)\n\nvar root = os.Getenv(\"ROOT\")\n\n"+
+		"func Open() { filepath.Glob(filepath.Join(root, \"db\", \"fixtures\", \"*.sql\")) }\n\nfunc Load(name string) { os.ReadFile(filepath.Join(root, \"db\", \"fixtures\", name+\".sql\")) }\n")
+	read, join, calls := []string{`"os"`}, []string{`"path/filepath"`}, []string{`"` + mp + `libs/pkg/dbtest"`}
+	holdAll(t, []oldUse{
+		{name: "by its path", imports: read, body: "os.ReadFile(\"../../db/fixtures/demo.sql\")", files: fixtures, want: opens},
+		{name: "by the path to another", imports: read, body: "os.ReadFile(\"../../db/fixtures/more.sql\")", files: fixtures},
+		{name: "by a name that is put in", imports: read, body: "os.ReadFile(\"../../db/fixtures/\" + t.Name() + \".sql\")", files: fixtures, want: opens},
+		{name: "with all others", imports: join, body: "filepath.Glob(filepath.Join(\"..\", \"..\", \"db\", \"fixtures\", \"*.sql\"))", files: fixtures, want: opens},
+		{name: "by a function of the setup that gets its name", imports: calls, body: "dbtest.Load(\"demo\")", files: kit, edit: ran("Load"), want: hands},
+		{name: "by a function of the setup that gets a constant", imports: calls, body: "dbtest.Load(demo)", files: alongside(kit, "e2e/a/demo_test.go", "package a\n\nconst demo = \"demo\"\n"), edit: ran("Load"), want: hands},
+		{name: "by a function of the setup that gets the name of another", imports: calls, body: "dbtest.Load(\"more\")", files: kit, edit: ran("Load")},
+		{name: "by a function of the setup that applies all", imports: calls, body: "dbtest.Open()", files: kit, edit: ran("Open")},
+		{name: "a word of its name", body: "println(\"demo\")", files: kit},
+		{name: "one of another database", imports: read, body: "os.ReadFile(\"../../db/fixtures/main/demo.sql\")", files: map[string]string{"db/fixtures/main/demo.sql": "INSERT INTO users VALUES (1);\n"},
+			change: map[string]string{"db/accounts/team/2.sql": "ALTER TABLE users ADD COLUMN note text;\n"}, edit: func(in *testimpact.Input) {
+				in.Config = kindsConfig(t)
+				in.Map.Catalogs = map[string]*testimpact.Catalog{"accounts": {Tables: []string{"public.users"}}}
+			}},
 	})
 }
 
@@ -206,6 +315,10 @@ func TestAnOldRecordRunsForAViewOfTheLandings(t *testing.T) {
 		{name: "a view on a view", body: "_ = \"SELECT 1 FROM later\"", landed: map[string]string{late: "CREATE VIEW late AS SELECT id FROM tasks;\nCREATE RECURSIVE VIEW later AS SELECT id FROM late;\n"}, want: "public.later"},
 		{name: "a view that keeps its rows", body: "_ = \"SELECT 1 FROM late\"", landed: map[string]string{late: "CREATE MATERIALIZED VIEW IF NOT EXISTS late AS SELECT id FROM tasks;\n"}, want: "public.late"},
 		{name: "a view of another table", body: "_ = \"SELECT 1 FROM late\"", landed: map[string]string{late: "CREATE VIEW late AS SELECT id FROM slots;\n"}},
+		{name: "a view whose name stands in quotes", body: "_ = `SELECT 1 FROM \"Late\"`", landed: map[string]string{late: "CREATE VIEW \"Late\" AS SELECT id FROM tasks;\n"}, want: "public.Late"},
+		{name: "a policy that reads it", body: "_ = \"SELECT 1 FROM slots\"", landed: map[string]string{late: "CREATE POLICY late ON slots USING (EXISTS (SELECT 1 FROM tasks));\n"}, want: "public.slots"},
+		{name: "a policy that is altered to read it", body: "_ = \"SELECT 1 FROM slots\"", landed: map[string]string{late: "ALTER POLICY late ON slots USING (EXISTS (SELECT 1 FROM tasks));\n"}, want: "public.slots"},
+		{name: "a policy that reads another table", body: "_ = \"SELECT 1 FROM slots\"", landed: map[string]string{late: "CREATE POLICY late ON slots USING (EXISTS (SELECT 1 FROM audit));\n"}},
 		{name: "a partition that a table took in", body: "_ = \"SELECT 1 FROM audit\"", landed: map[string]string{late: "ALTER TABLE audit ATTACH PARTITION tasks DEFAULT;\n"}, want: "public.audit"},
 	})
 }
