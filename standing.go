@@ -403,12 +403,14 @@ type KeepingSource interface {
 }
 
 // mayRender notes the tests as ones that may render a template of each of the
-// files, Go files left out, for the methods that its text names after a dot,
-// as the change found it.
+// files, for the methods that its text names after a dot, as the change found
+// it. The Go files of the packages that the map knows are left out: what
+// templates those hold stands in their strings (renderers).
 func (s *selection) mayRender(tests []int, files ...string) {
 	st := s.standing()
 	for _, file := range files {
-		if len(tests) == 0 || strings.HasSuffix(file, "/") || strings.HasSuffix(file, ".go") {
+		_, code := s.in.Map.Packages[path.Dir(file)]
+		if len(tests) == 0 || strings.HasSuffix(file, "/") || code && strings.HasSuffix(file, ".go") {
 			continue
 		}
 		names, read := st.named[file]

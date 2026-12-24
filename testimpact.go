@@ -1478,10 +1478,17 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	m.Catalogs = joinKindCatalogs(kinds)
 	// So is what the code outside the repository asks of methods: a
 	// recording that recorded nothing read no code, and the map before
-	// says it.
+	// says it. One without the pass of a variant, whose records the map
+	// before holds, read neither the code that its build alone has nor what
+	// its binaries link: nobody can say it until the pass is recorded again.
 	m.Methods = fresh.Methods
-	if len(fresh.Packages) == 0 {
+	switch {
+	case len(fresh.Packages) == 0:
 		m.Methods = previous.asked()
+	case slices.ContainsFunc(cfg.Variants, func(v Variant) bool {
+		return slices.Contains(previous.Variants, v.Name) && !slices.Contains(fresh.Variants, v.Name)
+	}):
+		m.Methods = nil
 	}
 	return m, nil
 }
@@ -1904,6 +1911,9 @@ type index struct {
 	// linkers are the tests whose binary links each package: those of the
 	// packages that import it, directly or through others, and its own.
 	linkers map[string][]int
+	// past are the tests that a package has beside its linkers
+	// (pastLinkers), worked out at the first question.
+	past map[string][]int
 	// config says the directory of each of the workspace's import paths
 	// (Config.PackageDir).
 	config *Config
@@ -2114,6 +2124,39 @@ func (ix *index) testsOf(dir string) []int {
 	}
 	ix.executors[dir] = tests
 	return tests
+}
+
+// pastLinkers returns the tests that executed code of the package in dir, or
+// of one that imports it, though the map does not say that their binary links
+// that: a record keeps what the test ever did (Carry), also where a landing
+// took the import away since.
+func (ix *index) pastLinkers(dir string) []int {
+	if ix.past == nil {
+		ix.past = map[string][]int{}
+		known := make([]bool, len(ix.m.Tests))
+		for in, funcs := range ix.byDir {
+			clear(known)
+			for _, at := range ix.linkers[in] {
+				known[at] = true
+			}
+			var past []int
+			for _, f := range funcs {
+				for _, at := range ix.byFunc[f] {
+					if !known[at] {
+						known[at] = true
+						past = append(past, at)
+					}
+				}
+			}
+			if len(past) == 0 {
+				continue
+			}
+			for _, d := range ix.closure(in, func(d string) []string { return ix.m.Packages[d].Imports }) {
+				ix.past[d] = append(ix.past[d], past...)
+			}
+		}
+	}
+	return ix.past[dir]
 }
 
 // packageFuncs returns the functions that stand for the package in dir: its

@@ -903,7 +903,9 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 			}
 		}
 	}
-	for name := range after.funcs {
+	// In the order of their names: a method that came may leave a note
+	// (onlyGained).
+	for _, name := range slices.Sorted(maps.Keys(after.funcs)) {
 		if _, had := before.funcs[name]; had || landedFunc(name) {
 			continue
 		}
