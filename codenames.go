@@ -1726,9 +1726,10 @@ func (ix *codeIndex) startUnits() map[string][]*codeUnit {
 // codeStart is what a unit of start code does when it runs: the variables it
 // may leave something in, and the units that count as run by every test of a
 // binary that links it: all it names where it opens a database, and
-// otherwise what it hands to code outside the workspace.
+// otherwise what it hands to code outside the workspace. ran is the unit itself
+// and what it calls.
 type codeStart struct {
-	keeps, roots []*codeUnit
+	keeps, roots, ran []*codeUnit
 }
 
 // startOf follows the calls of a unit of start code: of a function by its
@@ -1796,5 +1797,6 @@ func (ix *codeIndex) startOf(u *codeUnit) *codeStart {
 	if opens {
 		s.roots = append(s.roots, u)
 	}
+	s.ran = queue
 	return s
 }
