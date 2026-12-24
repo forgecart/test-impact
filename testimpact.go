@@ -563,6 +563,11 @@ type Test struct {
 	// holds it against a stand-in's (Plan.SeedStandIns), and writes no map
 	// that holds it.
 	SeedFailure string `json:"seedFailure,omitempty"`
+	// Output is the end of what the test printed when it failed in the
+	// recording of a shard, without the secrets of its environment
+	// (cmd/testimpact, printed.go): testimpact merge hands it to tell, and
+	// writes no map that holds it.
+	Output string `json:"output,omitempty"`
 }
 
 // Cost is what the map before says a test cost when it was recorded: what
@@ -1130,6 +1135,9 @@ func joinPasses(a, b Recorded) Recorded {
 	out.DB = unionUse(a.DB, b.DB)
 	if out.SeedFailure == "" {
 		out.SeedFailure = b.SeedFailure
+	}
+	if out.Output == "" {
+		out.Output = b.Output
 	}
 	return out
 }

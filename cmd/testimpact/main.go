@@ -170,6 +170,10 @@
 // left it out, a rule gap, or unknown. backstop -attribution prints the
 // class beside each verdict, and levels -attribution widens by it. A test
 // that failed when it ran plainly runs again plainly (restagain.go).
+//
+// tell files an issue for each failed test of a run after a merge, as urgent
+// as the class attribute gave it (tell.go), and one for the modules the run
+// did not judge. It is the one command that writes to GitHub.
 package main
 
 import (
@@ -220,7 +224,7 @@ const (
 	codeProgram fail.Code = "testimpact.program"
 )
 
-const subcommands = "record, import, merge, backstop, selections, attribute, levels, prlevels, fetch, plan, action, run, compare, verdict, prune, modules, matrix or uses"
+const subcommands = "record, import, merge, backstop, selections, attribute, levels, tell, prlevels, fetch, plan, action, run, compare, verdict, prune, modules, matrix or uses"
 
 // tokenVariable is the environment variable that holds GitHub's token.
 const tokenVariable = "GH_TOKEN"
@@ -332,6 +336,8 @@ func command(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 		return sharedLevels(ctx, args[1:], w, stdout, stderr)
 	case "prlevels":
 		return prLevels(ctx, args[1:], w, stdout, stderr)
+	case "tell":
+		return tell(ctx, args[1:], w, stdout, stderr)
 	case "import":
 		return importProfiles(ctx, args[1:], w, stdout, stderr)
 	}
@@ -1006,12 +1012,13 @@ func runPlan(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 	variant := variantFlag(flags, "run the picked tests; the plan must be of the same variant (plan -variant),")
 	rest := flags.Bool("rest", false, "run the tests that a plan made with plan -rest leaves out of the recording, and write how each ended to -out for testimpact merge; -packages then takes the rest of each package whole, whatever its shard, and -variant runs it in that variant's pass")
 	shardText := flags.String("shard", "", "with -rest: run what the plan deals to shard k of n, as k/n (default: 0/1)")
+	printed := flags.Bool("printed", false, "with -rest: keep in that file the end of what each failed test printed, as record -printed does")
 	out := flags.String("out", "", "with -rest: write how each test ended to this file; testimpact merge takes it among the shards")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
-	if !*rest && (*shardText != "" || *out != "") {
-		return fail.New(entry.CodeUsage, "run takes -shard and -out with -rest alone")
+	if !*rest && (*shardText != "" || *out != "" || *printed) {
+		return fail.New(entry.CodeUsage, "run takes -shard, -printed and -out with -rest alone")
 	}
 	// -packages given, even empty, names the packages to run; left out, the
 	// plan runs whole.
@@ -1048,7 +1055,7 @@ func runPlan(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 	}
 	if *rest {
 		return runRest(ctx, w, cfg, restFlags{
-			root: *root, plan: *planFile, shard: cmp.Or(*shardText, "0/1"), out: *out, packages: listed, variant: *variant, count: *count, dryRun: *dryRun,
+			root: *root, plan: *planFile, shard: cmp.Or(*shardText, "0/1"), out: *out, packages: listed, variant: *variant, count: *count, dryRun: *dryRun, printed: *printed,
 		}, stdout, stderr)
 	}
 	data, err := os.ReadFile(*planFile)
@@ -1321,6 +1328,12 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 			if !t.Passed {
 				done.Failed = append(done.Failed, t.ID())
 				seed(t.ID(), t.SeedFailure)
+				if t.Output != "" {
+					if done.Outputs == nil {
+						done.Outputs = map[string]string{}
+					}
+					done.Outputs[t.ID()] = t.Output
+				}
 			}
 		}
 		if rest != nil {
@@ -1340,11 +1353,12 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 			return err
 		}
 	}
-	// A failure in Seed is the recording's to judge (backstop), not the
-	// map's to keep. It is cleared after the recorded tests are written:
+	// A failure in Seed is the recording's to judge (backstop), and what a
+	// failed test printed is tell's to show, not the map's to keep. Both are
+	// cleared after the recorded tests are written:
 	// without a map before, the map is the recording itself (fresh).
 	for i := range m.Tests {
-		m.Tests[i].SeedFailure = ""
+		m.Tests[i].SeedFailure, m.Tests[i].Output = "", ""
 	}
 	return writeMap(m, *out, stdout)
 }
@@ -1379,6 +1393,9 @@ type recordedTests struct {
 	// SeedFailures are how the failed tests that failed in Seed failed
 	// there (testimpact.SeedFailure), by "<package> <name>".
 	SeedFailures map[string]string `json:"seedFailures,omitempty"`
+	// Outputs are what is kept of what each failed test printed (kept), by
+	// "<package> <name>": tell shows it in its issue.
+	Outputs map[string]string `json:"outputs,omitempty"`
 	// Rest is what the plain runs of the tests the plan left out came to
 	// (plan -rest, rest.go); nil for the recording of any other plan. The
 	// tests that failed plainly are in Failed too.
@@ -2472,6 +2489,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	planFile := flags.String("plan", "", "record only the tests this plan picks (testimpact plan -out); every test for a plan of every test")
 	jobs := flags.String("jobs", "auto", "how many tests run at one time at most: \"auto\" by the processors and the memory the container may use, or a number; 1 runs them one after another")
 	variant := variantFlag(flags, "record the tests")
+	printed := flags.Bool("printed", false, "keep in the shard the end of what each failed test printed, for testimpact tell to show; the secrets it can tell by the environment are taken out, but GitHub masks none in a file, so read docs/after-merge.md first")
 	out := flags.String("out", "", "write the shard's map to this file")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
@@ -2511,7 +2529,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 		ctx: ctx, root: abs, module: path.Clean(filepath.ToSlash(*module)), programs: w.programs, tests: w.tests, clock: w.clock,
 		stdout: stdout, stderr: stderr, linked: map[string][]string{}, names: map[string]string{}, history: map[string]testimpact.Cost{},
 		counts: counts{again: map[string]int{}, waited: map[string]int{}}, config: cfg,
-		coverInit: !goflagNamed(w.getenv("GOFLAGS"), "overlay"),
+		coverInit: !goflagNamed(w.getenv("GOFLAGS"), "overlay"), printed: *printed,
 	}
 	r.budget, r.jobs = w.budget(), *jobs
 	r.limits = r.budget.limits()
@@ -2881,6 +2899,8 @@ type recorder struct {
 	coverInit    bool
 	coverInitDir string
 	covers       int
+	// printed is set where the shard keeps what a failed test printed (kept).
+	printed bool
 	// history is what each test cost when it was recorded before, by
 	// "<package> <name>", as the plan says: its limit (testLimit) and its
 	// size among the tests that run beside it (admit.go).
