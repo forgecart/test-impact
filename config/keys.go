@@ -19,9 +19,11 @@ type fileKeys struct {
 	Tooling    []toolKeys     `yaml:"tooling"`
 	Shared     []shareKeys    `yaml:"shared"`
 	Registries []registryKeys `yaml:"registries"`
+	Keyed      []keyedKeys    `yaml:"keyedEmbeds"`
 	OtherFiles text           `yaml:"otherFiles"`
 	Quiet      []text         `yaml:"quiet"`
 	Build      buildKeys      `yaml:"build"`
+	Variants   []variantKeys  `yaml:"variants"`
 	Generated  generatedKeys  `yaml:"generated"`
 	Database   databaseKeys   `yaml:"database"`
 	Kit        *kitKeys       `yaml:"kit"`
@@ -38,10 +40,13 @@ type moduleKeys struct {
 }
 
 type fullRunKeys struct {
-	Path          text `yaml:"path"`
-	Why           text `yaml:"why"`
-	Selector      bool `yaml:"selector"`
-	RecordingOnly bool `yaml:"recordingOnly"`
+	Path          text   `yaml:"path"`
+	Why           text   `yaml:"why"`
+	Selector      bool   `yaml:"selector"`
+	RecordingOnly bool   `yaml:"recordingOnly"`
+	GateOnly      bool   `yaml:"gateOnly"`
+	Except        []text `yaml:"except"`
+	Once          bool   `yaml:"once"`
 }
 
 type toolKeys struct {
@@ -56,6 +61,7 @@ type shareKeys struct {
 	Entry    text   `yaml:"entry"`
 	Builders []text `yaml:"builders"`
 	Why      text   `yaml:"why"`
+	Held     bool   `yaml:"held"`
 }
 
 type registryKeys struct {
@@ -67,10 +73,22 @@ type registryKeys struct {
 	Why     text   `yaml:"why"`
 }
 
+type keyedKeys struct {
+	Paths []text `yaml:"paths"`
+	Every []text `yaml:"every"`
+	Why   text   `yaml:"why"`
+}
+
 type buildKeys struct {
 	Constraints text   `yaml:"constraints"`
 	Cgo         bool   `yaml:"cgo"`
 	Tags        []text `yaml:"tags"`
+}
+
+type variantKeys struct {
+	Name text   `yaml:"name"`
+	Tags []text `yaml:"tags"`
+	Env  []text `yaml:"env"`
 }
 
 type generatedKeys struct {
@@ -110,12 +128,26 @@ type databaseKeys struct {
 	SetupCode         []text          `yaml:"setupCode"`
 	ArgumentFunctions map[text]text   `yaml:"argumentFunctions"`
 	LegacySeed        *legacySeedKeys `yaml:"legacySeed"`
+	// Kinds are the databases of a named kind: the keys of one database,
+	// without those that are the whole section's.
+	Kinds map[text]*databaseKindKeys `yaml:"kinds"`
+}
+
+type databaseKindKeys struct {
+	Roles             []text        `yaml:"roles"`
+	Migrations        []text        `yaml:"migrations"`
+	Fixtures          []text        `yaml:"fixtures"`
+	FixturesDir       text          `yaml:"fixturesDir"`
+	DefaultSchema     text          `yaml:"defaultSchema"`
+	FilesMap          *filesMapKeys `yaml:"filesMap"`
+	ArgumentFunctions map[text]text `yaml:"argumentFunctions"`
 }
 
 type filesMapKeys struct {
 	EmbeddedOpen  text `yaml:"embeddedOpen"`
 	EmbeddedRoles text `yaml:"embeddedRoles"`
 	Migrate       text `yaml:"migrate"`
+	Exclusive     bool `yaml:"exclusive"`
 }
 
 type legacySeedKeys struct {
@@ -133,6 +165,7 @@ type kitKeys struct {
 	Protocol    text             `yaml:"protocol"`
 	UseVar      text             `yaml:"useVar"`
 	CatalogVar  text             `yaml:"catalogVar"`
+	CatalogsVar text             `yaml:"catalogsVar"`
 	DirVar      text             `yaml:"dirVar"`
 	Copy        *kitCopyKeys     `yaml:"copy"`
 	SeedFailure *seedFailureKeys `yaml:"seedFailure"`
@@ -144,6 +177,7 @@ type kitHoldKeys struct {
 	Var        text `yaml:"var"`
 	Value      text `yaml:"value"`
 	LinePrefix text `yaml:"linePrefix"`
+	CoverVar   text `yaml:"coverVar"`
 }
 
 type kitCopyKeys struct {

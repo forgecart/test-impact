@@ -23,8 +23,28 @@
 // file that another landing changed after the map's commit was judged by
 // that landing's own run and makes no later change run every test. Each of
 // those files is compared from M's version, not B's: the map's records are
-// of M, so code that came between M and B in a file the change touches is
-// new code to the selection and reaches what new code reaches. The files
+// of M. But in a Go file that a landing changed too, between M and B, only
+// what the change touched counts (landedOf): a function or a declaration
+// it left as B has it, an import B holds as written, and //go: directives
+// and build constraints as B has them came with the landing, which its own
+// run judged, and mark the records older than their code, as a file only
+// the landings touched does; one the change touched is compared from M,
+// with what landed in it too. Where that cannot be told (B does not hold
+// the file or holds one that does not parse, the change from B makes a name
+// of the file mean something else, or the Source does not read B:
+// BaseSource), the file is compared from M as a whole. What the change
+// takes back of a landing is as M has it, so no rule of a change sees it
+// from there, yet a test that has come to rest on the landing fails: a
+// revert, an edit that ends at M's text, a file that came and goes again.
+// Where the change takes back a function, a block of one that the map can
+// judge, a declaration, a typed query, or a file that holds none of these,
+// every test whose record is older than the code it runs is picked; a file
+// that is back as a whole makes none older, unless a landed file that decides
+// how every test runs stays. What it takes back of a test file reaches the
+// tests that name it; and a file that came or went, the statements of a
+// migration and the versions of modules are compared from B too. None of
+// that, and no record is older, where the change takes back all that landed:
+// H is M again then, but for what the change does beside (takenback.go). The files
 // that differ between M and B and that the change does not touch
 // (Input.Since) keep the selection honest about the map's age, and pick
 // nothing by themselves: the tests they reach by the rules below (FullRun,
@@ -32,9 +52,21 @@
 // than the code they now run, and such a test is picked for that only
 // where a file of the change says what no record can answer: a migration,
 // a fixture or the roles, which reach a test by what its record says it
-// used of its database, or a file in or under a package that came between
-// M and B, which the map does not know (a file of the change in such a
-// package is reached through them). A test file of another package than
+// used of its database, where the test's code can come to a use of what the
+// file touches now, or does not say whether it can (olduse.go), a file of the
+// task runner that would run every test did its targets not run as before
+// (SameRuns, onlyGrew; nx.json, or the file of a project the module is none of,
+// only where a recorded test of the module opened it), where the test's code may
+// open it (inputuse.go), or a data file that a
+// test file of the test's package embeds
+// (embedreaders.go), which reach one by what its record says it opened,
+// or a file in or under a package that came between
+// M and B: one of which M holds no Go file that the tests are built with but
+// test files, that got another since, and that no recorded test of another
+// package links (a file of the change in such a package is reached through
+// them). That the map does not know a package is not enough: it knows the
+// packages its module's tests build with, and none of the repository's
+// others, however long they stood. A test file of another package than
 // the test's own is no such file: the go command compiles it into its own
 // package's test binary alone, so no code the test runs lies in it; a test
 // whose record opened a Go file or the file's directory reads sources as
@@ -45,29 +77,52 @@
 // binary links nearly every package). What such a record misses is named
 // after the landing: a recording of every test after every push to the
 // trunk, held against what the gate selected (testimpact backstop
-// -selections), names a failed test the selection left out. Without a base (B = M) the change is everything since the map's
+// -selections), names a failed test the selection left out. But a file of the
+// task runner such as the above picks every test that opened another file
+// that differs between M and B too, for that one may lead the test to it
+// (toldSince). Without a base (B = M) the change is everything since the map's
 // commit, as the recording after a landing reads it. A test runs only for
 // a reason that names it:
 //
 //   - it executed a function the change edits or removes (every function of
-//     a file one of whose imports went or changed). Where the change is
+//     a file one of whose imports went or changed, or took a name of the
+//     package). Where the change is
 //     judged from its base (Input.Blocks) and the map holds the blocks the
 //     test executed of the function (format 3, blocks.go), a change inside
 //     the function's body reaches the test only through a block it
 //     executed; where the blocks cannot say (touched), the function does;
 //   - it executed a function that names a declaration the change edits or
 //     removes: a constant, a variable, a type (its fields, their order, its
-//     methods, a method it gains), a field or a method by its name alone in
-//     any package that can be handed a value of the type. A constant, a
+//     methods; an exported method that it gains has a rule of its own,
+//     below), a field or a method by its name alone in
+//     any package that can be handed a value of the type (a selector on an
+//     import reads neither, and one that went with its type is looked for
+//     only where the test's record is older than its code). A constant, a
 //     variable or a type whose own declaration names one changed with it,
 //     and so on to the end. The search goes by name, in test files too: a
 //     test function that names one is its test, anything else of a test
 //     file its package's tests;
 //   - its binary links a package whose init functions came, changed or
 //     went in a file, that has a new or changed variable whose initialiser
-//     calls or receives (inert), or a changed //go: directive, or a file
-//     with an init function that lost or swapped an import: each runs when
-//     a process starts, whatever the test executes after. An init function
+//     calls or receives (inert), or a //go: directive or a build
+//     constraint that changed or acts on something else, or a file that
+//     lost or swapped an import, or had one take a name of the package, and
+//     has an init function or such a variable, changed or not: each runs, or
+//     decides what runs, when a process starts, whatever the test executes
+//     after.
+//     Such an initialiser that is pure in both versions (pure.go: literals,
+//     constants, conversions that cannot fail, composite literals, the
+//     calls of a short list of the standard library with constant
+//     arguments, the names reflect.TypeFor gives a type, and the calls of
+//     a function of the workspace whose body only returns such a value of
+//     its parameters and constants) registers nothing: it reaches the
+//     tests that read its variable (the rule above), and the cheapest test
+//     of each binary that links the package only where it may still fail
+//     at start, as a pattern that does not compile does. One that looks a
+//     name up in the descriptor of a proto file whose generated code the
+//     tree does not hold is pure where the proto files only gained
+//     declarations, and reaches the tests that can see those too
+//     (protoinit.go). An init function
 //     that only calls, with arguments that cannot fail, the writers of a
 //     listed registry (Registries), in a file
 //     with no new or changed variable whose initialiser may run code or
@@ -86,23 +141,85 @@
 //   - its binary links a package that imports a package for the first time,
 //     and what that links anew may act at start (an init function, an
 //     initialiser that may run code or fail by inertStrict, a link
-//     directive, cgo, a linked file that is not Go, generated code, a
-//     package outside the workspace, more than one package) or move a
-//     package in the order the packages start in (orderKept, startup.go),
+//     directive, cgo, a linked file that is not Go, generated code, more
+//     than one package of the workspace, or what the source of a package
+//     outside it shows of these, or a source that is not at hand:
+//     outside.go) or move a package in the order the packages start in
+//     (orderKept, startup.go; movers, outside.go),
 //     and so may an import that any file of the importing package gained
 //     or lost since the map's commit, or a file of it that came with a
 //     //go: directive other than an embed pattern or that is linked and is
 //     not Go (edgeRule); every such binary where the map does not list
-//     what it links;
+//     what it links; but where the code the initialisers run is the listed
+//     calls of a pure one, which act on nothing else, and no package moves in
+//     that order, only the cheapest test of each binary, and none where they
+//     cannot fail (besideListed), but for an initialiser of the importing
+//     package, or of one that imports it, that may fail by what the import
+//     brought (mayFail);
+//   - its binary links a package that gained an import of one that the binary
+//     links already, or lost an import, or that a variable's value may give a
+//     place in the order the packages start in, or take it (startOrder,
+//     startorder.go): where the binary may no longer link a package that acted
+//     at start, or where the packages may start in another order and one that
+//     starts at another point for it acts then, or reads what another may have
+//     changed by then (movers);
 //   - it executed generated code whose source changed: the query of a
-//     changed .sql file, the code of a changed .proto file;
+//     changed .sql file, or the code of what changed in a .proto file or
+//     holds that. One that executed other code of the .proto file, or of
+//     another one of the change, is picked where it can meet the change
+//     without that (protochange.go has the rule and every fallback to all
+//     that executed code of the file). One under testdata, or outside
+//     Generated.Proto.Root where the config names one, is a fixture that
+//     generates nothing (ProtoSource);
+//   - it shows whether what a .proto file generates now, or a package that
+//     uses it, still compiles, where no other test does (compileProtos);
 //   - it reads the descriptor of a changed .proto file: its test function,
-//     or a test file of its package outside the test functions, names the
+//     or a declaration of the test files that it references, names the
 //     variable the generated code declares for it;
+//   - it executed a function that names a type which gained an exported
+//     method, as after any change of the type, where code that was there may
+//     see the method: an interface type or a lookup by reflection has its
+//     name, the type has the members of another and code selects that name,
+//     or the method may decide whether the type, or a struct that embeds it,
+//     has any at all; and where what the code outside the repository and
+//     generated code ask for is not known. Elsewhere such a test runs only
+//     where it may list the methods of a type, or render a template that
+//     names this one, or where its record is older than its code and cannot
+//     say so; and the cheapest test that compiles the package does
+//     (methods.go, which says what the rule does not see);
 //   - it executed a package that embeds a changed file or embeds from a
-//     directory above it, or that stands for a changed tool (Tooling);
+//     directory above it, or that stands for a changed tool (Tooling). A
+//     changed file that an unexported //go:embed variable takes reaches
+//     only the tests that executed a function that can read the variable,
+//     where the package's own source shows every such function: one that
+//     names it, or a package-level variable that holds it (embedreaders.go
+//     has the rule and every fallback to the whole package: a file added or
+//     removed, an exported or escaping variable, an init function or an
+//     initialiser that reads it, reflection, a test file that names it or
+//     embeds the file, code of the package that a landing changed since the
+//     map's commit, a map without the package's functions). Where the change
+//     edits the package's code too, it is one that can in either version.
+//     One that a test file
+//     of the package embeds reaches the package's own tests that name the
+//     variable, directly or through other declarations of its test files, or
+//     the cheapest of them where none does, and no other test where only
+//     test files embed it. A new data file reaches all of them, for one may
+//     have looked for it in vain when it was recorded (testEmbedReaders has
+//     every other fallback to all of them). It does not see what a test reads
+//     in a child process that it starts without -test.run, or by a function of
+//     another package that holds that flag, nor by another package that uses an
+//     exported declaration of the test files, or names one in a //go:linkname
+//     directive (embedreaders.go has every such way). Of a JSON file the
+//     config lists as keyed (KeyedEmbeds), a key that came, went or
+//     changed its value reaches only the readers' tests that may have
+//     asked for it: those of the embedding package, those that executed a
+//     function that names the key or one that reads every key, and those
+//     of a package whose test files name it (keyed.go);
 //   - it opened a changed file, or the nearest directory above a file that
-//     was added or removed;
+//     was added or removed, or the directory of a package a Go file of which,
+//     a test file or another, imports what it did not or no longer imports what
+//     it did: asked what a package or its test files import, the go command
+//     lists the directory and may answer from its index, without opening a file;
 //   - a changed migration or fixture touches what it used of its database
 //     (dbuse.go): what its statements scanned, wrote or name, or what
 //     depends on that. Seed is a use of every test that seeds its database,
@@ -112,18 +229,38 @@
 //     in the files since the map's commit (the cheapest test of a binary
 //     that the rule of init functions above picks for its start is none).
 //     Of the others only those run that used what Seed's writes reach
-//     (dbuse.go has every fallback);
-//   - its own test function changed, or anything else in a test file of its
-//     package, or a file under its package no test opened;
+//     (dbuse.go has every fallback). Where the record is older than the code
+//     the test runs, the names in that code count beside it (olduse.go);
+//   - its own test function changed, or that of a test whose name it hands
+//     on in a package whose test files start a test in a child process
+//     (startsTests); it names, directly or through other declarations of its
+//     package's test files, a declaration of a test file of its package that
+//     changed outside the test functions
+//     (testrefs.go has the rule, and every fallback to all of the
+//     package's tests: a file that came or went, TestMain, an init function
+//     or an initialiser that runs at start, an import that leaves the
+//     binary, one that enters it with something to run at start, one that
+//     may change the order the packages start in (testImport, testLeft,
+//     startup.go), a directive, a build constraint, a method of a type of
+//     the package's own code, a //go:linkname directive or cgo); it is the
+//     cheapest of its package, a test file of which gained an import and has
+//     a variable that may fail at start by it; or a file under its package no
+//     test opened;
 //   - a changed Go file is part of what one test process builds for the
 //     others (Shared: the database template, the pool, the migrator): it
 //     reaches every test that stands on what was built, whichever test's
-//     recording happened to hold the building;
+//     recording happened to hold the building, unless the change is to the
+//     bodies of functions alone and the share's builders reach none of
+//     them by name (builders.go); of what the kit's holder
+//     builds, where the map holds what the holder of the test's package
+//     executed (Map.Holders), only a change the holder executed (held.go);
 //   - a changed function is one a test was seen to execute in one recording
-//     and not in another (Map.Sometimes): it reaches every test that
-//     executed its package; a changed Go file lies in a package of which
-//     the test executed a function the tree no longer has under that name
-//     (Test.Lost);
+//     and not in another, both of which passed (Map.Sometimes; a mark that a
+//     landing made by rewriting the test goes where no test needs it,
+//     Rewritten): it reaches
+//     every test that executed its package; a changed Go file lies in a
+//     package of which the test executed a function the tree no longer has
+//     under that name (Test.Lost);
 //   - the map does not hold it (a new test), or holds it as failed or as
 //     one that skipped itself.
 //
@@ -134,21 +271,51 @@
 // the gate never runs it), the selector (its test files left out: each is
 // built into its own package's test binary alone), and a map that is
 // missing, of another format, of another module, or of a commit the trunk
-// does not hold. A project file
+// does not hold. A rule leaves out the files its Except names, and no rule
+// takes a Go file of a package whose change is in its comments alone
+// (CommentsOnly): each is judged as any file is. A project file
 // (project.json) runs every test of the module it is the project of, or
 // lies above or inside, and of no other module (ProjectOf): its targets
-// decide how its own tests run. A project file the config lists under
-// fullRun runs every test everywhere.
+// decide how its own tests run. So it does not where the change leaves how
+// they run as it was (SameRuns), as a new input of its target test does.
+// Where no test opened such a file, it does not reach the tests of the
+// package it stands in either, as another file does; one in testdata does.
+// A project file the config lists under fullRun runs every test everywhere,
+// as nx.json there does, but where the change is in comments and in inputs
+// that only grew, where the new ones name files that the change does not touch
+// and no generator has the file itself among its inputs by name (onlyGrew).
+//
+// For a file that decides merely how the tests run, one green run of every
+// test is enough (Rule.Once): where an earlier commit of the change was tested
+// in full for the file, and all that this commit changed is still as it was
+// there, or where a later run of the change is of every test before it lands
+// (Input.Proven), the file is judged as any file is. So is one that the gate
+// alone reads (Rule.GateOnly) in the run after a merge that runs every test
+// and records what the landing reaches (Input.RunsRest): how a test is
+// recorded does not depend on the file.
 //
 // The recording after a landing records the tests the landing reaches, by
 // the same selection, function by function and never block by block, and
 // carries the others from the map before (Carry): every test that executed
 // a function the landing changed is recorded on the function's new text,
-// so no carried record holds blocks of a text the tree no longer has.
+// so no carried record holds blocks of a text the tree no longer has. A
+// carried record must also say all that the test executes from then on, and
+// the map all that its binary links. So the plan of such a recording
+// (Input.Carries) picks tests that the landing does not reach yet, but whose
+// process runs more of the workspace at start than it did: every test whose
+// binary runs an initialiser that calls a function of the workspace, pure as
+// it may be, where the initialiser or what it names is new or changed, or an
+// init function, new or changed, that registers into a listed registry; and
+// one test where a binary links a package anew and nothing else is recorded
+// (relink).
 // Every test is recorded together when the selection says every test, and
 // again when that was last done too long ago (FullAt). A test recorded
 // again keeps what it was seen to execute before: what a test executes
-// differs from run to run.
+// differs from run to run. The tests a recording leaves out may run plainly
+// beside it (testimpact plan -rest and run -rest): one that failed or
+// skipped itself there is picked from then on as one whose recording did
+// (Test.Plain), and the map says which commit every test last ran together
+// on, recorded or not (Map.RanCommit).
 //
 // A plan says, with each pick, the first reason found and how many more
 // there are; written with plan -attribution, it also lists every reason of
@@ -169,6 +336,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"io"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -217,6 +385,13 @@ type Map struct {
 	// (Carry), and carries these two with them.
 	FullCommit string `json:"fullCommit,omitempty"`
 	FullAt     string `json:"fullAt,omitempty"`
+	// RanCommit is the commit every test last ran together on, some of them
+	// recorded and the others plainly (testimpact plan -rest and run -rest):
+	// the landings after it are those a failed test of the next run may be
+	// of. It is older than FullCommit where a shard of that recording was
+	// lost. Empty in a map whose tests never ran plainly: FullCommit then
+	// says it.
+	RanCommit string `json:"ranCommit,omitempty"`
 	// RecordedAt says when the recording that wrote the map wrote it (RFC
 	// 3339, UTC), whether it recorded tests or only carried the map before
 	// to its commit (testimpact merge and import set it). The recording
@@ -231,6 +406,16 @@ type Map struct {
 	// not in it: whoever runs those tests answers that, and Select answers
 	// for changes to the Go side alone.
 	Imported bool `json:"imported,omitempty"`
+	// Variant is the variant a shard was recorded in (testimpact record
+	// -variant, Config.Variants); "" for the plain pass, and in a map that
+	// Merge made.
+	Variant string `json:"variant,omitempty"`
+	// Variants are the variants whose recordings the map holds beside the
+	// plain pass's, sorted: each test holds what it did in every pass
+	// recorded together (Merge). A plan for a variant the map does not
+	// hold has no record of what only the variant runs. Absent from a map
+	// of the plain pass alone, as from every map before variants.
+	Variants []string `json:"variants,omitempty"`
 	// Funcs are the functions of the workspace that some recorded test
 	// binary could have executed, each "<file>#<function>", sorted; a test
 	// names the ones it executed by their place here.
@@ -248,20 +433,87 @@ type Map struct {
 	Linked map[string][]int `json:"linked,omitempty"`
 	// Sometimes are the functions, by their place in Funcs, that one
 	// recording of a test showed executed and another of the same test did
-	// not (Carry): a background pass that fired or did not. A change to
-	// one reaches every test that executed its package, whichever
-	// recording happened to hold it.
+	// not, both of which passed (Carry): a background pass that fired or
+	// did not. A change to one reaches every test that executed its
+	// package, whichever recording happened to hold it. A function that is
+	// one only because a landing rewrote a test, and that no test needs to
+	// be one, is left out (Rewritten).
 	Sometimes []int `json:"sometimes,omitempty"`
+	// CoverVersion is the version of what the recorder records of a test's
+	// coverage (CoverVersion) that the map's tests were recorded at: the
+	// oldest of them, where a carried test was recorded at an older one
+	// (Carry). A map without it was recorded before the versions were
+	// kept, and counts as older than every version.
+	CoverVersion int `json:"coverVersion,omitempty"`
 	// Catalog is the catalog of the tests' database; nil in a map recorded
 	// without the kit's use, whose migrations and fixtures are then read
 	// as any other file a test opened (dbuse.go).
 	Catalog *Catalog `json:"catalog,omitempty"`
+	// Catalogs are the catalogs of the databases of a named kind
+	// (Database.Kinds of the config), by kind; nil in a map of one
+	// database. A kind without one is read as a map without a catalog is.
+	Catalogs map[string]*Catalog `json:"catalogs,omitempty"`
 	// Blocks are the blocks of each function of Funcs, at the function's
 	// place; nil for a function no test's record names blocks of (none
 	// executed it, or the recording could not lay it out: code outside
 	// every function declaration, a function a file declares twice), and
-	// empty in a map without blocks (blocks.go).
+	// empty in a map without blocks (blocks.go). A holder's record (Holders)
+	// names blocks as a test's does.
 	Blocks []*FuncBlocks `json:"blocks,omitempty"`
+	// Holders are what the holder of each package (the config's kit.hold)
+	// executed, sorted by package, where the recording kept it (the
+	// config's kit.hold.coverVar): its functions and their blocks, by the
+	// places of Funcs and of each function's FuncBlocks.Seen, as a test's
+	// record names them. Absent from a map recorded before holders were
+	// kept, and for a package whose holder wrote no coverage: a change to
+	// what the holder builds then reaches the package's tests as before
+	// (held.go).
+	Holders []Holder `json:"holders,omitempty"`
+	// Methods are what the code of the test binaries that is in no tree of
+	// the repository asks of the methods of a type; nil where the recording
+	// could not read it all, and in a map recorded before it was kept: an
+	// exported method that a type gains is then a change of the type, as any
+	// other (methods.go).
+	Methods *Methods `json:"methods,omitempty"`
+}
+
+// CoverVersion is the version of what the recorder records of a test's
+// coverage (Map.CoverVersion) this selector writes: 1, what the test's
+// process executed and what the processes of the test's binary it started
+// wrote out as they ended. A recording at another version than the map
+// before's can show a test executing more than it was seen to before
+// without the test doing anything else: Carry does not read that as a
+// function the test executes only sometimes.
+const CoverVersion = 1
+
+// HolderVersion is the version of a holder's record (Holder.Version) this
+// selector writes and reads: 1, what the holder executed when it was last
+// recorded, block by block, from its start to its end. A record of another
+// version is not read: the package's tests are then judged as without one.
+const HolderVersion = 1
+
+// Holder is what one package's holder executed: the process of the
+// package's test binary that holds the kit's fixture for the package's test
+// processes (the config's kit.hold), from its start to its end.
+type Holder struct {
+	// Version is the version of the record (HolderVersion).
+	Version int `json:"version"`
+	// Package is the directory of the package, "e2e/orders".
+	Package string `json:"package"`
+	// Executed and Seen are what it executed, as a test's (Test.Executed,
+	// Test.Seen).
+	Executed []int `json:"executed"`
+	Seen     []int `json:"seen,omitempty"`
+	// Lost are the package directories of functions an earlier recording
+	// showed it executed and that the tree no longer has under that name,
+	// as a test's (Test.Lost).
+	Lost []string `json:"lost,omitempty"`
+}
+
+// record returns the holder as a test's record of what it executed, for
+// what reads the one as the other.
+func (h Holder) record() Test {
+	return Test{Package: h.Package, Executed: h.Executed, Seen: h.Seen, Lost: h.Lost}
 }
 
 // Test is one top-level test and what it did.
@@ -315,6 +567,10 @@ type Test struct {
 	// a test that held none, and in a map recorded without the kit's use
 	// (dbuse.go).
 	DB *DBUse `json:"db,omitempty"`
+	// DBs is what the test used of the databases of a named kind
+	// (Database.Kinds of the config), by kind, as DB is of the unnamed
+	// one; nil for a test that held none.
+	DBs map[string]*DBUse `json:"dbs,omitempty"`
 	// PeakKiB is the most memory the test's processes held when it was
 	// recorded, in KiB, and CPUMillis the processor time they took, user
 	// and system: what the next recording sizes the test by when it runs
@@ -336,11 +592,26 @@ type Test struct {
 	// tests and passed when it was recorded again alone: a recording runs
 	// it alone from then on, and keeps the mark while it passes.
 	Alone bool `json:"alone,omitempty"`
+	// PlainMillis is what the test took when it last ran plainly (testimpact
+	// run -rest), in milliseconds: its part of the time its shard's plain
+	// runs took together, the building of their binaries with it. Zero for a
+	// test that never ran so. The next recording deals the tests it leaves
+	// out by it; the selection never reads it.
+	PlainMillis int64 `json:"plainMillis,omitempty"`
+	// Plain marks a test that Passed and Skipped are of its last plain run
+	// for, which came after its recording and in which it failed or skipped
+	// itself. Its next recording clears it.
+	Plain bool `json:"plain,omitempty"`
 	// SeedFailure is how the test failed in Seed in the recording of a
 	// shard (SeedFailure): testimpact merge hands it to backstop, which
 	// holds it against a stand-in's (Plan.SeedStandIns), and writes no map
 	// that holds it.
 	SeedFailure string `json:"seedFailure,omitempty"`
+	// Output is the end of what the test printed when it failed in the
+	// recording of a shard, without the secrets of its environment
+	// (cmd/testimpact, printed.go): testimpact merge hands it to tell, and
+	// writes no map that holds it.
+	Output string `json:"output,omitempty"`
 }
 
 // Cost is what the map before says a test cost when it was recorded: what
@@ -361,6 +632,13 @@ type Cost struct {
 	// beside it.
 	Alone  bool `json:"alone,omitempty"`
 	Failed bool `json:"failed,omitempty"`
+	// PlainMillis is the test's (Test.PlainMillis).
+	PlainMillis int64 `json:"plainMillis,omitempty"`
+	// Blank is set for a test whose record names no function it executed:
+	// nothing in it shows that the test's process left a coverage profile,
+	// which the first test of a binary is chosen for (cmd/testimpact,
+	// pool.first).
+	Blank bool `json:"blank,omitempty"`
 }
 
 // Wall is what the test took of its recording's time, in milliseconds: its
@@ -375,6 +653,22 @@ func (c Cost) Wall() int64 {
 	return c.Millis
 }
 
+// plainShare is the part of a test's recorded time its plain run is taken
+// for while no plain run of it was timed: measured on a large workspace, a
+// recording takes about four times what go test takes for the same tests,
+// the building of the binaries included.
+const plainShare = 4
+
+// Plain is what the test is taken to cost when it runs plainly, in
+// milliseconds: what its last plain run took, else a part (plainShare) of
+// its recorded time.
+func (c Cost) Plain() int64 {
+	if c.PlainMillis > 0 {
+		return c.PlainMillis
+	}
+	return c.Wall() / plainShare
+}
+
 // Costs returns the cost of every test of tests (by package directory) the
 // map holds, by the test's ID.
 func (m *Map) Costs(tests map[string][]string) map[string]Cost {
@@ -386,6 +680,7 @@ func (m *Map) Costs(tests map[string][]string) map[string]Cost {
 		costs[t.ID()] = Cost{
 			Millis: t.Millis, PeakKiB: t.PeakKiB, CPUMillis: t.CPUMillis, Share: t.Share,
 			Reads: max(len(t.Read)-len(t.ReadBeside), 0), Alone: t.Alone, Failed: !t.Passed || t.ReadsLost,
+			Blank: len(t.Executed) == 0, PlainMillis: t.PlainMillis,
 		}
 	}
 	return costs
@@ -502,6 +797,13 @@ func Read(r io.Reader) (*Map, error) {
 			}
 		}
 	}
+	for _, h := range m.Holders {
+		for _, at := range h.Executed {
+			if at < 0 || at >= len(m.Funcs) {
+				return nil, fail.Newf(CodeMap, "the map's holder of %s names function %d of %d", h.Package, at, len(m.Funcs))
+			}
+		}
+	}
 	for _, at := range m.Sometimes {
 		if at < 0 || at >= len(m.Funcs) {
 			return nil, fail.Newf(CodeMap, "the map marks function %d of %d", at, len(m.Funcs))
@@ -533,6 +835,10 @@ type Recorded struct {
 	// Funcs, as a set of the function's layout (FuncBlocks.Seen), "" where
 	// that is not known; nil where it is known of none.
 	Seen []string
+	// Holder marks the record of the holder of the package Package
+	// (Map.Holders), which is no test: Name is empty, and of Test only
+	// what it executed and Lost are read.
+	Holder bool
 }
 
 // Build makes a map from recorded tests. known are the keys of every
@@ -592,7 +898,9 @@ func BuildBlocks(commit, module string, known []string, tests []Recorded, packag
 	}
 	// The tests in the map's order, so that the sets of a function stand in
 	// the same order whatever order the recording handed the tests over in.
-	tests = slices.Clone(tests)
+	// A package's holder recorded in more than one part or pass is one
+	// record, of what it executed in any of them.
+	tests = joinHolders(tests)
 	sort.SliceStable(tests, func(i, j int) bool { return tests[i].ID() < tests[j].ID() })
 	// sets are the places of each function's sets in its FuncBlocks.Seen.
 	sets := map[int]map[string]int{}
@@ -641,6 +949,10 @@ func BuildBlocks(commit, module string, known []string, tests []Recorded, packag
 		if some {
 			test.Seen = seen
 		}
+		if t.Holder {
+			m.Holders = append(m.Holders, Holder{Version: HolderVersion, Package: test.Package, Executed: test.Executed, Seen: test.Seen, Lost: test.Lost})
+			continue
+		}
 		sort.Strings(test.Read)
 		test.Read = slices.Compact(test.Read)
 		test.ReadBeside = among(test.ReadBeside, test.Read)
@@ -659,6 +971,41 @@ func BuildBlocks(commit, module string, known []string, tests []Recorded, packag
 		m.Blocks = nil
 	}
 	return m
+}
+
+// joinHolders returns a copy of recs in which each package has at most one
+// holder's record, at the place of its first: what any of them executed
+// (joinPasses; BuildBlocks joins a function named twice).
+func joinHolders(recs []Recorded) []Recorded {
+	out := make([]Recorded, 0, len(recs))
+	at := map[string]int{}
+	for _, rec := range recs {
+		if !rec.Holder {
+			out = append(out, rec)
+			continue
+		}
+		if i, ok := at[rec.Package]; ok {
+			out[i] = joinPasses(out[i], rec)
+			continue
+		}
+		at[rec.Package] = len(out)
+		out = append(out, rec)
+	}
+	return out
+}
+
+// holderRecord returns the record of a holder of m as a recording hands it
+// over: what it executed by name.
+func holderRecord(m *Map, h Holder) Recorded {
+	t := h.record()
+	rec := Recorded{Test: t, Holder: true}
+	for i, f := range t.Executed {
+		rec.Funcs = append(rec.Funcs, m.Funcs[f])
+		if len(t.Seen) > 0 {
+			rec.Seen = append(rec.Seen, m.seen(t, i))
+		}
+	}
+	return rec
 }
 
 // among returns those of files that all (sorted) holds, sorted and each
@@ -686,7 +1033,13 @@ func without(files, not []string) []string {
 }
 
 // Merge folds the maps of a recording's shards into one. The shards must be
-// of one commit and one module; a test recorded twice is refused.
+// of one commit and one module; a test recorded twice in one pass is
+// refused. A test recorded in more than one pass, the plain one and the
+// variants (Map.Variant), holds what it did in all of them (joinPasses):
+// what its pass alone runs is code a change to which reaches the test, and
+// its plans run it in every pass. The packages and what each test binary
+// links are joined the same way: a variant's build may import and link
+// more, and so is what each package's holder executed (Map.Holders).
 func Merge(shards []*Map) (*Map, error) {
 	if len(shards) == 0 {
 		return nil, fail.New(CodeMap, "no shard to merge")
@@ -695,7 +1048,11 @@ func Merge(shards []*Map) (*Map, error) {
 	var known []string
 	var tests []Recorded
 	packages := map[string]Package{}
+	// seen are the tests recorded so far, by pass and ID; at the place of
+	// each test's record in tests, by ID.
 	seen := map[string]bool{}
+	at := map[string]int{}
+	variants := map[string]bool{}
 	// The shards are of one commit: a function has one layout in all of
 	// them. One that two shards lay out differently has none in the map.
 	layouts := map[string]Layout{}
@@ -705,8 +1062,17 @@ func Merge(shards []*Map) (*Map, error) {
 			return nil, fail.Newf(CodeMap, "the shards are of %s at %s and of %s at %s: one recording has one commit and one module",
 				first.Module, first.Commit, shard.Module, shard.Commit)
 		}
+		if shard.Variant != "" {
+			variants[shard.Variant] = true
+		}
+		for _, name := range shard.Variants {
+			variants[name] = true
+		}
 		known = append(known, shard.Funcs...)
 		for dir, pkg := range shard.Packages {
+			if had, ok := packages[dir]; ok {
+				pkg = joinPackage(had, pkg)
+			}
 			packages[dir] = pkg
 		}
 		for key, layout := range shard.layouts() {
@@ -716,48 +1082,147 @@ func Merge(shards []*Map) (*Map, error) {
 			layouts[key] = layout
 		}
 		for _, t := range shard.Tests {
-			if seen[t.ID()] {
+			pass := shard.Variant + " " + t.ID()
+			if seen[pass] {
+				if shard.Variant != "" {
+					return nil, fail.Newf(CodeMap, "two shards of the variant %s recorded the test %s", shard.Variant, t.ID())
+				}
 				return nil, fail.Newf(CodeMap, "two shards recorded the test %s", t.ID())
 			}
-			seen[t.ID()] = true
+			seen[pass] = true
 			rec := Recorded{Test: t}
-			for i, at := range t.Executed {
-				rec.Funcs = append(rec.Funcs, shard.Funcs[at])
+			for i, f := range t.Executed {
+				rec.Funcs = append(rec.Funcs, shard.Funcs[f])
 				if len(t.Seen) > 0 {
 					rec.Seen = append(rec.Seen, shard.seen(t, i))
 				}
 			}
+			if i, ok := at[t.ID()]; ok {
+				tests[i] = joinPasses(tests[i], rec)
+				continue
+			}
+			at[t.ID()] = len(tests)
 			tests = append(tests, rec)
+		}
+		// A package's holder runs in every shard and pass that records
+		// tests of the package: BuildBlocks joins its records.
+		for _, h := range shard.Holders {
+			if h.Version == HolderVersion {
+				tests = append(tests, holderRecord(shard, h))
+			}
 		}
 	}
 	for key := range differ {
 		delete(layouts, key)
 	}
 	m := BuildBlocks(first.Commit, first.Module, known, tests, packages, layouts)
+	m.CoverVersion = first.CoverVersion
 	for _, shard := range shards {
 		m.Imported = m.Imported || shard.Imported
+		m.CoverVersion = min(m.CoverVersion, shard.CoverVersion)
+	}
+	if len(variants) > 0 {
+		m.Variants = sortedKeys(variants)
 	}
 	links := map[string][]string{}
 	for _, shard := range shards {
 		for dir, paths := range shard.links() {
-			links[dir] = paths
+			links[dir] = append(links[dir], paths...)
 		}
 	}
 	m.SetLinked(links)
 	catalogs := make([]*Catalog, 0, len(shards))
+	kinds := map[string][]*Catalog{}
 	for _, shard := range shards {
 		catalogs = append(catalogs, shard.Catalog)
+		for name, c := range shard.Catalogs {
+			kinds[name] = append(kinds[name], c)
+		}
 	}
-	m.Catalog = joinCatalogs(catalogs...)
+	for name := range kinds {
+		kinds[name] = append(kinds[name], unread(shards, name))
+	}
+	m.Catalog = joinCatalogs(append(catalogs, unread(shards, ""))...)
+	m.Catalogs = joinKindCatalogs(kinds)
+	m.Methods = joinMethods(shards)
 	return m, nil
+}
+
+// joinPasses returns one test's record of two passes (Config.Variants): what
+// it executed, opened and used of its databases in either, each function's
+// blocks of both (BuildBlocks joins a function named twice). It passed
+// where it passed in both, and skipped itself where it did in both: a pass
+// in which it ran says what it does, and the gate runs it in that pass as
+// it was recorded there. What it cost is the more of the two, for a
+// recording sizes each pass's run of it by it.
+func joinPasses(a, b Recorded) Recorded {
+	out := a
+	out.Funcs = append(slices.Clone(a.Funcs), b.Funcs...)
+	out.Seen = nil
+	if len(a.Seen) > 0 || len(b.Seen) > 0 {
+		out.Seen = append(padSets(a.Seen, len(a.Funcs)), padSets(b.Seen, len(b.Funcs))...)
+	}
+	out.Passed = a.Passed && b.Passed
+	out.Skipped = a.Skipped && b.Skipped
+	out.ReadsLost = a.ReadsLost || b.ReadsLost
+	out.Alone = a.Alone || b.Alone
+	out.Millis, out.PeakKiB, out.CPUMillis = max(a.Millis, b.Millis), max(a.PeakKiB, b.PeakKiB), max(a.CPUMillis, b.CPUMillis)
+	out.Share, out.Beside = max(a.Share, b.Share), max(a.Beside, b.Beside)
+	// What it opened itself, alone, in either pass is its own; what it was
+	// only seen to open beside other tests stays marked so (Test.ReadBeside).
+	own := append(without(a.Read, a.ReadBeside), without(b.Read, b.ReadBeside)...)
+	out.ReadBeside = without(append(slices.Clone(a.ReadBeside), b.ReadBeside...), own)
+	out.Read = append(slices.Clone(a.Read), b.Read...)
+	out.Lost = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(a.Lost), b.Lost...))))
+	if len(out.Lost) == 0 {
+		out.Lost = nil
+	}
+	out.DB = unionUse(a.DB, b.DB)
+	if out.SeedFailure == "" {
+		out.SeedFailure = b.SeedFailure
+	}
+	if out.Output == "" {
+		out.Output = b.Output
+	}
+	return out
+}
+
+// padSets returns sets with "" for each function of n it does not say the
+// blocks of.
+func padSets(sets []string, n int) []string {
+	out := slices.Clone(sets)
+	for len(out) < n {
+		out = append(out, "")
+	}
+	return out[:n]
+}
+
+// joinPackage returns what two recordings saw of a package: what either
+// saw it import and embed. Two shards of one pass see the same; a
+// variant's build may hold more of it.
+func joinPackage(a, b Package) Package {
+	union := func(x, y []string) []string {
+		if len(y) == 0 {
+			return x
+		}
+		if len(x) == 0 {
+			return y
+		}
+		return slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(x), y...))))
+	}
+	return Package{Imports: union(a.Imports, b.Imports), Embeds: union(a.Embeds, b.Embeds), Patterns: union(a.Patterns, b.Patterns)}
 }
 
 // Carry makes the map of a landing from the map before it and a recording
 // made on the landing's commit (fresh). A recording of the tests the
 // landing reaches carries every other test of the map before as it was:
-// that holds because of what a selection claims, that a test it did not
-// pick executes after the landing what it executed before. A recording of
-// every test (all) carries no test.
+// that holds because of what the plan of such a recording claims
+// (Input.Carries), that a test it did not pick executes after the landing
+// what its record says. What each binary links is the recording's, which
+// lists every binary of the module however few tests it is of; one of no
+// test claims that the map before's lists still hold. Imported tests all
+// run against one program: what a recording of some says it links holds for
+// the carried ones. A recording of every test (all) carries no test.
 //
 // A test recorded again keeps what the map before says it executed and
 // opened, beside what it did this time: a test does not execute the same
@@ -771,6 +1236,26 @@ func Merge(shards []*Map) (*Map, error) {
 // record made on another text of the function says of it only that the
 // test executed it, until the test is recorded again, and then the new
 // recording's blocks stand alone.
+//
+// Marks are made only where both recordings of the test passed: one that
+// failed, skipped itself, was stopped or ran out of time ended early, and
+// what it executed or did not then is not what the test does from run to
+// run. Its record grows all the same, and the selection picks the test
+// while its record says it did not pass.
+//
+// A function a test executed this time and not before is marked only where
+// it could have been seen before: the map before holds it (Map.Funcs), and
+// was recorded at the recording's coverage version (Map.CoverVersion). A
+// function the landing added, or one that a recorder which records more of
+// a test showed, says nothing of what the test does from run to run. One
+// the test executed before and not this time is marked whatever the
+// versions. So is what a test did in one recording alone because the landing
+// rewrote it: Rewritten names the marks of these that no test needs.
+//
+// One thing goes that a recording does not give again: the mark of a test that
+// reads the system catalogs, which runs the test for every migration. It goes
+// where the recording has read all that the test ever ran, and nothing of it
+// gives the mark any more (joinUse).
 //
 // What a test of the map before says of the way Seed seeded its databases
 // is read once more where the record says it seeded and not how (an older
@@ -812,6 +1297,15 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	for _, f := range previous.Sometimes {
 		if key := previous.Funcs[f]; !gone(key) {
 			sometimes[key] = true
+		}
+	}
+	// could are the functions a test of the map before could have been
+	// seen to execute: none where the recording is of another coverage
+	// version than the map before.
+	could := map[string]bool{}
+	if previous.CoverVersion == fresh.CoverVersion {
+		for _, key := range previous.Funcs {
+			could[key] = true
 		}
 	}
 	// homes are the package directories of the functions of each name in
@@ -882,6 +1376,25 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		return keys, sets, lost
 	}
 	seedWay := seedWayOf(previous, cfg.Database.LegacySeed)
+	// held are the functions that the recording's binaries hold, and their
+	// packages.
+	held := map[string]bool{}
+	for _, key := range fresh.Funcs {
+		file, _ := splitKey(key)
+		held[key], held[path.Dir(file)] = true, true
+	}
+	// read are the catalogs of the recording by database kind, for what they
+	// say of the code it read (Catalog.stillReads): none where it lacks a pass
+	// of the tests that the map before holds and the config declares, whose
+	// code it has not read.
+	read := map[string]*Catalog{"": fresh.Catalog}
+	maps.Copy(read, fresh.Catalogs)
+	lacks := slices.ContainsFunc(cfg.Variants, func(v Variant) bool {
+		return slices.Contains(previous.Variants, v.Name) && !slices.Contains(fresh.Variants, v.Name)
+	})
+	if lacks {
+		read = nil
+	}
 	var tests []Recorded
 	recorded := map[string]bool{}
 	for _, t := range fresh.Tests {
@@ -896,13 +1409,21 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 			rec.Seen = append(rec.Seen, fresh.seen(t, i))
 		}
 		if was, ok := before[t.ID()]; ok {
+			rec.PlainMillis = was.PlainMillis
+			// Only two recordings that ran the test to its end say what it
+			// does from run to run: one that failed, skipped itself, was
+			// stopped or ran out of time ended early, and what it did not
+			// reach, or reached on its way out, is of that end alone.
+			ran := t.Passed && !t.Skipped && was.Passed && !was.Skipped
 			keys, sets, lost := kept(was)
 			then := map[string]bool{}
 			for i, key := range keys {
 				then[key] = true
 				at, again := now[key]
 				if !again {
-					sometimes[key] = true
+					if ran {
+						sometimes[key] = true
+					}
 					rec.Funcs = append(rec.Funcs, key)
 					rec.Seen = append(rec.Seen, sets[i])
 					continue
@@ -911,7 +1432,7 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 				// both say which. A record of the function's text before
 				// says nothing of the blocks it has now.
 				if rec.Seen[at] != "" && sets[i] != "" {
-					if apart := differing(rec.Seen[at], sets[i]); apart != "" {
+					if apart := differing(rec.Seen[at], sets[i]); ran && apart != "" {
 						if had, ok := varying[key]; ok {
 							apart = joinSets(had, apart)
 						}
@@ -921,7 +1442,7 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 				}
 			}
 			for key := range now {
-				if !then[key] {
+				if ran && !then[key] && could[key] {
 					sometimes[key] = true
 				}
 			}
@@ -932,10 +1453,22 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 			before := ownReads(cfg, previous, was.Read)
 			own := append(without(rec.Read, rec.ReadBeside), without(before, was.ReadBeside)...)
 			rec.ReadBeside = without(append(append([]string(nil), rec.ReadBeside...), was.ReadBeside...), own)
+			code := ranBefore{funcs: keys, lost: append(slices.Clone(lost), was.Lost...)}
+			code.unread = slices.ContainsFunc(keys, func(key string) bool {
+				// What the protobuf compiler writes sends no statement, and
+				// is not known to go with the message (gone).
+				file, _ := splitKey(key)
+				return !held[key] && !strings.HasSuffix(file, ".pb.go")
+			}) || slices.ContainsFunc(code.lost, func(dir string) bool {
+				return !held[dir]
+			}) || slices.ContainsFunc(before, func(file string) bool {
+				return strings.HasSuffix(file, ".sql") && !slices.Contains(rec.Read, file)
+			})
 			rec.Read = append(append([]string(nil), rec.Read...), before...)
 			// What it has ever been seen to use of its database grows the
-			// same way (dbuse.go).
-			rec.DB = joinUse(rec.DB, seedWay(was))
+			// same way, but for what joinUse says (dbuse.go).
+			rec.DB = joinUse(rec.DB, seedWay(was), read[""], code)
+			rec.DBs = joinUses(rec.DBs, was.DBs, read, code)
 			// A recording of the test clears what an earlier one lost; what
 			// this landing took away is lost now.
 			rec.Lost = lost
@@ -957,9 +1490,37 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		}
 		tests = append(tests, rec)
 	}
-	packages := fresh.Packages
+	tests = append(tests, carryHolders(previous, fresh, all, head, kept)...)
+	packages, links := fresh.Packages, fresh.links()
 	if len(packages) == 0 {
 		packages = previous.Packages
+	}
+	if len(links) == 0 {
+		links = previous.links()
+	}
+	if fresh.Imported {
+		// The recording notes the program its tests ran against, and what
+		// that links, for the packages of those tests alone (testimpact
+		// import). The tests carried in other packages run against it too.
+		var program Package
+		var linked []string
+		own := map[string]bool{}
+		for _, t := range fresh.Tests {
+			if !own[t.Package] {
+				own[t.Package] = true
+				program, linked = joinPackage(program, packages[t.Package]), append(linked, links[t.Package]...)
+			}
+		}
+		packages = maps.Clone(packages)
+		for _, t := range tests {
+			if own[t.Package] {
+				continue
+			}
+			packages[t.Package] = program
+			if len(linked) > 0 {
+				links[t.Package] = linked
+			}
+		}
 	}
 	for key, set := range varying {
 		layout := layouts[key]
@@ -968,7 +1529,25 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	}
 	m := BuildBlocks(fresh.Commit, fresh.Module, known, tests, packages, layouts)
 	m.FullCommit, m.FullAt = previous.FullCommit, previous.FullAt
+	m.RanCommit = previous.RanCommit
 	m.Imported = fresh.Imported || previous.Imported
+	// The map's tests are of the recording's version where it recorded
+	// every test, and where it recorded none they are the map before's;
+	// otherwise the carried ones may be older.
+	switch {
+	case all:
+		m.CoverVersion = fresh.CoverVersion
+	case len(fresh.Tests) == 0:
+		m.CoverVersion = previous.CoverVersion
+	default:
+		m.CoverVersion = min(previous.CoverVersion, fresh.CoverVersion)
+	}
+	// A test recorded again keeps what the map before says it did, in every
+	// pass the map before recorded (Merge), and a carried test is as it
+	// was: the map holds the variants either holds.
+	if len(fresh.Variants)+len(previous.Variants) > 0 {
+		m.Variants = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(fresh.Variants), previous.Variants...))))
+	}
 	place := make(map[string]int, len(m.Funcs))
 	for i, key := range m.Funcs {
 		place[key] = i
@@ -979,16 +1558,124 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		}
 	}
 	slices.Sort(m.Sometimes)
-	links := fresh.links()
-	if len(links) == 0 {
-		links = previous.links()
-	}
 	m.SetLinked(links)
 	// What each test used of its database rides with the test (Test.DB).
 	// The catalog is the recording's, where it holds one: it is of the
-	// landing's commit.
-	m.Catalog = joinCatalogs(fresh.Catalog, previous.Catalog)
+	// landing's commit. What it says of the code was for this join alone.
+	m.Catalog = joinCatalogs(fresh.Catalog.joined(), previous.Catalog.joined())
+	kinds := map[string][]*Catalog{}
+	for _, from := range []*Map{fresh, previous} {
+		for name, c := range from.Catalogs {
+			kinds[name] = append(kinds[name], c.joined())
+		}
+	}
+	m.Catalogs = joinKindCatalogs(kinds)
+	// So is what the code outside the repository asks of methods: a
+	// recording that recorded nothing read no code, and the map before
+	// says it. One that lacks a pass read neither the code that its build
+	// alone has nor what its binaries link: nobody can say it until that pass
+	// is recorded again.
+	m.Methods = fresh.Methods
+	switch {
+	case len(fresh.Packages) == 0:
+		m.Methods = previous.asked()
+	case lacks:
+		m.Methods = nil
+	}
 	return m, nil
+}
+
+// ForgetSometimes drops the marks of the functions keys names (each
+// "<file>#<function>") as executed only sometimes (Map.Sometimes), and
+// returns how many it dropped. It is for marks that say nothing of what a
+// test does from run to run, such as those of a recorder that records more
+// of each test than the one before it: once dropped, a mark comes back
+// only when a test is seen to execute the function in one recording and
+// not in another. The blocks a function's tests executed only sometimes
+// (FuncBlocks.Sometimes) stay as they are.
+func (m *Map) ForgetSometimes(keys []string) int {
+	drop := map[string]bool{}
+	for _, key := range keys {
+		drop[key] = true
+	}
+	n := len(m.Sometimes)
+	m.Sometimes = slices.DeleteFunc(m.Sometimes, func(f int) bool { return drop[m.Funcs[f]] })
+	if len(m.Sometimes) == 0 {
+		m.Sometimes = nil
+	}
+	return n - len(m.Sometimes)
+}
+
+// carryHolders returns the records of the holders (Map.Holders) of a
+// landing's map, as Carry makes it: where the recording recorded a
+// package's holder, what it executed this time and what the map before
+// says it executed and the tree still has, as a test recorded again keeps
+// both; where it recorded tests of a package and not its holder, none (the
+// holder wrote no coverage, or the binary holds nothing now); and for a
+// package none of whose tests it recorded, the map before's, carried as a
+// test is (kept). A record of another version (HolderVersion) is not
+// carried, nor one of a package the landing's tree has no test of, nor any
+// after a recording of every test (all).
+func carryHolders(previous, fresh *Map, all bool, head map[string][]string, kept func(Test) (keys, sets, lost []string)) []Recorded {
+	before := map[string]Holder{}
+	for _, h := range previous.Holders {
+		if h.Version == HolderVersion {
+			before[h.Package] = h
+		}
+	}
+	var out []Recorded
+	held := map[string]bool{}
+	for _, h := range fresh.Holders {
+		if h.Version != HolderVersion {
+			continue
+		}
+		held[h.Package] = true
+		rec := holderRecord(fresh, h)
+		if was, ok := before[h.Package]; ok && !all {
+			// As for a test recorded again: the blocks of both recordings
+			// where both say which; a record of the function's text before
+			// says nothing of the blocks it has now.
+			rec.Seen = padSets(rec.Seen, len(rec.Funcs))
+			now := map[string]int{}
+			for i, key := range rec.Funcs {
+				now[key] = i
+			}
+			keys, sets, lost := kept(was.record())
+			for i, key := range keys {
+				at, again := now[key]
+				switch {
+				case !again:
+					rec.Funcs = append(rec.Funcs, key)
+					rec.Seen = append(rec.Seen, sets[i])
+				case rec.Seen[at] != "" && sets[i] != "":
+					rec.Seen[at] = joinSets(rec.Seen[at], sets[i])
+				}
+			}
+			rec.Lost = lost
+		}
+		out = append(out, rec)
+	}
+	if all {
+		return out
+	}
+	recorded := map[string]bool{}
+	for _, t := range fresh.Tests {
+		recorded[t.Package] = true
+	}
+	for _, h := range previous.Holders {
+		if h.Version != HolderVersion || held[h.Package] || recorded[h.Package] || len(head[h.Package]) == 0 {
+			continue
+		}
+		keys, sets, lost := kept(h.record())
+		rec := Recorded{Test: Test{Package: h.Package, Lost: h.Lost}, Funcs: keys, Seen: sets, Holder: true}
+		for _, dir := range lost {
+			if !slices.Contains(rec.Lost, dir) {
+				rec.Lost = append(slices.Clone(rec.Lost), dir)
+			}
+		}
+		out = append(out, rec)
+	}
+	return out
 }
 
 // seedWayOf returns what reads the way a test of the map before seeded its
@@ -1117,6 +1804,18 @@ func DealParts(tests map[string][]string, weights map[string]int64, count int) [
 	if count <= 0 {
 		return nil
 	}
+	return DealBeside(tests, weights, make([]int64, count))
+}
+
+// DealBeside is DealParts over shards that hold something already: held is
+// what each of them weighs, in the unit of weights. A shard's share is of
+// what they hold and of the tests together, and the packages go to the
+// shards that carry least.
+func DealBeside(tests map[string][]string, weights map[string]int64, held []int64) [][]Part {
+	count := len(held)
+	if count == 0 {
+		return nil
+	}
 	weigh := func(dir, name string) int64 { return max(weights[dir+" "+name], 1) }
 	dirs := make([]string, 0, len(tests))
 	var total int64
@@ -1128,6 +1827,9 @@ func DealParts(tests map[string][]string, weights map[string]int64, count int) [
 		for _, name := range names {
 			total += weigh(dir, name)
 		}
+	}
+	for _, weight := range held {
+		total += weight
 	}
 	sort.Strings(dirs)
 	share := (total + int64(count) - 1) / int64(count)
@@ -1157,7 +1859,7 @@ func DealParts(tests map[string][]string, weights map[string]int64, count int) [
 			continue
 		}
 		sort.SliceStable(names, func(i, j int) bool { return weigh(dir, names[i]) > weigh(dir, names[j]) })
-		held := make([][]string, parts)
+		cuts := make([][]string, parts)
 		loads := make([]int64, parts)
 		for _, name := range names {
 			least := 0
@@ -1167,10 +1869,10 @@ func DealParts(tests map[string][]string, weights map[string]int64, count int) [
 				}
 			}
 			loads[least] += weigh(dir, name)
-			held[least] = append(held[least], name)
+			cuts[least] = append(cuts[least], name)
 		}
-		cut[dir] = held
-		for i := range held {
+		cut[dir] = cuts
+		for i := range cuts {
 			units = append(units, unit{dir: dir, part: i, weight: loads[i]})
 		}
 	}
@@ -1184,7 +1886,7 @@ func DealParts(tests map[string][]string, weights map[string]int64, count int) [
 		}
 		return a.part < b.part
 	})
-	load := make([]int64, count)
+	load := slices.Clone(held)
 	// dealt are the parts of each cut package a shard was dealt.
 	dealt := make([]map[string][]int, count)
 	out := make([][]Part, count)
@@ -1271,11 +1973,15 @@ func ShardLoads(m *Map, tests map[string][]string, count int) []ShardLoad {
 // index is a map prepared for selection.
 type index struct {
 	m *Map
-	// byFunc are the tests (places in m.Tests) that executed each function.
-	byFunc map[int][]int
+	// byFunc are the tests (places in m.Tests) that executed each function,
+	// by its place in m.Funcs.
+	byFunc [][]int
 	// byFile and byDir are the functions (places in m.Funcs) of each file
 	// and of each package directory.
 	byFile, byDir map[string][]int
+	// executors are the tests that executed a function of each package
+	// directory, each once (testsOf), worked out at the first question.
+	executors map[string][]int
 	// place is each function key's place in m.Funcs.
 	place map[string]int
 	// readers are the tests that opened each file or directory.
@@ -1297,6 +2003,9 @@ type index struct {
 	// linkers are the tests whose binary links each package: those of the
 	// packages that import it, directly or through others, and its own.
 	linkers map[string][]int
+	// past are the tests that a package has beside its linkers
+	// (pastLinkers), worked out at the first question.
+	past map[string][]int
 	// config says the directory of each of the workspace's import paths
 	// (Config.PackageDir).
 	config *Config
@@ -1306,7 +2015,7 @@ type index struct {
 func newIndex(m *Map, cfg *Config) *index {
 	ix := &index{
 		config: cfg,
-		m:      m, byFunc: map[int][]int{}, byFile: map[string][]int{}, byDir: map[string][]int{},
+		m:      m, byFunc: executors(m), byFile: map[string][]int{}, byDir: map[string][]int{},
 		place: map[string]int{}, readers: map[string][]int{}, importers: map[string][]string{}, embedders: map[string][]string{}, linkers: map[string][]int{},
 		patterns: map[string][]string{}, linked: map[string]map[string]bool{},
 		sometimes: map[int]bool{}, lost: map[string][]int{},
@@ -1318,9 +2027,6 @@ func newIndex(m *Map, cfg *Config) *index {
 		ix.byDir[path.Dir(file)] = append(ix.byDir[path.Dir(file)], at)
 	}
 	for at, t := range m.Tests {
-		for _, f := range t.Executed {
-			ix.byFunc[f] = append(ix.byFunc[f], at)
-		}
 		for _, file := range t.Read {
 			ix.readers[file] = append(ix.readers[file], at)
 		}
@@ -1391,6 +2097,30 @@ func newIndex(m *Map, cfg *Config) *index {
 	return ix
 }
 
+// executors returns the tests that executed each function of the map, by the
+// function's place. The map of a large module names millions of them, so they
+// are counted first and stand in one block. A place that is no function's,
+// which Read refuses, is passed by.
+func executors(m *Map) [][]int {
+	byFunc, counts, all := make([][]int, len(m.Funcs)), make([]int, len(m.Funcs)), 0
+	each := func(do func(f, at int)) {
+		for at, t := range m.Tests {
+			for _, f := range t.Executed {
+				if f >= 0 && f < len(byFunc) {
+					do(f, at)
+				}
+			}
+		}
+	}
+	each(func(f, _ int) { counts[f]++; all++ })
+	block := make([]int, all)
+	for f, count := range counts {
+		byFunc[f], block = block[:0:count], block[count:]
+	}
+	each(func(f, at int) { byFunc[f] = append(byFunc[f], at) })
+	return byFunc
+}
+
 // opened words, for a pick's reason, that the test at place at opened
 // file: itself, or, where the map only knows that the file was opened
 // while the test ran beside other tests, it or one of them.
@@ -1425,14 +2155,9 @@ func (ix *index) links(at int, importPath string) (links, known bool) {
 func (ix *index) embeds(file string) []string {
 	var packages []string
 	for dir := path.Dir(file); dir != "." && dir != "/"; dir = path.Dir(dir) {
-		rel := strings.Split(strings.TrimPrefix(file, dir+"/"), "/")
+		rel := strings.TrimPrefix(file, dir+"/")
 		for _, pattern := range ix.patterns[dir] {
-			pattern = strings.TrimPrefix(pattern, "all:")
-			taken := false
-			for depth := 1; depth <= len(rel) && !taken; depth++ {
-				taken, _ = path.Match(pattern, strings.Join(rel[:depth], "/"))
-			}
-			if taken {
+			if patternTakes(pattern, rel) {
 				packages = append(packages, dir)
 				break
 			}
@@ -1465,6 +2190,65 @@ func (ix *index) closure(dir string, next func(string) []string) []string {
 func (ix *index) dependents(dir string) []string {
 	all := ix.closure(dir, func(d string) []string { return ix.importers[d] })
 	return slices.DeleteFunc(all, func(d string) bool { return d == dir })
+}
+
+// testsOf returns the tests that executed a function of the package in dir,
+// each once, in the order its functions name them. A reason that is one for
+// the whole package is given to each of them once: by its functions, each
+// test would be asked again for every function of the package it executed,
+// and that again for every function of the package that names a changed one.
+func (ix *index) testsOf(dir string) []int {
+	if tests, ok := ix.executors[dir]; ok {
+		return tests
+	}
+	seen := map[int]bool{}
+	var tests []int
+	for _, f := range ix.byDir[dir] {
+		for _, at := range ix.byFunc[f] {
+			if !seen[at] {
+				seen[at] = true
+				tests = append(tests, at)
+			}
+		}
+	}
+	if ix.executors == nil {
+		ix.executors = map[string][]int{}
+	}
+	ix.executors[dir] = tests
+	return tests
+}
+
+// pastLinkers returns the tests that executed code of the package in dir, or
+// of one that imports it, though the map does not say that their binary links
+// that: a record keeps what the test ever did (Carry), also where a landing
+// took the import away since.
+func (ix *index) pastLinkers(dir string) []int {
+	if ix.past == nil {
+		ix.past = map[string][]int{}
+		known := make([]bool, len(ix.m.Tests))
+		for in, funcs := range ix.byDir {
+			clear(known)
+			for _, at := range ix.linkers[in] {
+				known[at] = true
+			}
+			var past []int
+			for _, f := range funcs {
+				for _, at := range ix.byFunc[f] {
+					if !known[at] {
+						known[at] = true
+						past = append(past, at)
+					}
+				}
+			}
+			if len(past) == 0 {
+				continue
+			}
+			for _, d := range ix.closure(in, func(d string) []string { return ix.m.Packages[d].Imports }) {
+				ix.past[d] = append(ix.past[d], past...)
+			}
+		}
+	}
+	return ix.past[dir]
 }
 
 // packageFuncs returns the functions that stand for the package in dir: its

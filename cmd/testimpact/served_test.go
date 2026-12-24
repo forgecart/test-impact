@@ -27,6 +27,11 @@ func servedProgram(t *testing.T) (r *clone, mapFile, testsFile string) {
 	r.commits = []string{firstCommit}
 	r.write("apps/server/lib/lib.go", servedLib)
 	r.blobs[firstCommit+":apps/server/lib/lib.go"] = servedLib
+	const server = "package server\n\nimport (\n\t_ \"context\"\n\n\t_ \"" + fixturePrefix + "apps/server/lib\"\n)\n"
+	r.write("apps/server/server.go", server)
+	r.blobs[firstCommit+":apps/server/server.go"] = server
+	r.write("apps/server/run/run_test.go", "package run_test\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t_ \""+fixturePrefix+"apps/server\"\n)\n\nfunc TestServe(t *testing.T) { os.Exit(0) }\n")
+	r.tracked = "apps/server/lib/lib.go\x00apps/server/run/run_test.go\x00apps/server/server.go\x00"
 	prefix := fixturePrefix
 	dir := func(d string) string { return filepath.Join(r.root, filepath.FromSlash(d)) }
 	r.listed = `{"ImportPath": "context", "Dir": "/goroot/src/context"}
@@ -126,7 +131,41 @@ func TestAFirstImportReachesTheSpecsOnlyWhereTheirProgramDoesNotLinkItYet(t *tes
 			r.untracked = "apps/server/lib/probe.go\x00"
 			p, _ := r.plan("-module", "apps/web", "-map", mapFile, "-tests", testsFile)
 			if got := names(p.Picks); !slices.Equal(got, c.want) {
-				t.Errorf("a new file of the program imports %s: plan = %s %q, want %q", c.imported, p.Mode, got, c.want)
+				t.Errorf("a new file of the program imports %s: plan = %s %+v, want %q", c.imported, p.Mode, p.Picks, c.want)
+			}
+		})
+	}
+}
+
+// An import that goes from a file of the served program reaches no spec where
+// the program links the package by another file still, which its own code shows;
+// and every spec where nothing shows that, for the package may have acted when
+// the program started.
+func TestAnImportThatGoesReachesTheSpecsOnlyWhereTheirProgramMayLinkItNoMore(t *testing.T) {
+	t.Parallel()
+	const acting = "package hook\n\nvar Set int\n\nfunc init() { Set = 1 }\n"
+	for _, c := range []struct {
+		name, server string
+		want         []string
+	}{
+		{"another file imports it", "\t_ \"" + fixturePrefix + "apps/server/hook\"\n", nil},
+		{"none does", "", []string{"basket.spec.ts", "inbox.spec.ts"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, mapFile, testsFile := servedProgram(t)
+			server := "package server\n\nimport (\n\t_ \"context\"\n\n" + c.server + "\t_ \"" + fixturePrefix + "apps/server/lib\"\n)\n"
+			for file, body := range map[string]string{"apps/server/server.go": server, "apps/server/hook/hook.go": acting} {
+				r.write(file, body)
+				r.blobs[firstCommit+":"+file] = body
+			}
+			r.blobs[firstCommit+":apps/server/lib/probe.go"] = "package lib\n\nimport _ \"" + fixturePrefix + "apps/server/hook\"\n"
+			r.write("apps/server/lib/probe.go", "package lib\n")
+			r.tracked += "apps/server/hook/hook.go\x00apps/server/lib/probe.go\x00"
+			r.changed = "M\x00apps/server/lib/probe.go\x00"
+			p, _ := r.plan("-module", "apps/web", "-map", mapFile, "-tests", testsFile)
+			if got := names(p.Picks); !slices.Equal(got, c.want) {
+				t.Errorf("plan = %s %+v, want %q", p.Mode, p.Picks, c.want)
 			}
 		})
 	}

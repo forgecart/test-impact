@@ -6,6 +6,7 @@ package testimpact_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -480,9 +481,10 @@ func TestTheStatementsOfATestsCodeNameWhatItUses(t *testing.T) {
 			"func Next(db DB) { db.Exec(`SELECT nextval('task_numbers'), holds_guard()`) }\n\n" +
 			"func Walk(db DB) { db.Query(`SELECT relname FROM pg_catalog.pg_class WHERE relkind = 'r'`) }\n\n" +
 			"func Guard(db DB) { db.Exec(`SELECT watched_guard()`) }\n",
-		"libs/pkg/dbtest/reset.go": "package dbtest\n\nfunc judge(db DB) { db.Query(`SELECT relname FROM pg_class`) }\n",
-		"e2e/db/testdata/walk.sql": "SELECT table_name FROM information_schema.tables;\n",
-		"libs/team/names/names.go": "package names\n\nconst Table = \"lonely\"\n",
+		"libs/team/store/entity.go": "package store\n\nconst table = \"holds\"\n\nvar added = add(entity{table: table})\n\nfunc (e entity) Clear(db DB) { db.Exec(\"DELETE FROM \" + e.table) }\n",
+		"libs/pkg/dbtest/reset.go":  "package dbtest\n\nfunc judge(db DB) { db.Query(`SELECT relname FROM pg_class`) }\n",
+		"e2e/db/testdata/walk.sql":  "SELECT table_name FROM information_schema.tables;\n",
+		"libs/team/names/names.go":  "package names\n\nconst Table = \"lonely\"\n",
 		"e2e/db/db_test.go": "package db\n\nfunc TestView(t *testing.T) { empty(t) }\n\n" +
 			"func empty(t *testing.T) { exec(t, \"TRUNCATE actors CASCADE\") }\n\n" +
 			"func TestTasks(t *testing.T) {}\n\nfunc other() { exec(nil, \"DELETE FROM watched\") }\n",
@@ -494,6 +496,7 @@ func TestTheStatementsOfATestsCodeNameWhatItUses(t *testing.T) {
 		"TestNotes":    {"libs/team/store/store.go#Walk"},
 		"TestActors":   {"libs/team/store/store.go#Guard"},
 		"TestCheap":    {"libs/pkg/dbtest/reset.go#judge"},
+		"TestSetup":    {"libs/team/store/entity.go#entity.Clear"},
 	}
 	for at := range m.Tests {
 		if m.Tests[at].Name == "TestLonely" {
@@ -521,6 +524,9 @@ func TestTheStatementsOfATestsCodeNameWhatItUses(t *testing.T) {
 		// does not call.
 		"TestView":  {{"table public.actors"}, {"table public.actors"}},
 		"TestAudit": {nil, nil},
+		// A constant by the name of the field that an initialiser put it into,
+		// which no record says the test ran.
+		"TestSetup": {{"table public.holds"}, nil},
 	}
 	catalogs := map[string]string{
 		"TestNotes":  "a statement of its code reads the catalog (pg_class)",
@@ -634,6 +640,249 @@ func TestTheMapOfALandingCarriesEachTestsUseAndTakesTheNewCatalog(t *testing.T) 
 	kept, err := testimpact.Carry(cfg, previous, bare, false, tests, func(string) bool { return false }, nil)
 	if err != nil || kept.Catalog == nil || len(kept.Catalog.Tables) != 7 {
 		t.Errorf("the map carried over a recording without a catalog has the catalog %+v (%v), want the one before", kept.Catalog, err)
+	}
+}
+
+// A test whose code reads the system catalogs runs for every migration. The
+// mark of the map before stands while something still gives it: a recording
+// reads the test's own code again, and cannot know what the test ran only
+// before. So a mark goes that an earlier version of the reader found in code
+// the test cannot reach, or that the code no longer gives, and no other.
+func TestAMarkOfTheCatalogsStandsWhileSomethingGivesIt(t *testing.T) {
+	t.Parallel()
+	const (
+		byName = "a statement of its code reads the catalog (to_regclass)"
+		class  = "a statement of its code reads the catalog (pg_class)"
+		sent   = "a statement it sent reads the catalog (pg_index)"
+		walk   = "libs/team/store/store.go#Walk"
+		plain  = "libs/team/store/store.go#Plain"
+		moved  = "libs/team/store/moved.go#Moved"
+		judge  = "libs/pkg/dbtest/reset.go#judge"
+		absent = "libs/team/absent/absent.go#Read"
+		steps  = "e2e/db/testdata/steps.sql"
+	)
+	cfg := exampleConfig(t)
+	tree := textSource{
+		"libs/team/store/store.go":  "package store\n\nfunc Walk(db DB) { db.Query(`SELECT relname FROM pg_class`) }\n\nfunc Plain(db DB) { db.Query(`SELECT id FROM tasks`) }\n",
+		"libs/team/names/names.go":  "package names\n\nfunc Plain() {}\n",
+		"libs/pkg/dbtest/reset.go":  "package dbtest\n\nfunc judge(db DB) { db.Query(`SELECT relname FROM pg_class`) }\n",
+		"e2e/db/testdata/steps.sql": "SELECT id FROM tasks;\n",
+		"e2e/db/db_test.go":         "package db\n\nfunc TestQuiet(t *testing.T) {}\n\nfunc TestPolicies(t *testing.T) { exec(`SELECT polname FROM pg_policy`) }\n",
+	}
+	// record is what a recording holds of a test: the mark of a map before,
+	// the statements sent and the functions executed.
+	record := func(name, mark string, statements []string, funcs ...string) testimpact.Recorded {
+		use := testimpact.FoldUse([]testimpact.UseLine{{Database: "test_1", Statements: statements}})
+		use.Catalog = mark
+		return testimpact.Recorded{Test: testimpact.Test{Package: "e2e/db", Name: name, Passed: true, DB: use}, Funcs: funcs}
+	}
+	reading := func(rec testimpact.Recorded, files ...string) testimpact.Recorded {
+		rec.Read = files
+		return rec
+	}
+	for _, c := range []struct {
+		name     string
+		was, now testimpact.Recorded
+		// gone are the functions of the map before that the tree has not.
+		gone []string
+		// change changes the two maps before they are joined; nil for nothing.
+		change func(previous, fresh *testimpact.Map)
+		want   string
+	}{
+		{name: "nothing gives it now", was: record("TestQuiet", byName, nil, plain), now: record("TestQuiet", "", nil, plain), want: ""},
+		{name: "the test's own code gives another", was: record("TestPolicies", byName, nil), now: record("TestPolicies", "", nil), want: "a statement of its code reads the catalog (pg_policy)"},
+		{name: "a function that it executed then and not now gives one", was: record("TestQuiet", byName, nil, plain, walk), now: record("TestQuiet", "", nil, plain), want: class},
+		{name: "a function that every test's setup runs gives none", was: record("TestQuiet", byName, nil, judge), now: record("TestQuiet", "", nil), want: ""},
+		{name: "a function went that it executed then, of a package with one that reads them", was: record("TestQuiet", byName, nil, moved), now: record("TestQuiet", "", nil), gone: []string{moved}, want: class},
+		{name: "a function went that it executed then, of a package with none", was: record("TestQuiet", byName, nil, "libs/team/names/old.go#Old"), now: record("TestQuiet", "", nil), gone: []string{"libs/team/names/old.go#Old"}, want: ""},
+		{name: "a function went that it executed then, of a package of no binary of the recording", was: record("TestQuiet", byName, nil, "apps/server/old.go#Old"), now: record("TestQuiet", "", nil), gone: []string{"apps/server/old.go#Old"}, want: byName},
+		{
+			name: "a function went at a landing before", was: record("TestQuiet", byName, nil), now: record("TestQuiet", "", nil),
+			change: func(previous, _ *testimpact.Map) { previous.Tests[0].Lost = []string{"libs/team/store"} }, want: class,
+		},
+		{name: "a function that it executed then is of no binary of the recording", was: record("TestQuiet", byName, nil, plain, "apps/server/server.go#Serve"), now: record("TestQuiet", "", nil, plain), want: byName},
+		{name: "the same, and it is one of a message", was: record("TestQuiet", byName, nil, plain, "libs/gen/tasks.pb.go#Task.Reset"), now: record("TestQuiet", "", nil, plain), want: ""},
+		{name: "a function that it executed then, whose file the recording could not read", was: record("TestQuiet", byName, nil, plain, absent), now: record("TestQuiet", "", nil, plain), want: byName},
+		{name: "a function went that it executed then, of a package with one whose file the recording could not read", was: record("TestQuiet", byName, nil, "libs/team/absent/old.go#Old"), now: record("TestQuiet", "", nil), gone: []string{"libs/team/absent/old.go#Old"}, want: byName},
+		{name: "another test executed such a function then", was: record("TestQuiet", byName, nil, plain), now: record("TestQuiet", "", nil), change: func(previous, _ *testimpact.Map) {
+			previous.Funcs = append(previous.Funcs, "apps/server/server.go#Serve")
+		}, want: ""},
+		{name: "it opened an SQL file then and not now", was: reading(record("TestQuiet", byName, nil), steps), now: record("TestQuiet", "", nil), want: byName},
+		{name: "it opened the same SQL file now", was: reading(record("TestQuiet", byName, nil), steps), now: reading(record("TestQuiet", "", nil), steps), want: ""},
+		{name: "it opened another file then", was: reading(record("TestQuiet", byName, nil), "e2e/db/testdata/case.json"), now: record("TestQuiet", "", nil), want: ""},
+		{name: "a statement that it sent then gave it", was: record("TestQuiet", sent, nil), now: record("TestQuiet", "", nil), want: sent},
+		{name: "a statement that it sent then gave it, and its code gives one now", was: record("TestPolicies", sent, nil), now: record("TestPolicies", "", nil), want: sent},
+		{name: "statements that it sent then and now give one each", was: record("TestQuiet", "a statement it sent reads the catalog (pg_class)", nil), now: record("TestQuiet", "", []string{"SELECT indrelid FROM pg_index"}), want: sent},
+		{name: "a statement that it sent now gives one", was: record("TestQuiet", byName, nil), now: record("TestQuiet", "", []string{"SELECT indrelid FROM pg_index"}), want: sent},
+		{
+			name: "an earlier version recorded it again, which does not say what the code reads", was: record("TestQuiet", byName, nil), now: record("TestQuiet", "", nil),
+			change: func(_, fresh *testimpact.Map) { fresh.Catalog.CodeReads = nil }, want: byName,
+		},
+		{
+			name: "the recording lacks a pass that the map before holds", was: record("TestQuiet", byName, nil), now: record("TestQuiet", "", nil),
+			change: func(previous, _ *testimpact.Map) { previous.Variants = []string{"proxy"} }, want: byName,
+		},
+		{
+			name: "the recording holds the pass of the map before", was: record("TestQuiet", byName, nil), now: record("TestQuiet", "", nil),
+			change: func(previous, fresh *testimpact.Map) {
+				previous.Variants, fresh.Variants = []string{"proxy"}, []string{"proxy"}
+			}, want: "",
+		},
+		{
+			name: "the recording lacks a pass that the config no longer declares", was: record("TestQuiet", byName, nil), now: record("TestQuiet", "", nil),
+			change: func(previous, _ *testimpact.Map) { previous.Variants = []string{"retired"} }, want: "",
+		},
+		{name: "the test was not recorded again", was: record("TestQuiet", byName, nil), now: record("TestPolicies", "", nil), want: byName},
+	} {
+		// Of the unnamed database, and of one of a kind.
+		for _, kind := range []string{"", "accounts"} {
+			t.Run(strings.TrimSpace(c.name+" "+kind), func(t *testing.T) {
+				t.Parallel()
+				build := func(commit string, rec testimpact.Recorded) *testimpact.Map {
+					fixture, _ := dbFixture()
+					catalog := *fixture.Catalog
+					catalog.SetupReads = nil
+					use := *rec.DB
+					rec.DB = &use
+					if kind != "" {
+						rec.DB, rec.DBs = nil, map[string]*testimpact.DBUse{kind: &use}
+					}
+					m := testimpact.Build(commit, "e2e", []string{walk, plain, judge, absent, "libs/team/names/names.go#Plain"}, []testimpact.Recorded{rec}, nil)
+					if kind == "" {
+						m.Catalog = &catalog
+					} else {
+						m.Catalogs = map[string]*testimpact.Catalog{kind: &catalog}
+					}
+					return m
+				}
+				mark := func(m *testimpact.Map) string {
+					test := testNamed(t, m, c.was.Name)
+					if kind == "" {
+						return test.DB.Catalog
+					}
+					return test.DBs[kind].Catalog
+				}
+				previous, fresh := build("c0", c.was), build("c1", c.now)
+				for _, catalog := range []*testimpact.Catalog{previous.Catalog, previous.Catalogs[kind]} {
+					if catalog != nil {
+						// A map made without one before it says it still.
+						catalog.CodeReads = map[string]string{plain: class}
+					}
+				}
+				testimpact.NameUse(cfg, fresh, tree)
+				if c.change != nil {
+					if kind != "" {
+						// The change is of the kind's catalog.
+						fresh.Catalog = fresh.Catalogs[kind]
+					}
+					c.change(previous, fresh)
+					if kind != "" {
+						fresh.Catalog = nil
+					}
+				}
+				head := map[string][]string{"e2e/db": {"TestQuiet", "TestPolicies"}}
+				m, err := testimpact.Carry(cfg, previous, fresh, false, head, func(key string) bool { return slices.Contains(c.gone, key) }, nil)
+				if err != nil {
+					t.Fatalf("carry: %v", err)
+				}
+				if got := mark(m); got != c.want {
+					t.Errorf("the mark is %q, want %q", got, c.want)
+				}
+				for _, catalog := range []*testimpact.Catalog{m.Catalog, m.Catalogs[kind]} {
+					if catalog != nil && catalog.CodeReads != nil {
+						t.Errorf("the joined map says what the code reads, %v, want nothing", catalog.CodeReads)
+					}
+				}
+			})
+		}
+	}
+}
+
+// What gives the mark of a test with two passes: a statement that it was seen
+// to send, in whichever pass, before the text of its code.
+func TestAMarkOfTheCatalogsIsThatOfEitherPass(t *testing.T) {
+	t.Parallel()
+	const code, sent = "a statement of its code reads the catalog (pg_class)", "a statement it sent reads the catalog (pg_index)"
+	marked := func(variant, mark string) *testimpact.Map {
+		return passShard(variant, testimpact.Recorded{Test: testimpact.Test{Package: "e2e/host", Name: "TestQuery", Passed: true, DB: &testimpact.DBUse{Catalog: mark}}}, nil, nil)
+	}
+	for _, marks := range [][3]string{{code, sent, sent}, {sent, code, sent}, {code, "", code}, {"", code, code}, {"", "", ""}} {
+		merged, err := testimpact.Merge([]*testimpact.Map{marked("", marks[0]), marked("proxy", marks[1])})
+		if err != nil || merged.Tests[0].DB.Catalog != marks[2] {
+			t.Errorf("Merge of two passes with the marks %q and %q: %+v, %v; want the mark %q", marks[0], marks[1], merged, err, marks[2])
+		}
+	}
+}
+
+// What the code of a recording reads is in its shards alone, for the map
+// that is made of them: all of it, or nothing where a shard does not say. A
+// function is not read whose shards all lack the catalog to read it against.
+func TestTheShardsOfARecordingSayWhichFunctionsReadTheCatalogs(t *testing.T) {
+	t.Parallel()
+	cfg := exampleConfig(t)
+	const walk, policies, judge = "libs/team/store/store.go#Walk", "libs/team/store/store.go#Policies", "libs/pkg/dbtest/reset.go#judge"
+	const other = "libs/team/other/other.go#Walk"
+	tree := textSource{
+		"libs/team/store/store.go": "package store\n\nfunc Walk(db DB) { db.Query(`SELECT relname FROM pg_class`) }\n\nfunc Policies(db DB) { db.Query(`SELECT polname FROM pg_policy`) }\n\nfunc Plain(db DB) { db.Query(`SELECT id FROM tasks`) }\n",
+		"libs/pkg/dbtest/reset.go": "package dbtest\n\nfunc judge(db DB) { db.Query(`SELECT relname FROM pg_class`) }\n",
+	}
+	shard := func(name string, funcs ...string) *testimpact.Map {
+		m := testimpact.Build("c0", "e2e", funcs, []testimpact.Recorded{{Test: testimpact.Test{Package: "e2e/db", Name: name, Passed: true, DB: &testimpact.DBUse{}}}}, nil)
+		fixture, _ := dbFixture()
+		m.Catalog = fixture.Catalog
+		testimpact.NameUse(cfg, m, tree)
+		read, err := testimpact.ReadBytes(zipped(t, unzipped(t, m)))
+		if err != nil {
+			t.Fatalf("read the shard: %v", err)
+		}
+		return read
+	}
+	class, policy := "a statement of its code reads the catalog (pg_class)", "a statement of its code reads the catalog (pg_policy)"
+	quiet := shard("TestQuiet", "libs/team/store/store.go#Plain")
+	if quiet.Catalog.CodeReads == nil || len(quiet.Catalog.CodeReads) != 0 {
+		t.Errorf("a shard none of whose functions reads the catalogs says %v, want that there is none", quiet.Catalog.CodeReads)
+	}
+	bare := testimpact.Build("c0", "e2e", []string{walk, other}, []testimpact.Recorded{{Test: testimpact.Test{Package: "e2e/db", Name: "TestNoDatabase", Passed: true}}}, nil)
+	merged, err := testimpact.Merge([]*testimpact.Map{shard("TestWalks", walk, judge), quiet, bare, shard("TestPolicies", policies, walk)})
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	if want := map[string]string{walk: class, policies: policy, other: ""}; !maps.Equal(merged.Catalog.CodeReads, want) {
+		t.Errorf("the merged map says that these read the catalogs: %v, want %v", merged.Catalog.CodeReads, want)
+	}
+	if want := []string{judge}; !slices.Equal(merged.Catalog.SetupReads, want) {
+		t.Errorf("the merged map's setup functions = %q, want %q", merged.Catalog.SetupReads, want)
+	}
+	earlier := shard("TestEarlier", policies)
+	earlier.Catalog.CodeReads = nil
+	if merged, err = testimpact.Merge([]*testimpact.Map{shard("TestWalks", walk), earlier, quiet}); err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	if merged.Catalog.CodeReads != nil {
+		t.Errorf("beside a shard of an earlier version the merged map says %v, want nothing", merged.Catalog.CodeReads)
+	}
+	// Each database has a catalog of its own, which another shard may lack.
+	kind := shard("TestAccounts", policies)
+	kind.Catalog, kind.Catalogs = nil, map[string]*testimpact.Catalog{"accounts": kind.Catalog}
+	if merged, err = testimpact.Merge([]*testimpact.Map{kind, shard("TestWalks", walk)}); err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	if got, want := merged.Catalogs["accounts"].CodeReads, map[string]string{policies: policy, walk: ""}; !maps.Equal(got, want) {
+		t.Errorf("of the kind the merged map says that these read the catalogs: %v, want %v", got, want)
+	}
+	if got, want := merged.Catalog.CodeReads, map[string]string{walk: class, policies: ""}; !maps.Equal(got, want) {
+		t.Errorf("of the other database the merged map says that these read the catalogs: %v, want %v", got, want)
+	}
+	// The map made of a recording and the map before says nothing of it, also
+	// where one of the two holds no database.
+	for name, maps := range map[string][2]*testimpact.Map{"the map before": {bare, quiet}, "the recording": {quiet, bare}} {
+		m, err := testimpact.Carry(cfg, maps[0], maps[1], false, map[string][]string{"e2e/db": {"TestQuiet", "TestNoDatabase"}}, func(string) bool { return false }, nil)
+		if err != nil {
+			t.Fatalf("carry: %v", err)
+		}
+		if m.Catalog == nil || m.Catalog.CodeReads != nil {
+			t.Errorf("where %s holds no database the map's catalog is %+v, want one that says nothing of the code", name, m.Catalog)
+		}
 	}
 }
 

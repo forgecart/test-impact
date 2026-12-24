@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"github.com/forgecart/test-impact"
+	"github.com/forgecart/test-impact/config"
 	"github.com/forgecart/test-impact/internal/entry"
 	"github.com/forgecart/test-impact/internal/fail"
 )
@@ -115,7 +116,7 @@ func sharedLevels(ctx context.Context, args []string, w world, stdout, stderr io
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: levels: %s: no evidence, the levels are carried on to %s\n", dir, noEvidence, short(fresh.Commit))
 		return writeLevels(trust.CarryLevels(before, dir, fresh.Commit), *out, stdout)
 	}
-	ev, noEvidence, notes, err := evidence(ctx, w, *root, dir, whole, &done, *selectionsFile, *mapBeforeFile, fresh, trust.Shared.Narrow.FewRunners, attributed)
+	ev, noEvidence, notes, err := evidence(ctx, w, *root, cfg, dir, whole, &done, *selectionsFile, *mapBeforeFile, fresh, attributed)
 	if err != nil {
 		return err
 	}
@@ -149,11 +150,12 @@ func sharedLevels(ctx context.Context, args []string, w world, stdout, stderr io
 }
 
 // readLevelsBefore reads the level file published with the map the
-// recording's plan was made from. Where there is no file, or one of
-// another format, module or map commit, it returns none, and why: every
-// rule then starts at its widest. A file that is not JSON, or
-// that names a rule or a level this version does not know, fails with
-// testimpact.CodeLevels.
+// recording's plan was made from. Where there is no file, one set aside,
+// or one of another format, module or map commit, it returns none, and
+// why: every rule then starts at its widest. A file that is not JSON, or
+// that names a rule or a level this version does not know (a newer
+// version's may), is set aside: fetch -levels-out would not have written
+// it.
 func readLevelsBefore(file, module, mapCommit string) (*testimpact.LevelFile, string, error) {
 	data, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -164,7 +166,7 @@ func readLevelsBefore(file, module, mapCommit string) (*testimpact.LevelFile, st
 	}
 	f, err := testimpact.ReadLevelFile(data, file)
 	if err != nil {
-		return nil, "", err
+		return nil, "the level file before (" + file + ") is set aside: " + err.Error(), nil
 	}
 	switch {
 	case f.Format != testimpact.LevelFormat:
@@ -180,8 +182,20 @@ func readLevelsBefore(file, module, mapCommit string) (*testimpact.LevelFile, st
 // partial says why a recording is not of every test, and so no evidence:
 // its plan was not made with -every, or a test of the map it wrote is not
 // one the recording's shards hold (a shard was lost, and the map carried
-// the test's record from before). "" for a recording of every test.
+// the test's record from before). A run whose rest ran plainly (plan -rest)
+// is one of every test where each was recorded or ran. "" for a recording of
+// every test.
 func partial(whole *recordingPlan, done *recordedTests, fresh *testimpact.Map) string {
+	if whole.Rest != nil && whole.Since != "" {
+		// The tests the plan did not record ran plainly beside them.
+		switch {
+		case done.Rest == nil:
+			return "nothing says how the tests ended that ran plainly"
+		case !done.Rest.whole():
+			return "not every test ran: " + done.Rest.missing()
+		}
+		return ""
+	}
 	if whole.Mode != testimpact.ModeFull || whole.Since == "" {
 		return "the recording is not of every test (plan -every)"
 	}
@@ -216,15 +230,31 @@ func partial(whole *recordingPlan, done *recordedTests, fresh *testimpact.Map) s
 // recording, no landing known since the recording before. notes say which
 // landings are no exposure, and why.
 //
-// A landing is an exposure only where its plan was made from the map before
-// the recording: a test's record before is its record in the map its plan
-// was judged by. A plan of an older map was followed by a recording of a
-// part (the map before carried on from it), which recorded again every test
-// the plan's widest levels picked, each next level's left-out tests among
-// them: their records before already hold what the landing changed, and no
-// reach miss could be seen. Such a landing still widens a rule by a failed
-// test its levels left out.
-func evidence(ctx context.Context, w world, root, module string, whole *recordingPlan, done *recordedTests, selectionsFile, mapBeforeFile string, fresh *testimpact.Map, fewRunners int, attributed *attributionFile) (ev testimpact.LevelEvidence, noEvidence string, notes []string, err error) {
+// A landing is an exposure only by a plan made from the map before the
+// recording: a test's record before is its record in the map its plan was
+// judged by. Where the gate's plan was made from another map, and the
+// landing came after the map before (its first parent descends from the
+// map's commit: the gate's merge-queue run started before that map was
+// published), the landing is planned again from the map before (replan),
+// as a gate with that map would have planned it, and that plan is the
+// exposure: its next levels, the reach misses among what they leave out,
+// and what its levels leave out of the recording's failed tests. A failed
+// test that a rule's next level of the plan made again leaves out is a
+// reach miss of the exposure (a failed test can be no clean exposure), and
+// a landing whose plan made again leaves a failed test out at its own
+// levels is no exposure at all; without -attribution the test widens the
+// rule, as one the gate's plan left out does. A landing is one landing
+// whichever plan judged it: MoveShared counts an exposure once by its
+// commit. Where the landing cannot be planned again (the map before is of
+// a commit after it, or the clone cannot answer for its trees), it is no
+// exposure, as before: a plan of an older map was then followed by a
+// recording of a part (the map before carried on from it), which recorded
+// again every test the plan's widest levels picked, each next level's
+// left-out tests among them, so that their records before already hold what
+// the landing changed and no reach miss could be seen. Such a landing still
+// widens a rule by a failed test its levels left out.
+func evidence(ctx context.Context, w world, root string, cfg *testimpact.Config, module string, whole *recordingPlan, done *recordedTests, selectionsFile, mapBeforeFile string, fresh *testimpact.Map, attributed *attributionFile) (ev testimpact.LevelEvidence, noEvidence string, notes []string, err error) {
+	fewRunners := cfg.Trust.Shared.Narrow.FewRunners
 	before, problem := readMap(mapBeforeFile)
 	if before == nil {
 		return ev, "no map before: " + problem, nil, nil
@@ -251,6 +281,14 @@ func evidence(ctx context.Context, w world, root, module string, whole *recordin
 		notes = append(notes, "more landings since the recording of every test before than the selections read: those not read are no exposure")
 	}
 	judge := testimpact.NewReachJudge(before, fresh)
+	// A reach miss is read off a test's new record, and a test that ran
+	// plainly has none: its record is the one of before.
+	plainly := map[string]bool{}
+	if done.Rest != nil {
+		for _, id := range done.Rest.Ran {
+			plainly[id] = true
+		}
+	}
 	failed := map[string]bool{}
 	for _, id := range done.Failed {
 		failed[id] = true
@@ -274,18 +312,31 @@ func evidence(ctx context.Context, w world, root, module string, whole *recordin
 			continue
 		}
 		levels := selection.Levels
+		// judged are the levels the landing is judged by: its gate plan's,
+		// or those of its plan made again from the map before.
+		judged, again := levels, false
 		landing := testimpact.LevelLanding{Commit: l.Commit, Effective: levels.Effective, Exposed: map[testimpact.RuleID][]string{}}
-		exposed := false
-		for _, next := range levels.Next {
-			exposed = exposed || len(next.Dropped) > 0
+		exposed := leavesOut(levels)
+		if exposed && selection.MapCommit != before.Commit {
+			replanned, why := replan(ctx, w, root, *cfg, module, before, l.Commit, levels.Effective)
+			if why != "" {
+				exposed = false
+				notes = append(notes, fmt.Sprintf("%s (%s) is no exposure: its plan was made from the map of %s, not from the map before the recording, %s, and it cannot be planned again from that map: %s", l.name(), short(l.Commit), short(selection.MapCommit), short(before.Commit), why))
+			} else {
+				judged, again = replanned, true
+				landing.Effective = replanned.Effective
+				exposed = leavesOut(replanned)
+				notes = append(notes, fmt.Sprintf("%s (%s) is judged by its plan made again from the map before the recording, %s: its gate's plan was made from the map of %s", l.name(), short(l.Commit), short(before.Commit), short(selection.MapCommit)))
+				if lost := failedOf(replanned.Dropped, failed); exposed && len(lost) > 0 {
+					exposed = false
+					notes = append(notes, fmt.Sprintf("%s (%s) is no exposure: its plan made again from the map before the recording leaves out %d failed tests of the recording at its own levels (%s)", l.name(), short(l.Commit), len(lost), lost[0]))
+				}
+			}
 		}
 		var changed []string
 		var unread error
 		switch {
 		case !exposed:
-		case selection.MapCommit != before.Commit:
-			exposed = false
-			notes = append(notes, fmt.Sprintf("%s (%s) is no exposure: its plan was made from the map of %s, not from the map before the recording, %s", l.name(), short(l.Commit), short(selection.MapCommit), short(before.Commit)))
 		default:
 			// git's own failure for one commit (a clone without its
 			// parent) makes that landing no exposure, not the run.
@@ -294,10 +345,24 @@ func evidence(ctx context.Context, w world, root, module string, whole *recordin
 				notes = append(notes, fmt.Sprintf("%s (%s) is no exposure: what it changed was not read: %v", l.name(), short(l.Commit), unread))
 			}
 		}
-		for _, rule := range slices.Sorted(maps.Keys(levels.Next)) {
-			if next := levels.Next[rule]; exposed && len(next.Dropped) > 0 {
-				landing.Exposed[rule] = judge.Misses(changed, next.Dropped, fewRunners)
+		for _, rule := range slices.Sorted(maps.Keys(judged.Next)) {
+			next := judged.Next[rule]
+			if !exposed || len(next.Dropped) == 0 {
+				continue
 			}
+			if unseen := failedOf(map[string][]string{"": next.Dropped}, plainly); len(unseen) > 0 {
+				notes = append(notes, fmt.Sprintf("%s (%s) is no exposure of %s: %d tests its next level leaves out ran plainly (%s first), and only a recording shows whether the landing reaches them", l.name(), short(l.Commit), rule, len(unseen), unseen[0]))
+				continue
+			}
+			misses := judge.Misses(changed, next.Dropped, fewRunners)
+			if again {
+				// The gate never ran the plan made again: a failed test
+				// its next level leaves out is a miss of that level.
+				misses = append(misses, failedOf(map[string][]string{"": next.Dropped}, failed)...)
+				slices.Sort(misses)
+				misses = slices.Compact(misses)
+			}
+			landing.Exposed[rule] = misses
 		}
 		ev.Landings = append(ev.Landings, landing)
 		if attributed != nil {
@@ -305,17 +370,21 @@ func evidence(ctx context.Context, w world, root, module string, whole *recordin
 			// interim rule below (attributedEvidence).
 			continue
 		}
-		for _, by := range slices.Sorted(maps.Keys(levels.Dropped)) {
-			for _, id := range levels.Dropped[by] {
-				if !failed[id] {
-					continue
-				}
-				for _, rule := range droppedBy(levels, by, id) {
-					if ev.Missed == nil {
-						ev.Missed = map[testimpact.RuleID][]string{}
+		// What the gate's plan left out widens, and so does what the plan
+		// made again leaves out.
+		for _, block := range slices.Compact([]*gateLevels{levels, judged}) {
+			for _, by := range slices.Sorted(maps.Keys(block.Dropped)) {
+				for _, id := range block.Dropped[by] {
+					if !failed[id] {
+						continue
 					}
-					if !slices.Contains(ev.Missed[rule], id) {
-						ev.Missed[rule] = append(ev.Missed[rule], id)
+					for _, rule := range droppedBy(block, by, id) {
+						if ev.Missed == nil {
+							ev.Missed = map[testimpact.RuleID][]string{}
+						}
+						if !slices.Contains(ev.Missed[rule], id) {
+							ev.Missed[rule] = append(ev.Missed[rule], id)
+						}
 					}
 				}
 			}
@@ -328,6 +397,75 @@ func evidence(ctx context.Context, w world, root, module string, whole *recordin
 		slices.Sort(ev.Missed[rule])
 	}
 	return ev, "", notes, nil
+}
+
+// leavesOut reports whether a rule's next level of a plan's levels leaves
+// out a test the plan picks.
+func leavesOut(levels *gateLevels) bool {
+	for _, next := range levels.Next {
+		if len(next.Dropped) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// failedOf returns the failed tests among the tests of dropped, under any
+// key. Sorted.
+func failedOf(dropped map[string][]string, failed map[string]bool) []string {
+	var out []string
+	for _, ids := range dropped {
+		for _, id := range ids {
+			if failed[id] {
+				out = append(out, id)
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// replan plans a landing again from the map before the recording, as the
+// gate's merge-queue run would have planned it had that map been the
+// newest: the change from the landing's first parent to the landing, which
+// is what the queue judged it from, every file compared from the map's
+// commit, at the levels the gate's plan was judged at (the config's floors
+// clamp them, as they clamped the gate's), and in shadow, so that each
+// rule's next level says what it would leave out. It returns the plan's
+// levels block, or why it cannot be made: the map before is not of a
+// commit the landing's first parent descends from (it came after the
+// landing, whose change its records may hold already), or the clone cannot
+// answer for the landing's trees. The config is the recording's: a config
+// changed by the landing runs every test, and leaves no next level to judge.
+func replan(ctx context.Context, w world, root string, cfg testimpact.Config, module string, before *testimpact.Map, commit string, effective map[testimpact.RuleID]string) (*gateLevels, string) {
+	g := &git{ctx: ctx, root: root, programs: w.programs}
+	base := commit + "^"
+	if !g.isAncestor(before.Commit, base) {
+		return nil, "the landing's first parent does not descend from the map's commit in this clone"
+	}
+	src := &trees{git: g, root: root, base: before.Commit, head: commit, changeBase: base, cfg: &cfg}
+	if err := config.Resolve(&cfg, src.New); err != nil {
+		return nil, "the landing's workspace cannot be read: " + err.Error()
+	}
+	in := testimpact.Input{Module: module, Config: &cfg, Map: before, Source: src, Blocks: true}
+	var err error
+	if in.Tests, err = src.tests(module); err != nil {
+		return nil, "the landing's tests cannot be listed: " + err.Error()
+	}
+	if in.Changes, in.Since, err = g.judged(before.Commit, base, commit); err != nil {
+		return nil, "the landing's change cannot be read: " + err.Error()
+	}
+	src.since = in.Since
+	in.BuildList = selectorBuildList(g, src, w, in.Changes)
+	var shared testimpact.Levels
+	for rule, level := range effective {
+		shared = shared.With(rule, level)
+	}
+	levels, _ := testimpact.ShadowLevels(in, testimpact.Select(in), shared, "", nil)
+	if g.failed != nil {
+		return nil, "git gave no answer about a file of the landing: " + g.failed.Error()
+	}
+	return &gateLevels{Effective: levels.Effective, Dropped: levels.Dropped, CombinedBy: levels.CombinedBy, Next: levels.Next}, ""
 }
 
 // attributedEvidence returns, by rule, the failed tests attribute found to

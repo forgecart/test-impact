@@ -210,8 +210,8 @@ func TestAChangedTestFunctionBesideAnOlderRecordRunsItsOwnTestAlone(t *testing.T
 // A contract test holds a message to its fields by reading the proto file's
 // descriptor through the variable the generated code declares for it. It
 // executes no generated function, so a changed proto file reaches it by
-// that name: the test function that names the variable, or every test of a
-// package whose test file names it outside its test functions. Pull request
+// that name: the test function that names the variable, or one that names a
+// declaration of its package's test files that does. Pull request
 // 2276 added a field to a message of conductor.proto;
 // TestTheSealingTargetIsAReadOfPublicValues of libs/conductor/api, which
 // lists that message's fields, was not picked and failed on the trunk.
@@ -241,16 +241,34 @@ func TestAProtoFileReachesTheTestsThatReadItsDescriptor(t *testing.T) {
 			reason:   "its test function in e2e/team/team_test.go reads the descriptor of proto/host.proto, which changed",
 		},
 		{
-			name:     "a helper that names it makes every test of the package a reader",
+			name:     "a helper that names it makes the tests that call it readers",
 			taskTest: "package team\n\nimport hostv1 \"" + gen + "\"\n\nfunc message() any { return hostv1.File_host_proto.Messages() }\n\nfunc TestTask(t *testing.T) { message() }\n\nfunc TestBoot(t *testing.T) {}\n",
-			want:     []string{readsHold, "e2e/team TestBoot", "e2e/team TestTask"},
-			reason:   "the test file e2e/team/team_test.go of its package reads the descriptor of proto/host.proto outside its test functions, which changed",
+			want:     []string{readsHold, "e2e/team TestTask"},
+			reason:   "it references message of e2e/team/team_test.go reads the descriptor of proto/host.proto, which changed",
 		},
 		{
 			name:     "a package-level variable that holds it does too",
 			taskTest: "package team\n\nimport hostv1 \"" + gen + "\"\n\nvar file = hostv1.File_host_proto\n\nfunc TestTask(t *testing.T) { _ = file }\n\nfunc TestBoot(t *testing.T) {}\n",
+			want:     []string{readsHold, "e2e/team TestTask"},
+			reason:   "it references file of e2e/team/team_test.go reads the descriptor of proto/host.proto, which changed",
+		},
+		{
+			name:     "a helper that another one calls, too",
+			taskTest: "package team\n\nimport hostv1 \"" + gen + "\"\n\nfunc message() any { return hostv1.File_host_proto.Messages() }\n\nfunc check() any { return message() }\n\nfunc TestTask(t *testing.T) { check() }\n\nfunc TestBoot(t *testing.T) {}\n",
+			want:     []string{readsHold, "e2e/team TestTask"},
+			reason:   "it references message of e2e/team/team_test.go reads the descriptor of proto/host.proto, which changed",
+		},
+		{
+			name:     "a helper that TestMain calls makes every test of the package a reader",
+			taskTest: "package team\n\nimport hostv1 \"" + gen + "\"\n\nfunc message() any { return hostv1.File_host_proto.Messages() }\n\nfunc TestMain(m *testing.M) { message() }\n\nfunc TestTask(t *testing.T) {}\n\nfunc TestBoot(t *testing.T) {}\n",
 			want:     []string{readsHold, "e2e/team TestBoot", "e2e/team TestTask"},
-			reason:   "the test file e2e/team/team_test.go of its package reads the descriptor of proto/host.proto outside its test functions, which changed",
+			reason:   "what runs as the process of its package starts reads the descriptor of proto/host.proto, which changed: it references message of e2e/team/team_test.go reads the descriptor of proto/host.proto, which changed",
+		},
+		{
+			name:     "a method of a type of the package's other code that names it does, too",
+			taskTest: "package team\n\nimport hostv1 \"" + gen + "\"\n\nfunc (b Board) message() any { return hostv1.File_host_proto.Messages() }\n\nfunc TestTask(t *testing.T) {}\n\nfunc TestBoot(t *testing.T) {}\n",
+			want:     []string{readsHold, "e2e/team TestBoot", "e2e/team TestTask"},
+			reason:   "a test file of its package reads the descriptor of proto/host.proto, which changed, and which of its tests run that cannot be told: a test file of its package can see it, and Board.message is a method of a type of its other code",
 		},
 		{
 			name:     "the variable of another proto file of the same package is no reader",
@@ -274,8 +292,10 @@ func TestAProtoFileReachesTheTestsThatReadItsDescriptor(t *testing.T) {
 			t.Parallel()
 			m, tests, tree := fixture()
 			// The test file is as it is in both trees: only the proto file
-			// changes.
+			// changes. Code that the tree does not hold may read anything.
 			tree["e2e/team/team_test.go"] = c.taskTest
+			tree["db/embed.go"], tree["db/migrations/0001.sql"] = "package db\n\nfunc Migrations() {}\n", "SELECT 1;\n"
+			tree["libs/clustertest/clustertest.go"] = "package clustertest\n\nfunc Main() {}\n"
 			updated := map[string]string{}
 			for file, body := range tree {
 				updated[file] = body
@@ -292,9 +312,9 @@ func TestAProtoFileReachesTheTestsThatReadItsDescriptor(t *testing.T) {
 				reasons[pick.Package+" "+pick.Name] = pick.Reason
 			}
 			if !slices.Equal(got, c.want) {
-				t.Fatalf("picked %q, want %q", got, c.want)
+				t.Fatalf("picked %q, want %q (reasons %q)", got, c.want, reasons)
 			}
-			if got, want := reasons[readsHold], "executed libs/host/api/gen/v1/host.pb.go Hold.GetID, generated from proto/host.proto, which changed"; got != want {
+			if got, want := reasons[readsHold], "executed libs/host/api/gen/v1/host.pb.go Hold.GetID, generated from proto/host.proto, which changed in Hold"; got != want {
 				t.Errorf("reason of %s = %q, want %q", readsHold, got, want)
 			}
 			if len(c.want) > 1 {
@@ -357,8 +377,8 @@ func selectorFixture() (*testimpact.Map, map[string][]string, map[string]string)
 // other binary (the go command's rule foreignTestFile rests on): a test
 // file of the selector is none of the selector's code, and reaches what
 // any test file reaches, the tests of its own package by the rules of a
-// test file: a change to tools/cmd/selector/flow_test.go alone runs no
-// test of another module. The selector's code still runs every test, and
+// test file (a helper, the tests that call it): a change to
+// tools/cmd/selector/flow_test.go alone runs no test of another module. The selector's code still runs every test, and
 // so does its test data: unlike a test file, only a reading of today's code
 // says the selector does not open it when it runs, and its run in the gate
 // is no recorded test.
@@ -394,7 +414,7 @@ func TestATestFileOfTheSelectorReachesWhatAnyTestFileReaches(t *testing.T) {
 			tools:    true,
 			change:   map[string]string{flow: "package main\n\nimport \"testing\"\n\nfunc helper() int { return 2 }\n\nfunc TestFlowA(t *testing.T) { _ = helper() }\n\nfunc TestFlowB(t *testing.T) {}\n"},
 			wantMode: testimpact.ModePicked,
-			want:     []string{"tools/cmd/selector TestFlowA", "tools/cmd/selector TestFlowB"},
+			want:     []string{"tools/cmd/selector TestFlowA"},
 		},
 		{
 			name:     "a Go file of the selector",

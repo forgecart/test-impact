@@ -241,7 +241,7 @@ func TestStaleAtCameJudgesTheSameRecordsOld(t *testing.T) {
 		spread = "executed the package libs/p, and libs/p/p.go F changed, which a test executes in one run and not in another"
 		older  = "its record is older than the code it runs (" + landed + ", since the map's commit), and the change touches "
 		came   = "libs/n/m.go in libs/n, a package that came after the map's commit"
-		byDB   = "db/migrations/team/2.sql, which reaches a test by what its record says it used of its database"
+		byDB   = "db/migrations/team/2.sql, which reaches a test by what its record says it used of its database, and what its code can come to now is not known: the tree under test holds no Go file of the package e2e/a"
 	)
 	in := staleFixture(t,
 		map[string]string{"libs/n/m.go": "package n\n\nfunc M() int { return N() }\n", "db/migrations/team/2.sql": "CREATE TABLE marks (id int PRIMARY KEY);\n"},
@@ -367,6 +367,10 @@ func TestStartupAtProbePicksTheCheapestTestOfEachBinary(t *testing.T) {
 		e        = "e2e/b/testdata/e.json"
 	)
 	usesName := "package i\n\nimport (\n\t\"expvar\"\n\n\t\"example.com/repo/libs/x\"\n)\n\nvar _ = expvar.NewString(x.Name)\n"
+	// counts is libs/x/x.go with Made, whose result is what count returns:
+	// count writes a variable as well.
+	counts := "package x\n\nconst Name = \"x\"\n\nconst Interval = 60\n\nfunc New() {}\n\nvar made []string\n\n" +
+		"func Made(name string) int { return count(name) }\n\nfunc count(name string) int {\n\tmade = append(made, name)\n\treturn len(made)\n}\n"
 	withImports := func(t *testing.T) *testimpact.Map {
 		m := registryKnobMap(t)
 		m.Packages = map[string]testimpact.Package{"libs/i": {Imports: []string{"libs/k", "libs/rules/api", "libs/x"}}, "libs/x": {}, "libs/k": {}, "libs/rules/api": {}}
@@ -398,7 +402,15 @@ func TestStartupAtProbePicksTheCheapestTestOfEachBinary(t *testing.T) {
 			knob{name: "a live initialiser", in: registryKnobInput(t, registryKnobMap(t), map[string][2]string{
 				"libs/i/v.go": {"package i\n\nimport \"expvar\"\n\nvar _ = expvar.NewInt(\"x\")\n", "package i\n\nimport \"expvar\"\n\nvar _ = expvar.NewInt(\"y\")\n"}, e: {"{}", "{\"e\": 1}"},
 			})},
-			"its binary links the package libs/i, and the initialiser of _ in libs/i/v.go changed or is new",
+			"its binary links the package libs/i, and the initialiser of _ in libs/i/v.go changed or is new, and the initialiser of _ is not pure: it calls expvar.NewInt, which is not known to act on its arguments alone",
+		},
+		{
+			knob{name: "a live initialiser that calls a function of the workspace that is not pure", in: registryKnobInput(t, registryKnobMap(t), map[string][2]string{
+				"libs/i/v.go": {"package i\n\nimport \"example.com/repo/libs/x\"\n\nvar _ = x.Made(\"x\")\n", "package i\n\nimport \"example.com/repo/libs/x\"\n\nvar _ = x.Made(\"y\")\n"},
+				"libs/x/x.go": {counts, counts},
+				e:             {"{}", "{\"e\": 1}"},
+			})},
+			"its binary links the package libs/i, and the initialiser of _ in libs/i/v.go changed or is new, and the initialiser of _ is not pure: it calls x.Made, whose result is not pure: it calls count, which is not known to act on its arguments alone",
 		},
 		{
 			knob{name: "a directive", in: registryKnobInput(t, registryKnobMap(t), map[string][2]string{
@@ -408,12 +420,24 @@ func TestStartupAtProbePicksTheCheapestTestOfEachBinary(t *testing.T) {
 			"its binary links the package libs/i, and a //go: directive of libs/i/v.go changed",
 		},
 		{
+			knob{name: "an old build constraint", in: registryKnobInput(t, registryKnobMap(t), map[string][2]string{
+				"libs/i/v.go": {"package i\n\nconst V = 1\n", "// +build linux\n\npackage i\n\nconst V = 1\n"}, e: {"{}", "{\"e\": 1}"},
+			})},
+			"its binary links the package libs/i, and a build constraint of libs/i/v.go, or a comment that names one, changed",
+		},
+		{
+			knob{name: "an old build constraint of a file with an init function", dropped: []string{"e2e/a TestD"}, controls: []string{"e2e/a TestA", "e2e/b TestE"}, in: registryKnobInput(t, registryKnobMap(t), map[string][2]string{
+				"libs/i/w.go": {"// +build linux\n\n" + registering("", "", pass), "// +build !windows\n\n" + registering("", "", pass)}, e: {"{}", "{\"e\": 1}"},
+			})},
+			"its binary links the package libs/i, and a build constraint of libs/i/w.go, or a comment that names one, changed",
+		},
+		{
 			knob{name: "a live initialiser that names a changed declaration", in: registryKnobInput(t, withImports(t), map[string][2]string{
 				"libs/i/v.go": {usesName, usesName},
 				"libs/x/x.go": {"package x\n\nconst Name = \"x\"\n\nconst Interval = 60\n\nfunc New() {}\n", "package x\n\nconst Name = \"y\"\n\nconst Interval = 60\n\nfunc New() {}\n"},
 				e:             {"{}", "{\"e\": 1}"},
 			})},
-			"its binary links the package libs/i, and the initialiser of a variable of libs/i/v.go uses Name, changed in libs/x/x.go",
+			"its binary links the package libs/i, and the initialiser of a variable of libs/i/v.go uses Name, changed in libs/x/x.go, and the initialiser of _ is not pure: it calls expvar.NewString, which is not known to act on its arguments alone",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {

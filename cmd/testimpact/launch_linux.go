@@ -6,11 +6,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -27,6 +30,29 @@ func leadsItsSession(pid int) bool {
 	return errno == 0 && int(session) == pid
 }
 
+// exiting is the kernel's mark of a process that is ending (PF_EXITING),
+// among the flags of its /proc/<pid>/stat. It is set before the process's
+// files are closed, and stays until the process is reaped.
+const exiting = 0x4
+
+// ending reports whether the kernel is ending a process, or has ended it and
+// nobody has reaped it yet. One that is not there, or of which the kernel
+// shows nothing, is not said to be ending.
+func ending(pid int) bool {
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	// "<pid> (<name>) <state> <parent> <group> <session> <terminal> <its
+	// group> <flags> ...", counted from the name's end as in sessionOf.
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) < 7 {
+		return false
+	}
+	flags, err := strconv.ParseUint(fields[6], 10, 64)
+	return err == nil && flags&exiting != 0
+}
+
 // launch is the launcher: it runs the binary with the launcher's own
 // directory, environment and output, passes on the signals that ask a
 // process to end (those that end any other subcommand are the binary's to
@@ -40,11 +66,23 @@ func leadsItsSession(pid int) bool {
 // it lives. So such a launcher starts no binary where none runs yet, and
 // when its binary has ended it ends whatever else is left of its session,
 // if it leads one. ctx ends when the launcher is told to end.
+//
+// Whether it was told is not read from ctx alone once the binary has
+// ended: another goroutine cancels ctx a moment after the signal arrives,
+// and a binary the launcher passed the signal on to may have ended before
+// that moment, or one may have ended on its own as the recorder did (a
+// holder, whose input ends with the recorder). A launcher that passed on a
+// signal to end was told, and one whose recorder is ending or is no longer
+// its parent has outlived it, told yet or not: the kernel marks a process
+// that ends, then closes its files, which ends a holder's input, then hands
+// its children to a new parent, and sends them the word last.
 func launch(ctx context.Context, args []string, stderr io.Writer) error {
 	if len(args) < 2 {
 		return fail.New(entry.CodeUsage, "launch takes the file of its report and a binary with its arguments; a recording starts it, nobody else")
 	}
 	report, binary := args[0], args[1]
+	// The process that started the launcher: the recorder, while it lives.
+	recorder := os.Getppid()
 	// Where the kernel must kill for memory and kills one process, it takes
 	// a test first: a test that was killed is recorded again alone, the
 	// tests' database server and the recorder, in the same container,
@@ -74,20 +112,42 @@ func launch(ctx context.Context, args []string, stderr io.Writer) error {
 		signal.Stop(asked)
 		return fail.Wrap(err, codeProgram, "start "+binary)
 	}
+	// told is set once a signal to end has been passed on; it is read once
+	// the passing has stopped.
+	told := false
 	var passing sync.WaitGroup
 	passing.Go(func() {
-		for sig := range asked {
-			_ = process.Signal(sig)
+		done := ctx.Done()
+		for {
+			select {
+			case sig, open := <-asked:
+				if !open {
+					return
+				}
+				told = told || sig != syscall.SIGQUIT
+				_ = process.Signal(sig)
+			case <-done:
+				// ctx ends on the same signals: one that came before asked
+				// listened reached ctx alone, and is passed on here, once.
+				done = nil
+				if !told {
+					told = true
+					_ = process.Signal(syscall.SIGTERM)
+				}
+			}
 		}
 	})
 	state, err := process.Wait()
 	signal.Stop(asked)
 	close(asked)
 	passing.Wait()
-	if own := os.Getpid(); ctx.Err() != nil && leadsItsSession(own) {
-		// Told to end: what the binary left running in the launcher's
-		// session is ended here, since the recorder will not come to it.
-		// The launcher lives, so the session's id is no other session's.
+	// Whether the recorder is ending is asked before whether it is the parent
+	// still: one that was gone when it was asked has handed the launcher on.
+	if own := os.Getpid(); (told || ctx.Err() != nil || ending(recorder) || os.Getppid() != recorder) && leadsItsSession(own) {
+		// Told to end, or the recorder is gone or going: what the binary left
+		// running in the launcher's session is ended here, since the recorder
+		// will not come to it. The launcher lives, so the session's id is no
+		// other session's.
 		endSession(own)
 	}
 	if err != nil {

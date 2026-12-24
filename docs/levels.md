@@ -4,7 +4,7 @@ Some rules of the selector are broad on purpose:
 
 - a function that a test executes only sometimes picks every test that executed a function of its package;
 - a change to what runs at start picks every test whose binary links the package;
-- an older record is picked again for every migration.
+- an older record is picked again for a migration by all that the test's code can come to.
 
 Impact levels let a repository narrow such a rule one step at a time.
 The recordings of every test after each landing (full runs) keep proving that the narrower level is safe.
@@ -43,7 +43,8 @@ Rules that hold in `on`:
 - **A full plan stays full.** Levels never turn a reason to run every test into picks.
 - **When in doubt, the plan is wide.** Every rule is then at its widest, and `levels.problem` says why:
   no `-levels` file, or one that is not there, of another map commit, module or format, or without the scope's key;
-  an own file (`-own`) that is not there, of another format or module, or without the scope's key;
+  a `-levels` file this version cannot use (not JSON, or naming a rule or a level it does not know, as a newer version's may), which `plan` sets aside as `fetch -levels-out` does, and does not fail;
+  an own file (`-own`) that is not there, that this version cannot use, of another format or module, or without the scope's key;
   an own file that fell back to the shared level, for any reason: an expired artifact, the request limit, or no run of the pull request read (a fork's runs look like that, since GitHub ties them to no pull request).
 - **A gate in `on` passes `-own`.** Without it the plan is judged at the shared level alone, and the pull request's own red widens nothing.
 - **At the widest levels, the plan is the shadow plan.** Only `levels.mode` and `levels.widest` differ.
@@ -92,9 +93,11 @@ trust:
 
 `testimpact levels` reads the level file before, the gate plans of the landings since the last recording of every test (`selections`), the recording's failed tests, and the maps before and after it.
 Only a recording made with `plan -every` whose shards hold every test of the new map counts. Anything else carries the file on to the new map's commit unchanged.
+A run made with `plan -rest` counts too, where every test was recorded or ran with `go test` ([after-merge.md](after-merge.md)). In such a run a landing is an exposure of a rule only when each test that the rule's next level leaves out was recorded: a reach miss is read off a new record.
 Times are the new map's `recordedAt`, never the clock.
 
 - **Exposure** of a rule: a landing whose gate plan, judged at the rule's current shared level, the rule's next narrower level would have reduced. The plan must be of the map before.
+  A gate plan of an older map (the merge-queue run started before the map before was published) is planned again: `levels` plans the landing's change (its first parent to it) from the map before, at the levels the gate's plan was judged at, and that plan is the exposure. A failed test of the recording that the plan made again leaves out is never clean: at a rule's next level it is a reach miss, at the plan's own levels the landing is no exposure (and, without `-attribution`, the test widens the rule). A landing counts once, whichever plan judged it. Where the map before is of a commit after the landing, or the clone cannot answer for the landing's trees, the landing is no exposure, and `levels` says why.
 - **Reach miss**: a test that the next level dropped, where all of these hold:
   - its record in the new map executes a function the landing changed or added;
   - its record in the map before did not;
@@ -123,6 +126,7 @@ Times are the new map's `recordedAt`, never the clock.
 | `unknown` | no landing can be found, the runs pass `-budget`, the gate run cannot be read, or the gate ran it and it passed | nothing; and a landing it may be of is no exposure |
 
 The landing that broke a test is searched for among the landings since the module's last recording of every test: run at each landing's commit in a worktree, bisected when there are more than three.
+A test that failed in a plain run (`plan -rest`) runs again with `go test`, not under the recorder: alone, and where it passes, beside the tests it had run beside. It is a `flake` when it passes in both, and never `recorder-only`.
 In `shadow` the gate ran every test its levels would leave out, so a narrowing miss comes only from gates in `on`.
 
 ### What moves the own level
@@ -130,10 +134,11 @@ In `shadow` the gate ran every test its levels would leave out, so a narrowing m
 `testimpact prlevels` replays the pull request's own gate runs, oldest first, from the shared level:
 
 - an attempt whose verdict holds an `own` failure of a picked test applies `trust.pr.onRed`;
-- an attempt that ended in `success` and planned the module applies `trust.pr.onGreen`;
+- an attempt that ended in `success` and planned the module applies `trust.pr.onGreen`, unless its verdict holds an `unjudged` picked test;
 - nothing else moves it, and after each step it is put back to the shared level wherever it is narrower.
 
-`testimpact verdict` sorts a gate job's failures into `flake`, `inherited`, `own` and `nontest` (see `trust.checks`).
+`testimpact verdict` runs a gate job's failed tests again and sorts them into `flake`, `inherited`, `own`, `nontest` and `unjudged` (see [`trust.checks`](config.md#trust)).
+On a busy machine these runs may take longer than the job has, and a time limit says nothing of the change: a test keeps the answer it had by then, and one without is `unjudged`, which neither widens the level nor counts as green.
 
 ## From shadow to on
 
@@ -156,6 +161,7 @@ It builds on the workflows in the [README](../README.md#ci-on-github-hosted-runn
 ### The map workflow
 
 After each push to the trunk: record every test, `backstop`, `attribute`, `levels`, then publish the map and `<slug>.levels.json` in one artifact.
+[after-merge.md](after-merge.md#a-complete-workflow) has a workflow that records only what the landing reaches, runs every other test with `go test`, and deals both over several jobs.
 The landings' history must be in the clone (`fetch-depth: 0`): `levels` reads each landing's changed functions, and `attribute` runs tests at the landings' commits in worktrees.
 
 ```yaml
@@ -214,6 +220,7 @@ jobs:
 
 Each step that may fail on its own input (`record`, `backstop`) keeps the status, so that `attribute` and `levels` still run and the level file is still published; the job fails at the end.
 Running `attribute` before `backstop` lets `backstop -attribution attribution.json` print each failed test's class beside its verdict.
+`backstop` runs again each failed test that would be a MISS, in the clone at the recording's commit and with the job's environment, as `attribute` does: one that passes under `go test -run` twice and fails again under the recorder failed only when recorded, and is a warning, not a MISS. Whatever cannot tell (a run that fails, skips or passes only once, a pass under the recorder, a run past `-confirm-budget`, a test past `-confirm`) keeps the MISS.
 In `trust.mode: off`, `levels` writes no file, and the artifact holds the map alone.
 
 ### The gate workflow
@@ -272,7 +279,9 @@ jobs:
               ;;
           esac
           if [ "$status" != 0 ]; then
-            testimpact verdict -plan "$slug.plan.json" -log test.log -map map.json.gz -out "$slug.verdict.json"
+            # Stopped by the limit, the verdict file holds the answers it had.
+            timeout 300 testimpact verdict -plan "$slug.plan.json" -log test.log -map map.json.gz \
+              -out "$slug.verdict.json" || echo "the verdict of $MODULE is missing or not whole"
           fi
           exit "$status"
       - if: ${{ !cancelled() }}
@@ -288,5 +297,7 @@ jobs:
 Notes:
 
 - Without a level file, `prlevels` writes no own file and `plan` takes every rule at its widest: the plan is the widest one, and says why.
+  A level file carried beside the map by another route than `fetch -levels-out` (copied with it, say, where the trunk's `testimpact` is newer than the tree's) is held to the same rules: one `fetch` would not have written is set aside by `prlevels` and `plan` alike, and the plan says why.
+- Where `timeout` stops `verdict` (status 124), the file is there all the same: keep it. Made again with `-rerun 0`, the verdict would run nothing, and call the tests that had just passed the pull request's `own`.
 - `prlevels` asks GitHub at most `-requests` times (default 60). Each run costs a request for its artifacts and one for each job's archive: raise it for a gate of many jobs. Where it runs out, the own level is in doubt, and in `on` the plan is the widest one.
 - `selections` reads the merge-queue runs, so the gate's artifacts must be kept at least as long as the landings between two recordings of every test.

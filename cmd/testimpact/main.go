@@ -5,21 +5,22 @@
 // in a process of its own, and picks from that record the tests a change
 // reaches (package testimpact has the rules).
 //
-//	testimpact record -module e2e [-plan <plan.json>] [-shard 0/8] [-jobs auto|<n>] -out <shard.json.gz>
+//	testimpact record -module e2e [-plan <plan.json>] [-shard 0/8] [-jobs auto|<n>] [-variant <name>] -out <shard.json.gz>
 //	testimpact import -module web/e2e -serves cmd/server -profiles <file.json> -out <map.json.gz>
-//	testimpact prune -matrix <file> -plans <dir> -mode on -out <outputs file>
+//	testimpact prune -matrix <file> -plans <dir> -mode on [-base <commit> -head <commit> [-proven <commit> | -full-later]] -out <outputs file>
 //	testimpact modules
 //	testimpact matrix -dir <plans> -out <outputs file>
 //	testimpact merge [-previous <map.json.gz> -plan <plan.json> [-tests <tests.json>]] -out <map.json.gz> <shard.json.gz>...
-//	testimpact backstop -plan <plan.json> -recorded <file> [-selections <file> [-attribution <file>]] [-summary <file>]
+//	testimpact backstop -plan <plan.json> -recorded <file> [-selections <file> [-attribution <file>]] [-confirm <n>] [-confirm-budget <duration>] [-summary <file>]
 //	testimpact selections -repo owner/name -dir <plans> [-pull-request-runs] -out <file>
 //	testimpact attribute -module e2e -plan <plan.json> -recorded <file> -selections <file> -map-before <map.json.gz> [-reruns <n>] [-budget <duration>] -out <file>
 //	testimpact levels -module e2e -before <levels.json> -selections <file> -plan <plan.json> -recorded <file> -map-before <map.json.gz> -map <map.json.gz> [-attribution <file>] -out <levels.json>
 //	testimpact fetch -repo owner/name -module e2e -out <map.json.gz> [-levels-out <levels.json>]
 //	testimpact prlevels -repo owner/name -pr <n> -head-ref <branch> -shared <levels.json> -out <own.json> [-requests 60]
-//	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-base <commit> [-levels <levels.json> [-own <own.json>]]] [-every | -full-after <d> -min-age <d>] -out <plan.json>
+//	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-base <commit> [-proven <commit> | -full-later] [-levels <levels.json> [-own <own.json>]]] [-every | [-rest] -full-after <d> -full-landings <n> -min-age <d>] [-variant <name>] -out <plan.json>
 //	testimpact action -plan <plan.json> -mode shadow|on
-//	testimpact run [-count <n>] -plan <plan.json>
+//	testimpact run [-count <n>] [-packages <dir,...>] [-variant <name>] -plan <plan.json>
+//	testimpact run -rest [-shard 0/8 | -packages <dir,...>] [-count <n>] [-variant <name>] -plan <plan.json> -out <ran.json.gz>
 //	testimpact compare -plan <plan.json> -log <file> [-summary <file>] [-out <file>]
 //	testimpact verdict -plan <plan.json> -log <file> -map <map.json.gz> [-rerun <n>] -out <module.verdict.json>
 //
@@ -46,7 +47,18 @@
 // was killed while others ran beside it is recorded again alone before
 // anything of it is kept (pool.go). Each test's binary is started through
 // a launcher, this command as "testimpact launch", which measures it
-// (launch.go), and writes its coverage profile through a pipe (carry.go).
+// (launch.go), and writes its coverage profile through a pipe (carry.go),
+// with the counters of its processes of the same binary that ended before
+// it folded in (childcover.go).
+//
+// -variant records the pass of one of the config's variants: the test
+// binaries built with its build tags added, the packages listed as they
+// are, and the tests run in the recorder's environment, which must set the
+// variant's variables. The shard says which variant it holds, and merge
+// folds the passes of a test into one record (testimpact.Merge). plan
+// -variant counts the tests of the variant's build and refuses a map that
+// holds no recording of it; run -variant runs such a plan's picks with the
+// variant's tags.
 //
 // -shard k/n records what is dealt to shard k of n: the tests are dealt by
 // what they took when they were recorded before, a package heavier than a
@@ -54,7 +66,8 @@
 // tests the plan picks are recorded. merge folds the shards into the map;
 // with -previous it carries every test the shards do not hold from the map
 // before (the recording after a landing), but for one the plan picked and
-// no shard holds.
+// no shard holds, and, without any shard, for those whose binary links a
+// package it did not (testimpact.Plan.Relinked).
 //
 // fetch downloads the newest map published as the artifact
 // test-impact-map-<module>, with the token in GH_TOKEN, and takes it only
@@ -85,13 +98,33 @@
 // plan keeps what they picked, each with its reason: the run after a merge,
 // which backstop holds against what the gate selected before the merge
 // (selections reads that from the gate's merge-queue runs; missed.go).
+// With -rest every test runs after the merge too, but only what the rules
+// pick is recorded: the plan deals the others, the rest, over the same
+// shards, run -rest runs them with go test, and merge folds how they ended
+// into the map (rest.go). Such a plan is of every test when the last
+// recording of every test is older than -full-after or more than
+// -full-landings landings back, and when the recorder records otherwise
+// than it did when the map was made.
 // With -base and the config's trust.mode shadow, -levels names the shared
 // level file: the plan stays the one at the widest levels, and records what
 // the impact levels would have saved and left out (testimpact.ShadowLevels),
 // which compare then holds against the run's failures (LEVELS). -own
 // names the pull request's own level file, which prlevels works out from
 // that pull request's earlier gate runs alone (prlevels.go): each rule is
-// then judged at the wider of its shared and its own level.
+// then judged at the wider of its shared and its own level. A level file
+// this version cannot use (not JSON, or naming a rule or a level it does
+// not know, as a newer version's may) is set aside, as fetch -levels-out
+// sets it aside, and the plan does not fail: without the shared file every
+// rule is at its widest, without the own file the own level is the shared
+// one (in mode on, every rule at its widest), and the plan says why.
+//
+// With -base, -proven names an earlier commit of the change that was tested in
+// full and was green, for plan and for prune (proven.go): a rule of every test
+// marked once does not count for a file that this commit ran every test for,
+// while all that the commit changed is still as it was there. -full-later says
+// instead that a later run of the change, planned without it, runs every test
+// for such a file before the change can land, as a merge queue does: the rule
+// does not count then, whatever the file holds. The queue's own run refuses it.
 //
 // modules prints the Go modules of the workspace, each of which has a map
 // of its own, and matrix turns their recording plans into the jobs of the
@@ -111,20 +144,36 @@
 // opened under its own module's root, and so answers a change outside the
 // module (say, migrations the tests' kit applies) or in a database with the
 // result of a tree without it.
-// run refuses -count 0, which would leave the flag out.
+// run refuses -count 0, which would leave the flag out. With -packages it
+// makes only the calls of those package directories, each with only those
+// of its packages, and refuses a directory the plan picks no test in.
+//
+// run -rest runs the tests a plan made with plan -rest leaves out of the
+// recording, those of one shard or of the packages named, in one process a
+// package as the gate does, and writes how each ended (runrest.go). A test
+// that ended its process takes no other with it: they run again without it.
+// A test without a result is written as one: merge names it, and nothing
+// takes it for passed.
 //
 // verdict sorts each failure of a gate job's run of its tests (verdict.go):
 // a flake where a run of it again passes, inherited where the map the plan
-// read holds it as failed or skipped, the pull request's own otherwise, and
-// nontest where no test is named. It writes <module>.verdict.json beside
-// the plan in the selection artifact, and never fails for what it finds.
+// read holds it as failed or skipped, unjudged where a run of it again was
+// cut or never began, the pull request's own otherwise, and nontest where no
+// test is named. It writes <module>.verdict.json beside the plan in the
+// selection artifact, and never fails for what it finds. Stopped by a time
+// limit around it, it leaves the answers it had.
 //
 // attribute gives each failed test of a recording of every test one class
 // and the landing that broke it (attribute.go): a flake, one that fails
 // under the recorder alone, one inherited from the map before, one its
 // landing's gate ran and landed red, a narrowing miss of the rule that
 // left it out, a rule gap, or unknown. backstop -attribution prints the
-// class beside each verdict, and levels -attribution widens by it.
+// class beside each verdict, and levels -attribution widens by it. A test
+// that failed when it ran plainly runs again plainly (restagain.go).
+//
+// tell files an issue for each failed test of a run after a merge, as urgent
+// as the class attribute gave it (tell.go), and one for the modules the run
+// did not judge. It is the one command that writes to GitHub.
 package main
 
 import (
@@ -175,7 +224,7 @@ const (
 	codeProgram fail.Code = "testimpact.program"
 )
 
-const subcommands = "record, import, merge, backstop, selections, attribute, levels, prlevels, fetch, plan, action, run, compare, verdict, prune, modules, matrix or uses"
+const subcommands = "record, import, merge, backstop, selections, attribute, levels, tell, prlevels, fetch, plan, action, run, compare, verdict, prune, modules, matrix or uses"
 
 // tokenVariable is the environment variable that holds GitHub's token.
 const tokenVariable = "GH_TOKEN"
@@ -258,7 +307,7 @@ func command(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 	case "merge":
 		return merge(ctx, args[1:], w, stdout, stderr)
 	case "fetch":
-		return fetch(ctx, args[1:], w.getenv, w.transport, stdout, stderr)
+		return fetch(ctx, args[1:], w, stdout, stderr)
 	case "plan":
 		return plan(ctx, args[1:], w, stdout, stderr)
 	case "run":
@@ -287,6 +336,8 @@ func command(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 		return sharedLevels(ctx, args[1:], w, stdout, stderr)
 	case "prlevels":
 		return prLevels(ctx, args[1:], w, stdout, stderr)
+	case "tell":
+		return tell(ctx, args[1:], w, stdout, stderr)
 	case "import":
 		return importProfiles(ctx, args[1:], w, stdout, stderr)
 	}
@@ -307,33 +358,61 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	trunk := flags.String("trunk", "", "refuse a map whose commit this commit does not descend from: the trunk's tip as the clone has it")
 	fullAfter := flags.Duration("full-after", 0, "for a recording: every test when the map's last full recording is older than this")
 	fullSpread := flags.Duration("full-spread", 0, "for a recording: take up to this off -full-after, by the module's name, so that the modules' recordings of every test do not all fall due at once")
+	fullLandings := flags.Int("full-landings", 0, "for a recording: every test when more than this many landings came since the map's last full recording")
+	leaveRest := flags.Bool("rest", false, "for a recording: every test runs whatever the rules pick, as with -every, but only what they pick is recorded; the plan deals the others, the rest, over the same shards, where testimpact run -rest runs them with go test (the run after a merge). Takes -full-after and -full-landings: every test is recorded when either is past, when the recorder records otherwise than the map's did, and wherever a plan is of every test")
 	every := flags.Bool("every", false, "for a recording: record every test whatever the rules pick, and keep what they picked, each with its reason, for the recording to be held against (the run after a merge)")
 	minAge := flags.Duration("min-age", 0, "for a recording: when the map was recorded less than this ago and the plan is not of every test, say so in the plan (\"young\"); testimpact matrix records nothing when every module's plan says so")
-	shards := flags.Int("shards", 0, "for a recording: write into the plan the shards to record it in, at most this many")
+	shards := flags.Int("shards", 0, "for a recording: write into the plan the shards to record it in: as many as its tests fill at 300 s each, by the time the map says their last recording took (10 s for a test it holds no time of), and at most this many")
 	shardsOut := flags.String("shards-out", "", "with -shards: append \"shards=<JSON list>\" and \"count=<n>\" to this file (a job's outputs)")
 	testsFile := flags.String("tests", "", "the tests of the tree under test, as JSON {\"<package>\": [\"<name>\", ...]}, for tests that are no Go tests (testimpact import); default: the Go tests of the module's test files")
 	out := flags.String("out", "", "write the plan to this file as JSON")
 	attribution := flags.Bool("attribution", false, "with -out: write with each pick every reason it was picked for and every reason the files since the map's commit gave it (All and Stale, places in pickReasons); a plan of many stale tests grows by megabytes")
-	levelsFile := flags.String("levels", "", "the shared level file, which the map's workflow publishes beside the map: read with -base where the config's trust.mode is shadow or on; without it every rule is at its widest")
+	levelsFile := flags.String("levels", "", "the shared level file, which the map's workflow publishes beside the map: read with -base where the config's trust.mode is shadow or on; without it, or with one this version cannot use (fetch -levels-out would not have written it), every rule is at its widest and the plan says why")
 	ownFile := flags.String("own", "", "the pull request's own level file (testimpact prlevels -out), read with -levels: each rule is judged at the wider of its shared and its own level")
+	variant := variantFlag(flags, "plan the tests")
+	proven, later := provenFlag(flags), laterFlag(flags)
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
+	if err := checkLater("plan", *proven, *later, flags.Args(), w.getenv); err != nil {
+		return err
+	}
 	if *module == "" {
 		return fail.New(entry.CodeUsage, "plan takes -module <dir>, the module's directory under the root")
+	}
+	if *fullLandings < 0 {
+		return fail.New(entry.CodeUsage, "plan -full-landings takes a number of landings, 1 or more")
+	}
+	if *leaveRest {
+		if problem := checkRestFlags(*every, *base, *variant, *testsFile, *fullAfter > 0 && *fullLandings > 0); problem != "" {
+			return fail.New(entry.CodeUsage, "plan "+problem)
+		}
 	}
 	cfg, err := readConfig(*configFile, *root)
 	if err != nil {
 		return err
 	}
+	// A variant's plan counts the test files its build holds.
+	if cfg, err = forVariant(cfg, *variant, "plan", w.getenv, false); err != nil {
+		return err
+	}
 	g := &git{ctx: ctx, root: *root, programs: w.programs}
 
 	in := testimpact.Input{Module: path.Clean(filepath.ToSlash(*module)), Config: cfg}
+	in.Proven = provenBy(g, cfg, *proven, *trunk, *base, *head)
+	if *later {
+		in.Proven = laterBy(*base)
+	}
 	m, problem := readMap(*mapFile)
 	if m != nil {
 		if problem = distrust(g, m, in.Module, *trunk); problem != "" {
 			m = nil
 		}
+	}
+	if m != nil && *variant != "" && !slices.Contains(m.Variants, *variant) {
+		// What only the variant's build and environment run is in no
+		// record of the map: no test of the pass can be left out.
+		m, problem = nil, "the map holds no recording of the variant "+*variant+" (testimpact record -variant "+*variant+"): what only its pass runs is in no record"
 	}
 	// The map's commit is what every file is compared from (its records
 	// are of it); the change's base says which files are the change.
@@ -345,7 +424,21 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		m, problem = nil, "the change's base "+*base+" is not in this clone"
 	}
 	in.Map, in.MapProblem = m, problem
-	src := &trees{git: g, root: *root, base: from, head: *head, cfg: cfg}
+	// due says why a recording records every test whatever the rules pick,
+	// -every aside: the map's last recording of every test is too old, or
+	// what the map holds is not to be carried any further.
+	due := ""
+	if m != nil && *fullAfter > 0 {
+		due = stale(m, w.clock.Now(), *fullAfter-phase(in.Module, *fullSpread))
+	}
+	if m != nil && *fullLandings > 0 && due == "" {
+		due = landedSince(g, m, *head, *fullLandings)
+	}
+	if m != nil && *leaveRest && due == "" {
+		due = recordedOtherwise(m)
+	}
+	src := &trees{git: g, root: *root, base: from, head: *head, changeBase: *base, cfg: cfg}
+	src.proven = in.Proven
 	// The config's module prefix holds for the tree under test, or is
 	// derived from it. Where git did not hand over go.work or a go.mod,
 	// that is the failure.
@@ -362,26 +455,19 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		if in.Changes, in.Since, err = g.judged(from, *base, *head); err != nil {
 			return err
 		}
+		src.since = in.Since
 		if len(in.Since) > 0 {
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: the change is %d files from %s; %d files differ between the map's commit and it, which only mark the records older than their code\n", in.Module, len(in.Changes), *base, len(in.Since))
 		}
 		in.Source = src
 		// A change judged from its base is judged block by block where the
 		// map holds blocks; the recording after a landing (no base) records
-		// every test that executed a changed function (testimpact.Carry).
+		// every test that executed a changed function, and carries the
+		// others where it is not of every test (testimpact.Carry).
 		in.Blocks = *base != ""
-		if in.BuildList = buildList(g, src, in.Changes); in.BuildList != nil && in.BuildList.Problem == "" {
-			// The selector is built from the tree under test: it must
-			// know its own modules to say none of them moved.
-			selector, ok := []string(nil), false
-			if w.links != nil {
-				selector, ok = w.links()
-			}
-			if !ok {
-				in.BuildList = &testimpact.BuildList{Problem: "the selector cannot read what it is built with, so it cannot say that no module of its own moved"}
-			}
-			in.BuildList.Selector = selector
-		}
+		in.Carries = *base == "" && !*every && due == ""
+		in.RunsRest = *leaveRest
+		in.BuildList = selectorBuildList(g, src, w, in.Changes)
 		if in.BuildList != nil && in.BuildList.Problem == "" {
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: module files changed; of the versions the workspace is built from, %d moved\n", in.Module, len(in.BuildList.Moved))
 			for _, mod := range in.BuildList.Moved {
@@ -394,6 +480,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		// A file git did not hand over read as one that is not there.
 		return g.failed
 	}
+	result.Variant = *variant
 	if m != nil {
 		// How old the trusted map is, so that a plan of an old map is read
 		// as such: when it was recorded and how far behind the change's
@@ -407,16 +494,20 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	// was last recorded together on says which landings the recording is
 	// the first whole one after.
 	var whole afterMerge
-	if *every && m != nil {
-		whole = wholeRecording(g, m, &result)
+	switch {
+	case m == nil:
+	case *every:
+		whole = wholeRecording(g, m, &result, everyTest)
+	case *leaveRest && due != "":
+		whole = wholeRecording(g, m, &result, due)
+	case *leaveRest:
+		whole.Since = allRanAt(g, m)
 	}
-	if m != nil && *fullAfter > 0 && result.Mode != testimpact.ModeFull {
-		if why := stale(m, w.clock.Now(), *fullAfter-phase(in.Module, *fullSpread)); why != "" {
-			// What the plan would have been is kept: the recording of
-			// every test is then held against it (backstop).
-			result.Stead()
-			result.Full = []string{why}
-		}
+	if due != "" && result.Mode != testimpact.ModeFull {
+		// What the plan would have been is kept: the recording of every
+		// test is then held against it (backstop).
+		result.Stead()
+		result.Full = []string{due}
 	}
 	// The impact levels judge the gate's question alone, a change from its
 	// base, once every reason to run every test is known. In shadow the
@@ -431,14 +522,10 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		var own *testimpact.OwnLevels
 		problem := "no map: " + in.MapProblem
 		if m != nil {
-			if shared, problem, from, err = readLevels(*levelsFile, in.Module, result.MapCommit, cfg.Trust.Scope); err != nil {
-				return err
-			}
+			shared, problem, from = readLevels(*levelsFile, in.Module, result.MapCommit, cfg.Trust.Scope)
 			if *ownFile != "" {
 				var doubt string
-				if own, doubt, err = readOwn(*ownFile, in.Module, cfg.Trust, shared); err != nil {
-					return err
-				}
+				own, doubt = readOwn(*ownFile, in.Module, cfg.Trust, shared)
 				if cfg.Trust.Mode == testimpact.TrustOn && doubt != "" && problem == "" {
 					// The plan that runs is never narrower than the pull
 					// request's own level may be: where that is in doubt,
@@ -473,12 +560,24 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 			// (record).
 			result.Costs = m.Costs(in.Tests)
 		}
-		result.Shards = recordingShards(result, *shards)
-		result.ShardLoads = testimpact.ShardLoads(m, toRecord(result, in.Tests), len(result.Shards))
+		result.Shards, result.ShardLoads = recordingShards(result, m, toRecord(result, in.Tests), *shards)
+	}
+	var rest *restPlan
+	if *leaveRest {
+		numbers, loads, left := dealRest(result, m, in.Tests, max(*shards, 1))
+		if rest = left; *shards > 0 {
+			result.Shards, result.ShardLoads = numbers, loads
+		}
+	}
+	if *variant != "" {
+		_, _ = fmt.Fprintf(stdout, "testimpact: %s: the plan is of the variant %s: go test -tags=%s\n", result.Module, *variant, strings.Join(cfg.Build.Tags, ","))
 	}
 	result.Print(stdout)
 	if result.Levels != nil && (result.Tests > 0 || len(result.Picks) > 0) {
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: levels (%s): %d selections at the levels took %.1f s\n", result.Module, result.Levels.ModeText(), levelSelections, levelsTook.Seconds())
+	}
+	if rest != nil && result.Tests > 0 {
+		rest.print(result.Module, result.Tests, stdout)
 	}
 	if fresh != nil {
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: the map was recorded %d minutes ago (%s), under the least age of %d minutes, and the plan is not of every test: this module alone asks for no recording\n", in.Module, fresh.Minutes, fresh.RecordedAt, fresh.LimitMinutes)
@@ -505,11 +604,45 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	}
 	// Without -min-age, Young is nil and the file is the plan alone, as
 	// the gate reads it.
-	data, err := json.MarshalIndent(recordingPlan{Plan: result, Young: fresh, afterMerge: whole}, "", " ")
+	data, err := json.MarshalIndent(recordingPlan{Plan: result, Young: fresh, afterMerge: whole, Rest: rest}, "", " ")
 	if err != nil {
 		return fail.Wrap(err, codeRead, "write the plan")
 	}
 	return writeFile(*out, data)
+}
+
+// selectorBuildList is buildList with the modules the selector itself is
+// built with: the selector is built from the tree under test, and must know
+// its own modules to say none of them moved. Where a module file landed after
+// the map's commit, the versions of the change's base are held against the
+// tree under test as well: one that the landing moved and the change moved
+// back is the map's. Not so where nothing that landed stays, for the tree under
+// test is the recorded one then, but for what the change does beside.
+func selectorBuildList(g *git, src *trees, w world, changes []testimpact.Change) *testimpact.BuildList {
+	list := buildList(g, src, changes)
+	if list != nil && list.Problem == "" && slices.ContainsFunc(src.since, saysVersions) && slices.ContainsFunc(src.since, src.stays) {
+		from := *src
+		from.base = src.changeBase
+		since := buildList(g, &from, changes)
+		list.Problem = since.Problem
+		for _, moved := range since.Moved {
+			if !slices.ContainsFunc(list.Moved, func(m testimpact.Moved) bool { return m.Path == moved.Path }) {
+				list.Moved = append(list.Moved, moved)
+			}
+		}
+	}
+	if list == nil || list.Problem != "" {
+		return list
+	}
+	selector, ok := []string(nil), false
+	if w.links != nil {
+		selector, ok = w.links()
+	}
+	if !ok {
+		list = &testimpact.BuildList{Problem: "the selector cannot read what it is built with, so it cannot say that no module of its own moved"}
+	}
+	list.Selector = selector
+	return list
 }
 
 // recordingPlan is a plan as plan writes it: the selection's plan and, for
@@ -526,6 +659,8 @@ type recordingPlan struct {
 	Young *youngMap `json:"young,omitempty"`
 	// What plan -every added (missed.go).
 	afterMerge
+	// Rest is what plan -rest added (rest.go); nil for any other plan.
+	Rest *restPlan `json:"rest,omitempty"`
 }
 
 // youngMap is a map recorded less than the least age ago.
@@ -651,58 +786,104 @@ func phase(module string, spread time.Duration) time.Duration {
 }
 
 // shardSeconds is what one shard of a recording is given, in seconds of
-// tests as recorded: a recording runs each test in a process of its own
-// with coverage, several times that on a CI machine.
+// tests as recorded (recordingShards). What a shard costs beside its tests,
+// the listing of the module's packages and the writing of its map, is paid
+// once for each, and a package cut over two of them is built in both: a
+// recording is dealt over no more shards than its tests fill.
 const shardSeconds = 300
 
-// unrecordedSeconds is what a test the map does not hold counts for.
+// unrecordedSeconds is what a test counts for that no recording has a time
+// of: one the map does not hold, and every test without a map. Nothing is
+// known of such a test, and a module recorded for the first time is dealt
+// over several shards rather than left in one that may be long.
 const unrecordedSeconds = 10
 
-// recordingSeconds is what a recording of the plan is taken to cost, in
-// seconds of tests as recorded: a plan of every test counts the seconds the
-// map before holds, and at least what its tests count for without one.
-// Where the plan says what each test cost (Plan.Costs), a test that was
-// recorded beside others counts for its share of the time they took
-// together (Cost.Wall), not for its own time, which was longer for the
-// tests beside it: a recording that ran its tests side by side is over
-// sooner, and needs fewer shards.
-func recordingSeconds(p testimpact.Plan) int64 {
+// processMillis is what a recording takes for each test beside the time the
+// map holds of it, in which its process's start and end are: the reading of
+// its coverage profile and the choice of the next test. Measured over the
+// recordings of a large workspace, as what they took longer than the map
+// says their tests did together (Cost.Wall): one or two hundredths of the
+// tests' time, and more only where each profile lists the code of a whole
+// server.
+const processMillis = 20
+
+// recordingMillis is what a recording of the plan is taken to cost, in
+// milliseconds of tests as recorded: each test counts for what the map says
+// its own recording took, and for its process, and one no recording has a
+// time of for unrecordedSeconds. Where the plan says what each test cost
+// (Plan.Costs), a test that was recorded beside others counts for its share
+// of the time they took together (Cost.Wall), not for its own time, which
+// was longer for the tests beside it: a recording that ran its tests side by
+// side is over sooner, and needs fewer shards.
+//
+// A plan of every test that does not say what each test cost counts what
+// the map holds of all of them together, or unrecordedSeconds for each where
+// that is more: which of them the map holds no time of is not known.
+func recordingMillis(p testimpact.Plan) int64 {
+	const unrecorded = unrecordedSeconds * 1000
 	if p.Mode == testimpact.ModeFull {
-		millis := p.Millis
-		if len(p.Costs) > 0 {
-			millis = 0
-			for _, cost := range p.Costs {
-				millis += cost.Wall()
+		if len(p.Costs) == 0 {
+			return max(p.Millis, int64(p.Tests)*unrecorded)
+		}
+		millis := int64(max(p.Tests-len(p.Costs), 0)) * unrecorded
+		for _, cost := range p.Costs {
+			if took := cost.Wall(); took > 0 {
+				millis += took + processMillis
+			} else {
+				millis += unrecorded
 			}
 		}
-		return max(millis/1000, int64(p.Tests)*unrecordedSeconds)
+		return millis
 	}
-	millis, unrecorded := p.PickedMillis, int64(0)
+	millis := p.PickedMillis
 	for _, pick := range p.Picks {
 		if pick.Millis == 0 {
-			unrecorded += unrecordedSeconds
+			millis += unrecorded
 			continue
 		}
+		millis += processMillis
 		if cost, known := p.Costs[pick.Package+" "+pick.Name]; known && cost.Wall() > 0 && cost.Wall() < pick.Millis {
 			millis -= pick.Millis - cost.Wall()
 		}
 	}
-	return max(millis, 0)/1000 + unrecorded
+	return max(millis, 0)
 }
 
-// recordingShards numbers the shards a recording of the plan is dealt
-// over: as many as its tests fill, at most most, and none for a plan with
-// no test to record: nothing is installed, generated or started for it.
-func recordingShards(p testimpact.Plan, most int) []int {
-	if p.Mode == testimpact.ModeEmpty || (p.Mode == testimpact.ModeFull && p.Tests == 0) {
-		return []int{}
+// recordingShards numbers the shards a recording of the plan is dealt over
+// and says what each holds (testimpact.ShardLoads): as many as its tests
+// fill at shardSeconds each, but at most most, and no more than there are
+// tests; none for a plan with no test to record: nothing is installed,
+// generated or started for it. m is the map the plan was made from, nil
+// without one, and tests are the tests to record (toRecord).
+//
+// A package that fits into a shard is dealt whole, so a shard may hold more
+// than its even part of the recording. Where that is more than shardSeconds,
+// the recording is dealt over one shard more, until none holds more but one
+// of a single test, or there are most.
+func recordingShards(p testimpact.Plan, m *testimpact.Map, tests map[string][]string, most int) ([]int, []testimpact.ShardLoad) {
+	held := 0
+	for _, names := range tests {
+		held += len(names)
 	}
-	count := int(min(max((recordingSeconds(p)+shardSeconds-1)/shardSeconds, 1), int64(most)))
+	most = min(most, held)
+	if most == 0 {
+		return []int{}, []testimpact.ShardLoad{}
+	}
+	const given = shardSeconds * 1000
+	over := func(load testimpact.ShardLoad) bool {
+		return load.Tests > 1 && load.Millis+int64(load.Tests)*processMillis > given
+	}
+	count := int(min(max((recordingMillis(p)+given-1)/given, 1), int64(most)))
+	loads := testimpact.ShardLoads(m, tests, count)
+	for count < most && slices.ContainsFunc(loads, over) {
+		count++
+		loads = testimpact.ShardLoads(m, tests, count)
+	}
 	numbers := make([]int, count)
 	for i := range numbers {
 		numbers[i] = i
 	}
-	return numbers
+	return numbers, loads
 }
 
 // toRecord are the tests a recording of the plan records, by package
@@ -730,7 +911,7 @@ func shardWeights(p testimpact.Plan, mean int64) []testimpact.ShardLoad {
 	weights := make([]testimpact.ShardLoad, len(p.Shards))
 	if len(p.ShardLoads) != len(p.Shards) {
 		for i := range weights {
-			weights[i].Millis = recordingSeconds(p) * 1000 / int64(len(p.Shards))
+			weights[i].Millis = recordingMillis(p) / int64(len(p.Shards))
 		}
 		return weights
 	}
@@ -777,26 +958,29 @@ func readMap(file string) (*testimpact.Map, string) {
 
 // readLevels reads the shared level file for a plan of module from the map
 // of mapCommit: its levels by the scope's key, and where it gives none,
-// every rule at its widest and why (no file, one of another format, module
-// or map commit). A file that is not JSON, or names a rule or a level this
-// version does not know, fails with testimpact.CodeLevels.
-func readLevels(file, module, mapCommit string, scope testimpact.TrustScope) (testimpact.Levels, string, *testimpact.LevelFrom, error) {
+// every rule at its widest and why (no file, one that cannot be read, one
+// of another format, module or map commit). A file that is not JSON, or
+// names a rule or a level this version does not know (a newer version's
+// may), is set aside as fetch -levels-out sets it aside, by the same
+// testimpact.ReadLevelFile: every rule is at its widest, the plan says why,
+// and its levels name no file they were read from (PlanLevels.From).
+func readLevels(file, module, mapCommit string, scope testimpact.TrustScope) (testimpact.Levels, string, *testimpact.LevelFrom) {
 	if file == "" {
-		return testimpact.Levels{}, "no level file was given (-levels)", nil, nil
+		return testimpact.Levels{}, "no level file was given (-levels)", nil
 	}
 	data, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
-		return testimpact.Levels{}, "the level file " + file + " is not there (none published yet, or none fetched)", nil, nil
+		return testimpact.Levels{}, "the level file " + file + " is not there (none published yet, or none fetched)", nil
 	}
 	if err != nil {
-		return testimpact.Levels{}, "the level file " + file + " cannot be read: " + err.Error(), nil, nil
+		return testimpact.Levels{}, "the level file " + file + " cannot be read: " + err.Error(), nil
 	}
 	f, err := testimpact.ReadLevelFile(data, file)
 	if err != nil {
-		return testimpact.Levels{}, "", nil, err
+		return testimpact.Levels{}, "the level file " + file + " is set aside: " + err.Error(), nil
 	}
 	shared, problem := f.Shared(module, mapCommit, scope)
-	return shared, problem, &testimpact.LevelFrom{MapCommit: f.MapCommit, SHA256: f.Digest}, nil
+	return shared, problem, &testimpact.LevelFrom{MapCommit: f.MapCommit, SHA256: f.Digest}
 }
 
 // writeFile writes a file whole and renames it into place.
@@ -824,8 +1008,35 @@ func runPlan(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 	planFile := flags.String("plan", "", "the plan (testimpact plan -out)")
 	dryRun := flags.Bool("n", false, "print the commands and run nothing")
 	count := flags.Int("count", 1, "go test's -count, 1 or more: each picked test runs that many times and is never answered from Go's test cache")
+	only := flags.String("packages", "", "run only the picked tests of these package directories under the root, separated by commas, each one the plan picks tests in (default: every package of the plan)")
+	variant := variantFlag(flags, "run the picked tests; the plan must be of the same variant (plan -variant),")
+	rest := flags.Bool("rest", false, "run the tests that a plan made with plan -rest leaves out of the recording, and write how each ended to -out for testimpact merge; -packages then takes the rest of each package whole, whatever its shard, and -variant runs it in that variant's pass")
+	shardText := flags.String("shard", "", "with -rest: run what the plan deals to shard k of n, as k/n (default: 0/1)")
+	printed := flags.Bool("printed", false, "with -rest: keep in that file the end of what each failed test printed, as record -printed does")
+	out := flags.String("out", "", "with -rest: write how each test ended to this file; testimpact merge takes it among the shards")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
+	}
+	if !*rest && (*shardText != "" || *out != "" || *printed) {
+		return fail.New(entry.CodeUsage, "run takes -shard, -printed and -out with -rest alone")
+	}
+	// -packages given, even empty, names the packages to run; left out, the
+	// plan runs whole.
+	var listed []string
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "packages" {
+			listed = []string{}
+		}
+	})
+	if listed != nil {
+		for dir := range strings.SplitSeq(*only, ",") {
+			if strings.TrimSpace(dir) == "" {
+				return fail.Newf(entry.CodeUsage, "testimpact run -packages %q names an empty package: it takes package directories under the root, separated by commas, such as libs/payments/fees", *only)
+			}
+			if dir = path.Clean(dir); !contains(listed, dir) {
+				listed = append(listed, dir)
+			}
+		}
 	}
 	// A picked test runs: the plan picked it because the change reaches it,
 	// and Go's test cache keys a result by the test's binary, its arguments,
@@ -842,6 +1053,11 @@ func runPlan(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 	if err != nil {
 		return err
 	}
+	if *rest {
+		return runRest(ctx, w, cfg, restFlags{
+			root: *root, plan: *planFile, shard: cmp.Or(*shardText, "0/1"), out: *out, packages: listed, variant: *variant, count: *count, dryRun: *dryRun, printed: *printed,
+		}, stdout, stderr)
+	}
 	data, err := os.ReadFile(*planFile)
 	if err != nil {
 		return fail.Wrap(err, codeRead, "read the plan "+*planFile)
@@ -852,6 +1068,20 @@ func runPlan(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 	}
 	if p.Mode != testimpact.ModePicked {
 		return fail.Newf(entry.CodeUsage, "the plan's mode is %q: run takes a picked plan; a full plan runs the module's own target", p.Mode)
+	}
+	// A plan counts the tests of one pass's build: it runs in that pass
+	// alone, built with its tags, in an environment that sets its
+	// variables.
+	if p.Variant != *variant {
+		switch {
+		case p.Variant == "":
+			return fail.Newf(entry.CodeUsage, "run -variant %s: the plan is of the plain pass; plan it with -variant %s", *variant, *variant)
+		default:
+			return fail.Newf(entry.CodeUsage, "the plan is of the variant %s: run it with -variant %s", p.Variant, p.Variant)
+		}
+	}
+	if cfg, err = forVariant(cfg, *variant, "run", w.getenv, true); err != nil {
+		return err
 	}
 	// The plan is a file: where go test runs and on what is checked against
 	// the workspace, not taken from it.
@@ -869,8 +1099,14 @@ func runPlan(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 			}
 		}
 	}
+	runs := p.Runs
+	if listed != nil {
+		if runs, err = runsOf(p, listed); err != nil {
+			return err
+		}
+	}
 	failed := 0
-	for _, r := range p.Runs {
+	for _, r := range runs {
 		goArgs := []string{"test", "-count=" + strconv.Itoa(*count)}
 		if tags := cfg.Build.Tags; len(tags) > 0 {
 			// The tests are built as the config's build section says.
@@ -886,9 +1122,52 @@ func runPlan(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 		}
 	}
 	if failed > 0 {
-		return fail.Newf(codeFailed, "tests failed in %d of %d go test calls", failed, len(p.Runs))
+		return fail.Newf(codeFailed, "tests failed in %d of %d go test calls", failed, len(runs))
 	}
 	return nil
+}
+
+// runsOf returns the go test calls of a picked plan that test the listed
+// package directories (under the root, as the plan's picks name them), each
+// call with only those of its packages. A call's pattern stays as it is: a
+// package shares a call only when no name of the call is an unpicked test of
+// it (testimpact.Plan.GoRuns), so the pattern runs exactly the picked tests
+// of whichever of its packages remain. A listed package that no call of the
+// plan tests is refused: a typo, or a package whose tests the plan did not
+// pick, would otherwise run nothing and pass.
+func runsOf(p testimpact.Plan, listed []string) ([]testimpact.Run, error) {
+	// dirOf turns a call's package, ./<dir> under the module, into the
+	// package's directory under the root.
+	dirOf := func(pkg string) string {
+		return path.Join(p.Module, strings.TrimPrefix(pkg, "./"))
+	}
+	var known []string
+	for _, r := range p.Runs {
+		for _, pkg := range r.Packages {
+			if dir := dirOf(pkg); !contains(known, dir) {
+				known = append(known, dir)
+			}
+		}
+	}
+	for _, dir := range listed {
+		if !contains(known, dir) {
+			sort.Strings(known)
+			return nil, fail.Newf(entry.CodeUsage, "testimpact run -packages names %q, a package the plan picks no test in: it takes package directories under the root, and the plan's are %s", dir, strings.Join(known, ", "))
+		}
+	}
+	var runs []testimpact.Run
+	for _, r := range p.Runs {
+		kept := testimpact.Run{Pattern: r.Pattern}
+		for _, pkg := range r.Packages {
+			if contains(listed, dirOf(pkg)) {
+				kept.Packages = append(kept.Packages, pkg)
+			}
+		}
+		if len(kept.Packages) > 0 {
+			runs = append(runs, kept)
+		}
+	}
+	return runs, nil
 }
 
 // shellLine joins args as a shell would read them back.
@@ -917,6 +1196,7 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	planFile := flags.String("plan", "", "the plan the shards were recorded by: a plan of every test carries no test, a plan of none needs no shard")
 	recordedFile := flags.String("recorded", "", "write which tests the shards hold, and which of them failed, to this file (testimpact backstop)")
 	testsFile := flags.String("tests", "", "with -previous: the tests of the tree, as plan -tests takes them, for tests that are no Go tests; default: the Go tests of the module's test files")
+	forgetFile := flags.String("forget-sometimes", "", "a file of functions, one <file>#<function> a line, whose marks as executed only sometimes the map drops: once, for marks a change of the recorder made")
 	out := flags.String("out", "", "write the map to this file")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
@@ -929,24 +1209,21 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 		return err
 	}
 	g := &git{ctx: ctx, root: *root, programs: w.programs}
-	var p *testimpact.Plan
+	var p *recordingPlan
 	var picked map[string][]string
 	if *planFile != "" {
-		if p, picked, err = readPlan(*planFile); err != nil {
+		if p, picked, err = readRecordingPlan(*planFile); err != nil {
 			return err
 		}
 	}
-	var shards []*testimpact.Map
-	for _, file := range flags.Args() {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			return fail.Wrap(err, codeRead, "read the shard "+file)
-		}
-		shard, err := testimpact.ReadBytes(data)
-		if err != nil {
-			return err
-		}
-		shards = append(shards, shard)
+	// The shards' maps, and what the plain runs beside them came to
+	// (testimpact run -rest).
+	shards, ran, err := splitResults(flags.Args(), os.ReadFile)
+	if err != nil {
+		return err
+	}
+	if p == nil && len(shards) == 0 {
+		return fail.New(entry.CodeUsage, "merge takes -out <map> and the shard files")
 	}
 	var m *testimpact.Map
 	if len(shards) == 0 {
@@ -967,6 +1244,9 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	if p != nil && p.Module != m.Module {
 		return fail.Newf(entry.CodeUsage, "the plan is of the module %q, the recording of %q", p.Module, m.Module)
 	}
+	if err := checkRan(ran, p, m.Module, m.Commit); err != nil {
+		return err
+	}
 	fresh := m
 	all := p == nil || picked == nil
 	if all && len(shards) == 0 {
@@ -979,8 +1259,10 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 		// Every test was recorded: the map says so.
 		m.FullCommit, m.FullAt = m.Commit, now
 	}
+	var before *testimpact.Map
 	if *previous != "" {
-		before, problem := readMap(*previous)
+		var problem string
+		before, problem = readMap(*previous)
 		switch {
 		case before != nil && !g.hasCommit(before.Commit):
 			// A trunk that was rewritten: the map before is of a commit
@@ -990,13 +1272,18 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 				return fail.New(codeGit, "the map before is of "+before.Commit+", which is not in this clone, and the recording is not of every test")
 			}
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: the map before is of %s, which is not in this clone: nothing is kept from it\n", m.Module, before.Commit)
+			before = nil
 		case before != nil:
-			carried, err := carry(cfg, g, *root, before, m, all, picked, *testsFile)
+			var relinked []string
+			if p != nil {
+				relinked = p.Relinked
+			}
+			carried, err := carry(cfg, g, *root, before, m, all, picked, relinked, *testsFile)
 			if err != nil {
 				return err
 			}
 			if all {
-				carried.FullCommit, carried.FullAt = m.Commit, now
+				carried.FullCommit, carried.FullAt, carried.RanCommit = m.Commit, now, ""
 			}
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: %d tests recorded at %s, %d carried from the map of %s\n", m.Module, len(m.Tests), m.Commit, len(carried.Tests)-len(m.Tests), before.Commit)
 			m = carried
@@ -1010,18 +1297,52 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	// Every map merge writes says when: a recorded one and one carried to
 	// the landing's commit alike (plan -min-age reads it).
 	m.RecordedAt = now
+	var rest *restDone
+	if p != nil && p.Rest != nil {
+		if rest, err = restOf(cfg, g, *root, m, before, fresh, p, shards, ran); err != nil {
+			return err
+		}
+		rest.print(m.Module, p.Rest.Tests, stdout)
+	}
+	if *forgetFile != "" {
+		keys, err := readForget(*forgetFile)
+		if err != nil {
+			return err
+		}
+		dropped := m.ForgetSometimes(keys)
+		_, _ = fmt.Fprintf(stdout, "testimpact: %s: %d of %d listed functions no longer marked as executed only sometimes\n", m.Module, dropped, len(keys))
+	}
 	if *recordedFile != "" {
-		done := recordedTests{Commit: fresh.Commit}
+		done := recordedTests{Commit: fresh.Commit, Rest: rest}
+		seed := func(id, failure string) {
+			if failure == "" {
+				return
+			}
+			if done.SeedFailures == nil {
+				done.SeedFailures = map[string]string{}
+			}
+			done.SeedFailures[id] = failure
+		}
 		for _, t := range fresh.Tests {
 			done.Recorded = append(done.Recorded, t.ID())
 			if !t.Passed {
 				done.Failed = append(done.Failed, t.ID())
-			}
-			if !t.Passed && t.SeedFailure != "" {
-				if done.SeedFailures == nil {
-					done.SeedFailures = map[string]string{}
+				seed(t.ID(), t.SeedFailure)
+				if t.Output != "" {
+					if done.Outputs == nil {
+						done.Outputs = map[string]string{}
+					}
+					done.Outputs[t.ID()] = t.Output
 				}
-				done.SeedFailures[t.ID()] = t.SeedFailure
+			}
+		}
+		if rest != nil {
+			// A test that failed plainly is one of the failed ones.
+			for _, id := range slices.Sorted(maps.Keys(rest.Failed)) {
+				if !slices.Contains(done.Failed, id) {
+					done.Failed = append(done.Failed, id)
+				}
+				seed(id, rest.Failed[id].Seed)
 			}
 		}
 		data, err := json.MarshalIndent(done, "", " ")
@@ -1032,13 +1353,35 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 			return err
 		}
 	}
-	// A failure in Seed is the recording's to judge (backstop), not the
-	// map's to keep. It is cleared after the recorded tests are written:
+	// A failure in Seed is the recording's to judge (backstop), and what a
+	// failed test printed is tell's to show, not the map's to keep. Both are
+	// cleared after the recorded tests are written:
 	// without a map before, the map is the recording itself (fresh).
 	for i := range m.Tests {
-		m.Tests[i].SeedFailure = ""
+		m.Tests[i].SeedFailure, m.Tests[i].Output = "", ""
 	}
 	return writeMap(m, *out, stdout)
+}
+
+// readForget reads the functions of merge -forget-sometimes: one key a
+// line, "<file>#<function>"; blank lines are left out.
+func readForget(file string) ([]string, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fail.Wrap(err, codeRead, "read the functions to forget "+file)
+	}
+	var keys []string
+	for line := range strings.Lines(string(data)) {
+		key := strings.TrimSpace(line)
+		if key == "" {
+			continue
+		}
+		if !strings.Contains(key, "#") {
+			return nil, fail.Newf(entry.CodeUsage, "%s: %q is no function: one <file>#<function> a line", file, key)
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
 }
 
 // recordedTests is what a recording's shards hold: merge writes it,
@@ -1050,6 +1393,13 @@ type recordedTests struct {
 	// SeedFailures are how the failed tests that failed in Seed failed
 	// there (testimpact.SeedFailure), by "<package> <name>".
 	SeedFailures map[string]string `json:"seedFailures,omitempty"`
+	// Outputs are what is kept of what each failed test printed (kept), by
+	// "<package> <name>": tell shows it in its issue.
+	Outputs map[string]string `json:"outputs,omitempty"`
+	// Rest is what the plain runs of the tests the plan left out came to
+	// (plan -rest, rest.go); nil for the recording of any other plan. The
+	// tests that failed plainly are in Failed too.
+	Rest *restDone `json:"rest,omitempty"`
 }
 
 // readPlan reads a plan and the tests it picks, by package; nil for a plan
@@ -1113,6 +1463,12 @@ func readRecordingPlan(file string) (*recordingPlan, map[string][]string, error)
 // (inherited)". The classes change no verdict and not the exit status; a
 // file that cannot be read, or is of another recording, is said so and
 // passed over.
+//
+// Each failed test that would be a MISS runs again first, in the root at
+// the recording's commit (recordedonly.go): one that passes under go test
+// -run and fails again under the recorder failed only when recorded. It is
+// printed as a warning with what the recorder printed, counted apart, and
+// is no MISS; anything that cannot tell keeps the MISS.
 func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("testimpact backstop", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -1124,6 +1480,8 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	testsFile := flags.String("tests", "", "the tests of the tree, as plan -tests takes them, for tests that are no Go tests")
 	selectionsFile := flags.String("selections", "", "what the gate's merge-queue runs selected for the landings since the recording before (testimpact selections): a failed test is held against them, pull request by pull request")
 	attributionPath := flags.String("attribution", "", "what testimpact attribute said of the recording's failed tests: each one's class is printed beside its verdict, which it does not change")
+	confirm := flags.Int("confirm", confirmMost, "how many failed tests that would be a MISS run again at most, at the recording's commit in the root (go test -run, then the recorder), before they count: one that passes under go test -run and fails again under the recorder failed only when recorded, and is no MISS; 0 runs none, and each stays a MISS")
+	confirmWithin := flags.Duration("confirm-budget", confirmBudget, "the time those runs again may take; a test whose run is past it stays a MISS")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
@@ -1165,6 +1523,9 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 		}
 	}
 	sort.Strings(due)
+	if whole.Rest != nil && done.Rest == nil {
+		return fail.Newf(entry.CodeUsage, "the plan %s leaves tests to run plainly, and %s says nothing of them: testimpact merge -plan writes it", *planFile, *recordedFile)
+	}
 	var lost, missed []string
 	// answered are the failed tests a stand-in for Seed answered for, each
 	// with the stand-in (testimpact.SeedAnswer).
@@ -1209,6 +1570,35 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 			}
 			missed = append(missed, id)
 		}
+	case whole.Rest != nil && picked != nil:
+		// The rest ran plainly beside the plan's picks: what the plan left
+		// out and that failed.
+		for _, id := range done.Failed {
+			if _, isPick := whole.reasonOf(id); isPick {
+				continue
+			}
+			if standIn := testimpact.SeedAnswer(id, done.SeedFailures[id], p.SeedStandIns, p.SeedDropped, done.SeedFailures); standIn != "" {
+				answered[id] = standIn
+				continue
+			}
+			missed = append(missed, id)
+		}
+	}
+	var plain map[string]plainFailure
+	if done.Rest != nil {
+		plain = done.Rest.Failed
+	}
+	// A test that would be a MISS runs again: one that failed only when
+	// recorded is no MISS (recordedonly.go).
+	only, stays, err := confirmMisses(ctx, w, cfg, *root, *configFile, p.Module, done.Commit, missed, plain, *confirm, *confirmWithin, stdout)
+	if err != nil {
+		return err
+	}
+	if held != nil {
+		held.recordedOnly(only)
+		missed = held.missed()
+	} else {
+		missed = slices.DeleteFunc(missed, func(id string) bool { _, ok := only[id]; return ok })
 	}
 	var text, mark strings.Builder
 	_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop at %s: %d of %d tests that were to be recorded were recorded, %d were not, %d failed\n", p.Module, done.Commit, len(due)-len(lost), len(due), len(lost), len(done.Failed))
@@ -1217,27 +1607,46 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 		_, _ = fmt.Fprintf(&text, "testimpact: not recorded: %s\n", id)
 		_, _ = fmt.Fprintf(&mark, "- not recorded `%s`\n", id)
 	}
+	if done.Rest != nil && whole.Rest != nil {
+		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: %d of %d tests of the rest ran plainly, %d were not judged\n", p.Module, len(done.Rest.Ran), whole.Rest.Tests, done.Rest.unjudged())
+		_, _ = fmt.Fprintf(&mark, "**%d of %d** tests that the plan left out of the recording ran plainly, **%d were not judged**.\n\n", len(done.Rest.Ran), whole.Rest.Tests, done.Rest.unjudged())
+		done.Rest.printUnjudged(p.Module, &text, &mark)
+	}
 	if unread != "" {
 		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: what the %s selected before the merge was not read (%s): the recording is held against its own plan\n", p.Module, cfg.GateName(), unread)
 	}
 	if unattributed != "" {
 		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: the attribution was not read (%s): no class is printed\n", p.Module, unattributed)
 	}
+	for _, line := range stays {
+		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: %s\n", p.Module, line)
+	}
 	switch {
 	case held != nil:
 		held.print(&text, &mark)
 	case p.Instead == nil && picked == nil:
 		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: every test was to be recorded, with no plan to hold the recording against\n", p.Module)
+	case whole.Rest != nil && picked != nil:
+		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: the tests the plan for the changes since the map's commit %s left out ran plainly beside its %d picks; %d MISS%s\n", p.Module, p.MapCommit, len(p.Picks), len(missed), onlyCount(len(only)))
+		_, _ = fmt.Fprintf(&mark, "The tests the plan for the changes since the map's commit `%s` left out ran plainly beside its %d picks. **MISS: %d** (a test that failed and that the plan had not picked)%s.\n\n", p.MapCommit, len(p.Picks), len(missed), onlyCount(len(only)))
 	case p.Instead == nil:
 		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: the recording is of the plan's own picks: nothing to hold it against\n", p.Module)
 	default:
-		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: every test was to be recorded in place of a plan of %d tests for the changes since the map's commit %s; %d MISS\n", p.Module, len(p.Instead.Picks), p.Instead.Since, len(missed))
-		_, _ = fmt.Fprintf(&mark, "Every test was to be recorded in place of a plan of %d tests for the changes since the map's commit `%s`. **MISS: %d** (a test that failed and that the plan had not picked).\n\n", len(p.Instead.Picks), p.Instead.Since, len(missed))
+		_, _ = fmt.Fprintf(&text, "testimpact: %s: backstop: every test was to be recorded in place of a plan of %d tests for the changes since the map's commit %s; %d MISS%s\n", p.Module, len(p.Instead.Picks), p.Instead.Since, len(missed), onlyCount(len(only)))
+		_, _ = fmt.Fprintf(&mark, "Every test was to be recorded in place of a plan of %d tests for the changes since the map's commit `%s`. **MISS: %d** (a test that failed and that the plan had not picked)%s.\n\n", len(p.Instead.Picks), p.Instead.Since, len(missed), onlyCount(len(only)))
+		for _, id := range slices.Sorted(maps.Keys(only)) {
+			printRecordedOnly(&text, &mark, p.Module, id, classTag(classes, id), "the plan for the changes since the map's commit had not picked it", only[id])
+		}
 	}
 	for _, id := range missed {
 		if held != nil {
 			// held.print named each with its pull requests and its rule.
 			break
+		}
+		if how, plainly := plain[id]; plainly {
+			_, _ = fmt.Fprintf(&text, "testimpact: MISS%s %s: the plan for the changes since the map's commit had not picked it. %s\n", classTag(classes, id), id, how.text(id))
+			_, _ = fmt.Fprintf(&mark, "- MISS%s `%s`: %s\n", classTag(classes, id), id, how.text(id))
+			continue
 		}
 		_, _ = fmt.Fprintf(&text, "testimpact: MISS%s %s: it failed in the recording of every test, and the plan for the changes since the map's commit had not picked it\n", classTag(classes, id), id)
 		_, _ = fmt.Fprintf(&mark, "- MISS%s `%s`\n", classTag(classes, id), id)
@@ -1271,7 +1680,11 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 // shards do not hold (its shard was lost) is not carried: what the map
 // before says of it is what the landing changed. The map then does not hold
 // it, and a test the map does not hold is always selected.
-func carry(cfg *testimpact.Config, g *git, root string, before, fresh *testimpact.Map, all bool, picked map[string][]string, testsFile string) (*testimpact.Map, error) {
+//
+// relinked are the test packages whose binaries link more than the map
+// before lists (testimpact.Plan.Relinked). Where no shard says what the
+// binaries link now, no test of these packages is carried either.
+func carry(cfg *testimpact.Config, g *git, root string, before, fresh *testimpact.Map, all bool, picked map[string][]string, relinked []string, testsFile string) (*testimpact.Map, error) {
 	src := &trees{git: g, root: root, base: before.Commit, cfg: cfg}
 	head, err := src.testsOrGiven(fresh.Module, testsFile)
 	if err != nil {
@@ -1279,6 +1692,11 @@ func carry(cfg *testimpact.Config, g *git, root string, before, fresh *testimpac
 	}
 	for dir, names := range picked {
 		head[dir] = slices.DeleteFunc(head[dir], func(name string) bool { return contains(names, name) })
+	}
+	if len(fresh.Linked) == 0 {
+		for _, dir := range relinked {
+			delete(head, dir)
+		}
 	}
 	changes, err := g.changes(before.Commit, "")
 	if err != nil {
@@ -1308,10 +1726,28 @@ func carry(cfg *testimpact.Config, g *git, root string, before, fresh *testimpac
 		names, changed := now[file]
 		return changed && !names[name]
 	}
+	if len(fresh.Packages) == 0 {
+		// Nothing was recorded, so nobody read the code outside the
+		// repository, generated from sources that the landing may have
+		// changed: Carry takes what the map before says of it. The module
+		// prefix tells which packages are the workspace's own; where nothing
+		// says that, the map says nothing of that code from now on.
+		with := *cfg
+		if needPrefix(&with, root) == nil {
+			before.Methods = before.MethodsAfter(&with, changes, src)
+		} else {
+			before.Methods = nil
+		}
+	}
 	if g.failed != nil {
 		return nil, g.failed
 	}
-	return testimpact.Carry(cfg, before, fresh, all, head, gone, known)
+	m, err := testimpact.Carry(cfg, before, fresh, all, head, gone, known)
+	if err != nil {
+		return nil, err
+	}
+	m.ForgetSometimes(testimpact.Rewritten(testimpact.Input{Module: m.Module, Config: cfg, Map: m, Tests: head, Source: src, Changes: changes}, before, fresh))
+	return m, nil
 }
 
 func writeMap(m *testimpact.Map, file string, stdout io.Writer) error {
@@ -1366,13 +1802,15 @@ const maxArtifactPages = 10
 // recordings run back to back, so the newest map trails the newest
 // artifacts by about one recording; twenty leaves room for the pushes of a
 // busy hour and a recording that published nothing. Past it fetch fails as
-// it does without a map: every test runs. A fetch so sends at most 31
-// requests (ten pages, twenty runs and the archive it takes); an archive
+// it does without a map: every test runs. A fetch so asks at most 31
+// questions (ten pages, twenty runs and the archive it takes); an archive
 // refused because its map names another commit or module than its run,
-// which only a run that passed every check can hold, adds one each.
+// which only a run that passed every check can hold, adds one each. A
+// question GitHub answers of its own trouble is put up to tries times
+// (askGitHubAgain), so the requests sent are at most three times that.
 const maxRunLookups = 20
 
-func fetch(ctx context.Context, args []string, getenv func(string) string, transport http.RoundTripper, stdout, stderr io.Writer) error {
+func fetch(ctx context.Context, args []string, w world, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("testimpact fetch", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	repo := flags.String("repo", "", "the repository, owner/name")
@@ -1408,34 +1846,18 @@ func fetch(ctx context.Context, args []string, getenv func(string) string, trans
 	case *workflow == "":
 		return fail.New(entry.CodeUsage, "fetch takes -workflow <file>, or the config's github.mapWorkflow: the workflow file whose runs publish the map")
 	}
-	token := secret.FromString(getenv(tokenVariable))
+	token := secret.FromString(w.getenv(tokenVariable))
 	defer token.Wipe()
 	if token.IsEmpty() {
 		return fail.New(entry.CodeUsage, "set "+tokenVariable+" to a token that may read the repository's artifacts; a token is never a flag")
 	}
-	client := &http.Client{Transport: transport, Timeout: requestTimeout}
+	client := &http.Client{Transport: w.transport, Timeout: requestTimeout}
 	// get returns GitHub's answer and the URL of the next page its Link
-	// header names, or "".
+	// header names, or "". An answer of GitHub's own trouble is asked for
+	// again after a short wait (askGitHubAgain): one 500 would otherwise
+	// leave the job without a map, running every test of the module.
 	get := func(target string) ([]byte, string, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-		if err != nil {
-			return nil, "", fail.Wrap(err, codeFetch, "build the request")
-		}
-		req.Header.Set("Authorization", "Bearer "+string(token.Reveal()))
-		req.Header.Set("Accept", "application/vnd.github+json")
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, "", fail.Wrap(err, codeFetch, "ask GitHub")
-		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != http.StatusOK {
-			return nil, "", fail.Newf(codeFetch, "GitHub answered %d", resp.StatusCode)
-		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
-		if err != nil {
-			return nil, "", fail.Wrap(err, codeFetch, "read GitHub's answer")
-		}
-		return body, nextLink(resp.Header.Get("Link")), nil
+		return askGitHubAgain(ctx, w.clock, client, token, target)
 	}
 	name := cfg.GitHub.MapArtifact + testimpact.Slug(path.Clean(filepath.ToSlash(*module)))
 	type artifact struct {
@@ -1689,7 +2111,8 @@ type git struct {
 	ctx      context.Context
 	root     string
 	programs programs
-	// failed is the first time git gave no answer about a file (show).
+	// failed is the first time git gave no answer about a file (show,
+	// listCommit).
 	failed error
 }
 
@@ -1813,24 +2236,68 @@ func (g *git) show(rev, file string) []byte {
 
 // trees answers testimpact.Source: the map's commit from git, the tree
 // under test from the files under root, or from git when head names a
-// commit.
+// commit. With a change's base, it reads that from git too
+// (testimpact.BaseSource).
 type trees struct {
 	git        *git
 	root       string
 	base, head string
-	listed     map[string][]string
+	// changeBase is the change's base (plan -base); empty without one.
+	changeBase string
+	// listed is what stands directly in each directory listed so far (files):
+	// of the commit head in all of them, once the first is asked for.
+	listed map[string][]string
+	// texts are the files of the commit head read so far: a selection asks
+	// for the files of a package once for every change that may reach it.
+	texts map[string][]byte
 	// every is every file of the tree under test, once listed (List).
 	every []string
 	// cfg says which test files declare tests (Config.Built) and where
 	// the fixtures lie (Database.FixturesDir).
 	cfg *testimpact.Config
+	// proven is another run of the change, an earlier commit's (-proven) or
+	// one to come (-full-later); nil without one. buildList asks it.
+	proven *testimpact.Proven
+	// outside are the packages outside the workspace listed so far, by their
+	// import path, for each build of the tests (Outside), and links what each
+	// asked for by itself links, by those that are listed.
+	outside []map[string]*outsidePackage
+	links   map[string]outsideLinks
+	// since are the files that landed between the map's commit and the
+	// change's base (testimpact.Input.Since). selectorBuildList asks them.
+	since []testimpact.Change
+}
+
+// stays reports whether the tree under test has a file that landed otherwise
+// than the map's commit does.
+func (t *trees) stays(c testimpact.Change) bool {
+	return !bytes.Equal(t.Old(c.Path), t.New(c.Path))
 }
 
 func (t *trees) Old(file string) []byte { return t.git.show(t.base, file) }
 
+// Base returns the file as the change's base has it, nil without a base.
+func (t *trees) Base(file string) []byte {
+	if t.changeBase == "" {
+		return nil
+	}
+	return t.git.show(t.changeBase, file)
+}
+
 func (t *trees) New(file string) []byte {
+	if strings.HasPrefix(file, "/") {
+		return t.outsideFile(file)
+	}
 	if t.head != "" {
-		return t.git.show(t.head, file)
+		text, read := t.texts[file]
+		if !read {
+			if t.texts == nil {
+				t.texts = map[string][]byte{}
+			}
+			text = t.git.show(t.head, file)
+			t.texts[file] = text
+		}
+		return text
 	}
 	data, err := os.ReadFile(filepath.Join(t.root, filepath.FromSlash(file)))
 	if err != nil {
@@ -1842,8 +2309,12 @@ func (t *trees) New(file string) []byte {
 // Fixtures lists the fixture files of the tree under test
 // (testimpact.FixtureSource), under the config's Database.FixturesDir: a
 // config without one has fixtures that cannot be listed.
-func (t *trees) Fixtures() ([]string, bool) {
-	dir := t.cfg.Database.FixturesDir
+func (t *trees) Fixtures() ([]string, bool) { return t.FixturesIn(t.cfg.Database.FixturesDir) }
+
+// FixturesIn lists the files of the tree under test under dir, the
+// fixtures directory of one database (testimpact.FixtureDirSource); ""
+// is a directory that cannot be listed.
+func (t *trees) FixturesIn(dir string) ([]string, bool) {
 	if dir == "" {
 		return nil, false
 	}
@@ -1876,23 +2347,30 @@ func (t *trees) Fixtures() ([]string, bool) {
 	return files, true
 }
 
-// files lists the files directly in dir of the tree under test.
+// files lists the files directly in dir of the tree under test. Of a commit
+// it is what git ls-tree says of the directory, which names the directories in
+// it beside the files. A selection may ask for the directory of every package:
+// git, a process of its own each time, is started once for all those of a
+// commit. Where it gives no answer, a directory reads as empty, and failed
+// says so (show).
 func (t *trees) files(dir string) []string {
+	if strings.HasPrefix(dir, "/") {
+		return t.outsideFiles(dir)
+	}
+	if t.head != "" {
+		if t.listed == nil {
+			t.listCommit()
+		}
+		return t.listed[path.Clean(dir+"/")]
+	}
 	if files, ok := t.listed[dir]; ok {
 		return files
 	}
 	var files []string
-	if t.head != "" {
-		out, err := t.git.output("ls-tree", "--name-only", "-z", t.head, dir+"/")
-		if err == nil {
-			files = splitZero(out)
-		}
-	} else {
-		entries, _ := os.ReadDir(filepath.Join(t.root, filepath.FromSlash(dir)))
-		for _, e := range entries {
-			if !e.IsDir() {
-				files = append(files, dir+"/"+e.Name())
-			}
+	entries, _ := os.ReadDir(filepath.Join(t.root, filepath.FromSlash(dir)))
+	for _, e := range entries {
+		if !e.IsDir() {
+			files = append(files, dir+"/"+e.Name())
 		}
 	}
 	if t.listed == nil {
@@ -1902,9 +2380,32 @@ func (t *trees) files(dir string) []string {
 	return files
 }
 
+// listCommit fills in what is listed of every directory of the commit head,
+// from its files in the order git has them.
+func (t *trees) listCommit() {
+	files, ok := t.List()
+	if !ok && t.git.failed == nil {
+		t.git.failed = fail.New(codeGit, "list the files of "+t.head)
+	}
+	t.listed = map[string][]string{}
+	for _, name := range files {
+		// A directory is named in the one above it with its first file.
+		for came := true; came; name = path.Dir(name) {
+			in := path.Dir(name)
+			came = t.listed[in] == nil && in != "."
+			t.listed[in] = append(t.listed[in], name)
+		}
+	}
+}
+
 // Files lists the files directly in dir of the tree under test
 // (testimpact.DirSource).
 func (t *trees) Files(dir string) []string { return t.files(dir) }
+
+var _ testimpact.KeepingSource = (*trees)(nil)
+
+// Drop forgets what New read of a file (testimpact.KeepingSource).
+func (t *trees) Drop(file string) { delete(t.texts, file) }
 
 func (t *trees) GoFiles(dir string) []string {
 	var files []string
@@ -1999,8 +2500,9 @@ func (t *trees) tests(module string) (map[string][]string, error) {
 	}
 	for dir := range tests {
 		sort.Strings(tests[dir])
-		if t.cfg.AllConstraints() {
-			// Every test file counts, whatever its build constraint: two
+		if t.cfg.ManyBuilds() {
+			// Every test file counts, whatever its build constraint, or
+			// those of the plain build and of the variants' builds: two
 			// files of different builds may declare one name.
 			tests[dir] = slices.Compact(tests[dir])
 		}
@@ -2020,6 +2522,8 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	only := flags.String("packages", "", "record only these package directories, each whole, separated by commas (default: the shard's)")
 	planFile := flags.String("plan", "", "record only the tests this plan picks (testimpact plan -out); every test for a plan of every test")
 	jobs := flags.String("jobs", "auto", "how many tests run at one time at most: \"auto\" by the processors and the memory the container may use, or a number; 1 runs them one after another")
+	variant := variantFlag(flags, "record the tests")
+	printed := flags.Bool("printed", false, "keep in the shard the end of what each failed test printed, for testimpact tell to show; the secrets it can tell by the environment are taken out, but GitHub masks none in a file, so read docs/after-merge.md first")
 	out := flags.String("out", "", "write the shard's map to this file")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
@@ -2030,6 +2534,14 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	}
 	if *module == "" {
 		return fail.New(entry.CodeUsage, "record takes -module <dir>, the module's directory under the root")
+	}
+	if name := coverageFlag(w.getenv("GOFLAGS")); name != "" {
+		// The recording's coverage is its own (recordPart): go refuses -race
+		// beside -covermode=set (atomic with kit.hold.coverVar), and a coverage flag would be overridden by
+		// it or change what it reads. Refused before anything is built, and
+		// not stripped: the recording would then build what GOFLAGS did not
+		// say.
+		return fail.Newf(entry.CodeUsage, "GOFLAGS holds %s, which record cannot take: it builds each test binary with coverage of its own (-cover -covermode=set -coverpkg=<every package of the workspace>), go refuses -race beside -covermode=set, and a coverage flag of GOFLAGS would be overridden; leave it out of GOFLAGS for record, and keep it for the runs of the tests (testimpact run, go test)", name)
 	}
 	abs, err := filepath.Abs(*root)
 	if err != nil {
@@ -2042,10 +2554,16 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	if err := config.Resolve(cfg, diskText{root: abs}.Read); err != nil {
 		return err
 	}
+	// A variant's pass is built with its tags, and its tests run in the
+	// recorder's environment, which must set the variant's variables.
+	if cfg, err = forVariant(cfg, *variant, "record", w.getenv, true); err != nil {
+		return err
+	}
 	r := &recorder{
 		ctx: ctx, root: abs, module: path.Clean(filepath.ToSlash(*module)), programs: w.programs, tests: w.tests, clock: w.clock,
-		stdout: stdout, stderr: stderr, linked: map[string][]string{}, history: map[string]testimpact.Cost{},
+		stdout: stdout, stderr: stderr, linked: map[string][]string{}, names: map[string]string{}, history: map[string]testimpact.Cost{},
 		counts: counts{again: map[string]int{}, waited: map[string]int{}}, config: cfg,
+		coverInit: !goflagNamed(w.getenv("GOFLAGS"), "overlay"), printed: *printed,
 	}
 	r.budget, r.jobs = w.budget(), *jobs
 	r.limits = r.budget.limits()
@@ -2059,19 +2577,28 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	if err != nil {
 		return err
 	}
-	packages, declared, err := r.list()
-	if err != nil {
-		return err
-	}
-	// picked are the tests to record by package; nil for every test.
+	// picked are the tests to record by package; nil for every test. rest are
+	// those that run plainly beside them (plan -rest); nil without any.
 	var picked map[string][]string
+	var rest *restPlan
 	if *planFile != "" {
-		var p *testimpact.Plan
-		if p, picked, err = readPlan(*planFile); err != nil {
+		var p *recordingPlan
+		if p, picked, err = readRecordingPlan(*planFile); err != nil {
 			return err
 		}
+		rest = p.Rest
 		if p.Module != r.module {
 			return fail.Newf(entry.CodeUsage, "the plan is of the module %q, the recording of %q", p.Module, r.module)
+		}
+		if rest != nil && *only == "" {
+			// The shards that record are the first ones: the others only run
+			// their part of the rest (testimpact run -rest).
+			if count != len(rest.Shards) {
+				return fail.Newf(entry.CodeUsage, "record -shard %s: the plan deals the run over %d shards", *shardText, len(rest.Shards))
+			}
+			if count = rest.Recorded; shard >= count {
+				return recordNothing(strings.TrimSpace(string(commit)), r.module, *variant, *shardText, *out, stdout)
+			}
 		}
 		// What each test cost when it was recorded before sets its limit
 		// this time (testLimit) and sizes it among the tests that run
@@ -2084,11 +2611,21 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 			r.history[id] = cost
 		}
 	}
+	packages, declared, err := r.list()
+	if err != nil {
+		return err
+	}
 	// toRecord are the tests the recording is of, by package: the shards
 	// deal them between them, each by the same tests and the same costs.
 	toRecord := map[string][]string{}
+	// A plan of picks names what to record of each package. But where the
+	// others run plainly beside the recording, a package of which none does is
+	// recorded whole, as its binary holds it: a test that no test file of the
+	// plan's tree declares, one of a file this job generated, would run
+	// nowhere else.
+	whole := func(dir string) bool { return picked == nil || rest != nil && !rest.holds(dir) }
 	for dir, names := range declared {
-		if picked != nil {
+		if !whole(dir) {
 			names = picked[dir]
 		}
 		if len(names) > 0 {
@@ -2112,16 +2649,27 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 		return fail.Wrap(err, codeRead, "make a scratch directory")
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
+	if r.coverInitDir = coverInitHome(w.getenv); r.coverInitDir == "" {
+		r.coverInitDir = filepath.Join(scratch, coverInitDirName)
+	}
 	// Every test's process is told where the tests' kit writes the catalog
-	// of the first database it hands over, once for the recording, and
-	// where the kit finds the files it applies for itself: a copy outside
-	// the repository, made before the repository is watched, so that the
-	// watch sees only what a test opens itself (the kit protocol, the
-	// config's kit). Where each test's kit writes what the test used of
-	// its databases, its process alone is told (pool.start). Without a kit
-	// no variable is set and nothing is copied.
+	// of the first database it hands over, once for the recording, with
+	// database kinds also the directory it writes the catalog of each
+	// kind into, and where the kit finds the files it applies for itself:
+	// a copy outside the repository, made before the repository is
+	// watched, so that the watch sees only what a test opens itself (the
+	// kit protocol, the config's kit). Where each test's kit writes what
+	// the test used of its databases, its process alone is told
+	// (pool.start). Without a kit no variable is set and nothing is copied.
+	kinds := cfg.Database.KindNames()
 	if kit := cfg.Kit; kit != nil {
 		r.env = []string{kit.CatalogVar + "=" + filepath.Join(scratch, catalogFileName)}
+		if len(kinds) > 0 {
+			if err := os.Mkdir(filepath.Join(scratch, catalogsDirName), 0o700); err != nil {
+				return fail.Wrap(err, codeRead, "make the directory of the kinds' catalogs")
+			}
+			r.env = append(r.env, kit.CatalogsVar+"="+filepath.Join(scratch, catalogsDirName))
+		}
 		copied, err := copyKitFiles(abs, filepath.Join(scratch, dbDirName), kit.Copy)
 		if err != nil {
 			return err
@@ -2130,18 +2678,24 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 			r.env = append(r.env, kit.DirVar+"="+filepath.Join(scratch, dbDirName))
 		}
 	}
+	// Read before the repository is watched, as what the kit copies is.
+	methods := r.methods(splitZero(tracked))
 	watch, err := newWatcher(abs, splitZero(tracked))
 	if err != nil {
 		return err
 	}
 	defer watch.close()
+	if *variant != "" {
+		_, _ = fmt.Fprintf(r.stdout, "testimpact: recording the variant %s: go test -tags=%s\n", *variant, strings.Join(cfg.Build.Tags, ","))
+	}
 	_, _ = fmt.Fprintf(r.stdout, "testimpact: recording %s\n", r.fit())
 
 	var tests []testimpact.Recorded
 	var failed []string
+	holders := 0
 	for _, part := range mine {
 		var names []string
-		if picked != nil {
+		if !whole(part.Package) {
 			names = picked[part.Package]
 		}
 		recorded, err := r.recordPart(ctx, part, declared[part.Package], names, scratch, watch)
@@ -2149,6 +2703,11 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 			return err
 		}
 		for _, t := range recorded {
+			if t.Holder {
+				// What the package's holder executed (hold.go): no test.
+				holders++
+				continue
+			}
 			if !t.Passed {
 				failed = append(failed, t.Package+" "+t.Name)
 			}
@@ -2160,27 +2719,69 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	}
 	// What follows reads the recorded tests' code; the line says where the
 	// recording stands should that take long.
-	_, _ = fmt.Fprintf(r.stdout, "testimpact: %d tests of %s recorded; reading what their code names\n", len(tests), r.module)
+	_, _ = fmt.Fprintf(r.stdout, "testimpact: %d tests of %s recorded; reading what their code names\n", len(tests)-holders, r.module)
 	m := testimpact.BuildBlocks(strings.TrimSpace(string(commit)), r.module, r.profiles.Known(), tests, packages, r.profiles.Layouts())
 	m.SetLinked(r.linked)
+	m.Methods = methods
+	m.Variant = *variant
+	m.CoverVersion = testimpact.CoverVersion
 	// With the catalog the kit wrote for the first test that held a
 	// database, the map tells what each test used of its own; without one
-	// (no test of this shard held a database) it tells nothing of it.
+	// (no test of this shard held a database) it tells nothing of it. So
+	// for each database kind, by the catalog the kit wrote of it.
 	if data, err := os.ReadFile(filepath.Join(scratch, catalogFileName)); err == nil {
 		catalog, err := testimpact.CatalogOf(data)
 		if err != nil {
 			return fail.Wrap(err, codeRead, "read the catalog the tests' kit wrote")
 		}
 		m.Catalog = catalog
+	}
+	for _, kind := range kinds {
+		data, err := os.ReadFile(filepath.Join(scratch, catalogsDirName, kind+".json"))
+		if err != nil {
+			continue
+		}
+		catalog, err := testimpact.CatalogOf(data)
+		if err != nil {
+			return fail.Wrap(err, codeRead, "read the catalog the tests' kit wrote of the database kind "+kind)
+		}
+		if m.Catalogs == nil {
+			m.Catalogs = map[string]*testimpact.Catalog{}
+		}
+		m.Catalogs[kind] = catalog
+	}
+	if m.Catalog != nil || len(m.Catalogs) > 0 {
 		testimpact.NameUse(cfg, m, diskText{root: abs})
 	}
 	if err := writeMap(m, *out, stdout); err != nil {
 		return err
 	}
 	if len(failed) > 0 {
-		return fail.Newf(codeFailed, "%d of %d tests failed when recorded (%s); the map holds them as failed, and they are always selected", len(failed), len(tests), strings.Join(failed, ", "))
+		return fail.Newf(codeFailed, "%d of %d tests failed when recorded (%s); the map holds them as failed, and they are always selected", len(failed), len(tests)-holders, strings.Join(failed, ", "))
 	}
 	return nil
+}
+
+// coverageFlag returns the first flag of goflags, GOFLAGS as go reads it
+// (flags separated by spaces, each -flag or -flag=value), that a recording's
+// build of the test binaries cannot take: -race, which go refuses beside
+// -covermode=set, and any coverage flag (-cover, -covermode, -coverpkg,
+// -coverprofile and the like), which the recording sets for itself. A bool
+// flag set false is no such flag. Empty when goflags holds none.
+func coverageFlag(goflags string) string {
+	for _, field := range strings.Fields(goflags) {
+		name, value, valued := strings.Cut(strings.TrimLeft(field, "-"), "=")
+		if !strings.HasPrefix(field, "-") || name != "race" && !strings.HasPrefix(name, "cover") {
+			continue
+		}
+		if (name == "race" || name == "cover") && valued {
+			if off, err := strconv.ParseBool(value); err == nil && !off {
+				continue
+			}
+		}
+		return field
+	}
+	return ""
 }
 
 // copyKitFiles copies what the tests' kit reads of the repository for its
@@ -2282,6 +2883,7 @@ func parseShard(text string) (shard, count int, ok bool) {
 const (
 	useFileName     = "use.jsonl"
 	catalogFileName = "catalog.json"
+	catalogsDirName = "catalogs"
 	dbDirName       = "db"
 )
 
@@ -2323,8 +2925,24 @@ type recorder struct {
 	// the test binaries held.
 	profiles *testimpact.Profiles
 	// linked are the import paths each test binary links, by the directory
-	// of its package.
+	// of its package, and names the name of each package.
 	linked map[string][]string
+	names  map[string]string
+	// sources are the Go files each package is built from, and embedded
+	// those it embeds, by its import path, and knows the packages that may
+	// know a type of the workspace: its own, and those that depend on one.
+	sources, embedded map[string][]string
+	knows             map[string]bool
+	// coverInit says that each test binary is built with the test file
+	// that tells its processes a coverage directory (childcover.go): false
+	// where GOFLAGS holds an -overlay of its own. coverInitDir is where the
+	// file and its overlays are written (coverInitHome), and covers counts
+	// the tests' coverage directories (pool.begin).
+	coverInit    bool
+	coverInitDir string
+	covers       int
+	// printed is set where the shard keeps what a failed test printed (kept).
+	printed bool
 	// history is what each test cost when it was recorded before, by
 	// "<package> <name>", as the plan says: its limit (testLimit) and its
 	// size among the tests that run beside it (admit.go).
@@ -2395,7 +3013,10 @@ func (r *recorder) source(file string) []byte {
 // listed is a package as "go list -json" prints it.
 type listed struct {
 	ImportPath      string
+	Name            string
 	Dir             string
+	GoFiles         []string
+	CgoFiles        []string
 	Imports         []string
 	TestImports     []string
 	XTestImports    []string
@@ -2416,8 +3037,15 @@ type listed struct {
 // packages by directory, and the top-level tests the test files of each of
 // the module's packages declare.
 func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, error) {
-	out, err := r.programs.output(r.ctx, filepath.Join(r.root, filepath.FromSlash(r.module)), false, "go", "list", "-e", "-deps", "-test",
-		"-json=ImportPath,Dir,Imports,TestImports,XTestImports,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,TestGoFiles,XTestGoFiles,EmbedPatterns,TestEmbedPatterns,XTestEmbedPatterns,Deps", "./...")
+	list := []string{"list", "-e", "-deps", "-test"}
+	if len(r.config.Build.Tags) > 0 {
+		// A build with tags, a variant's among them, may hold other files,
+		// imports and tests: the packages are listed as the test binaries are
+		// built.
+		list = append(list, "-tags="+strings.Join(r.config.Build.Tags, ","))
+	}
+	list = append(list, "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,Imports,TestImports,XTestImports,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,TestGoFiles,XTestGoFiles,EmbedPatterns,TestEmbedPatterns,XTestEmbedPatterns,Deps", "./...")
+	out, err := r.programs.output(r.ctx, filepath.Join(r.root, filepath.FromSlash(r.module)), false, "go", list...)
 	if err != nil {
 		return nil, nil, fail.Wrap(err, codeBuild, "go list in "+r.module)
 	}
@@ -2441,6 +3069,7 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 			return nil, nil, fail.Wrap(err, codeBuild, "read go list's answer")
 		}
 		dir, ok := dirOf(p.ImportPath)
+		r.addSources(p, ok)
 		if tested, binary := strings.CutSuffix(dir, ".test"); ok && binary {
 			// The test binary's main package: what it links.
 			linked := make([]string, 0, len(p.Deps))
@@ -2454,6 +3083,9 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 		}
 		if !ok || strings.HasSuffix(dir, ".test") || p.Dir == "" {
 			continue
+		}
+		if r.names != nil && r.names[dir] == "" && !strings.HasSuffix(p.Name, "_test") {
+			r.names[dir] = p.Name
 		}
 		pkg := packages[dir]
 		for _, imported := range append(append(p.Imports, p.TestImports...), p.XTestImports...) {
@@ -2495,6 +3127,93 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 	return packages, declared, nil
 }
 
+// addSources notes the Go files of a package that go list named and the files
+// it embeds, and whether it may know a type of the workspace. The test files
+// of a package under test are the files of a package of their own there, or
+// of the package as its test builds it. A test binary's main package, which
+// go test writes, is left out.
+func (r *recorder) addSources(p listed, workspace bool) {
+	importPath, _, _ := strings.Cut(p.ImportPath, " [")
+	if strings.HasSuffix(importPath, ".test") {
+		return
+	}
+	if r.sources == nil {
+		r.sources, r.embedded, r.knows = map[string][]string{}, map[string][]string{}, map[string]bool{}
+	}
+	if workspace || slices.ContainsFunc(p.Deps, func(dep string) bool { _, inside := r.config.PackageDir(dep); return inside }) {
+		r.knows[importPath] = true
+	}
+	note := func(of map[string][]string, files []string) {
+		for _, file := range files {
+			if file = filepath.Join(p.Dir, file); !contains(of[importPath], file) {
+				of[importPath] = append(of[importPath], file)
+			}
+		}
+	}
+	note(r.sources, slices.Concat(p.GoFiles, p.CgoFiles))
+	note(r.embedded, p.EmbedFiles)
+}
+
+// methods reads what the code that the test binaries hold beside the files
+// that a plan reads in the tree asks of the methods of a type
+// (testimpact.Methods): the packages outside the workspace, wherever their
+// code lies, and what a generator wrote in it. It is nil, and the recording
+// says so, where a file cannot be read or go list names none of a package
+// that a binary links.
+func (r *recorder) methods(tracked []string) *testimpact.Methods {
+	held := map[string]bool{}
+	for _, file := range tracked {
+		held[file] = true
+	}
+	// planned reports whether a plan reads a file of the package at an import
+	// path in the tree: git tracks it, and it lies where the path says. The
+	// path of an external test package ends with _test, and its files lie
+	// beside those it tests.
+	planned := func(importPath, file string) bool {
+		dir, workspace := r.config.PackageDir(importPath)
+		rel, err := filepath.Rel(r.root, file)
+		rel = filepath.ToSlash(rel)
+		return workspace && err == nil && held[rel] && (strings.HasPrefix(rel, dir+"/") || strings.HasPrefix(rel, strings.TrimSuffix(dir, "_test")+"/"))
+	}
+	var reader testimpact.MethodReader
+	add := func(importPath string) error {
+		var texts [2][][]byte
+		for at, files := range [][]string{r.sources[importPath], r.embedded[importPath]} {
+			for _, file := range files {
+				if planned(importPath, file) {
+					continue
+				}
+				text, err := os.ReadFile(file)
+				if err != nil {
+					return fail.Wrap(err, codeRead, "read a file of "+importPath)
+				}
+				texts[at] = append(texts[at], text)
+			}
+		}
+		return reader.Add(importPath, texts[0], texts[1], r.knows[importPath])
+	}
+	err := func() error {
+		for _, paths := range r.linked {
+			for _, importPath := range paths {
+				if _, workspace := r.config.PackageDir(importPath); !workspace && len(r.sources[importPath]) == 0 {
+					return fail.New(codeRead, "go list names no Go file of "+importPath)
+				}
+			}
+		}
+		for importPath := range r.sources {
+			if err := add(importPath); err != nil {
+				return err
+			}
+		}
+		return nil
+	}()
+	if err != nil {
+		_, _ = fmt.Fprintf(r.stdout, "testimpact: the map does not say which methods the code outside the repository asks for (%v): an exported method that a type gains picks the tests of all that names the type\n", err)
+		return nil
+	}
+	return reader.Methods()
+}
+
 func contains(values []string, value string) bool {
 	for _, v := range values {
 		if v == value {
@@ -2519,9 +3238,27 @@ func (r *recorder) recordPart(ctx context.Context, part testimpact.Part, declare
 	pkgDir := filepath.Join(r.root, filepath.FromSlash(dir))
 	binary := filepath.Join(scratch, "package.test")
 	_ = os.Remove(binary)
-	build := []string{"test", "-c", "-cover", "-covermode=set", "-coverpkg=" + r.config.CoverPackages(), "-o", binary}
+	mode := "set"
+	if kit := r.config.Kit; kit != nil && kit.Hold != nil && kit.Hold.CoverVar != "" {
+		// A holder writes its coverage itself (hold.go), and
+		// runtime/coverage writes counters only of a binary whose counters
+		// are atomic.
+		mode = "atomic"
+	}
+	build := []string{"test", "-c", "-cover", "-covermode=" + mode, "-coverpkg=" + r.config.CoverPackages(), "-o", binary}
 	if tags := r.config.Build.Tags; len(tags) > 0 {
 		build = append(build, "-tags="+strings.Join(tags, ","))
+	}
+	if r.coverInit {
+		// A child the test starts of this binary, with an environment of
+		// its own, is told the test's coverage directory (childcover.go).
+		overlay, err := coverOverlay(r.coverInitDir, pkgDir, r.names[dir])
+		if err != nil {
+			return nil, err
+		}
+		if overlay != "" {
+			build = append(build, overlay)
+		}
 	}
 	if built, err := r.programs.output(ctx, pkgDir, true, "go", append(build, ".")...); err != nil {
 		return nil, fail.Wrap(err, codeBuild, "build the test binary of "+dir+": "+tail(string(built), 20))
@@ -2942,13 +3679,22 @@ func matrix(args []string, stdout, stderr io.Writer) error {
 			if len(p.Shards) == 1 {
 				whole = slug
 			}
+			all += weight.Millis
+			if rp.Rest != nil && i < len(rp.Rest.Shards) {
+				// What the shard runs plainly beside its recording.
+				weight.Millis += rp.Rest.Shards[i].Millis
+				weight.Tests += rp.Rest.Shards[i].count()
+			}
 			items = append(items, item{
 				name:   fmt.Sprintf("%s:%s:%d:%d", p.Module, slug, p.Shards[i], len(p.Shards)),
 				module: p.Module, shard: p.Shards[i], millis: weight.Millis, tests: weight.Tests, whole: whole,
 			})
-			all += weight.Millis
 		}
-		_, _ = fmt.Fprintf(stdout, "testimpact: %s: %s, %d shards, %d s of tests as recorded\n", p.Module, p.Mode, len(p.Shards), all/1000)
+		plainly := ""
+		if rp.Rest != nil {
+			plainly = fmt.Sprintf(", %d s of plain runs", rp.Rest.Millis/1000)
+		}
+		_, _ = fmt.Fprintf(stdout, "testimpact: %s: %s, %d shards, %d s of tests as recorded%s\n", p.Module, p.Mode, len(p.Shards), all/1000, plainly)
 	}
 	slices.SortFunc(items, func(a, b item) int {
 		return cmp.Or(cmp.Compare(b.millis, a.millis), strings.Compare(a.module, b.module), cmp.Compare(a.shard, b.shard))
@@ -3061,11 +3807,16 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	configFile := configFlag(flags)
 	base := flags.String("base", "", "with -head: judge the job of each Go module's project by the change from this commit")
 	head := flags.String("head", "", "the commit under test, checked out in the working tree")
-	maps := flags.String("maps", "", "the directory of the modules' maps, for what a module was built with when recorded")
+	maps := flags.String("maps", "", "the directory of the modules' maps, for what a module was built with when recorded and how much of that the repository held")
 	candidates := flags.Bool("candidates", false, "print the directories of the Go modules whose job the change may leave out, one a line, and nothing else: the modules a plan is worth making for")
 	out := flags.String("out", "", "append the outputs to this file")
+	proven, later := provenFlag(flags), laterFlag(flags)
+	trunk := flags.String("trunk", "", "with -proven: the trunk's tip as the clone has it (default: -base)")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
+	}
+	if err := checkLater("prune", *proven, *later, flags.Args(), w.getenv); err != nil {
+		return err
 	}
 	if *matrixFile == "" || (*out == "" && !*candidates) {
 		return fail.New(entry.CodeUsage, "prune takes -matrix <file> and -out <file>")
@@ -3087,22 +3838,46 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	if err := json.Unmarshal(data, &jobs); err != nil {
 		return fail.Wrap(err, codeRead, "read the matrix "+*matrixFile)
 	}
-	kept, names, left := []json.RawMessage{}, []string{}, []string{}
-	for _, job := range jobs {
-		var named struct {
-			Project string `json:"project"`
-			Dir     string `json:"dir"`
-		}
-		if err := json.Unmarshal(job, &named); err != nil || named.Project == "" {
+	type namedJob struct {
+		Project string `json:"project"`
+		Dir     string `json:"dir"`
+	}
+	// judged reports whether what the change reaches decides about a job: a
+	// project's own. A job of a target of its own (web:e2e) keeps its rules.
+	judged := func(job namedJob) bool {
+		return *base != "" && *head != "" && *mode == testimpact.ModeOn && job.Dir != "" && !strings.Contains(job.Project, ":")
+	}
+	all, dirs := make([]namedJob, len(jobs)), []string{}
+	for i, job := range jobs {
+		if err := json.Unmarshal(job, &all[i]); err != nil || all[i].Project == "" {
 			return fail.Newf(codeRead, "the matrix %s holds a job without a project: %s", *matrixFile, job)
 		}
+		if judged(all[i]) {
+			dirs = append(dirs, all[i].Dir)
+		}
+	}
+	kept, names, left := []json.RawMessage{}, []string{}, []string{}
+	// note prints what became of -proven or -full-later. The candidates stand
+	// alone on the standard output.
+	note := func(notes []string) {
+		log := stdout
+		if *candidates {
+			log = stderr
+		}
+		for _, line := range notes {
+			_, _ = fmt.Fprintln(log, "testimpact: "+line)
+		}
+	}
+	if (*proven != "" || *later) && len(dirs) == 0 {
+		note((&testimpact.Proven{Commit: *proven, Later: *later, Problem: "no job here is judged by the change (-base, -head and -mode on)"}).Notes())
+	}
+	for i, job := range jobs {
+		named := all[i]
 		if why := nothingToRun(cfg, named.Project, named.Dir, *plans, *mode); why != "" {
 			left = append(left, named.Project+": "+why)
 			continue
 		}
-		// A project's own job: no job of a target of its own (web:e2e),
-		// which keeps its rules.
-		if *base != "" && *head != "" && *mode == testimpact.ModeOn && named.Dir != "" && !strings.Contains(named.Project, ":") {
+		if judged(named) {
 			if reached == nil {
 				g := &git{ctx: ctx, root: *root, programs: w.programs}
 				// The config's module prefix holds for the tree under
@@ -3111,7 +3886,12 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 				if err := config.Resolve(cfg, (&trees{git: g, root: *root, head: *head, cfg: cfg}).New); err != nil && g.failed == nil {
 					return err
 				}
-				reached = newReach(cfg, g, *root, *base, *head, *maps)
+				reached = newReach(cfg, g, *root, *base, *head, *maps, dirs)
+				other := provenBy(g, cfg, *proven, *trunk, *base, *head)
+				if *later {
+					other = laterBy(*base)
+				}
+				note(reached.beside(other))
 			}
 			if *candidates {
 				if _, stays := reached.unreached(named.Dir, false); stays == "" {
@@ -3140,13 +3920,7 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 			_, _ = fmt.Fprintln(stdout, "testimpact: stays in the matrix: "+project+": git gave no answer about a file ("+firstLine(reached.git.failed)+"), so nothing is told and no job is left out")
 		}
 		kept, names, left = jobs, nil, []string{}
-		for _, job := range jobs {
-			var named struct {
-				Project string `json:"project"`
-			}
-			if err := json.Unmarshal(job, &named); err != nil {
-				return fail.Wrap(err, codeRead, "read the matrix "+*matrixFile)
-			}
+		for _, named := range all {
 			names = append(names, named.Project)
 		}
 	}

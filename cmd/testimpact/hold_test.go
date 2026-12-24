@@ -65,6 +65,11 @@ type holderRun struct {
 	// stops makes it stop the whole recording as it starts, as an
 	// interrupt does, before it prints.
 	stops bool
+	// covers is the coverage profile, without its mode line, that it
+	// writes as its last act into the directory the hold's coverVar names,
+	// once its input is closed (coveredFileName); children's is what
+	// processes it started wrote into its GOCOVERDIR.
+	covers, children string
 }
 
 // fakeHolders are the holders of a clone's packages, by package directory,
@@ -121,6 +126,7 @@ type fakeHolder struct {
 	h      *fakeHolders
 	pkg    string
 	run    holderRun
+	call   testCall
 	done   chan struct{}
 	once   sync.Once
 	result testEnd
@@ -150,8 +156,32 @@ func (f *fakeHolder) closeInput() {
 	case f.run.failsAtEnd:
 		f.finish(testEnd{err: fail.New(codeProgram, "the holder failed")})
 	default:
+		f.cover()
 		f.finish(testEnd{left: f.run.leaves})
 	}
+}
+
+// coveredFileName is the file in which a fake holder, or a process it
+// started, leaves its coverage in a directory, and the fake go tool
+// covdata reads it.
+const coveredFileName = "covered"
+
+// cover writes the holder's coverage as a kit's holder does at its end,
+// into the directory the hold's coverVar names where the test's run gives
+// one, and its children's into its GOCOVERDIR.
+func (f *fakeHolder) cover() {
+	write := func(dir, text string) {
+		if dir == "" || text == "" {
+			return
+		}
+		if err := os.WriteFile(filepath.Join(dir, coveredFileName), []byte(text), 0o600); err != nil {
+			f.h.c.t.Errorf("the holder of %s writes its coverage into %s: %v", f.pkg, dir, err)
+		}
+	}
+	if kit := f.h.c.cfg.Kit; kit != nil && kit.Hold != nil && kit.Hold.CoverVar != "" {
+		write(valueOf(f.call.env, kit.Hold.CoverVar), f.run.covers)
+	}
+	write(valueOf(f.call.env, "GOCOVERDIR"), f.run.children)
 }
 
 func (f *fakeHolder) stop() {
@@ -182,7 +212,7 @@ func (c *clone) startHolder(call testCall, line func(string)) (holderProcess, er
 	if !ok {
 		run = holderRun{prints: []string{"testing: warning: no tests to run", "PASS"}, ends: true}
 	}
-	f := &fakeHolder{h: h, pkg: pkg, run: run, done: make(chan struct{})}
+	f := &fakeHolder{h: h, pkg: pkg, run: run, call: call, done: make(chan struct{})}
 	h.calls = append(h.calls, call)
 	h.events = append(h.events, "start "+pkg)
 	if h.live == nil {
@@ -584,7 +614,7 @@ func TestWithoutAHoldNoHolderStarts(t *testing.T) {
 			name, _, _ := strings.Cut(pair, "=")
 			names = append(names, name)
 		}
-		if want := []string{r.kitVar("use"), r.kitVar("catalog")}; !slices.Equal(names, want) {
+		if want := []string{r.kitVar("use"), r.kitVar("catalog"), "GOCOVERDIR", coverDirVar}; !slices.Equal(names, want) {
 			t.Errorf("%s was told %q, want %q", name, names, want)
 		}
 	}

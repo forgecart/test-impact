@@ -41,9 +41,17 @@ type attributeWorld struct {
 	// recorder is what each run of a test under the recorder does in turn
 	// (rerunPasses or rerunFails), by "<package> <name>".
 	recorder map[string][]string
+	// recorderSays is what a run of a test under the recorder that fails
+	// prints of it, by id, before the count.
+	recorderSays map[string]string
 	// atHead is what go test -run of a test does at the head, by id; it
-	// fails where it is not set.
-	atHead map[string]string
+	// fails where it is not set. headRuns, where it holds a test, says
+	// what each such run does in turn before atHead answers.
+	atHead   map[string]string
+	headRuns map[string][]string
+	// beside is what TestBroken does beside the tests it failed beside, by
+	// the commit cut to 12 (goTestBeside); it fails where it is not set.
+	beside besideRuns
 	// landings are the commits of the landings, oldest first, and redFrom
 	// the first of them each test is red at, by id: it passes before it,
 	// and at every one where it has none.
@@ -139,12 +147,15 @@ func (w *attributeWorld) record(ctx context.Context, dir string, args []string) 
 		w.t.Fatalf("write the map: %v", err)
 	}
 	if !passed {
-		return []byte("testimpact: 1 of 1 tests failed\n"), fail.New(codeFailed, "1 of 1 tests failed")
+		return []byte(w.recorderSays[id] + "testimpact: 1 of 1 tests failed\n"), fail.New(codeFailed, "1 of 1 tests failed")
 	}
 	return nil, nil
 }
 
 func (w *attributeWorld) goTest(ctx context.Context, dir string, args []string) ([]byte, error) {
+	if len(args) > 3 && args[1] == "-json" {
+		return w.goTestBeside(dir, args)
+	}
 	at := slices.Index(args, "-run")
 	if len(args) < 3 || args[0] != "test" || args[1] != "-count=1" || args[2] != "-v" || at < 0 || at+2 != len(args)-1 || args[len(args)-1] != "." {
 		w.t.Errorf("attribute ran go %q, which is no run of one test in its package", args)
@@ -173,6 +184,9 @@ func (w *attributeWorld) goTest(ctx context.Context, dir string, args []string) 
 	if commit == w.head {
 		if got, ok := w.atHead[id]; ok {
 			outcome = got
+		}
+		if runs := w.headRuns[id]; len(runs) > 0 {
+			outcome, w.headRuns[id] = runs[0], runs[1:]
 		}
 	} else if from := w.redFrom[id]; from == "" || slices.Index(w.landings, commit) < slices.Index(w.landings, from) {
 		outcome = rerunPasses
@@ -681,6 +695,19 @@ func TestAttributeJudgesItsInputs(t *testing.T) {
 			},
 			class: testimpact.ClassUnknown,
 			why:   "its gate ran it and it passed there",
+		},
+		{
+			name: "a gate whose verdict does not judge the test failed it",
+			change: func(r *attributionRun) {
+				r.w.recorder[broken] = []string{rerunFails}
+				r.w.redFrom[broken] = landingCommit(1)
+				s := r.selection(1)
+				s.Picks = []string{broken}
+				s.Verdict = &verdictFile{Format: verdictFormat, Module: "e2e", MapCommit: mapBeforeCommit, Tests: []verdictTest{{ID: broken, Class: classUnjudged, Picked: true}}}
+				r.set(1, s)
+			},
+			class: testimpact.ClassLandedRed,
+			why:   "its gate ran it and it failed there",
 		},
 		{
 			name: "past the budget, a test red in the map before is still inherited",

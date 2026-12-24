@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"go/build"
 	"io"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -23,11 +24,13 @@ const configWhy = "the selector's config decides every rule"
 // The neutral values of the config's keys that have one: what holds where a
 // repository says nothing (package config applies them).
 const (
-	// NeutralUseVar and NeutralCatalogVar are the variables a test kit
-	// is told its use file and its catalog file by, where the config's kit
-	// names none.
-	NeutralUseVar     = "TESTIMPACT_DB_USE"
-	NeutralCatalogVar = "TESTIMPACT_DB_CATALOG"
+	// NeutralUseVar, NeutralCatalogVar and NeutralCatalogsVar are the
+	// variables a test kit is told its use file, its catalog file and the
+	// directory of the catalogs of the database kinds by, where the
+	// config's kit names none.
+	NeutralUseVar      = "TESTIMPACT_DB_USE"
+	NeutralCatalogVar  = "TESTIMPACT_DB_CATALOG"
+	NeutralCatalogsVar = "TESTIMPACT_DB_CATALOGS"
 	// NeutralMapArtifact and NeutralSelectionArtifact start the names of
 	// the artifacts a map and a gate job's plans are published as.
 	NeutralMapArtifact       = "test-impact-map-"
@@ -75,6 +78,10 @@ type Config struct {
 	// Registries are the registries whose writers an init function may call
 	// and still be seen by the readers' tests alone.
 	Registries []Registry
+	// KeyedEmbeds are the embedded files whose keys the code names: a key
+	// that came, went or changed its value reaches the tests that may have
+	// asked for it (keyed.go).
+	KeyedEmbeds []KeyedEmbed
 	// OtherFiles says what a changed file outside the planned module that
 	// no rule of the config lists reaches; Quiet are the patterns of files
 	// exempt from OtherFilesFull.
@@ -82,10 +89,19 @@ type Config struct {
 	Quiet      []string
 	// Build says which test files the tests are built from.
 	Build BuildSettings
+	// Variants are the passes the tests run in beside the plain one, each
+	// with build tags and environment variables of its own; nil for none.
+	Variants []Variant
 	// Generated says which code is generated and from what.
 	Generated Generated
 	// Database says which files make the tests' databases.
 	Database Database
+	// dbAll and dbName make a config one database's (forDatabase): dbAll
+	// is the whole database section, by which a file is placed in its
+	// database, and dbName the database the config is of; dbAll is nil in
+	// a config of every database.
+	dbAll  *Database
+	dbName string
 	// Kit is the tests' kit and the protocol it writes; nil for none.
 	Kit *Kit
 	// Nx is the workspace's task runner; nil for none.
@@ -103,6 +119,10 @@ type Config struct {
 	// File is the config's own path under the root, "" when it lies
 	// outside the root or there is none: a change to it runs every test.
 	File string
+	// variant is the variant the config was taken for (ForVariant); ""
+	// for the plain pass. plain are then the plain pass's Build.Tags.
+	variant string
+	plain   []string
 }
 
 // OtherFiles is what a changed file reaches that no rule of the config
@@ -142,6 +162,60 @@ type BuildSettings struct {
 	Tags []string
 }
 
+// Variant is a pass of the tests beside the plain one: the same packages,
+// built with more build tags and run with more environment variables set,
+// such as a pass that runs the database tests through a connection proxy.
+// Code that only such a pass runs is in no record of the plain pass: a
+// recording of the variant (testimpact record -variant) holds it, and the
+// map holds what each test did in every pass recorded (Merge).
+type Variant struct {
+	// Name names the variant in the commands' -variant and in the map.
+	Name string
+	// Tags are the build tags the variant adds to Build.Tags.
+	Tags []string
+	// Env are the names of the environment variables the variant's pass
+	// sets: their values are the environment's, never the config's.
+	Env []string
+}
+
+// Variant returns the variant of the name.
+func (c *Config) Variant(name string) (Variant, bool) {
+	for _, v := range c.Variants {
+		if v.Name == name {
+			return v, true
+		}
+	}
+	return Variant{}, false
+}
+
+// ForVariant returns the config of the variant's pass: its tags added to
+// Build.Tags, so that the tests are built with them and, with
+// ConstraintsGate, only the test files its build holds count (Built). ""
+// returns the config itself; false for a name the config does not list.
+func (c *Config) ForVariant(name string) (*Config, bool) {
+	if name == "" {
+		return c, true
+	}
+	v, ok := c.Variant(name)
+	if !ok {
+		return nil, false
+	}
+	out := *c
+	out.plain = c.Build.Tags
+	out.Build.Tags = slices.Clone(c.Build.Tags)
+	for _, tag := range v.Tags {
+		if !slices.Contains(out.Build.Tags, tag) {
+			out.Build.Tags = append(out.Build.Tags, tag)
+		}
+	}
+	out.variant = name
+	return &out, true
+}
+
+// VariantName is the variant the config was taken for (ForVariant); "" for
+// the plain pass.
+func (c *Config) VariantName() string { return c.variant }
+
 // Generated is the repository's generated code.
 type Generated struct {
 	// Dirs are the path elements of packages that are generated code the
@@ -159,11 +233,12 @@ type Generated struct {
 
 // Proto is the layout of the proto files.
 type Proto struct {
-	// Root is the directory of the proto files whose imports prune reads;
-	// "" for none.
+	// Root is the directory of the proto files code is generated from, by
+	// their paths under which they import each other: prune reads their
+	// imports. With "", for none, a changed one keeps every job.
 	Root string
 	// ImportsEvery are the generated packages that import every package of
-	// proto code.
+	// proto code, or that hold code made from any proto file.
 	ImportsEvery []string
 }
 
@@ -217,12 +292,64 @@ type Database struct {
 	// blocks it executed of the kit's Seed; nil reads such a record as
 	// seeded by the fixtures.
 	LegacySeed *LegacySeed
+	// Kinds are the databases of a named kind that the tests hold beside
+	// the one the keys above describe, each by its name, with its own
+	// files, catalog and use: a migration of a kind is judged by the
+	// catalog and the use of that kind's database alone (dbuse.go). Each
+	// holds the keys above but SetupCode and LegacySeed, which are the
+	// whole section's, and no Kinds. nil for one database, the unnamed one.
+	Kinds map[string]*Database
+}
+
+// KindNames are the names of the database kinds, sorted; nil for none.
+func (d *Database) KindNames() []string {
+	if len(d.Kinds) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(d.Kinds))
+}
+
+// fileKind says what a file is to this database alone: "migration",
+// "fixture", "roles", or empty.
+func (d *Database) fileKind(file string) string {
+	switch {
+	case anyMatches(d.Roles, file):
+		return "roles"
+	case !strings.HasSuffix(file, ".sql"):
+		return ""
+	case anyMatches(d.Migrations, file):
+		return "migration"
+	case anyMatches(d.Fixtures, file):
+		return "fixture"
+	}
+	return ""
+}
+
+// databaseOf returns the database a file makes, "" for the unnamed one,
+// and what it is to it (fileKind): a kind's patterns, in the order of the
+// kinds' names, before those of the unnamed database, so that a kind's
+// files may lie under a pattern of the unnamed one. kind is empty for a
+// file of no database.
+func (d *Database) databaseOf(file string) (name, kind string) {
+	for _, name := range d.KindNames() {
+		if kind := d.Kinds[name].fileKind(file); kind != "" {
+			return name, kind
+		}
+	}
+	return "", d.fileKind(file)
 }
 
 // FilesMap names, by key, the functions that read the embedded migrations
 // and roles and the one that applies migrations.
 type FilesMap struct {
 	EmbeddedOpen, EmbeddedRoles, Migrate string
+	// Exclusive says that these functions are the only ways a test reads
+	// or applies the embedded files of the database: a changed file its
+	// roles, migrations or fixtures patterns hold is judged by the
+	// database's rules alone, and not also by the //go:embed rule, and the
+	// map's tests are read as on a shared database whether or not the map
+	// holds the three functions (dbuse.go). False keeps both readings.
+	Exclusive bool
 }
 
 // LegacySeed is how the blocks of the kit's Seed said the way a test
@@ -253,6 +380,10 @@ type Kit struct {
 	// the catalog file and the copy of the kit's files; DirVar "" makes no
 	// copy.
 	UseVar, CatalogVar, DirVar string
+	// CatalogsVar names the variable of the directory the kit writes the
+	// catalog of each database kind into (Database.Kinds), as
+	// "<kind>.json"; the recorder sets it only where the config has kinds.
+	CatalogsVar string
 	// Copy is what the recorder copies for the kit; nil for nothing.
 	Copy *KitCopy
 	// SeedFailure is the kit's one failure in Seed; nil for none.
@@ -270,9 +401,13 @@ type Kit struct {
 // package's tests; that process, the holder, makes the fixture, writes one
 // line that starts with LinePrefix and waits until its standard input ends.
 // The rest of the line is the handover, which every test process of the
-// package is given as Var.
+// package is given as Var. CoverVar, where set, names the variable by which
+// the holder is told the directory it writes its coverage into as its last
+// act (runtime/coverage's WriteMetaDir and WriteCountersDir): the recording
+// then keeps what the holder executed (Map.Holders).
 type KitHold struct {
 	Var, Value, LinePrefix string
+	CoverVar               string
 }
 
 // KitCopy is the kit's own setup files, copied before the recording's
@@ -508,7 +643,8 @@ func (t Trust) Floor(rule RuleID) string {
 }
 
 // BuiltinFullRun are the rules every config has, before its own: a
-// module's files, the workspace's, and the config's own file.
+// module's files, the workspace's, and the config's own file. None is marked
+// Once; fullRules marks that of the config's file where the config says so.
 func BuiltinFullRun() []Rule {
 	return []Rule{
 		{Pattern: "**/go.mod", Why: "a module's requirements decide what every test binary is built from", moduleFile: true},
@@ -521,26 +657,32 @@ func BuiltinFullRun() []Rule {
 
 // fullRules are the rules of every test in the order they are read: the
 // built-in ones, the config's file where it lies under the root elsewhere
-// than DefaultConfigFile, then the config's own.
+// than DefaultConfigFile, then the config's own. The built-in rule of the
+// config's file is marked Once where a rule of the config so marked lists that
+// very path. A directory or a name that covers it does not mark it: the config
+// decides which tests a change picks at all.
 func (c *Config) fullRules() []Rule {
 	rules := BuiltinFullRun()
 	if c.File != "" && c.File != DefaultConfigFile {
 		rules = append(rules, Rule{Pattern: c.File, Why: configWhy})
+	}
+	if c.File != "" && slices.ContainsFunc(c.FullRun, func(r Rule) bool { return r.Once && r.Pattern == c.File }) {
+		for i := range rules {
+			rules[i].Once = rules[i].Pattern == c.File
+		}
 	}
 	return append(rules, c.FullRun...)
 }
 
 // FullRule returns the rule of every test that file falls under, as the
 // recording after a landing asks.
-func (c *Config) FullRule(file string) (Rule, bool) { return c.fullRuleBut(file, false, false) }
+func (c *Config) FullRule(file string) (Rule, bool) { return c.fullRuleBut(file, false, false, false) }
 
 // fullRuleBut is FullRule, without the two rules for a module's go.mod and
-// go.sum when butModuleFiles is set, and without the rules only the
+// go.sum when butModuleFiles is set, without the rules only the
 // recording runs when fromBase is set (Input.Blocks: the change is judged
-// from its base). A test file the go command builds into its package's
-// test binary (packageTestFile) falls under no rule of the selector's own
-// code (Rule.Selector).
-func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase bool) (Rule, bool) {
+// from its base), and without those marked Once when butOnce is set.
+func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase, butOnce bool) (Rule, bool) {
 	for _, rule := range c.fullRules() {
 		if butModuleFiles && rule.moduleFile {
 			continue
@@ -548,14 +690,48 @@ func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase bool) (Rule, 
 		if fromBase && rule.RecordingOnly {
 			continue
 		}
-		if rule.Selector && packageTestFile(file) {
+		if butOnce && rule.Once {
 			continue
 		}
-		if matches(rule.Pattern, file) {
+		if rule.Takes(file) {
 			return rule, true
 		}
 	}
 	return Rule{}, false
+}
+
+// gateAlone reports whether a rule of every test takes a changed file and
+// each that does is marked GateOnly. The two rules for a module's go.mod and
+// go.sum are left out when butModuleFiles is set.
+func (c *Config) gateAlone(file string, butModuleFiles bool) bool {
+	alone := false
+	for _, rule := range c.fullRules() {
+		if butModuleFiles && rule.moduleFile || !rule.Takes(file) {
+			continue
+		}
+		if !rule.GateOnly {
+			return false
+		}
+		alone = true
+	}
+	return alone
+}
+
+// excepts reports whether a glob of the rule's Except names file, a file
+// under the rule's directory.
+func (r Rule) excepts(file string) bool {
+	under := strings.TrimPrefix(file, r.Pattern)
+	for _, glob := range r.Except {
+		name := under
+		if !strings.Contains(glob, "/") {
+			name = path.Base(file)
+		}
+		// The config refuses a glob that is no pattern of path.Match.
+		if ok, _ := path.Match(glob, name); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // toolOf returns the tool file falls under.
@@ -568,22 +744,34 @@ func (c *Config) toolOf(file string) (Tool, bool) {
 	return Tool{}, false
 }
 
-// sharedBy returns the Share a Go file is a path of.
+// sharedBy returns the first Share a Go file is a path of.
 func (c *Config) sharedBy(file string) (Share, bool) {
-	for _, share := range c.Shared {
-		for _, pattern := range share.Paths {
-			if start, ok := strings.CutSuffix(pattern, "*"); (ok && strings.HasPrefix(file, start)) || (!ok && matches(pattern, file)) {
-				return share, true
-			}
-		}
+	if shares := c.sharesOf(file); len(shares) > 0 {
+		return shares[0], true
 	}
 	return Share{}, false
 }
 
-// GeneratedFrom reports whether code is generated from file: a proto file,
-// or a file the config's Generated.From or Generated.FromContaining names.
+// sharesOf returns every Share a Go file is a path of, in the config's
+// order.
+func (c *Config) sharesOf(file string) []Share {
+	var shares []Share
+	for _, share := range c.Shared {
+		for _, pattern := range share.Paths {
+			if start, ok := strings.CutSuffix(pattern, "*"); (ok && strings.HasPrefix(file, start)) || (!ok && matches(pattern, file)) {
+				shares = append(shares, share)
+				break
+			}
+		}
+	}
+	return shares
+}
+
+// GeneratedFrom reports whether code is generated from file: a proto file
+// (ProtoSource), or a file the config's Generated.From or
+// Generated.FromContaining names.
 func (c *Config) GeneratedFrom(file string) bool {
-	if anyMatches(c.Generated.From, file) || strings.HasSuffix(file, ".proto") {
+	if anyMatches(c.Generated.From, file) || c.ProtoSource(file) {
 		return true
 	}
 	for _, part := range c.Generated.FromContaining {
@@ -594,10 +782,25 @@ func (c *Config) GeneratedFrom(file string) bool {
 	return false
 }
 
-// generatedDir reports whether the package in dir is generated code the
+// ProtoSource reports whether file is a proto file code is generated
+// from: a .proto file in no testdata directory (inTestdata), and under
+// Generated.Proto.Root where the config names one. Any other .proto file is
+// a fixture or a file of some other use, judged as any file is: it picks
+// the tests that opened it. A fixture's go_package, where it has one, names
+// no package of the workspace, and a rule that wanted it to would make
+// every change to it run every test.
+func (c *Config) ProtoSource(file string) bool {
+	if !strings.HasSuffix(file, ".proto") || inTestdata(file) {
+		return false
+	}
+	root := c.Generated.Proto.Root
+	return root == "" || strings.HasPrefix(file, root+"/")
+}
+
+// GeneratedDir reports whether the package in dir is generated code the
 // tree under test does not hold: one of its path elements is one of
 // Generated.Dirs.
-func (c *Config) generatedDir(dir string) bool {
+func (c *Config) GeneratedDir(dir string) bool {
 	for _, part := range strings.Split(dir, "/") {
 		if slices.Contains(c.Generated.Dirs, part) {
 			return true
@@ -633,6 +836,8 @@ func (c *Config) IsProjectFile(file string) bool {
 // ProjectOf says why a changed project file runs every test of the module
 // in dir module, or "" when it does not: the file is the project of the
 // module, of a directory the module lies under, or of one under the module.
+// Which file it is decides here; a change that leaves how the targets run
+// as it was runs none of them (SameRuns, which the callers ask).
 // A project's targets decide how its own tests run and no other project's;
 // the projects whose targets every target runs first belong under FullRun.
 // The projects a file names as dependencies decide which jobs the task
@@ -660,26 +865,98 @@ func (c *Config) ProjectOf(file, module string) string {
 // ConstraintsGate, whether the gate's build holds the file (its build
 // constraint and the system or processor in its name match the system the
 // tests run on, with Build.Tags and Build.Cgo); with ConstraintsAll, every
-// file. A file that cannot be judged is held.
+// file. A file that cannot be judged is held. Of a config taken for a
+// variant (ForVariant) the build is the variant's; of any other, a file
+// that the build of one of the config's variants holds counts too, so that
+// the plain pass's plans, the recording's among them, never lose a test
+// that only a variant's build has (its -run pattern in the plain pass
+// matches nothing, which is harmless).
 func (c *Config) Built(file string, src []byte) bool {
 	switch c.Build.Constraints {
 	case ConstraintsGate:
-		ctx := build.Default
-		ctx.CgoEnabled = c.Build.Cgo
-		ctx.BuildTags = slices.Clone(c.Build.Tags)
-		ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
-		match, err := ctx.MatchFile(path.Dir(file), path.Base(file))
-		return err != nil || match
+		if c.builds(file, src, c.Build.Tags) {
+			return true
+		}
+		if c.variant != "" {
+			return false
+		}
+		for _, v := range c.Variants {
+			if c.builds(file, src, append(slices.Clone(c.Build.Tags), v.Tags...)) {
+				return true
+			}
+		}
+		return false
 	case ConstraintsAll:
 		return true
 	}
 	return true
 }
 
+// builds reports whether a build for the system the tests run on, with
+// Build.Cgo and these tags, holds the file; a file that cannot be judged is
+// held.
+func (c *Config) builds(file string, src []byte, tags []string) bool {
+	return buildHolds(file, src, c.Build.Cgo, tags)
+}
+
+// buildHolds is builds for a build with cgo or without.
+func buildHolds(file string, src []byte, cgo bool, tags []string) bool {
+	ctx := build.Default
+	ctx.CgoEnabled = cgo
+	ctx.BuildTags = slices.Clone(tags)
+	ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
+	match, err := ctx.MatchFile(path.Dir(file), path.Base(file))
+	return err != nil || match
+}
+
+// somePass reports whether a pass of the tests, the plain one or a variant's,
+// builds a Go file. Unlike Built it does not ask which test files count.
+func (c *Config) somePass(file string, src []byte) bool {
+	return c.builds(file, src, c.Build.Tags) || slices.ContainsFunc(c.Variants, func(v Variant) bool {
+		return c.builds(file, src, slices.Concat(c.Build.Tags, v.Tags))
+	})
+}
+
+// everyPass reports whether the passes of the tests, the plain one and each
+// variant's, build a Go file alike: all of them, or none.
+func (c *Config) everyPass(file string, src []byte) bool {
+	plain := c.Build.Tags
+	if c.variant != "" {
+		// Build.Tags hold that variant's too.
+		plain = c.plain
+	}
+	held := c.builds(file, src, plain)
+	return !slices.ContainsFunc(c.Variants, func(v Variant) bool {
+		return c.builds(file, src, slices.Concat(plain, v.Tags)) != held
+	})
+}
+
+// everyBuild reports whether every build of the tests for their system holds
+// a Go file, whatever Build.Cgo says of the gate's: with cgo and without, in
+// the plain pass and each variant's, and with the tag that the go command
+// sets for a flag of go test (-race, -msan, -asan).
+func (c *Config) everyBuild(file string, src []byte) bool {
+	tags := [][]string{nil, {"race"}, {"msan"}, {"asan"}}
+	for _, v := range c.Variants {
+		tags = append(tags, v.Tags)
+	}
+	return !slices.ContainsFunc(tags, func(more []string) bool {
+		with := slices.Concat(c.Build.Tags, more)
+		return !buildHolds(file, src, false, with) || !buildHolds(file, src, true, with)
+	})
+}
+
 // AllConstraints reports whether every test file counts, whatever its
 // build constraint (ConstraintsAll): two files may then declare a test of
 // one name.
 func (c *Config) AllConstraints() bool { return c.Build.Constraints != ConstraintsGate }
+
+// ManyBuilds reports whether the test files of more than one build count:
+// every test file (AllConstraints), or those of the plain build and of the
+// variants' builds. Two files may then declare a test of one name.
+func (c *Config) ManyBuilds() bool {
+	return c.AllConstraints() || (c.variant == "" && len(c.Variants) > 0)
+}
 
 // otherFilesFull reports whether a file no rule lists runs every test.
 func (c *Config) otherFilesFull() bool {
@@ -692,27 +969,83 @@ func (c *Config) otherFilesFull() bool {
 	return true
 }
 
-// dbKind says what a changed file is to the database: "migration",
-// "fixture", "roles", or empty.
+// dbKind says what a changed file is to a database: "migration",
+// "fixture", "roles", or empty. In a config of one database
+// (forDatabase) it is empty for a file of another.
 func (c *Config) dbKind(file string) string {
-	switch {
-	case anyMatches(c.Database.Roles, file):
-		return "roles"
-	case !strings.HasSuffix(file, ".sql"):
-		return ""
-	case anyMatches(c.Database.Migrations, file):
-		return "migration"
-	case anyMatches(c.Database.Fixtures, file):
-		return "fixture"
+	if c.dbAll == nil {
+		_, kind := c.Database.databaseOf(file)
+		return kind
 	}
-	return ""
+	name, kind := c.dbAll.databaseOf(file)
+	if name != c.dbName {
+		return ""
+	}
+	return kind
 }
 
-// dbFile reports whether file lies under a pattern of the database's roles,
+// dbOf returns the database a changed file makes, "" for the unnamed one
+// (Database.Kinds).
+func (c *Config) dbOf(file string) string {
+	all := c.dbAll
+	if all == nil {
+		all = &c.Database
+	}
+	name, _ := all.databaseOf(file)
+	return name
+}
+
+// forDatabase returns the config of one database: its Database is the
+// kind's section, with the whole section's SetupCode and LegacySeed, and
+// dbKind places a file in no other database. For the unnamed database of
+// a config without kinds it is the config itself.
+func (c *Config) forDatabase(name string) *Config {
+	if len(c.Database.Kinds) == 0 && name == "" {
+		return c
+	}
+	one := *c
+	one.dbAll, one.dbName = &c.Database, name
+	if name != "" {
+		kind := Database{}
+		if d := c.Database.Kinds[name]; d != nil {
+			kind = *d
+		}
+		kind.SetupCode, kind.LegacySeed, kind.Kinds = c.Database.SetupCode, c.Database.LegacySeed, nil
+		one.Database = kind
+	}
+	return &one
+}
+
+// dbFile reports whether file lies under a pattern of a database's roles,
 // migrations or fixtures, whatever its name: what the kit reads of the
 // repository for its own setup.
 func (c *Config) dbFile(file string) bool {
-	return anyMatches(c.Database.Roles, file) || anyMatches(c.Database.Migrations, file) || anyMatches(c.Database.Fixtures, file)
+	d := &c.Database
+	if anyMatches(d.Roles, file) || anyMatches(d.Migrations, file) || anyMatches(d.Fixtures, file) {
+		return true
+	}
+	for _, kind := range d.Kinds {
+		if anyMatches(kind.Roles, file) || anyMatches(kind.Migrations, file) || anyMatches(kind.Fixtures, file) {
+			return true
+		}
+	}
+	return false
+}
+
+// dbFolder returns the folder that holds a file of a database: the one that the
+// config names with all below it, else the file's own.
+func (c *Config) dbFolder(file string) string {
+	name, kind := c.Database.databaseOf(file)
+	d := &c.Database
+	if name != "" {
+		d = c.Database.Kinds[name]
+	}
+	for _, pattern := range map[string][]string{"roles": d.Roles, "migration": d.Migrations, "fixture": d.Fixtures}[kind] {
+		if folder, ok := strings.CutSuffix(pattern, "/"); ok && matches(pattern, file) {
+			return folder
+		}
+	}
+	return path.Dir(file)
 }
 
 // setupCode reports whether a Go file is of Database.SetupCode.
