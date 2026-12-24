@@ -140,9 +140,12 @@ func (s *selection) keyedOf(dir string, c Change) *keyReach {
 	if s.keyed == nil {
 		s.keyed = map[string]*keyReach{}
 	}
-	r := s.readKeyReach(dir, c, entry)
-	s.keyed[key] = r
-	return r
+	// What the file reaches is one for every level. Which tests no changed
+	// key reaches is noted as each selection picks (pickReaders).
+	r := *once(s, "keys of "+dir, c, func() *keyReach { return s.readKeyReach(dir, c, entry) })
+	r.left = map[int]bool{}
+	s.keyed[key] = &r
+	return &r
 }
 
 // readKeyReach reads the keys that differ between the map's commit and the
@@ -193,7 +196,7 @@ func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyRe
 		}
 	}
 	now := s.namesOf(changed, false)
-	r := &keyReach{tests: map[int]string{}, spread: map[int]string{}, left: map[int]bool{}, moved: came || len(went) > 0, entry: entry, names: now}
+	r := &keyReach{tests: map[int]string{}, spread: map[int]string{}, moved: came || len(went) > 0, entry: entry, names: now}
 	byPackage := map[string][]int{}
 	for at, t := range s.in.Map.Tests {
 		byPackage[t.Package] = append(byPackage[t.Package], at)
@@ -421,14 +424,15 @@ func (s *selection) namedSince(file string, came map[string]bool) string {
 // functions it executed: one of these tests may ask for the key through a function
 // that stood already, and that its record does not hold (stale). Where the change
 // only adds keys to the file, the code that may see one is looked for (addedKeys).
-func (s *selection) keysSince(file string, older []int) map[int]string {
-	const read = "which it read and of which a key came or went: "
+func (s *selection) keysSince(file string, older func() []int) map[int]string {
+	const read = ", which it read and of which a key came or went: "
 	asks := map[int]string{}
 	for _, of := range sortedKeys(mapKeys(s.keyed)) {
-		if !strings.HasSuffix(of, " "+file) {
+		r := s.keyed[of]
+		if !strings.HasSuffix(of, " "+file) || !s.anyHeld(func(at int) bool { return r.left[at] }) {
 			continue
 		}
-		r := s.keyed[of]
+		older := older()
 		left := slices.DeleteFunc(slices.Clone(older), func(at int) bool { return !r.left[at] })
 		if r.added == nil || len(left) == 0 {
 			firstReason(asks, left, read+"it may ask for that through a function its record does not hold")

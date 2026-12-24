@@ -160,7 +160,7 @@ func readTestRefs(tests, others []parsedFile, was map[string][]byte, known *type
 			return refs
 		}
 	}
-	refs.own, refs.aliases = ownTypes(tests, others, was)
+	refs.own, refs.aliases = ownTypes(tests, others, was, known.files())
 	for _, f := range tests {
 		if f.src == nil {
 			continue
@@ -211,7 +211,7 @@ func (r *testRefs) index() {
 // type need not name the alias. So is a name that was an alias at the map's
 // commit: that code had its methods then, and may have lost them. was are the
 // files of both kinds that differ, as the map's commit has them.
-func ownTypes(tests, others []parsedFile, was map[string][]byte) (own, aliases map[string]bool) {
+func ownTypes(tests, others []parsedFile, was map[string][]byte, syntax *syntaxes) (own, aliases map[string]bool) {
 	own, aliases = map[string]bool{}, map[string]bool{}
 	for _, f := range tests {
 		pkg, types := typesOf(f.file)
@@ -223,7 +223,7 @@ func ownTypes(tests, others []parsedFile, was map[string][]byte) (own, aliases m
 		}
 	}
 	for _, src := range was {
-		pkg, types := packageTypes(src)
+		pkg, types := packageTypes(src, syntax)
 		for name, defined := range types {
 			if !defined {
 				aliases[pkg+"."+name] = true
@@ -869,55 +869,13 @@ func (r *testRefs) way(reach testReach, at int) string {
 // constraint, a predeclared name) reaches every test of the package, as for
 // any change.
 func (s *selection) testFileDecls(c Change, dir string) (reached bool, why string) {
-	old, updated := s.in.Source.Old(c.Path), s.in.Source.New(c.Path)
-	var status string
-	switch c.Status {
-	case 'A':
-		status = "it is new: "
-		if updated == nil {
-			return false, "it is new, and it cannot be read"
-		}
-		if old = clauseOf(updated); old == nil {
-			return false, "it is new, and it does not parse"
-		}
-	case 'D':
-		status = "it is gone: "
-		if old == nil {
-			return false, "it is gone, and its version at the map's commit cannot be read"
-		}
-		if updated = clauseOf(old); updated == nil {
-			return false, "it is gone, and its version at the map's commit does not parse"
-		}
+	read := once(s, "declarations", c, func() testFileRead { return s.readTestFile(c, dir) })
+	if read.why != "" {
+		return false, read.why
 	}
-	if old == nil || updated == nil {
-		return false, "a version of it cannot be read"
-	}
-	external := s.externalTest(dir, updated)
-	change := testChange{file: c.Path, old: old, updated: updated, files: map[string][]byte{}}
-	for _, file := range slices.Concat(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)) {
-		change.files[file] = s.in.Source.New(file)
-	}
-	// gained is an import that came and reaches no test by itself.
-	gained, anew := "", map[string]closureJudgement{}
-	change.came = func(importPath string) (string, bool) {
-		judged := s.testImport(dir, importPath, external)
-		if judged.why == "" && len(judged.members) > 0 {
-			anew[importPath] = judged
-		}
-		gained = importPath
-		return judged.why, judged.linked
-	}
-	change.left = func(importPath string) string { return s.testLeft(dir, importPath, external) }
-	change.clause = func(importPath string) (string, bool) {
-		inner, ok := s.in.Config.PackageDir(importPath)
-		return s.clauseOf(inner, false), ok
-	}
-	judged, why := judgeTestFile(s.testRefsOf(dir), change)
-	if why != "" {
-		return false, status + why
-	}
-	for _, importPath := range sortedKeys(mapKeys(anew)) {
-		reached = s.quietTestImport(dir, c.Path, importPath, anew[importPath]) || reached
+	judged := read.judged
+	for _, importPath := range sortedKeys(mapKeys(read.anew)) {
+		reached = s.quietTestImport(dir, c.Path, importPath, read.anew[importPath]) || reached
 	}
 	// The tests the map holds of the package; one the map does not hold
 	// is picked already.
@@ -935,12 +893,75 @@ func (s *selection) testFileDecls(c Change, dir string) (reached bool, why strin
 			reached = s.pick(at, "the test file "+c.Path+" of its package changed outside its test functions, and its test function is in none of the package's test files") || reached
 		}
 	}
-	if gained != "" && judged.fails != "" && !reached {
+	if read.gained != "" && judged.fails != "" && !reached {
 		if at := s.cheapest(tests); at >= 0 {
-			reached = s.pick(at, "the test file "+c.Path+" imports "+gained+", which it did not, and the initialiser of "+judged.fails+" may fail when the test binary starts, in every test of it alike: the cheapest test of its binary")
+			reached = s.pick(at, "the test file "+c.Path+" imports "+read.gained+", which it did not, and the initialiser of "+judged.fails+" may fail when the test binary starts, in every test of it alike: the cheapest test of its binary")
 		}
 	}
 	return reached, ""
+}
+
+// testFileRead is what the source says of a changed test file for
+// testFileDecls: what its declarations reach (judged), an import that came
+// and reaches no test by itself (gained), the imports that link packages
+// anew, by their path, and why every test of the package runs instead, ""
+// where that cannot be told.
+type testFileRead struct {
+	judged fileReach
+	gained string
+	anew   map[string]closureJudgement
+	why    string
+}
+
+// readTestFile reads a changed test file of the package in dir
+// (testFileRead).
+func (s *selection) readTestFile(c Change, dir string) testFileRead {
+	old, updated := s.in.Source.Old(c.Path), s.in.Source.New(c.Path)
+	var status string
+	switch c.Status {
+	case 'A':
+		status = "it is new: "
+		if updated == nil {
+			return testFileRead{why: "it is new, and it cannot be read"}
+		}
+		if old = clauseOf(updated); old == nil {
+			return testFileRead{why: "it is new, and it does not parse"}
+		}
+	case 'D':
+		status = "it is gone: "
+		if old == nil {
+			return testFileRead{why: "it is gone, and its version at the map's commit cannot be read"}
+		}
+		if updated = clauseOf(old); updated == nil {
+			return testFileRead{why: "it is gone, and its version at the map's commit does not parse"}
+		}
+	}
+	if old == nil || updated == nil {
+		return testFileRead{why: "a version of it cannot be read"}
+	}
+	external := s.externalTest(dir, updated)
+	change := testChange{file: c.Path, old: old, updated: updated, files: map[string][]byte{}}
+	for _, file := range slices.Concat(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)) {
+		change.files[file] = s.in.Source.New(file)
+	}
+	read := testFileRead{anew: map[string]closureJudgement{}}
+	change.came = func(importPath string) (string, bool) {
+		judged := s.testImport(dir, importPath, external)
+		if judged.why == "" && len(judged.members) > 0 {
+			read.anew[importPath] = judged
+		}
+		read.gained = importPath
+		return judged.why, judged.linked
+	}
+	change.left = func(importPath string) string { return s.testLeft(dir, importPath, external) }
+	change.clause = func(importPath string) (string, bool) {
+		inner, ok := s.in.Config.PackageDir(importPath)
+		return s.clauseOf(inner, false), ok
+	}
+	if read.judged, read.why = judgeTestFile(s.testRefsOf(dir), change); read.why != "" {
+		read.why = status + read.why
+	}
+	return read
 }
 
 // quietTestImport notes that a test file's new import, by what it links
@@ -1003,7 +1024,7 @@ func judgeTestFile(refs *testRefs, c testChange) (fileReach, string) {
 	// A method of a type no test file alone defines, in either tree: the
 	// package's own code may call it through an interface, and any code one
 	// declared on an alias.
-	oldTypes := declaredTypes(c.old)
+	oldTypes := declaredTypes(c.old, nil)
 	for _, d := range changed {
 		if d.method && !refs.own[d.pkg+"."+d.receiver] && !oldTypes[d.receiver] {
 			return fileReach{}, d.key + refs.lentMethod(d.pkg, d.receiver)
@@ -1070,14 +1091,14 @@ func (r *testRefs) lentMethod(pkg, receiver string) string {
 // package level: true for a type it defines, false for an alias, whose
 // methods are those of another type; nil where the file does not parse. An
 // alias that no method can be declared on is left out (carriesMethods).
-func declaredTypes(src []byte) map[string]bool {
-	_, names := packageTypes(src)
+func declaredTypes(src []byte, syntax *syntaxes) map[string]bool {
+	_, names := packageTypes(src, syntax)
 	return names
 }
 
 // packageTypes is declaredTypes with the name in the file's package clause.
-func packageTypes(src []byte) (pkg string, names map[string]bool) {
-	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+func packageTypes(src []byte, syntax *syntaxes) (pkg string, names map[string]bool) {
+	file, err := syntax.parse(src)
 	if err != nil {
 		return "", nil
 	}
