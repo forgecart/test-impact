@@ -82,7 +82,7 @@ func TestAProtoFileNoCodeIsGeneratedFromIsJudgedAsAnyFile(t *testing.T) {
 		{
 			name: "a proto file of the root with its go_package", cfg: example, file: "proto/host.proto", body: generating,
 			wantMode: testimpact.ModePicked, want: []string{"e2e/host TestHold"},
-			wantReason: "executed libs/host/api/gen/v1/host.pb.go Hold.GetID, generated from proto/host.proto, which changed",
+			wantReason: "executed libs/host/api/gen/v1/host.pb.go Hold.GetID, generated from proto/host.proto, which changed in Hold",
 		},
 	}
 	for _, c := range cases {

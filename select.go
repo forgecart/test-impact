@@ -569,6 +569,12 @@ type selection struct {
 	// names as values (valuesIn), nil for one whose file does not parse.
 	builders map[string]*builderReach
 	values   map[string]map[string]bool
+	// protoReads are the changed proto files as they were read, for what is
+	// asked of all of them (meetProtos, compileProtos), and protoLeft, by the
+	// file, the tests that were asked whether they can meet what changed in one,
+	// for they executed none of the code generated for it.
+	protoReads []protoRead
+	protoLeft  map[string]map[int]string
 	// seedCalls are the calls of Seed's rule that wait for the stand-in
 	// (seedsOf); standIns are the stand-ins resolveSeeds picked, and
 	// dropped the tests a stand-in answered for.
@@ -908,6 +914,9 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 			plan.Unreached = append(plan.Unreached, c.Path)
 		}
 	}
+	s.meetProtos(&plan)
+	// A version that moved beside a proto file runs every test (below).
+	s.compileProtos(&plan)
 	if in.BuildList != nil && in.BuildList.Problem == "" {
 		s.moved()
 		for _, mod := range in.BuildList.Moved {
@@ -1165,6 +1174,11 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 			for _, why := range slices.Compact(slices.Sorted(maps.Values(asks))) {
 				ask(c.Path, ", which it read and of which a key came or went: "+why, func(at int) bool { return asks[at] == why })
 			}
+		}
+		// So is which part of a proto file a test meets (meetProtos). Where each
+		// of the tests that are asked runs in any case, nothing is read.
+		if left := s.protoLeft[c.Path]; !s.narrowed(RuleStale, levelCame) {
+			ask(c.Path, ", in a part that the record does not show its test to meet: the test may come to that through a function its record does not hold", func(at int) bool { return left[at] != "" && s.picks[at] == nil })
 		}
 	}
 	// A data file that a test file embeds reaches the tests of the package that
@@ -1603,6 +1617,9 @@ func (s *selection) change(c Change, plan *Plan) bool {
 
 	dir := path.Dir(c.Path)
 	inModule := strings.HasPrefix(c.Path, s.in.Map.Module+"/")
+	// judged is set where the rule of the file's kind knows whom it reaches,
+	// and that may be nobody.
+	judged := false
 	switch {
 	case strings.HasSuffix(c.Path, "_test.go"):
 		if inModule {
@@ -1612,7 +1629,9 @@ func (s *selection) change(c Change, plan *Plan) bool {
 		reached = s.goFile(c) || reached
 		reached = s.sharedFile(c) || reached
 	case s.in.Config.ProtoSource(c.Path):
-		reached = s.protoFile(c, plan) || reached
+		var picked bool
+		picked, judged = s.protoFile(c, plan)
+		reached = picked || reached
 	}
 
 	// A package may embed any file, a Go file among them. The tests that
@@ -1643,7 +1662,7 @@ func (s *selection) change(c Change, plan *Plan) bool {
 	// (Rule.GateOnly). Outside testdata it is the task runner's and no test
 	// data: it reaches the tests that opened it alone.
 	projectFile := s.in.Config.IsProjectFile(c.Path) && !inTestdata(c.Path)
-	if !strings.HasSuffix(c.Path, ".go") && inModule && !reached && !s.in.Map.Imported && !moduleFile(c.Path) && !projectFile {
+	if !strings.HasSuffix(c.Path, ".go") && inModule && !reached && !judged && !s.in.Map.Imported && !moduleFile(c.Path) && !projectFile {
 		// A file under a test package that no recorded test opened: test
 		// data the recording could not attribute, or new. Not for an
 		// imported map (Map.Imported): its tests' own files are not Go's
@@ -2648,27 +2667,6 @@ func sortedKeys(set map[string]bool) []string {
 	return keys
 }
 
-// protoFile: a changed proto file code is generated from (ProtoSource)
-// reaches the tests that executed its generated code, the registration
-// every process runs left out, and the tests that read its descriptor
-// (descriptorReaders). Where its go_package names no directory of the
-// workspace, nothing says which code it makes, and every test runs.
-func (s *selection) protoFile(c Change, plan *Plan) bool {
-	src := s.in.Source.New(c.Path)
-	if src == nil {
-		src = s.in.Source.Old(c.Path)
-	}
-	gen, pkg, ok := goPackage(src, s.in.Config)
-	if !ok {
-		plan.Full = append(plan.Full, c.Path+" changed: a proto file whose go_package names no directory of the workspace")
-		return true
-	}
-	reached := s.pickFuncs(s.generatedFuncs(c.Path, gen), func(key string) string {
-		return "executed " + show(key) + ", generated from " + c.Path + ", which changed"
-	})
-	return s.descriptorReaders(c.Path, gen, pkg) || reached
-}
-
 // generatedFuncs are the recorded functions generated from a proto file into
 // the package gen and those under it, by their place in the map, the
 // registration every process runs left out.
@@ -2690,57 +2688,6 @@ func (s *selection) generatedFuncs(file, gen string) []int {
 		funcs = append(funcs, at)
 	}
 	return funcs
-}
-
-// descriptorReaders: a test that reads what a proto file declares (its
-// messages and their fields, its services, methods and options) from the
-// file's descriptor executes no function of the generated code: the
-// descriptor is built when the process starts, and the test reads it
-// through the variable the generated code declares for it (DescriptorVars).
-// A contract test that holds a message to its fields is such a test. A test
-// function that names the variable is its reader; a test file that names it
-// anywhere else (a helper, a package-level variable) makes every test of
-// its package one. Only test files are read: the code that hands the
-// descriptor to a server when it starts is the registration every process
-// runs, and a test reaches a server's calls through the generated code it
-// executes.
-func (s *selection) descriptorReaders(file, gen, pkg string) bool {
-	names := map[string]bool{}
-	for _, name := range DescriptorVars(file) {
-		names[name] = true
-	}
-	dirs := make([]string, 0, len(s.in.Tests))
-	for dir := range s.in.Tests {
-		dirs = append(dirs, dir)
-	}
-	sort.Strings(dirs)
-	reached := false
-	for _, dir := range dirs {
-		for _, testFile := range s.in.Source.TestFiles(dir) {
-			src := s.in.Source.New(testFile)
-			if src == nil || !mentions(src, names, nil) {
-				continue
-			}
-			uses, ok := FindUses(src, s.in.Config.ImportPath(gen), pkg, false, names, nil)
-			if !ok {
-				// A file that does not parse may read anything.
-				reached = s.pickPackage(dir, "the test file "+testFile+" of its package does not parse and may read the descriptor of "+file+", which changed") || reached
-				continue
-			}
-			whole := len(uses.Decls) > 0
-			for _, fn := range uses.Funcs {
-				if !isTestName(fn) {
-					whole = true
-					continue
-				}
-				reached = s.pickTest(dir, fn, "its test function in "+testFile+" reads the descriptor of "+file+", which changed") || reached
-			}
-			if whole {
-				reached = s.pickPackage(dir, "the test file "+testFile+" of its package reads the descriptor of "+file+" outside its test functions, which changed") || reached
-			}
-		}
-	}
-	return reached
 }
 
 // show words a function key for a reason: "<file> <function>".
