@@ -292,8 +292,10 @@ func TestAProtoFileReachesTheTestsThatReadItsDescriptor(t *testing.T) {
 			t.Parallel()
 			m, tests, tree := fixture()
 			// The test file is as it is in both trees: only the proto file
-			// changes.
+			// changes. Code that the tree does not hold may read anything.
 			tree["e2e/team/team_test.go"] = c.taskTest
+			tree["db/embed.go"], tree["db/migrations/0001.sql"] = "package db\n\nfunc Migrations() {}\n", "SELECT 1;\n"
+			tree["libs/clustertest/clustertest.go"] = "package clustertest\n\nfunc Main() {}\n"
 			updated := map[string]string{}
 			for file, body := range tree {
 				updated[file] = body
@@ -310,7 +312,7 @@ func TestAProtoFileReachesTheTestsThatReadItsDescriptor(t *testing.T) {
 				reasons[pick.Package+" "+pick.Name] = pick.Reason
 			}
 			if !slices.Equal(got, c.want) {
-				t.Fatalf("picked %q, want %q", got, c.want)
+				t.Fatalf("picked %q, want %q (reasons %q)", got, c.want, reasons)
 			}
 			if got, want := reasons[readsHold], "executed libs/host/api/gen/v1/host.pb.go Hold.GetID, generated from proto/host.proto, which changed in Hold"; got != want {
 				t.Errorf("reason of %s = %q, want %q", readsHold, got, want)

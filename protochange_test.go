@@ -284,8 +284,14 @@ func TestAProtoFileReachesTheTestsOfWhatChangedInIt(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			got, reasons, plan := deskCase{desk: c.desk}.plan(t)
-			if want := slices.Sorted(slices.Values(c.want)); !slices.Equal(got, want) {
+			if want := slices.Sorted(slices.Values(c.want)); !slices.Equal(got, want) || len(plan.Notes) > 0 {
 				t.Errorf("picked %q, want %q (reasons %q, notes %q)", got, want, reasons, plan.Notes)
+			}
+			if unreached := slices.Contains(plan.Unreached, deskFile); unreached != (len(got) == 0) {
+				t.Errorf("it reaches no test = %v, and picked %q", unreached, got)
+			}
+			if reason := reasons["e2e/a TestInvoice"]; reason != "" && !strings.Contains(reason, ", generated from "+billingFile+", which holds what changed in "+deskFile+" (") {
+				t.Errorf("TestInvoice, which executed no code of the file, is picked for %q", reason)
 			}
 		})
 	}
@@ -424,12 +430,12 @@ func TestALandingOfAProtoFileMarksTheRecordsOfItsCode(t *testing.T) {
 	} {
 		// Every test whose record is old runs for a change of a package that
 		// came since the map's commit, which its record cannot show.
-		got, reasons, _ := deskCase{
+		got, reasons, plan := deskCase{
 			landed:  map[string]fileEdit{deskFile: {deskProto, c.landed}, "libs/fresh/fresh.go": {"", "package fresh\n"}},
 			changed: map[string]fileEdit{"libs/fresh/more.go": {"", "package fresh\n"}},
 		}.plan(t)
-		if !slices.Equal(got, c.want) {
-			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, c.want, reasons)
+		if !slices.Equal(got, c.want) || slices.ContainsFunc(plan.Notes, func(note string) bool { return strings.HasPrefix(note, deskFile) }) {
+			t.Errorf("%s: picked %q, want %q (reasons %q, notes %q)", c.name, got, c.want, reasons, plan.Notes)
 		}
 		for test, reason := range reasons {
 			if !strings.HasPrefix(reason, "its record is older than the code it runs (executed "+deskGen) {
@@ -475,6 +481,8 @@ func TestCodeOfOtherGeneratorsIsToldByTheNamesInIt(t *testing.T) {
 		{"a type for the oneof of one that did not", field, pb + "case_Order_Paid.String", false},
 		{"a type no message explains", field, pb + "helper.Do", true},
 		{"a function beside the types", field, pb + "newHelper", true},
+		{"a type for the oneof of a message within a changed one", deskEdit("int64 count = 1;", "int32 count = 1;"), pb + "Line_Note_Text.isLine_Note_Body", true},
+		{"a file of that name in another package", field, "gen/other/v1/desk.pb.go#Shelf.GetName", false},
 		{"the raw descriptor of the file", field, pb + "file_desk_v1_desk_proto_rawDescGZIP", true},
 		{"a method that hands it out", field, pb + "Rest.Descriptor", true},
 		{"one of an enum", field, pb + "Speed.EnumDescriptor", true},
@@ -483,6 +491,7 @@ func TestCodeOfOtherGeneratorsIsToldByTheNamesInIt(t *testing.T) {
 		{"the check of a changed message", field, checks + "Shelf.Validate", true},
 		{"the check of another", field, checks + "Card.Validate", false},
 		{"a function of no message", field, checks + "matches", true},
+		{"a function that starts as a message's name does", field, checks + "Card_matches", true},
 		{"a stub of a changed service", service, stubs + "_OrderService_Place_Handler", true},
 		{"a stub of another", service, stubs + "_ReturnService_Return_Handler", false},
 		{"a stub of an rpc that returns a changed message", response, stubs + "_OrderService_Place_Handler", true},
@@ -572,7 +581,7 @@ func TestOneTestShowsWhatOnlyTheCompilerTells(t *testing.T) {
 		{name: "one that came to such a file", desk: speedier, none: true},
 		{name: "a level takes one that the widest picks", desk: went, sometimes: true, levels: testimpact.Levels{Sometimes: "function"}, want: map[string]string{"TestRest": used, "e2e/b TestShelf": "", "e2e/c TestRest": used}},
 	} {
-		got, reasons, _ := deskCase{desk: c.desk, levels: c.levels, change: func(in *testimpact.Input) {
+		got, reasons, plan := deskCase{desk: c.desk, levels: c.levels, change: func(in *testimpact.Input) {
 			packages := in.Map.Packages
 			packages["e2e/b"], packages["e2e/c"], packages["e2e/d"] = packages["e2e/a"], packages["e2e/a"], packages["e2e/a"]
 			in.Tests = map[string][]string{"e2e/a": {"TestQuick", "TestRest"}, "e2e/b": {"TestRest", "TestShelf"}, "e2e/c": {"TestRest"}, "e2e/d": {"TestNone"}}
@@ -592,8 +601,8 @@ func TestOneTestShowsWhatOnlyTheCompilerTells(t *testing.T) {
 			}
 		}}.plan(t)
 		want := slices.Sorted(maps.Keys(c.want))
-		if slices.Sort(got); !slices.Equal(got, want) {
-			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, want, reasons)
+		if slices.Sort(got); !slices.Equal(got, want) || slices.Contains(plan.Unreached, deskFile) != (len(want) == 0) {
+			t.Errorf("%s: picked %q, want %q (reasons %q), and it reaches none: %q", c.name, got, want, reasons, plan.Unreached)
 			continue
 		}
 		for id, why := range c.want {
@@ -604,6 +613,18 @@ func TestOneTestShowsWhatOnlyTheCompilerTells(t *testing.T) {
 				t.Errorf("%s: %s is picked for %q, want %q", c.name, id, reasons[id], why)
 			}
 		}
+	}
+}
+
+// Two files that import each other are none that a generator takes, and end no
+// plan.
+func TestFilesThatImportEachOtherAreReadOnce(t *testing.T) {
+	t.Parallel()
+	const imports = "option go_package = \"example.com/repo/gen/desk/v1;deskv1\";"
+	desk := deskEdit(imports, imports+"\nimport \"billing/v1/billing.proto\";")
+	got, reasons, plan := deskCase{more: map[string]string{deskFile: desk}, desk: edited(desk, "string number = 1;", "string number = 1;\n  string name = 2;")}.plan(t)
+	if want := []string{"TestBills", "TestCard", "TestInvoice", "TestOrder", "TestPlace", "TestRaw", "TestVoucher"}; !slices.Equal(got, want) {
+		t.Errorf("picked %q, want %q (reasons %q, notes %q)", got, want, reasons, plan.Notes)
 	}
 }
 

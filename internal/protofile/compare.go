@@ -39,10 +39,7 @@ func declaredIn(within []string, statements []Statement) []Declared {
 			continue
 		}
 		at := append(slices.Clip(within), name)
-		out = append(out, Declared{Kind: kind, Path: at, Statement: s})
-		if kind == "message" || kind == "service" {
-			out = append(out, declaredIn(at, s.Body)...)
-		}
+		out = append(append(out, Declared{Kind: kind, Path: at, Statement: s}), declaredIn(at, s.Body)...)
 	}
 	return out
 }
@@ -207,24 +204,16 @@ func (c *Comparison) compare(within []string, old, updated []Statement) (ordered
 			c.Lost = true
 			continue
 		}
-		if s.equal(now) {
-			continue
-		}
 		path := append(slices.Clip(within), was[at].Path...)
 		before, after := s.own(), now.own()
-		changed := !slices.Equal(s.Tokens, now.Tokens) || !slices.EqualFunc(before, after, Statement.equal)
-		if was[at].Kind == "message" && !c.compare(path, s.Body, now.Body) {
-			changed = true
-		}
-		if changed {
+		inOrder := c.compare(path, s.Body, now.Body)
+		if !inOrder || !slices.Equal(s.Tokens, now.Tokens) || !slices.EqualFunc(before, after, Statement.equal) {
 			name, went := strings.Join(path, "."), without(before, after)
 			c.Changed[name] = true
 			c.Lost = c.Lost || len(went) > 0
 			came := slices.DeleteFunc(without(after, before), func(member string) bool { return slices.Contains(went, member) })
 			c.Members[name] = append(went, came...)
-			if was[at].Kind == "service" {
-				c.rpcs(path, s, now)
-			}
+			c.rpcs(path, s, now)
 		}
 		// An option of a message may hold for all that is declared within it.
 		if was[at].Kind == "message" && !slices.EqualFunc(options(before), options(after), Statement.equal) {
@@ -242,7 +231,7 @@ func (c *Comparison) compare(within []string, old, updated []Statement) (ordered
 		var names []string
 		for _, kind := range []string{"message", "enum", "service"} {
 			for _, d := range declaredIn(nil, statements) {
-				if at := d.Kind + " " + d.Name(); len(d.Path) == 1 && d.Kind == kind && other[at].Kind != "" {
+				if at := d.Kind + " " + d.Name(); d.Kind == kind && other[at].Kind != "" {
 					names = append(names, at)
 				}
 			}
@@ -280,8 +269,8 @@ func (c *Comparison) whole(within []string, s Statement) {
 	}
 }
 
-// rpcs notes the rpcs of a service that one of its versions does not hold as
-// the other does, and all of them where something else of the service differs.
+// rpcs notes the rpcs that one version of a declaration does not hold as the
+// other does, and all of them where something else of the service differs.
 func (c *Comparison) rpcs(path []string, old, updated Statement) {
 	isRPC := func(s Statement) bool { kind, _ := s.declares(); return kind == "rpc" }
 	other := func(s Statement) []Statement { return slices.DeleteFunc(slices.Clone(s.Body), isRPC) }
@@ -319,16 +308,13 @@ func without(statements, others []Statement) []string {
 		if slices.ContainsFunc(others, s.equal) {
 			continue
 		}
-		if s.Block && len(s.Tokens) == 2 && s.Tokens[0] == "oneof" {
-			at := slices.IndexFunc(others, func(o Statement) bool { return o.Block && slices.Equal(o.Tokens, s.Tokens) })
+		if s.Tokens[0] == "oneof" {
 			var inner []Statement
-			if at >= 0 {
+			if at := slices.IndexFunc(others, func(o Statement) bool { return slices.Equal(o.Tokens, s.Tokens) }); at >= 0 {
 				inner = others[at].Body
 			}
 			out = append(append(out, s.Tokens[1]), without(s.Body, inner)...)
-			continue
-		}
-		if at := slices.Index(s.Tokens, "="); at > 0 && s.Tokens[0] != "option" {
+		} else if at := slices.Index(s.Tokens, "="); at > 0 && s.Tokens[0] != "option" {
 			out = append(out, s.Tokens[at-1])
 		}
 	}

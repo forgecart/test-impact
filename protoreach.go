@@ -137,10 +137,12 @@ const (
 var finders = map[string]routed{"FindDescriptorByName": aDescriptor, "FindMessageByName": aType, "FindMessageByURL": aType, "FindEnumByName": aType}
 
 // pickMeeting picks, of the tests that executed code generated from a changed
-// proto file (every are its functions), those that did not execute the code
-// generated for what changed and can meet it otherwise.
+// proto file (every are its functions) and of those of a package whose test
+// files hold a helper that reads its descriptor (descriptorReaders), the ones
+// that did not execute the code generated for what changed and can meet it
+// otherwise.
 func (s *selection) pickMeeting(of *protoChange, every []int, what string) bool {
-	executed, left := map[int]bool{}, map[int]bool{}
+	executed, left := map[int]bool{}, map[int]string{}
 	for f := range of.funcs {
 		for _, at := range s.ix.byFunc[f] {
 			executed[at] = true
@@ -149,8 +151,13 @@ func (s *selection) pickMeeting(of *protoChange, every []int, what string) bool 
 	for _, f := range every {
 		for _, at := range s.ix.byFunc[f] {
 			if !executed[at] {
-				left[at] = true
+				left[at] = "executed code generated from " + of.file + ", which changed in " + what + ", and can meet that without executing the code generated for it: "
 			}
+		}
+	}
+	for at, t := range s.in.Map.Tests {
+		if of.readers[t.Package].helper != "" && !executed[at] && left[at] == "" {
+			left[at] = "a test file of its package reads the descriptor of " + of.file + ", which changed in " + what + ", and it can meet that too: "
 		}
 	}
 	if len(left) == 0 {
@@ -164,7 +171,7 @@ func (s *selection) pickMeeting(of *protoChange, every []int, what string) bool 
 		}
 		switch {
 		case how != "":
-			reached = s.pick(at, "executed code generated from "+of.file+", which changed in "+what+", and can meet that without executing the code generated for it: "+how) || reached
+			reached = s.pick(at, left[at]+how) || reached
 		case seen.withheld[at]:
 			s.withhold(func() bool { return s.pick(at, of.file+" changed") })
 		}
@@ -174,7 +181,7 @@ func (s *selection) pickMeeting(of *protoChange, every []int, what string) bool 
 
 // protoMeeting returns which of the tests in left can meet what changed in a
 // proto file, at the levels of s.
-func (s *selection) protoMeeting(of *protoChange, left map[int]bool) *protoSeen {
+func (s *selection) protoMeeting(of *protoChange, left map[int]string) *protoSeen {
 	if of.sources == nil {
 		of.sources = s.meetingSources(of)
 	}
@@ -201,7 +208,7 @@ func (s *selection) protoMeeting(of *protoChange, left map[int]bool) *protoSeen 
 		binaries[s.in.Map.Tests[at].Package] = true
 	}
 	for _, dir := range slices.Sorted(maps.Keys(s.in.Map.Packages)) {
-		if !slices.ContainsFunc(s.ix.linkers[dir], func(at int) bool { return left[at] }) {
+		if !slices.ContainsFunc(s.ix.linkers[dir], func(at int) bool { return left[at] != "" }) {
 			continue
 		}
 		for _, file := range s.in.Source.GoFiles(dir) {
@@ -752,9 +759,10 @@ func (r *routes) meets(decl ast.Decl, imports descriptorImports, names bindings,
 // gives reports whether a declaration outside the functions that names a type
 // lets code that names the one hold a value of the other, or a measure of it: a
 // variable, a constant, a type that is another name for it or a list of it, or a
-// struct type with a field that is one. A pointer to one is set where the type
-// is named again, but for a struct that embeds it, which has its fields and
-// methods too.
+// struct type with a field that is one. A field that is a pointer to one, a list
+// or a map of them is set where the type is named again, but for an exported
+// one, which a decoder sets by reflection, and one that is embedded, whose
+// fields and methods the struct has too.
 func (f *routeFlow) gives(x ast.Node) bool {
 	if f.in.(*ast.GenDecl).Tok != token.TYPE {
 		return true
@@ -767,7 +775,7 @@ func (f *routeFlow) gives(x ast.Node) bool {
 		case *ast.StructType:
 			return value
 		case *ast.Field:
-			value = value || len(at.Names) == 0
+			value = value || len(at.Names) == 0 || slices.ContainsFunc(at.Names, (*ast.Ident).IsExported)
 		case *ast.StarExpr, *ast.MapType, *ast.ChanType:
 			value = false
 		case *ast.ArrayType:
@@ -883,10 +891,11 @@ func (f *routeFlow) setTo(e ast.Expr) ast.Expr {
 				}
 			}
 		case *ast.ValueSpec:
+			// One without a value is nil until it is set.
 			for i, to := range x.Names {
 				if i < len(x.Values) {
 					set(to, x.Values[i])
-				} else {
+				} else if len(x.Values) > 0 {
 					set(to, nil)
 				}
 			}
@@ -926,7 +935,7 @@ func unconverted(e ast.Expr) ast.Expr {
 // not.
 func literalName(e ast.Expr) (text string, ok bool) {
 	lit, ok := unconverted(e).(*ast.BasicLit)
-	if !ok || lit.Kind != token.STRING {
+	if !ok {
 		return "", false
 	}
 	text, err := strconv.Unquote(lit.Value)
@@ -976,13 +985,13 @@ func (f *routeFlow) only(e ast.Expr, kind routed) bool {
 		case "New":
 			return kind == aType
 		case "Descriptor":
-			return kind == aType && f.only(call, aDescriptor)
+			return f.only(call, aDescriptor)
 		case "Len":
 			// Where one came or went, a list is one whatever it is asked for
 			// (memberLists).
 			return kind == aList
 		case "ByName":
-			if kind != aList || len(call.Args) != 1 {
+			if len(call.Args) != 1 {
 				return false
 			}
 			_, shown := literalName(call.Args[0])
@@ -1000,7 +1009,7 @@ func (f *routeFlow) only(e ast.Expr, kind routed) bool {
 		return ok && (to.Sel.Name == "FileDescriptor" || !f.ways["Services"] && (to.Sel.Name == "ServiceDescriptor" || to.Sel.Name == "MethodDescriptor"))
 	case *ast.AssignStmt:
 		place := slices.Index(at.Rhs, e)
-		if place < 0 || at.Tok != token.DEFINE || len(at.Rhs) > 1 && len(at.Rhs) != len(at.Lhs) {
+		if place < 0 || at.Tok != token.DEFINE {
 			return false
 		}
 		name, ok := at.Lhs[place].(*ast.Ident)
@@ -1008,7 +1017,7 @@ func (f *routeFlow) only(e ast.Expr, kind routed) bool {
 	case *ast.ValueSpec:
 		// One outside the functions may be read anywhere.
 		place := slices.Index(at.Values, e)
-		return f.decl != nil && place >= 0 && len(at.Values) == len(at.Names) && f.variable(at.Names[place].Name, kind)
+		return f.decl != nil && place >= 0 && f.variable(at.Names[place].Name, kind)
 	case *ast.CallExpr:
 		return kind == aDescriptor && f.parameter(at, slices.Index(at.Args, e))
 	}
@@ -1028,7 +1037,7 @@ func (f *routeFlow) variable(name string, kind routed) bool {
 	ok := true
 	ast.Inspect(f.in, func(node ast.Node) bool {
 		id, isName := node.(*ast.Ident)
-		if !isName || id.Name != name || name == "_" {
+		if !isName || id.Name != name {
 			return ok
 		}
 		switch at := f.parent[id].(type) {
@@ -1058,13 +1067,10 @@ func (f *routeFlow) variable(name string, kind routed) bool {
 // that every way to the mention runs: the message's code was executed then, and
 // whatever becomes of the type is seen by that.
 func (f *routeFlow) madeBefore(id *ast.Ident) bool {
-	if f.decl == nil || f.decl.Body == nil || jumps(f.decl) || f.setTo(id) == ast.Expr(id) {
+	if f.decl == nil || jumps(f.decl) || f.setTo(id) == ast.Expr(id) {
 		return false
 	}
 	makes := func(node ast.Node) (made bool) {
-		if node == nil {
-			return false
-		}
 		ast.Inspect(node, func(node ast.Node) bool {
 			switch x := node.(type) {
 			case *ast.FuncLit:
@@ -1168,7 +1174,7 @@ func (f *routeFlow) parameter(call *ast.CallExpr, place int) bool {
 	// Two that hand it to each other are not told apart.
 	f.named[key] = false
 	fn := f.function(dir, name)
-	if fn == nil || fn.decl.Body == nil || place < 0 {
+	if fn == nil || fn.decl.Body == nil {
 		return false
 	}
 	at := 0

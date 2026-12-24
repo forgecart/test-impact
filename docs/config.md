@@ -701,8 +701,8 @@ Generated code and what it is generated from.
 **Proto files.** A changed `.proto` file code is generated from is held against its version at the map's commit, declaration by declaration. It picks
 
 - the tests that executed the code generated for a message, an enum or a service that changed, came or went, or for what holds one, directly or through others, in this file or in one that imports it: a message by a field, a `oneof`, a map or a declaration within it, an rpc by its request or its response;
-- of the tests that executed other code generated from the file (the package its `go_package` names, the registration every process runs left out), those that can meet what changed without executing its code;
-- the tests that name the variable the generated code declares for the file's descriptor, directly or through the declarations of their test files;
+- the tests that name the variable the generated code declares for the file's descriptor, directly or through a helper of their test files;
+- of the tests that executed other code generated from the file (the package its `go_package` names, the registration every process runs left out), and of the others of a package with such a helper, those that can meet what changed without executing its code;
 - one test more where code may not compile and none runs that would show it: one that links the generated code; and one of each package of which a test executed code of the file, where something of the file went or is another, or a service has other rpcs.
 
 A test can meet what changed without executing its code where it executed a function, or its test files hold one, that
@@ -717,7 +717,7 @@ and where it opened a `go.mod` file, a file or a directory the tree does not hol
 
 A change of comments and spacing picks only the tests that read files: those that opened the `.proto` file, and of those that executed code generated from it the ones that opened a file the tree does not hold, or executed or used what another generator wrote, which may copy a comment into a text.
 
-Every test that executed code generated from the file runs, and the plan's notes say why, where
+Every test that executed code generated from the file runs, and every test of a package with a helper that names the variable, and the plan's notes say why, where
 
 - the file came, went or does not parse, or the change says something of all of it: its syntax or edition, its package, an import, an option of the file, an extension, or its declarations in another order; or where it holds a group, or a name twice;
 - an extension is of what changed, or holds it, or a name that came is one that another file declares too;

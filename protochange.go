@@ -4,6 +4,7 @@
 package testimpact
 
 import (
+	"cmp"
 	"maps"
 	"path"
 	"slices"
@@ -29,9 +30,11 @@ import (
 //     takes or returns it (protofile.Holders). A message is handled by its
 //     holder's code too, and an enum's values are read through the message
 //     that holds them, without a call of the enum's own code;
-//   - of the other tests that executed code generated from it, those that can
-//     meet what changed without executing its code (protoreach.go);
 //   - the tests that read its descriptor by its variable (descriptorReaders);
+//   - of the other tests that executed code generated from it, and of those
+//     of a package where a helper of the test files reads its descriptor, the
+//     ones that can meet what changed without executing its code
+//     (protoreach.go);
 //   - where none of a binary runs that may not be built any more, one test
 //     that shows whether it is (compileProtos).
 //
@@ -39,14 +42,15 @@ import (
 // for one message into the code of another of the same file is the raw
 // descriptor, which all of them share and which is read when the process
 // starts, and the places in its lists: what asks for either is found by the
-// second rule. A message that crosses to a process no recording follows is
+// third rule. A message that crosses to a process no recording follows is
 // written or read in the recorded one by the message's own code: the wire
 // changes for no test that did not execute it. And a function that went by
 // another name is one of those that no declaration of the file explains, which
 // count as changed (protogo.go).
 //
-// Every test that executed code generated from the file runs, as before, where
-// that cannot be shown (protoChange.whole says why):
+// Every test that executed code generated from the file runs, as before, and
+// every one of a package where such a helper stands, where that cannot be shown
+// (protoChange.whole says why):
 //
 //   - the file came, went or does not parse, or what changed says something of
 //     all of it: its syntax, its package, an import, an option, an extension
@@ -110,10 +114,11 @@ type protoChange struct {
 }
 
 // descriptorTests are the tests of a package that read a descriptor, each with
-// how, or why every one may.
+// how, or why every one may. helper is set where a declaration of its test
+// files that is no test function reads it, and says so.
 type descriptorTests struct {
-	all   string
-	tests map[string]string
+	all, helper string
+	tests       map[string]string
 }
 
 // protoFile: a changed proto file code is generated from (ProtoSource) reaches
@@ -166,8 +171,8 @@ func (s *selection) protoFile(c Change, plan *Plan) (reached, judged bool) {
 			reached = spread() || reached
 		}
 	}
-	reached = s.pickMeeting(of, every, what) || reached
 	reached = s.descriptorReaders(of) || reached
+	reached = s.pickMeeting(of, every, what) || reached
 	if ran := s.packagesThatRan(every); len(ran) > 0 {
 		s.protoCompiles = append(s.protoCompiles, protoCompile{of, ran})
 	}
@@ -185,7 +190,7 @@ func (s *selection) protoChange(file, dir, pkg string) *protoChange {
 	if of == nil {
 		of = &protoChange{file: file, dir: dir, pkg: pkg, names: map[string]bool{}, files: map[string][]protofile.File{}, dirs: map[string]string{}, holds: map[string]string{}, funcs: map[int]string{}}
 		of.whole = s.readProtoChange(of)
-		if s.sinceBase && !of.same {
+		if s.sinceBase {
 			of.whole = "a record that holds code of it is older than that code"
 		}
 		if p.changes == nil {
@@ -250,7 +255,7 @@ func (s *selection) readProtoChange(of *protoChange) (whole string) {
 	}
 	for _, f := range versions {
 		for _, d := range f.Declared() {
-			if of.change.Changed[d.Name()] && d.Kind != "service" {
+			if of.change.Changed[d.Name()] {
 				of.names[d.Path[len(d.Path)-1]] = true
 			}
 		}
@@ -443,10 +448,13 @@ func (s *selection) queryPackages() map[string]bool {
 // function that names the variable is its reader, and so is one that names a
 // declaration of its package's test files that does, directly or through
 // others (testRefs.runners). Every test of the package is one where that
-// cannot be told, or where what runs as its process starts names it. Only test
-// files are read: the code that hands the descriptor to a server when it
-// starts is the registration every process runs, and a test reaches a server's
-// calls through the generated code it executes.
+// cannot be told, or where what runs as its process starts names it; and, for a
+// change of all of the file, where any declaration but a test function names
+// it: the others of the package read descriptors more often than most, and are
+// not asked how they can meet such a change (pickMeeting). Only test files are
+// read: the code that hands the descriptor to a server when it starts is the
+// registration every process runs, and a test reaches a server's calls through
+// the generated code it executes.
 func (s *selection) descriptorReaders(of *protoChange) bool {
 	if of.readers == nil {
 		of.readers = map[string]descriptorTests{}
@@ -455,7 +463,7 @@ func (s *selection) descriptorReaders(of *protoChange) bool {
 			names[name] = true
 		}
 		for dir := range s.in.Tests {
-			if tests := s.readDescriptor(of, dir, names); tests.all != "" || len(tests.tests) > 0 {
+			if tests := s.readDescriptor(of, dir, names); tests.all != "" || tests.helper != "" || len(tests.tests) > 0 {
 				of.readers[dir] = tests
 			}
 		}
@@ -463,6 +471,9 @@ func (s *selection) descriptorReaders(of *protoChange) bool {
 	reached := false
 	for _, dir := range slices.Sorted(maps.Keys(of.readers)) {
 		readers := of.readers[dir]
+		if of.whole != "" {
+			readers.all = cmp.Or(readers.all, readers.helper)
+		}
 		if readers.all != "" {
 			reached = s.pickPackage(dir, readers.all) || reached
 			continue
@@ -477,7 +488,7 @@ func (s *selection) descriptorReaders(of *protoChange) bool {
 // readDescriptor returns the tests of the package in dir that read the
 // descriptor of a proto file by one of the names of its variable.
 func (s *selection) readDescriptor(of *protoChange, dir string, names map[string]bool) descriptorTests {
-	reads := " reads the descriptor of " + of.file + ", which changed"
+	reads, helper := " reads the descriptor of "+of.file+", which changed", ""
 	how := map[string]string{}
 	for _, file := range s.in.Source.TestFiles(dir) {
 		src := s.in.Source.New(file)
@@ -490,10 +501,12 @@ func (s *selection) readDescriptor(of *protoChange, dir string, names map[string
 			return descriptorTests{all: "the test file " + file + " of its package does not parse and may read the descriptor of " + of.file + ", which changed"}
 		}
 		for _, name := range slices.Concat(uses.Funcs, uses.Decls) {
-			how[name] = name + " of " + file + reads
 			if isTestName(name) {
 				how[name] = "its test function in " + file + reads
+				continue
 			}
+			how[name] = name + " of " + file + reads
+			helper = cmp.Or(helper, "the test file "+file+" of its package reads the descriptor of "+of.file+" outside its test functions, which changed")
 		}
 	}
 	if len(how) == 0 {
@@ -504,7 +517,7 @@ func (s *selection) readDescriptor(of *protoChange, dir string, names map[string
 	if why != "" {
 		return descriptorTests{all: "a test file of its package" + reads + ", and which of its tests run that cannot be told: " + why}
 	}
-	readers := descriptorTests{tests: map[string]string{}}
+	readers := descriptorTests{helper: helper, tests: map[string]string{}}
 	for _, at := range slices.Sorted(maps.Keys(runners)) {
 		switch d := refs.decls[at]; {
 		case d.start:
@@ -544,7 +557,7 @@ func (s *selection) packagesThatRan(funcs []int) map[string]bool {
 // code that uses it may not compile, in whichever package it stands: one test
 // runs of each package of which some executed code generated from the file.
 // A narrower level takes a test that the widest one picks, where it picks any.
-func (s *selection) compileProtos() {
+func (s *selection) compileProtos(plan *Plan) {
 	for _, c := range s.protoCompiles {
 		shows := map[string][]int{}
 		why := "it is built with the code generated from " + c.of.file + ", which changed, and no other test that is runs"
@@ -568,6 +581,7 @@ func (s *selection) compileProtos() {
 			}
 			if at := s.cheapest(tests); at >= 0 {
 				s.pick(at, why)
+				plan.Unreached = slices.DeleteFunc(plan.Unreached, func(file string) bool { return file == c.of.file })
 			}
 		}
 	}

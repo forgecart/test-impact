@@ -906,7 +906,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 		}
 	}
 
-	s.compileProtos()
+	s.compileProtos(&plan)
 	plan.Notes = append(plan.Notes, s.notes...)
 
 	if len(in.Since) > 0 {

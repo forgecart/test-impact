@@ -66,6 +66,7 @@ func TestWhatDiffersBetweenTwoVersionsIsNamed(t *testing.T) {
 		{"a message's name", edit("message CancelResponse {}", "message CancelAnswer {}"), "CancelAnswer CancelResponse, moved, lost"},
 		{"a message that became an enum", edit("message PlaceResponse {}", "enum PlaceResponse { PLACE_RESPONSE_UNSPECIFIED = 0; }"), "PlaceResponse, moved, lost, members PLACE_RESPONSE_UNSPECIFIED"},
 		{"a message that an edition exports", edit("message CancelResponse {}", "export message CancelResponse {}"), "CancelResponse"},
+		{"a message that an edition keeps to its file", edit("message CancelResponse {}", "local message CancelResponse {}"), "CancelResponse"},
 
 		{"an rpc that came", edit("IDEMPOTENT; }\n", "IDEMPOTENT; }\n  rpc Track(PlaceRequest) returns (PlaceResponse);\n"), "Orders, lost, rpcs Orders.Track"},
 		{"an rpc that went", edit("  rpc Place(PlaceRequest) returns (PlaceResponse);\n", ""), "Orders, lost, rpcs Orders.Place"},
@@ -99,12 +100,22 @@ func TestWhatDiffersBetweenTwoVersionsIsNamed(t *testing.T) {
 	}
 }
 
-func TestDeclarationsOfOneKindHaveAnOrder(t *testing.T) {
+func TestAFileIsComparedDeclarationByDeclaration(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ old, updated, want string }{
+		// Declarations of one kind have an order.
 		{"service A {} service B {}", "service B {} service A {}", "whole: its declarations stand in another order"},
 		{"message A { message B {} message C {} }", "message A { message C {} message B {} }", "A"},
 		{"enum A { B = 0; } message C {}", "message C {} enum A { B = 0; }", ""},
+		// A type may be named as a keyword is.
+		{"message A { rpc b = 1; }", "message A { rpc b = 2; }", "A, lost, members b"},
+		{"message A { extend b = 1; }", "message A { extend b = 2; }", "A, lost, members b"},
+		{"message A { group b = 1; }", "message A { group b = 2; }", "A, lost, members b"},
+		{"message A { option (group) = { b: 1 }; string c = 1; }", "message A { option (group) = { b: 1 }; string c = 2; }", "A, lost, members c"},
+		// Each oneof is held against itself, and an extension may stand deep.
+		{"message A { oneof b { string c = 1; } oneof d { string e = 2; string f = 3; } }", "message A { oneof b { string c = 1; } oneof d { string e = 4; string f = 3; } }", "A, lost, members d e"},
+		{"message A { message B { extend C { string d = 100; } } }", "message A { message B {} }", `whole: "extend C" went`},
+		{"enum A { option allow_alias = true; B = 0; C = 0; }", "enum A { option allow_alias = false; B = 0; C = 0; }", "A"},
 	} {
 		if got := told(protofile.Compare(parse(t, c.old), parse(t, c.updated))); got != c.want {
 			t.Errorf("%s: %q, want %q", c.updated, got, c.want)
@@ -237,7 +248,7 @@ import weak "old/v1/old.proto";
 	if got, want := strings.Join(ends, ", "), "true false, false true, false false, false false, false false, false false, true false, true true"; got != want {
 		t.Errorf("takes and returns %q, want %q", got, want)
 	}
-	if got := parse(t, "message A {}").Registers(); !slices.Equal(got, []string{"A"}) {
+	if got := parse(t, "message A { string b = 1; } enum C { option allow_alias = true; reserved 2; D = 0; }").Registers(); !slices.Equal(got, []string{"A", "C", "D"}) {
 		t.Errorf("a file of no package registers %q", got)
 	}
 }

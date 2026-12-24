@@ -55,7 +55,7 @@ func (s *selection) generatedFrom(name, dir, file string) (by generator, ok bool
 	base := path.Base(name)
 	of := strings.TrimSuffix(path.Base(file), ".proto")
 	rest, ok := strings.CutPrefix(base, of)
-	if !ok || rest == "" || rest[0] != '.' && rest[0] != '_' {
+	if !ok || !strings.HasPrefix(rest, ".") && !strings.HasPrefix(rest, "_") {
 		return 0, false
 	}
 	for at := len(of) + 1; at < len(base); at++ {
@@ -95,10 +95,10 @@ func goNamesOf(of *protoChange, file string) goNames {
 			held := of.held[file][d.Name()]
 			switch d.Kind {
 			case "service":
+				// One whose rpcs differ from version to version changed, and
+				// all of its code with it.
 				service := strings.ToLower(goTypeName(d.Path))
-				if names.rpcs[service] == nil {
-					names.rpcs[service] = map[string]bool{}
-				}
+				names.rpcs[service] = map[string]bool{}
 				names.services[service] = file == of.file && of.change.Changed[d.Name()]
 			case "rpc":
 				names.rpcs[strings.ToLower(goTypeName(d.Path[:1]))][strings.ToLower(goTypeName(d.Path[1:]))] = held
@@ -118,22 +118,20 @@ func goNamesOf(of *protoChange, file string) goNames {
 func (n goNames) changed(by generator, fn string) bool {
 	recv, method, isMethod := strings.Cut(fn, ".")
 	known := false
-	if by == messageGenerator || isMethod {
-		// The type itself, or one made for it: the wrapper of a oneof's field,
-		// a builder, whose names the generator starts with the message's.
-		for name := strings.TrimPrefix(recv, "case_"); name != "" && isMethod; name = beforeUnderscore(name) {
-			t, ok := n.types[name]
-			switch {
-			case ok && name == recv:
-				return t.held || t.enum && method == "EnumDescriptor" || !t.enum && method == "Descriptor"
-			case t.held:
-				return true
-			}
-			known = known || ok
+	// The type itself, or one made for it: the wrapper of a oneof's field, a
+	// builder, whose names the generator starts with the message's.
+	for name := strings.TrimPrefix(recv, "case_"); name != "" && isMethod; name = beforeUnderscore(name) {
+		t, ok := n.types[name]
+		switch {
+		case ok && name == recv:
+			return t.held || t.enum && method == "EnumDescriptor" || !t.enum && method == "Descriptor"
+		case t.held:
+			return true
 		}
-		if by == messageGenerator {
-			return !known
-		}
+		known = known || ok
+	}
+	if by == messageGenerator {
+		return !known
 	}
 	fn = strings.ToLower(fn)
 	for service, rpcs := range n.rpcs {
@@ -247,9 +245,6 @@ func (s *selection) dataUses(of *protoChange) []generatedUses {
 		}
 		for _, user := range s.ix.importers[dir] {
 			for _, file := range slices.Concat(s.in.Source.GoFiles(user), s.in.Source.TestFiles(user)) {
-				if !p.tree[file] || p.generates(file) {
-					continue
-				}
 				takenFrom(s.in.Source.New(file), s.in.Config.ImportPath(dir), pkg, func(name string) {
 					if !same[name] && !strings.HasPrefix(name, "File_") && !strings.HasPrefix(name, "E_") {
 						used[name] = true
