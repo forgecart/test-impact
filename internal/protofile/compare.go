@@ -308,7 +308,7 @@ func without(statements, others []Statement) []string {
 		if slices.ContainsFunc(others, s.equal) {
 			continue
 		}
-		if s.Tokens[0] == "oneof" {
+		if s.Tokens[0] == "oneof" && len(s.Tokens) > 1 {
 			var inner []Statement
 			if at := slices.IndexFunc(others, func(o Statement) bool { return slices.Equal(o.Tokens, s.Tokens) }); at >= 0 {
 				inner = others[at].Body

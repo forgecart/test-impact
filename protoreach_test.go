@@ -389,8 +389,8 @@ func TestAWayIsFoundByItsWordsAlone(t *testing.T) {
 		kept:  "package see\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nfunc schema() protoreflect.FileDescriptor { return nil }\n\ntype page struct {\n\tlayout protoreflect.FileDescriptor\n\tlayouts []protoreflect.FileDescriptor\n}\n",
 		names: "package names\n\nimport \"google.golang.org/protobuf/reflect/protoreflect\"\n\nvar Schema protoreflect.FileDescriptor\n\ntype Page struct{ Of protoreflect.FileDescriptor }\n\nvar text protoreflect.Name\n",
 	}
-	// A message within Shelf changes, and an rpc takes one.
-	file := deskEdit("string name = 1;", "string name = 1;\n\n  message Board {\n    string wood = 1;\n  }", "service ReturnService {", "service StockService {\n  rpc Stock(Shelf) returns (Rest);\n}\n\nservice ReturnService {")
+	// A message within Shelf changes, which an rpc of two services takes.
+	file := deskEdit("string name = 1;", "string name = 1;\n\n  message Board {\n    string wood = 1;\n  }", "service ReturnService {", "service StockService {\n  rpc Stock(Shelf) returns (Rest);\n}\n\nservice ReturnService {\n  rpc Stock(Shelf) returns (Rest);")
 	for _, c := range []struct{ name, before, imports, body, how string }{
 		{name: "nothing", imports: `"fmt"`, body: "fmt.Sprint(1)"},
 		{name: "a list", body: "of.Messages().Get(0)", how: "(Messages)"},
@@ -403,6 +403,7 @@ func TestAWayIsFoundByItsWordsAlone(t *testing.T) {
 		{name: "that of a message within it, by an import of all names", imports: `. "example.com/repo/gen/desk/v1"`, body: "ask(Shelf_Board{})", how: "names Shelf_Board"},
 		{name: "its name", body: `ask("desk.v1.Shelf")`, how: "holds the name Shelf"},
 		{name: "the path of an rpc that takes it", body: `ask("/desk.v1.StockService/Stock")`, how: "names the path of StockService/Stock"},
+		{name: "that of one of the same name", body: `ask("/desk.v1.ReturnService/Stock")`, how: "names the path of ReturnService/Stock"},
 		{name: "the name of one", body: `ask("Stock")`},
 		{name: "the go command", imports: `"os/exec"`, body: `exec.Command("go", "vet")`, how: "runs the go command"},
 		{name: "a package that reads Go packages", imports: `"go/build"`, body: `build.Import(name, "", 0)`, how: "reads Go packages by go/build"},

@@ -6,6 +6,8 @@ package protofile_test
 import (
 	"fmt"
 	"maps"
+	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -114,6 +116,8 @@ func TestAFileIsComparedDeclarationByDeclaration(t *testing.T) {
 		{"message A { option (group) = { b: 1 }; string c = 1; }", "message A { option (group) = { b: 1 }; string c = 2; }", "A, lost, members c"},
 		// Each oneof is held against itself, and an extension may stand deep.
 		{"message A { oneof b { string c = 1; } oneof d { string e = 2; string f = 3; } }", "message A { oneof b { string c = 1; } oneof d { string e = 4; string f = 3; } }", "A, lost, members d e"},
+		// No compiler takes one without a name.
+		{"message A { oneof { string b = 1; } }", "message A { oneof { string b = 2; } }", "A"},
 		{"message A { message B { extend C { string d = 100; } } }", "message A { message B {} }", `whole: "extend C" went`},
 		{"enum A { option allow_alias = true; B = 0; C = 0; }", "enum A { option allow_alias = false; B = 0; C = 0; }", "A"},
 	} {
@@ -250,5 +254,58 @@ import weak "old/v1/old.proto";
 	}
 	if got := parse(t, "message A { string b = 1; } enum C { option allow_alias = true; reserved 2; D = 0; }").Registers(); !slices.Equal(got, []string{"A", "C", "D"}) {
 		t.Errorf("a file of no package registers %q", got)
+	}
+}
+
+// A file that no compiler takes is compared as any other: nothing crashes, what
+// differs is the same seen from either version, and nothing does from itself.
+// The files are ordersFile and some with its words changed at random, from a
+// fixed seed.
+func TestADamagedFileIsComparedToo(t *testing.T) {
+	t.Parallel()
+	random := rand.New(rand.NewPCG(1, 2))
+	was := parse(t, ordersFile+"extend google.protobuf.FieldOptions { PlaceRequest.Line secret = 51101; }\nexport message Part { optional group Bit = 1 {} }\n")
+	words := regexp.MustCompile(`"[^"]*"|\w+|[^\w\s]`).FindAllString(strings.Replace(ordersFile, "// Orders takes orders.", "", 1), -1)
+	extra := []string{"{", "}", ";", "(", ")", "=", ".", "rpc", "extend", "message", "enum", "service", "oneof", "option", "group", "export", "import", "public"}
+	parsed := 0
+	for range 10_000 {
+		damaged := slices.Clone(words)
+		for range 1 + random.IntN(4) {
+			switch at := random.IntN(len(damaged)); random.IntN(3) {
+			case 0:
+				damaged[at] = extra[random.IntN(len(extra))]
+			case 1:
+				damaged = slices.Delete(damaged, at, at+1)
+			case 2:
+				damaged = slices.Insert(damaged, at, extra[random.IntN(len(extra))])
+			}
+		}
+		text := strings.Join(damaged, " ")
+		is, ok := protofile.Parse([]byte(text))
+		if !ok {
+			continue
+		}
+		parsed++
+		there, back, itself := protofile.Compare(was, is), protofile.Compare(is, was), protofile.Compare(is, is)
+		if itself.Whole == "" && !itself.Same() {
+			t.Fatalf("it differs from itself by %s:\n%s", told(itself), text)
+		}
+		if (there.Whole == "") != (back.Whole == "") || there.Whole == "" && (!maps.Equal(there.Changed, back.Changed) || !maps.Equal(there.RPCs, back.RPCs) || there.Moved != back.Moved) {
+			t.Fatalf("%s one way, %s the other:\n%s", told(there), told(back), text)
+		}
+		names := maps.Clone(there.Changed)
+		protofile.Holders(map[string][]protofile.File{"a": {was, is}}, names)
+		is.Registers()
+		is.Extends(names)
+		is.PassesOn(is.Package())
+		for _, d := range is.Declared() {
+			if d.Members(); d.Kind == "rpc" {
+				d.Takes(names)
+				d.Returns(names)
+			}
+		}
+	}
+	if parsed < 3_000 {
+		t.Errorf("%d of the files were read, want more", parsed)
 	}
 }

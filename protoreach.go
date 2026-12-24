@@ -743,7 +743,7 @@ func (r *routes) meets(decl ast.Decl, imports descriptorImports, names bindings,
 		case (isType || service) && function, isType && follow().gives(at):
 			how, given = "names "+name+", generated for what changed or holds it", !function
 		case imports.test && r.procedures[name]:
-			how, given = "names "+name+", the path of an rpc that takes or returns what changed", !function
+			how = "names " + name + ", the path of an rpc that takes or returns what changed"
 		}
 	}
 	var visit func(ast.Node) bool
