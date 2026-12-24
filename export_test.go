@@ -176,3 +176,7 @@ func ReachOfTestFile(files map[string]string, file, old string) (map[string]stri
 	maps.DeleteFunc(judged.reasons, func(name, _ string) bool { return !isTestName(name) })
 	return judged.reasons, why
 }
+
+// OutsideTypes is outsideTypes: the parts of the standard library whose types
+// are written down, by import path.
+var OutsideTypes = outsideTypes

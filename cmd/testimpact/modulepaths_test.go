@@ -159,6 +159,43 @@ func TestAModuleOffThePrefixNeedsItsPathInTheConfig(t *testing.T) {
 	}
 }
 
+// A recording says which packages of the workspace a package from outside
+// imports, of those that a test binary links: one that a program alone links
+// says nothing to a test. The external test package at the root of a module is
+// not from outside.
+func TestARecordingSaysWhichPackagesCodeFromOutsideImports(t *testing.T) {
+	t.Parallel()
+	r := offPrefixClone(t, offPrefixConfig)
+	at := func(dir string) string { return filepath.Join(r.root, filepath.FromSlash(dir)) }
+	own := `{"ImportPath": "example.com/repo/e2e/hello", "Name": "hello", "Dir": "` + at("e2e/hello") + `", "Imports": ["example.com/repo/libs/greet"], "TestGoFiles": ["hello_test.go"]}
+{"ImportPath": "example.com/sdk_test [example.com/sdk.test]", "Name": "sdk_test", "Dir": "` + at("sdk/go") + `", "Imports": ["example.com/sdk [example.com/sdk.test]", "example.com/sdk/client"]}
+{"ImportPath": "example.com/sdk.test", "Name": "main", "Dir": "` + at("sdk/go") + `", "Imports": ["example.com/sdk [example.com/sdk.test]"], "Deps": ["example.com/sdk [example.com/sdk.test]", "example.com/sdk/client", "example.com/sdk_test [example.com/sdk.test]"]}
+{"ImportPath": "example.org/none", "Name": "none", "Dir": "/mod/none", "Imports": ["fmt"]}
+`
+	plugs := `{"ImportPath": "example.org/plug [example.com/repo/e2e/hello.test]", "Name": "plug", "Dir": "/mod/plug", "Imports": ["example.com/sdk/client", "example.com/repo/libs/greet [example.com/repo/e2e/hello.test]", "fmt"]}
+{"ImportPath": "example.org/more", "Name": "more", "Dir": "/mod/more", "Imports": ["example.com/repo/libs/greet"]}
+{"ImportPath": "example.org/far", "Name": "far", "Dir": "/mod/far", "Imports": ["example.com/sdk/other"]}
+{"ImportPath": "example.com/repo/e2e/hello.test", "Name": "main", "Dir": "` + at("e2e/hello") + `", "Deps": ["example.com/repo/libs/greet", "example.org/more", "example.org/plug [example.com/repo/e2e/hello.test]", "fmt"]}
+`
+	for name, c := range map[string]struct {
+		listed string
+		want   []string
+	}{
+		"nobody": {own, []string{}},
+		"two":    {own + plugs, []string{"libs/greet", "sdk/go/client"}},
+	} {
+		r.listed = c.listed
+		out := filepath.Join(t.TempDir(), "e2e.json.gz")
+		var stdout bytes.Buffer
+		if err := r.do(&stdout, "record", "-root", r.root, "-module", "e2e", "-out", out); err != nil {
+			t.Fatalf("%s: record: %v\n%s", name, err, stdout.String())
+		}
+		if m, problem := readMap(out); m == nil || m.Outside == nil || !slices.Equal(m.Outside, c.want) {
+			t.Errorf("%s: the map: %+v, %q, want one that names %q", name, m, problem, c.want)
+		}
+	}
+}
+
 // prune reads the packages of the workspace by the module paths: a module
 // whose tests import the SDK's client builds with it, and one that nothing
 // imports is no package the module builds with.

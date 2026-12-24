@@ -73,6 +73,7 @@ A locked rule is still shadowed: each plan's `levels.next` says what its next le
 The suggested floors come from an offline replay of about 400 recent gate runs of a consuming repository:
 
 - `sometimes=function` saved 16 % of the picks, `stale=came` 3 %, and both together 19 %.
+  The replay is older than the rule for [the fields of a struct type](config.md#fields-of-a-struct-type), by which every level picks fewer tests. No level trusts an older record there, so `stale=came` leaves out nothing more for such a change.
 - Every narrower plan was a subset of the widest one, and no dropped test failed later.
 - `startup=probe` showed one real miss: an init function filled a registry that is not listed under `registries`, and only some tests read it. Keep it locked until every such registry is listed with its readers.
 - The coverage check cannot see the risk of `declUses=direct`, and that level adds misses together with `sometimes=function`. Keep it locked.

@@ -98,7 +98,7 @@ func (r *Row) Gone() {}
 		{"a field's tag", strings.Replace(old, `json:"name"`, `json:"title"`, 1), want{Names: []string{"Row"}, Members: []string{"Name"}}},
 		{
 			"a new field changes the type", strings.Replace(old, "ID   int", "ID   int\n\tAge  int", 1),
-			want{Names: []string{"Row"}},
+			want{Names: []string{"Row"}, Fields: map[string][]string{"Row": {"Age"}}},
 		},
 		{
 			"a new type with a method is no change to a type", old + "\ntype Fresh struct{}\n\nfunc (Fresh) Do() {}\n",

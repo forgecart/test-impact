@@ -537,6 +537,9 @@ type selection struct {
 	// (protoSeers).
 	protos *protoSources
 	left   func(file string) bool
+	// wholes reads the types of the source, for the code that may read a
+	// value whole (wholes.go); shared with the selection of stale.
+	wholes *typeReader
 	// start is what the startup rules read of the trees (startup.go),
 	// shared with the selection of stale.
 	start *startState
@@ -601,11 +604,16 @@ type selection struct {
 	// asked notes the files landedOf is asked for while a reading is made
 	// that the selections of the plan share (keep); nil while none is.
 	asked *[]string
-	// gone are the members that went with their type (GoChange.Gone), and
-	// only, where it is not nil, the tests that alone may be picked: the
-	// stale pass follows the members to the tests whose record is old.
-	gone []changedNames
-	only map[int]*Pick
+	// recent are the names that are followed only to the tests whose record
+	// is old, by the stale pass: of members that went with their type
+	// (GoChange.Gone), and of types that gained or lost fields
+	// (GoChange.Fields). only, where it is not nil, are the tests that alone
+	// may be picked.
+	recent []changedNames
+	only   map[int]*Pick
+	// compiles are the packages of which one test has to run, for they may
+	// compile no more, by directory (compile).
+	compiles map[string]compiling
 	// asBefore are the changed files of the task runner that run no test by
 	// themselves, for the targets run as before (onlyGrew, sameRuns).
 	asBefore map[string]bool
@@ -923,6 +931,7 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 		}
 	}
 
+	s.compile()
 	plan.Notes = append(plan.Notes, s.notes...)
 
 	s.older = func() *selection { return &selection{} }
@@ -1022,8 +1031,10 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 //
 // The members of a type that went with the change (GoChange.Gone) are
 // followed by name to these tests, and to no other: whether one can have
-// held a value of the type, an old record does not say. So are the
-// declarations that the change changed since its base (changedSince).
+// held a value of the type, an old record does not say. So are the types that
+// gained or lost fields (GoChange.Fields), for it does not say either whether
+// one can have come to code that reads a value whole, and the declarations that
+// the change changed since its base (changedSince).
 //
 // Which records are old is read only where one of these rules asks for it
 // (selection.older).
@@ -1152,8 +1163,10 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	// Which code can have held a value of a type that went, and calls
 	// another type's method now, a record says that is no older than that
 	// code (GoChange.Gone). A test with an old one is reached by the name,
-	// as it is by that of a declaration that a landing brought.
-	if named := append(s.changedSince(changes), s.gone...); len(named) > 0 && len(stale()) > 0 {
+	// as it is by that of a declaration that a landing brought. So is one
+	// that may read a value whole by code it did not execute then
+	// (GoChange.Fields), at every level: it can break by nothing but that.
+	if named := append(s.changedSince(changes), s.recent...); len(named) > 0 && len(stale()) > 0 {
 		s.only = s.older().picks
 		for _, n := range named {
 			reached[n.file] = s.users(n.dir, n.pkg, n.names, n.members, n.file) || reached[n.file]
@@ -1970,11 +1983,15 @@ func (s *selection) goFile(c Change) bool {
 			reached = s.pick(at, s.ix.opened(at, dir+"/")+", whose file "+c.Path+" imports "+strings.Join(change.Imports, ", ")+", which it did not") || reached
 		}
 	}
-	if len(change.Names)+len(change.Members) > 0 {
-		reached = s.users(dir, change.Package, change.Names, change.Members, c.Path) || reached
+	names := slices.DeleteFunc(slices.Clone(change.Names), func(name string) bool { return change.Fields[name] != nil })
+	if len(names)+len(change.Members) > 0 {
+		reached = s.users(dir, change.Package, names, change.Members, c.Path) || reached
+	}
+	if len(change.Fields) > 0 {
+		reached = s.fieldsChange(dir, change.Package, change.Fields, c.Path) || reached
 	}
 	if len(change.Gone) > 0 {
-		s.gone = append(s.gone, changedNames{dir: dir, pkg: change.Package, file: c.Path, members: change.Gone})
+		s.recent = append(s.recent, changedNames{dir: dir, pkg: change.Package, file: c.Path, members: change.Gone})
 	}
 	return reached
 }

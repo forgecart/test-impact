@@ -2668,6 +2668,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	_, _ = fmt.Fprintf(r.stdout, "testimpact: %d tests of %s recorded; reading what their code names\n", len(tests)-holders, r.module)
 	m := testimpact.BuildBlocks(strings.TrimSpace(string(commit)), r.module, r.profiles.Known(), tests, packages, r.profiles.Layouts())
 	m.SetLinked(r.linked)
+	m.Outside = r.outside
 	m.Variant = *variant
 	m.CoverVersion = testimpact.CoverVersion
 	// With the catalog the kit wrote for the first test that held a
@@ -2873,6 +2874,9 @@ type recorder struct {
 	// of its package, and names the name of each package.
 	linked map[string][]string
 	names  map[string]string
+	// outside are the packages of the workspace that code from outside of
+	// it knows (testimpact.Map.Outside).
+	outside []string
 	// coverInit says that each test binary is built with the test file
 	// that tells its processes a coverage directory (childcover.go): false
 	// where GOFLAGS holds an -overlay of its own. coverInitDir is where the
@@ -2997,6 +3001,8 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 	packages := map[string]testimpact.Package{}
 	declared := map[string][]string{}
 	counted := map[string]bool{}
+	// knows are the workspace's packages that each one from outside imports.
+	knows := map[string][]string{}
 	decoder := json.NewDecoder(bytes.NewReader(out))
 	for decoder.More() {
 		var p listed
@@ -3014,6 +3020,15 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 				}
 			}
 			r.linked[tested] = linked
+		}
+		importPath, _, _ := strings.Cut(p.ImportPath, " [")
+		// The external test package at a module's root has no directory.
+		if _, own := dirOf(strings.TrimSuffix(importPath, "_test")); !own {
+			for _, imported := range p.Imports {
+				if d, inner := dirOf(imported); inner {
+					knows[importPath] = append(knows[importPath], d)
+				}
+			}
 		}
 		if !ok || strings.HasSuffix(dir, ".test") || p.Dir == "" {
 			continue
@@ -3058,6 +3073,14 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 			}
 		}
 	}
+	r.outside = []string{}
+	for _, linked := range r.linked {
+		for _, importPath := range linked {
+			r.outside = append(r.outside, knows[importPath]...)
+		}
+	}
+	sort.Strings(r.outside)
+	r.outside = slices.Compact(r.outside)
 	return packages, declared, nil
 }
 

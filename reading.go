@@ -37,6 +37,7 @@ type reading struct {
 	twice                         map[string]bool
 	start                         *startState
 	protos                        *protoSources
+	wholes                        *typeReader
 	dbs                           map[string]*dbState
 	bodies                        map[string][2]*bodies
 	structs, declared, interfaces map[string]map[string]bool
@@ -79,7 +80,7 @@ type reading struct {
 func newReading(in Input) *reading {
 	r := &reading{
 		ix: newIndex(in.Map, in.Config), head: map[string]bool{}, held: make([]bool, len(in.Map.Tests)), place: map[string]int{}, twice: map[string]bool{},
-		start: newStartState(), protos: &protoSources{}, syntax: &syntaxes{},
+		start: newStartState(), protos: &protoSources{}, syntax: &syntaxes{}, wholes: &typeReader{},
 		dbs: map[string]*dbState{}, bodies: map[string][2]*bodies{},
 		structs: map[string]map[string]bool{}, declared: map[string]map[string]bool{}, interfaces: map[string]map[string]bool{},
 		clauses: map[string]string{}, pure: map[string]pureDecls{}, embedded: map[string]*embedSource{}, testDecls: map[string]*testRefs{},
@@ -116,7 +117,7 @@ func newReading(in Input) *reading {
 func (r *reading) selection(in Input) *selection {
 	return &selection{
 		in: in, read: r,
-		ix: r.ix, head: r.head, held: r.held, place: r.place, twice: r.twice, start: r.start, protos: r.protos,
+		ix: r.ix, head: r.head, held: r.held, place: r.place, twice: r.twice, start: r.start, protos: r.protos, wholes: r.wholes,
 		dbs: r.dbs, bodies: r.bodies, structs: r.structs, declared: r.declared, clauses: r.clauses, interfaces: r.interfaces, pure: r.pure,
 		embedded: r.embedded, testDecls: r.testDecls, builders: r.builders, values: r.values,
 		picks: map[int]*Pick{}, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{},

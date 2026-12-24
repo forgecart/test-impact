@@ -534,6 +534,32 @@ Every test that executed the package is picked instead, as before, when any of t
 
 Where the config lists the file as keyed ([`keyedEmbeds`](#keyedembeds)), the readers' tests are narrowed further, to those that may have asked for a key that came, went or changed its value.
 
+### Fields of a struct type
+
+A struct type that only gained fields, or lost some, needs no entry. No code that was there names such a field, so of the tests that a changed type reaches, those stay that can tell it by something else: they executed a function that gives a value of the type away, or of one that holds it, to code that may read it whole:
+
+- to code outside the workspace, or as an interface, an error or a type argument: to `fmt`, `encoding/json`, a template, a cache;
+- to a comparison of interfaces, or to a map with keys of an interface type, which fail where the type can be compared no more;
+- to what looks at its size: `unsafe`, `reflect.TypeFor`, `cap`, `testing.AllocsPerRun`, the figures of a benchmark, `runtime.MemStats`.
+
+So do the tests that executed a function which selects the name of the field on a type that embeds others, asks whether a value has a method of that name, or starts another program: no recording holds what that executes.
+And one test runs of each package that the type reaches: a literal without keys may compile no more.
+
+Which functions give a value away is read from the source of the packages that the test binaries link, by its types. **What cannot be judged counts as a value that is read whole:** all that code gives to a call, a literal or a generic type in which something is from outside the workspace. A file that the plain pass does not build, for a build tag, for cgo or by the name of another system, is read where the map holds a function or a test of it.
+Code from outside may import a package of the workspace, as a plugin does. It comes to whatever that package exports with no function giving it away, so there every test counts that links the package.
+
+Every test that the type reaches is picked, and the plan says why, where the tree does not hold code that may have a value of the type, such as generated code, where a file does not parse, or where the map is of an older version, which did not note which packages code from outside imports: the next recording does. Any other change is one of the type, as before: its first field or its last one, a type that it embeds, a blank field, another order, or as many fields that came as went where one that stayed moves (a literal without keys gives that one another value).
+
+What may still be missed:
+
+- a test that asserts the line number of code below the field, or the arguments that a stack trace shows;
+- one that starts a program of the workspace by a library from outside, or that speaks to one which runs already, as a server or in a container;
+- one that measures memory in another way, such as by the size of its process;
+- one that breaks for how much room `append` leaves in a list, which depends on the size of an element, where no code asks for its `cap`;
+- one that compares pointers to two values of a type that took no room, or takes none now: such pointers may be equal;
+- on a 32-bit system, one that breaks for a 64-bit counter that moves to where `sync/atomic` refuses it;
+- one that takes a way it took in no recording, where nothing on that way was seen to run only sometimes.
+
 ### `keyedEmbeds`
 
 Embedded files of one shape: a JSON object whose keys the code names, such as the texts of messages by their identifier or the declarations of errors by their code, one file for each part of the program.

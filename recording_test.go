@@ -119,6 +119,61 @@ func TestAMapWithoutCostsReadsAsNotMeasured(t *testing.T) {
 	}
 }
 
+// Which packages code from outside imports is what every recording of a map
+// says together, and one that lists no package is not asked. A map keeps
+// whether it was said at all: that there is none is another thing than that
+// nobody looked.
+func TestAMapSaysWhichPackagesCodeFromOutsideImports(t *testing.T) {
+	t.Parallel()
+	of := func(commit string, outside []string, packages ...string) *testimpact.Map {
+		listed := map[string]testimpact.Package{}
+		for _, dir := range packages {
+			listed[dir] = testimpact.Package{}
+		}
+		m := testimpact.Build(commit, "e2e", nil, nil, listed)
+		m.Outside = outside
+		return m
+	}
+	none, box, show := []string{}, []string{"libs/box"}, []string{"libs/show"}
+	for name, c := range map[string]struct{ first, second, merged, carried []string }{
+		"both":            {show, box, []string{"libs/box", "libs/show"}, box},
+		"the same twice":  {box, box, box, box},
+		"none":            {none, none, none, none},
+		"the first alone": {box, none, box, none},
+		"the first did not look, the second none": {nil, none, nil, none},
+		"the second did not look":                 {box, nil, nil, nil},
+	} {
+		merged, err := testimpact.Merge([]*testimpact.Map{of("c0", c.first, "libs/p"), of("c0", nil), of("c0", c.second, "libs/p")})
+		if err != nil {
+			t.Fatalf("%s: Merge: %v", name, err)
+		}
+		carried, err := testimpact.Carry(fixtureConfig(t), of("c0", c.first, "libs/p"), of("c1", c.second, "libs/p"), false, nil, func(string) bool { return false }, nil)
+		if err != nil {
+			t.Fatalf("%s: Carry: %v", name, err)
+		}
+		idle, err := testimpact.Carry(fixtureConfig(t), of("c0", c.first, "libs/p"), of("c1", none), false, nil, func(string) bool { return false }, nil)
+		if err != nil {
+			t.Fatalf("%s: Carry: %v", name, err)
+		}
+		for what, m := range map[string]struct {
+			got  *testimpact.Map
+			want []string
+		}{"merged": {merged, c.merged}, "carried on": {carried, c.carried}, "carried on by a recording that lists nothing": {idle, c.first}} {
+			var buf bytes.Buffer
+			if err := m.got.Write(&buf); err != nil {
+				t.Fatalf("%s: Write: %v", name, err)
+			}
+			read, err := testimpact.ReadBytes(buf.Bytes())
+			if err != nil {
+				t.Fatalf("%s: Read: %v", name, err)
+			}
+			if !reflect.DeepEqual(read.Outside, m.want) {
+				t.Errorf("%s: %s, the map says %#v, want %#v", name, what, read.Outside, m.want)
+			}
+		}
+	}
+}
+
 // The costs a plan hands a recording are those of the tests the tree has:
 // what each took and held, how many files it opened itself, and whether it
 // is one to run alone.

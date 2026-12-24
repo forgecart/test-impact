@@ -676,6 +676,65 @@ func TestATestThatAnotherStartsPicksItToo(t *testing.T) {
 	}, before, recorded, base, []string{"libs/compared TestSlow"}, []string{"libs/compared TestSlow"})
 }
 
+// A struct type gains a field, and every test that can tell runs: the ones
+// that print a value of it, encode one that holds it, compare it as an
+// interface, hand it on by one of its methods to code that prints it, or read
+// a field that it hides now; by code of the test files too, which another test
+// runs in a child process. One that builds a value and reads its name cannot
+// tell, and runs only where no other test compiles its package, or where names
+// do not tell.
+func TestAFieldThatATypeGainsPicksTheTestsThatSeeIt(t *testing.T) {
+	t.Parallel()
+	const lib = fixturePrefix + "libs/"
+	// pack is a package with a function that TestSees asks, which wants what
+	// it says without the field, and a test that only names the type.
+	pack := func(imports, code, want string) map[string]string {
+		text := "import (\n"
+		for _, path := range strings.Fields(imports) {
+			text += "\t\"" + path + "\"\n"
+		}
+		return map[string]string{
+			"at.go":      "package at\n\n" + text + "\t\"" + lib + "box\"\n)\n\n" + code + "\n\nfunc Name() string { return box.New().Name }\n",
+			"at_test.go": "package at\n\nimport \"testing\"\n\nfunc TestSees(t *testing.T) {\n\tif got := Sees(); got != " + want + " {\n\t\tt.Errorf(\"got %s\", got)\n\t}\n}\n\nfunc TestNames(t *testing.T) {\n\tif Name() != \"b\" {\n\t\tt.Fatal()\n\t}\n}\n",
+		}
+	}
+	files := reachedModule("")
+	for name, of := range map[string]map[string]string{
+		"printed":  pack("fmt", "func Sees() string { return fmt.Sprint(box.New()) }", `"{b}"`),
+		"stored":   pack("encoding/json", "type crate struct{ Boxes []*box.Box }\n\nfunc Sees() string {\n\tb := box.New()\n\tdata, _ := json.Marshal(crate{Boxes: []*box.Box{&b}})\n\treturn string(data)\n}", "`{\"Boxes\":[{\"Name\":\"b\"}]}`"),
+		"labeled":  pack(lib+"show", "func Sees() string { return show.Whole(box.New()) }", `"{b}"`),
+		"generic":  pack(lib+"show", "func Sees() string { return show.Pair[box.Box]{A: box.New()}.Text() }", `"{b}"`),
+		"compared": pack("", "func Sees() (text string) {\n\tdefer func() {\n\t\tif recover() != nil {\n\t\t\ttext = \"cannot\"\n\t\t}\n\t}()\n\tvar a, b any = box.New(), box.New()\n\tif a == b {\n\t\treturn \"same\"\n\t}\n\treturn \"other\"\n}", `"same"`),
+		"hidden":   pack("fmt", "type low struct{ inner }\n\ntype inner struct{ Size string }\n\ntype mix struct {\n\tbox.Box\n\tlow\n}\n\nfunc Sees() string {\n\tm := mix{low: low{inner{\"low\"}}}\n\treturn fmt.Sprint(m.Size)\n}", `"low"`),
+		"early":    pack("fmt", "var text = fmt.Sprint(box.New())\n\nfunc Sees() string { return text }", `"{b}"`),
+	} {
+		for file, body := range of {
+			files["libs/"+name+"/"+file] = strings.Replace(body, "package at", "package "+name, 1)
+		}
+	}
+	maps.Copy(files, map[string]string{
+		"libs/box/box.go":       "package box\n\ntype Box struct {\n\tName string\n}\n\nfunc New() Box { return Box{Name: \"b\"} }\n\nfunc (b Box) Label() string { return b.Name }\n",
+		"libs/show/show.go":     "package show\n\nimport \"fmt\"\n\ntype Labeled interface{ Label() string }\n\nfunc Whole(l Labeled) string { return fmt.Sprint(l) }\n\nfunc Label(l Labeled) string { return l.Label() }\n\ntype Pair[E any] struct{ A, B E }\n\nfunc (p Pair[E]) Text() string { return fmt.Sprint(p.A) }\n",
+		"libs/named/named.go":   "package named\n\nimport (\n\t\"" + lib + "box\"\n\t\"" + lib + "show\"\n)\n\nfunc Label() string { return show.Label(box.New()) }\n",
+		"libs/named/at_test.go": "package named\n\nimport \"testing\"\n\nfunc TestNames(t *testing.T) {\n\tif Label() != \"b\" {\n\t\tt.Fatal()\n\t}\n}\n\nfunc TestApart(t *testing.T) {}\n",
+		"libs/again/again.go":   "package again\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n)\n\nfunc Run(test string) error {\n\tc := exec.Command(os.Args[0], \"-test.run=\"+test+\"$\")\n\tc.Env = append(os.Environ(), \"CHILD=1\")\n\treturn c.Run()\n}\n",
+		"libs/child/child.go":   "package child\n\nimport (\n\t\"fmt\"\n\n\t\"" + lib + "box\"\n)\n\nfunc Sees() string { return fmt.Sprint(box.New()) }\n",
+		"libs/child/at_test.go": "package child\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t\"" + lib + "again\"\n\t\"" + lib + "box\"\n)\n\nfunc name(b box.Box) string { return b.Name }\n\nfunc TestHelper(t *testing.T) {\n\tif os.Getenv(\"CHILD\") != \"\" && Sees() != \"{\"+name(box.New())+\"}\" {\n\t\tt.Fatal()\n\t}\n}\n\n" +
+			"func TestSees(t *testing.T) {\n\tif err := again.Run(\"Helper\"); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n\nfunc TestApart(t *testing.T) {}\n",
+		"libs/tested/tested.go": "package tested\n",
+		"libs/tested/at_test.go": "package tested\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n\n\t\"" + lib + "box\"\n)\n\nfunc text(b box.Box) string { return fmt.Sprint(b) }\n\nfunc TestSees(t *testing.T) {\n\tif text(box.New()) != \"{b}\" {\n\t\tt.Fatal()\n\t}\n}\n\n" +
+			"func TestNames(t *testing.T) {\n\tif box.New().Name != \"b\" {\n\t\tt.Fatal()\n\t}\n}\n",
+	})
+	w := newRealWorkspace(t, files)
+	base := w.git("rev-parse", "HEAD")
+	recorded := w.record()
+	sees := []string{"libs/child TestSees", "libs/compared TestSees", "libs/early TestSees", "libs/generic TestSees", "libs/hidden TestSees", "libs/labeled TestSees", "libs/printed TestSees", "libs/stored TestSees", "libs/tested TestSees"}
+	picks := slices.Sorted(slices.Values(append(slices.Clone(sees), "libs/early TestNames", "libs/named TestNames")))
+	w.holds("a field that comes", map[string]string{
+		"libs/box/box.go": strings.Replace(files["libs/box/box.go"], "\tName string\n", "\tName string\n\tSize []int\n", 1),
+	}, w.results(), recorded, base, sees, picks)
+}
+
 // A file that only test files embed, and every way in which a test comes to
 // what the variable holds: by its name, through a helper, a variable that
 // holds it, a method of a type of the test files, or an exported helper that

@@ -47,6 +47,11 @@ type GoChange struct {
 	// changed. A constant of a block is what the block makes it: the
 	// expression it repeats and, where that counts with iota, its place.
 	Names []string
+	// Fields are those of Names that are struct types and only gained fields
+	// or lost some (fieldsMoved), each with the names of these fields: nothing
+	// that was there names one, and who reads a value of the type whole can
+	// tell (wholes.go).
+	Fields map[string][]string
 	// Members are the fields of structs and the methods that changed, went
 	// or came: code may read one on a value without naming its type.
 	Members []string
@@ -980,6 +985,12 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 			continue
 		}
 		if !blank(name) {
+			if moved := fieldsMoved(old, updated, name, syntax); moved != nil && !names[name] {
+				if change.Fields == nil {
+					change.Fields = map[string][]string{}
+				}
+				change.Fields[name] = moved
+			}
 			names[name] = true
 		}
 		if before.vars[name] || after.vars[name] {
@@ -1024,6 +1035,8 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 		}
 	}
 	if change.File {
+		// What a type is made of may have another meaning too.
+		change.Fields = nil
 		for name := range before.decls {
 			if !blank(name) {
 				names[name] = true
@@ -1366,6 +1379,96 @@ func memberTexts(src []byte, typ string) map[string]string {
 		return false
 	})
 	return texts
+}
+
+// fieldsMoved returns the names of the fields that a struct type of a file
+// gained or lost, where two versions of the file differ in nothing else of its
+// declaration, else nil: the fields that stayed, one at least, are written as
+// they were, in the same order. A type that is embedded brings more names than
+// its own, and a blank field decides how the type is laid out and whether it
+// can be compared: where one of these came or went, more changed. More changed
+// too where as many came as went, and one that stayed has another place among
+// them: a literal without keys still compiles, and gives it another value.
+func fieldsMoved(old, updated []byte, name string, syntax *syntaxes) []string {
+	params, was := structFields(old, name, syntax)
+	now, is := structFields(updated, name, syntax)
+	without := func(of, others []structField) (both, only []structField) {
+		for _, field := range of {
+			if slices.Contains(others, field) {
+				both = append(both, field)
+			} else {
+				only = append(only, field)
+			}
+		}
+		return both, only
+	}
+	stayed, went := without(was, is)
+	stands, came := without(is, was)
+	if params != now || len(stayed) == 0 || !slices.Equal(stayed, stands) {
+		return nil
+	}
+	if len(was) == len(is) {
+		for at := range was {
+			if slices.Contains(is, was[at]) != slices.Contains(was, is[at]) {
+				return nil
+			}
+		}
+	}
+	var moved []string
+	for _, field := range slices.Concat(went, came) {
+		if field.name == "" || slices.Contains(moved, field.name) {
+			return nil
+		}
+		moved = append(moved, field.name)
+	}
+	return moved
+}
+
+// structField is a field of a struct type, with the text of its type and its
+// tag; name is "" for a blank one and for a type that is embedded.
+type structField struct{ name, text string }
+
+// structFields returns the fields of a struct type that a file declares, and
+// the text of its type parameters; none where the file does not parse or
+// declares no struct type of that name. One that only an alias names is
+// written out wherever it is used.
+func structFields(src []byte, name string, syntax *syntaxes) (params string, fields []structField) {
+	file, err := syntax.parse(src)
+	if err != nil {
+		return "", nil
+	}
+	for _, decl := range file.Decls {
+		group, isGroup := decl.(*ast.GenDecl)
+		if !isGroup || group.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range group.Specs {
+			t := spec.(*ast.TypeSpec)
+			of, isStruct := t.Type.(*ast.StructType)
+			if t.Name.Name != name || !isStruct || t.Assign.IsValid() {
+				continue
+			}
+			tokens := scanTokens(src)
+			text := func(from, to token.Pos) string {
+				return tokens.between(int(from-file.FileStart), int(to-file.FileStart))
+			}
+			for _, field := range of.Fields.List {
+				as := text(field.Type.Pos(), field.End())
+				if len(field.Names) == 0 {
+					fields = append(fields, structField{text: as})
+				}
+				for _, id := range field.Names {
+					if id.Name == "_" {
+						fields = append(fields, structField{text: as})
+					} else {
+						fields = append(fields, structField{name: id.Name, text: as})
+					}
+				}
+			}
+			return text(t.Name.End(), of.Pos()), fields
+		}
+	}
+	return "", nil
 }
 
 func sortedSet(values []string) []string {
