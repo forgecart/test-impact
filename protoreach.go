@@ -5,6 +5,7 @@ package testimpact
 
 import (
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -55,7 +56,9 @@ import (
 // that of a message it has, meets nothing of the message: so a descriptor that
 // a route leads to is followed through the declaration, through its variables
 // and into the functions of the workspace it is handed to, and counts only
-// where something else is asked of it than a name (routeFlow.only). A type
+// where something else is asked of it than a name (routeFlow.only). Where a name
+// came or went, one that is looked up by a name the text does not show counts for
+// that too, and for the question whether it is there (routeFlow.there). A type
 // that the registry returned is followed likewise: making a message of it
 // executes the message's code, and is seen by that (madeBefore). What is done
 // where the registry does not hold what the file declares is done by no test
@@ -87,8 +90,11 @@ type routes struct {
 	// name, and procedures the generated constants that hold the path of one.
 	calls      map[string][]string
 	procedures map[string]bool
-	// ways are the names of the methods that can lead to it.
-	ways map[string]bool
+	// ways are the names of the methods that can lead to it, and renamed the kinds
+	// of declarations of which a name came or went, "" among them where one of
+	// any kind did, or of what stands in one: whoever looks one up by a name that
+	// the text does not show may ask whether there is one.
+	ways, renamed map[string]bool
 	// types are the names that generated Go code gives the messages that
 	// changed or hold one that did, and the types made for them, by the
 	// package's directory, interfaces those of a service that changed, in dir
@@ -112,11 +118,13 @@ type routes struct {
 	importsEvery bool
 	// differs are the files that changed since the map's commit, funcs the
 	// functions of a package that a descriptor was handed to, named what is
-	// known of their parameters, and methods the names of the methods in a file.
-	differs map[string]bool
-	funcs   map[string]map[string]*routeFunc
-	named   map[string]bool
-	methods map[string]map[string]bool
+	// known of their parameters, methods the names of the methods in a file, and
+	// foreign those of the fields in a package whose type is from outside the
+	// workspace (fromOutside).
+	differs          map[string]bool
+	funcs            map[string]map[string]*routeFunc
+	named            map[string]bool
+	methods, foreign map[string]map[string]bool
 }
 
 // mark says where a word counts (routes.near): wherever it stands, behind a
@@ -153,6 +161,10 @@ const (
 // finders are the methods of a registry that return the declaration of a name,
 // with what they return.
 var finders = map[string]routed{"FindDescriptorByName": aDescriptor, "FindMessageByName": aType, "FindMessageByURL": aType, "FindEnumByName": aType}
+
+// kindsOf are the kinds of declarations that a list has, or that a finder finds,
+// by its name: a finder that has none here finds any.
+var kindsOf = map[string]string{"Messages": "message", "Enums": "enum", "Services": "service", "Methods": "rpc", "FindMessageByName": "message", "FindMessageByURL": "message", "FindEnumByName": "enum"}
 
 // meetProtos asks the tests that executed code generated from a changed proto
 // file, and those of a package whose test files hold a helper that reads the
@@ -323,7 +335,8 @@ func (s *selection) meetingSources(of *protoChange) *protoSources {
 	r := &routes{
 		in: s.in, tree: shared.tree, dir: of.dir, inner: s.packageNamed, generated: map[string]bool{}, changed: maps.Clone(of.names), takes: map[string]bool{}, returns: map[string]bool{}, calls: map[string][]string{}, procedures: map[string]bool{}, types: map[string]map[string]bool{}, interfaces: map[string]bool{}, enums: map[string]bool{},
 		uses: s.dataUses(of), ways: map[string]bool{"Messages": true, "Enums": true, "RangeMessages": true, "RangeEnums": true},
-		visible: map[string]map[string]bool{}, differs: p.changed, funcs: map[string]map[string]*routeFunc{}, named: map[string]bool{}, methods: map[string]map[string]bool{},
+		visible: map[string]map[string]bool{}, differs: p.changed, funcs: map[string]map[string]*routeFunc{}, named: map[string]bool{}, methods: map[string]map[string]bool{}, foreign: map[string]map[string]bool{},
+		renamed: renamed(of.files[of.file]),
 	}
 	n := newcomersOf(p.gained, s.packageNamed)
 	n.came, n.routes = true, r
@@ -368,6 +381,27 @@ func (s *selection) meetingSources(of *protoChange) *protoSources {
 	p.newcomers.code = *shared.code
 	r.gatherMarks(p.newcomers)
 	return p
+}
+
+// renamed returns the kinds of declarations of which the versions of a proto file
+// do not have the same names, "" among them where those of any do not, or of the
+// fields, the oneofs and the values that stand in one.
+func renamed(versions []protofile.File) map[string]bool {
+	kinds, counts := map[string]bool{}, map[[2]string]int{}
+	for _, f := range versions {
+		for _, d := range f.Declared() {
+			counts[[2]string{d.Kind, d.Name()}]++
+			for _, member := range d.Members() {
+				counts[[2]string{"", d.Name() + "." + member}]++
+			}
+		}
+	}
+	for name, n := range counts {
+		if n != len(versions) {
+			kinds[""], kinds[name[0]] = true, true
+		}
+	}
+	return kinds
 }
 
 // read notes how Go code can meet a declaration of a proto file: by the names
@@ -684,6 +718,48 @@ func (r *routes) owns(d descriptorImports, name string) bool {
 	return d.code.takers[name]
 }
 
+// fromOutside reports whether the value that a method is called on is a field
+// whose type is from outside the workspace, as a type of the file's package or of
+// one that it imports has one of that name. Its methods are none of the
+// workspace's, whatever they are called.
+func (r *routes) fromOutside(d descriptorImports, value ast.Expr) bool {
+	field, ok := ast.Unparen(value).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(append(slices.Collect(maps.Values(d.packages)), d.dir), func(dir string) bool { return dir != "" && r.foreignFields(dir)[field.Sel.Name] })
+}
+
+// foreignFields returns the names of the fields in the types of a package whose
+// type is of a package from outside the workspace that may show what it is handed.
+func (r *routes) foreignFields(dir string) map[string]bool {
+	if names, ok := r.foreign[dir]; ok {
+		return names
+	}
+	names := map[string]bool{}
+	r.foreign[dir] = names
+	n := newcomers{inner: r.inner, routes: r}
+	for _, file := range append(r.goFiles(dir), r.in.Source.TestFiles(dir)...) {
+		parsed, err := parser.ParseFile(token.NewFileSet(), "", r.in.Source.New(file), parser.SkipObjectResolution)
+		if err != nil {
+			continue
+		}
+		imports := n.importsOf(dir, parsed)
+		foreign := func(name string) bool { return imports.others[name] != "" || imports.readers[name] != "" }
+		ast.Inspect(parsed, func(node ast.Node) bool {
+			if of, ok := node.(*ast.StructType); ok {
+				for _, field := range of.Fields.List {
+					for _, name := range field.Names {
+						names[name.Name] = names[name.Name] || slices.ContainsFunc(slices.Collect(maps.Keys(identsIn(field.Type))), foreign)
+					}
+				}
+			}
+			return true
+		})
+	}
+	return names
+}
+
 // methodOf reports whether a type of a package has a method of that name, or a
 // field of it that holds a function, its interfaces among them, and whether
 // each says what it takes. tests asks the package's test files too, and "" is
@@ -792,6 +868,11 @@ type routeFlow struct {
 	// the parameter that is followed, by its key in named.
 	asked map[string]bool
 	at    string
+	// renames is set where a name of the kind came or went that is followed
+	// (routes.renamed), and there while what was looked up by such a name is that
+	// the text does not show: whoever compares it with nil, or asks for its name,
+	// asks whether there is one.
+	renames, there bool
 }
 
 func (r *routes) flow(decl ast.Decl, imports descriptorImports, names bindings) *routeFlow {
@@ -1011,8 +1092,9 @@ func (f *routeFlow) gives(x ast.Node) bool {
 func (f *routeFlow) leads(x *ast.SelectorExpr, reflects bool) string {
 	name := x.Sel.Name
 	call, called := f.up(x).(*ast.CallExpr)
-	if !called || ast.Unparen(call.Fun) != x {
-		// A method that is handed on, or a field of that name.
+	if !called || ast.Unparen(call.Fun) != x || f.ofType(x.X) {
+		// A method that is handed on, or called as a function of its type, or a
+		// field of that name.
 		if f.names.descriptor(x.X) || reflects && !f.isField(x) {
 			return "hands on what leads to it (" + name + ")"
 		}
@@ -1024,9 +1106,12 @@ func (f *routeFlow) leads(x *ast.SelectorExpr, reflects bool) string {
 	}
 	of, shown := f.lookedUp(x.X)
 	asks := len(call.Args) == 0
+	f.renames = f.renamed[kindsOf[name]]
 	switch kind, finder := finders[name]; {
 	case finder:
+		f.there = f.renames && !ownName(call.Args)
 		asks = f.finds(call) && !f.only(call, kind)
+		f.there = false
 	case strings.HasPrefix(name, "Range"):
 		asks = true
 	case name == "Input" || name == "Output":
@@ -1041,6 +1126,35 @@ func (f *routeFlow) leads(x *ast.SelectorExpr, reflects bool) string {
 		return ""
 	}
 	return "asks more than its name of what it is led to (" + name + ")"
+}
+
+// ofType reports whether what a method is selected of is a type of descriptors, or
+// of a registry, and no value: protoreflect.FileDescriptor.Messages(file).
+func (f *routeFlow) ofType(of ast.Expr) bool {
+	of = ast.Unparen(of)
+	if to, ok := of.(*ast.StarExpr); ok {
+		of = ast.Unparen(to.X)
+	}
+	x, ok := of.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	q, ok := f.names.imported(x.X)
+	return ok && f.imports.packages[q] == "" && shows(x) && !strings.HasPrefix(x.Sel.Name, "Global")
+}
+
+// ownName reports whether what something is looked up by is the full name of a
+// descriptor at hand: there is one of that name.
+func ownName(args []ast.Expr) bool {
+	if len(args) != 1 {
+		return false
+	}
+	name, ok := unconverted(args[0]).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	of, ok := name.Fun.(*ast.SelectorExpr)
+	return ok && of.Sel.Name == "FullName"
 }
 
 // finds reports whether the name a registry is asked for may be that of what
@@ -1201,7 +1315,7 @@ func (f *routeFlow) only(e ast.Expr, kind routed) bool {
 		}
 		switch at.Sel.Name {
 		case "FullName", "Name":
-			return kind == aDescriptor
+			return kind == aDescriptor && !f.there
 		case "New":
 			return kind == aType
 		case "Descriptor":
@@ -1214,13 +1328,17 @@ func (f *routeFlow) only(e ast.Expr, kind routed) bool {
 			if len(call.Args) != 1 {
 				return false
 			}
-			_, shown := literalName(call.Args[0])
-			return shown || f.only(call, aDescriptor)
+			if _, shown := literalName(call.Args[0]); shown {
+				return true
+			}
+			defer func(was bool) { f.there = was }(f.there)
+			f.there = f.renames
+			return f.only(call, aDescriptor)
 		}
 		return false
 	case *ast.BinaryExpr:
 		// One descriptor is compared with another, or with nil.
-		return at.Op == token.EQL || at.Op == token.NEQ
+		return !f.there && (at.Op == token.EQL || at.Op == token.NEQ)
 	case *ast.ExprStmt:
 		return true
 	case *ast.TypeAssertExpr:
@@ -1247,8 +1365,12 @@ func (f *routeFlow) only(e ast.Expr, kind routed) bool {
 // variable is only for every mention of a variable of the declaration, but for
 // those that set it.
 func (f *routeFlow) variable(name string, kind routed) bool {
+	if name == "_" {
+		// The error beside it says whether there is one.
+		return !f.there
+	}
 	// One may be set to itself, or to another that is set to it.
-	key := name + " " + strconv.Itoa(int(kind))
+	key := fmt.Sprintln(name, kind, f.there)
 	if f.asked[key] {
 		return true
 	}
@@ -1383,7 +1505,7 @@ func (f *routeFlow) parameter(call *ast.CallExpr, place int) bool {
 			dir, name = f.imports.packages[q], to.Sel.Name
 		}
 	}
-	key := dir + " " + name + " " + strconv.Itoa(place)
+	key := fmt.Sprintln(dir, name, place, f.there)
 	if key == f.at {
 		// One that hands it to itself asks no more of it there.
 		return true
@@ -1405,7 +1527,7 @@ func (f *routeFlow) parameter(call *ast.CallExpr, place int) bool {
 		for _, id := range field.Names {
 			if at == place {
 				inner := f.flow(fn.decl, fn.imports, fn.names)
-				inner.at = key
+				inner.at, inner.there = key, f.there
 				f.named[key] = inner.variable(id.Name, aDescriptor)
 				return f.named[key]
 			}

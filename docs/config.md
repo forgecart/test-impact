@@ -749,7 +749,7 @@ Generated code and what it is generated from.
 
 A test can meet what changed without executing its code where it executed a function, or its test files hold one, that
 
-- lists what a descriptor or the registry of them holds, asks the registry for a name, or an rpc for what it takes or returns, and wants more of what it finds than its name;
+- lists what a descriptor or the registry of them holds, asks the registry for a name, or an rpc for what it takes or returns, and wants more of what it finds than its name; or, where a name came or went, looks one up that its text does not show, if only to ask whether it is there;
 - hands a descriptor to a package outside the workspace, or to a method whose package its text does not show, or renders a template;
 - uses a package that reads the whole file of a message it is handed, or that has functions of its own to ask the registry: CEL, a client of a schema registry, protobuf's first module for Go and the forks of it;
 - has the name of what changed or holds it in a text;
@@ -776,7 +776,13 @@ Every test that executed code generated from the file runs, and every test of a 
 Where the repository commits the generated code, its Go files change with the `.proto` file and are judged as any others.
 The raw descriptor in them is read as a process starts, so every test whose binary links the package runs, as [`startup`](levels.md) has it.
 
-A test that meets what changed in a way no text shows is left out: through another library that reads the registry, or the file of a message it is handed, of its own accord, by a name that is read from a file or put together from parts, by reflection on a Go value of which no function it executed names the type, or in a program that no recording follows, such as a container.
+A test that meets what changed in a way no text shows is left out:
+
+- through another library that reads the registry, or the file of a message it is handed, of its own accord;
+- by a name that is read from a file or put together from parts;
+- by reflection on a Go value of which no function it executed names the type, or on a type that holds one only as a pointer, a list or a map in a field that is not exported;
+- by a method of a library that has the name of one of the workspace's, where the text does not show whose it is;
+- in a program that no recording follows, such as a container.
 
 When its `go_package` names no directory of the workspace, nothing says which code it makes, and every test runs.
 A `.proto` file under a `testdata` directory is a fixture, which the go command leaves out, and so is, with `proto.root` set, a `.proto` file outside the root: no code is generated from either, whatever its `go_package` says.

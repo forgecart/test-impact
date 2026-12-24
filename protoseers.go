@@ -615,7 +615,7 @@ func (d descriptorImports) taker(decl ast.Decl, to ast.Expr, names bindings) str
 	alike := within != nil && within.Name.Name == name
 	own := !ast.IsExported(name) || d.code.takers[name] && !alike
 	if d.routes != nil {
-		own = !alike && d.routes.owns(d, name)
+		own = !alike && d.routes.owns(d, name) && !d.routes.fromOutside(d, method.X)
 	}
 	if keepers[name] || own {
 		return ""
