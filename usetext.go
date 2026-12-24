@@ -36,6 +36,13 @@ import (
 // string constant of the statement counts too. This takes too much rather
 // than too little.
 //
+// What a TRUNCATE names is kept apart (DBUse.Truncates), and so is what a
+// DROP or an ALTER names (DBUse.Alters): PostgreSQL refuses to drop an object
+// to which another refers, and to alter some of it, and no count shows either
+// statement. Both are read in the text that holds the word: a name joined to
+// it from another string constant ("DROP TABLE " + name) is one the code
+// names, and no more is said of it.
+//
 // What it cannot see: a statement whose text is not a Go string constant
 // reachable this way (read from a file the test did not open, sent by
 // another process, built from a struct tag). The counts still hold what
@@ -327,16 +334,16 @@ type textIndex struct {
 }
 
 // textNames are the objects a unit's text names, with those a TRUNCATE
-// names.
+// names and those a DROP or an ALTER names.
 type textNames struct {
-	named, truncated map[string]bool
+	named, truncated, altered map[string]bool
 	// catalog says what of the system catalogs the text reads; empty when
 	// nothing.
 	catalog string
 }
 
 func newTextNames() *textNames {
-	return &textNames{named: map[string]bool{}, truncated: map[string]bool{}}
+	return &textNames{named: map[string]bool{}, truncated: map[string]bool{}, altered: map[string]bool{}}
 }
 
 // add adds what other text names.
@@ -346,6 +353,9 @@ func (n *textNames) add(other *textNames) {
 	}
 	for k := range other.truncated {
 		n.truncated[k] = true
+	}
+	for k := range other.altered {
+		n.altered[k] = true
 	}
 	n.catalog = first(n.catalog, other.catalog)
 }
@@ -677,12 +687,17 @@ func (ix *textIndex) imported(unit *textUnit) []*textUnit {
 	return found
 }
 
-// literal adds the objects one string constant names.
+// literal adds the objects one string constant names. Those after a DROP or
+// an ALTER, up to the next semicolon, are dropped or altered: a function
+// among them is named without an opening parenthesis too (DROP FUNCTION f).
 func (ix *textIndex) literal(text string, out *textNames) {
 	var words []string
 	var before []bool // whether the word stands before an opening parenthesis
+	var after []bool  // whether it stands after a DROP or an ALTER
+	altering := false
 	for i := 0; i < len(text); {
 		if !wordStart(text[i]) {
+			altering = altering && text[i] != ';'
 			i++
 			continue
 		}
@@ -698,12 +713,13 @@ func (ix *textIndex) literal(text string, out *textNames) {
 		// of its parts (a column with its table).
 		whole := strings.ToLower(strings.Trim(text[i:j], "."))
 		call := k < len(text) && text[k] == '('
-		words, before = append(words, whole), append(before, call)
+		words, before, after = append(words, whole), append(before, call), append(after, altering)
 		if strings.Contains(whole, ".") {
 			for _, part := range strings.Split(whole, ".") {
-				words, before = append(words, part), append(before, call)
+				words, before, after = append(words, part), append(before, call), append(after, altering)
 			}
 		}
+		altering = altering || whole == "drop" || whole == "alter"
 		i = j
 	}
 	sql, truncate := false, false
@@ -721,10 +737,13 @@ func (ix *textIndex) literal(text string, out *textNames) {
 	}
 	g := ix.graph
 	for i, word := range words {
-		if before[i] {
+		if before[i] || after[i] {
 			if k, ok := g.functions[word]; ok {
 				out.named[k] = true
-				if why := g.walks[k]; why != "" && out.catalog == "" {
+				if after[i] {
+					out.altered[k] = true
+				}
+				if why := g.walks[k]; before[i] && why != "" && out.catalog == "" {
 					out.catalog = markOfCode + "calls the " + k + ", which " + why
 				}
 			}
@@ -734,6 +753,9 @@ func (ix *textIndex) literal(text string, out *textNames) {
 				out.named[k] = true
 				if truncate {
 					out.truncated[k] = true
+				}
+				if after[i] {
+					out.altered[k] = true
 				}
 			}
 		}
@@ -746,10 +768,11 @@ func (ix *textIndex) literal(text string, out *textNames) {
 // read token by token as a function's body is (dbGraph.namedBy): a
 // relation, a type or an index's table by its name, with its schema or
 // without and a quoted name as written, and a function before an opening
-// parenthesis. A TRUNCATE truncates the tables it names. The text reads
-// the catalogs where it names one of catalogWords, calls a function that
-// reads them or builds its statements, or runs code that a string held,
-// which the mask hid (hidesCode).
+// parenthesis. A TRUNCATE truncates the tables it names, and a DROP or an
+// ALTER drops or alters all it names, a function without its arguments among
+// it. The text reads the catalogs where it names one of catalogWords, calls a
+// function that reads them or builds its statements, or runs code that a
+// string held, which the mask hid (hidesCode).
 func (ix *textIndex) statement(text string) *textNames {
 	if found, ok := ix.sent[text]; ok {
 		return found
@@ -766,8 +789,13 @@ func (ix *textIndex) statement(text string) *textNames {
 		if what := hidesCode(st); what != "" {
 			walks(markOfSent + "runs code that its text masks (" + what + ")")
 		}
-		truncate := st[0].is("truncate")
+		truncate, alter := st[0].is("truncate"), st[0].is("drop") || st[0].is("alter")
 		for i, tok := range st {
+			if alter {
+				for _, k := range ix.graph.mentionedBy(st, i) {
+					found.named[k], found.altered[k] = true, true
+				}
+			}
 			if tok.name() && catalogWords[tok.text] {
 				walks(markOfSent + "reads the catalog (" + tok.text + ")")
 			}
@@ -804,10 +832,10 @@ func hidesCode(st []sqlToken) string {
 }
 
 // NameUse fills, for every test of the map that holds a database, the
-// objects the statements of its code name (DBUse.Named, DBUse.Truncates),
-// and those of the statements the kit saw it send (UseLine.Statements),
-// reading the code by cfg's module prefix, setup code and default schema.
-// It also lists the functions of the map whose statements read the system
+// objects the statements of its code name (DBUse.Named, DBUse.Truncates,
+// DBUse.Alters), and those of the statements the kit saw it send
+// (UseLine.Statements), reading the code by cfg's module prefix, setup code
+// and default schema. It also lists the functions of the map whose statements read the system
 // catalogs (Catalog.SetupReads, Catalog.CodeReads).
 // It reads each database of the map apart (Map.database): the names of a
 // test's code against the catalog of each database it holds, for its use
@@ -889,7 +917,7 @@ func nameUse(cfg *Config, m *Map, src TextSource) *textIndex {
 			file, _ := splitKey(m.Funcs[fn])
 			if cfg.setupCode(file) {
 				found := lookup(fn)
-				use.add(&textNames{named: found.named, truncated: found.truncated})
+				use.add(&textNames{named: found.named, truncated: found.truncated, altered: found.altered})
 				continue
 			}
 			use.add(lookup(fn))
@@ -944,7 +972,7 @@ func nameUse(cfg *Config, m *Map, src TextSource) *textIndex {
 				use.add(found)
 			}
 		}
-		t.DB.Named, t.DB.Truncates, t.DB.Catalog = sortedKeys(use.named), sortedKeys(use.truncated), use.catalog
+		t.DB.Named, t.DB.Truncates, t.DB.Alters, t.DB.Catalog = sortedKeys(use.named), sortedKeys(use.truncated), sortedKeys(use.altered), use.catalog
 	}
 	return ix
 }
