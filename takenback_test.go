@@ -416,9 +416,10 @@ func TestAChangeThatTakesBackWhatLandedRunsTheTestsWithAnOlderRecord(t *testing.
 }
 
 // A file that is back as a whole makes no record older: each says what the tree
-// under test has of it. Not so where a file stays that decides how every test
-// runs, for which no record is older: that code ran in no recording made that
-// way, and the tests that executed it are all that is known of who does.
+// under test has of it. Not so where a landed file stays that decides how every
+// test runs, which makes no record older by itself: no recording ran the old
+// code that way, and the tests that executed it are all that is known of who
+// does.
 func TestAFileThatIsBackMakesRecordsOlderWhereWhatRunsEveryTestStays(t *testing.T) {
 	t.Parallel()
 	const decider, module = "libs/host/gate/decider.go", "libs/host/go.mod"

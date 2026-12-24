@@ -119,8 +119,8 @@ func (s *selection) wholeBack(file string) bool {
 // stillLanded returns the files that landed since the map's commit without
 // those the change took back as a whole: every record says what the tree under
 // test has of these. Where another one decides how every test runs, it returns
-// all of them. No recording ran the code that is taken back that way, and the
-// tests that executed it are all that is known of who does.
+// all of them: no recording ran the old code that way, and the tests that
+// executed it are all that is known of who does.
 func (s *selection) stillLanded() []Change {
 	left := slices.DeleteFunc(slices.Clone(s.in.Since), func(c Change) bool { return s.wholeBack(c.Path) })
 	if slices.ContainsFunc(left, func(c Change) bool { return s.forEveryTest(c.Path) }) {
