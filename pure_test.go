@@ -69,6 +69,12 @@ func pureTree(v string) map[string]string {
 			"func Made(code Code) *Error {\n\tTable[string(code)]++\n\treturn New(code, \"made\")\n}\n\n" +
 			"func Hooked(code Code, hook func()) *Error { return New(code, \"hooked\") }\n\n" +
 			"func Joined(msgs ...string) *Error { return New(NotFound, \"joined\") }\n\n" +
+			"type List struct {\n\tcode Code\n\tmsgs []string\n}\n\nfunc Listed(code Code, msgs ...string) *List { return &List{code: code, msgs: msgs} }\n\n" +
+			"func FirstOf(msgs ...string) *Error { return New(NotFound, msgs[0]) }\n\n" +
+			"func Passed(msgs ...string) *Error { return Joined(msgs...) }\n\n" +
+			"func HookedAll(code Code, hooks ...func()) *Error { return New(code, \"hooked\") }\n\n" +
+			"type Four *[4]int\n\nfunc AsFour(xs ...int) Four { return Four(xs) }\n\n" +
+			"type Pair = *[2]byte\n\nfunc AsPair(b []byte) Pair { return Pair(b) }\n\n" +
 			"func Same[T any](v T) T { return v }\n\n" +
 			"func First(msgs []string) *Error { return New(NotFound, msgs[0]) }\n\n" +
 			"func Named() (err *Error) { return New(NotFound, \"named\") }\n\n" +
@@ -195,6 +201,25 @@ func TestAPureInitialiserReachesItsReadersAndOneTestOfEachBinary(t *testing.T) {
 			old:  "var pattern = regexp.MustCompile(digits)",
 			new: "var pattern = regexp.MustCompile(digits)\n\nvar maker = reflect.TypeFor[g.Error]().PkgPath() + \".(*Error).Error\"\n\n" +
 				"var names = []string{reflect.TypeFor[*g.Error]().String(), (reflect.TypeFor[g.Code]()).Name()}",
+			note: true,
+		},
+		{
+			name: "a variadic function of the workspace without an argument for it, which cannot fail",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar table = g.Listed(g.NotFound, \"a\")",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar table = g.Listed(g.NotFound)\n\nvar errNone = g.Joined()",
+			note: true,
+		},
+		{
+			name: "a variadic function of the workspace with one argument for it, which cannot fail",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar table = g.Listed(g.NotFound)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar table = g.Listed(g.NotFound, \"a\")",
+			note: true,
+		},
+		{
+			// from is a variable: the slice only holds its value.
+			name: "a variadic function of the workspace with several arguments for it, which cannot fail",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar table = []*g.List{g.Listed(g.NotFound, \"a\", digits, from), g.Listed(\"gone\", \"b\")}",
 			note: true,
 		},
 		{
@@ -352,10 +377,53 @@ func TestAnInitialiserThatIsNotPureReachesEveryLinker(t *testing.T) {
 			why:  "the initialiser of errHooked is not pure: it calls g.Hooked, which is not known to act on its arguments alone",
 		},
 		{
-			name: "a variadic function of the workspace",
+			name: "a variadic function of the workspace that is passed a slice",
 			old:  "var pattern = regexp.MustCompile(digits)",
-			new:  "var pattern = regexp.MustCompile(digits)\n\nvar errJoined = g.Joined(\"a\", \"b\")",
-			why:  "the initialiser of errJoined is not pure: it calls g.Joined, which is not known to act on its arguments alone",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.Joined([]string{\"a\"}...)",
+			why:  "the initialiser of made is not pure: it calls g.Joined, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a variadic function of the workspace that passes its slice on",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.Passed(\"a\")",
+			why:  "the initialiser of made is not pure: it calls g.Passed, whose result is not pure: it calls Joined, which is not known to act on its arguments alone",
+		},
+		{
+			name: "an argument of a variadic function that may fail",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.Listed(g.NotFound, \"a\", from[1:])",
+			why:  "the initialiser of made is not pure: it evaluates from[1:], which may fail or act at run time",
+		},
+		{
+			name: "an argument of a variadic function that registers",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.Listed(g.NotFound, string(rune(g.Register(nil))))",
+			why:  "the initialiser of made is not pure: it calls g.Register, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a variadic function of the workspace that indexes its slice",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.FirstOf()",
+			why:  "the initialiser of made is not pure: it calls g.FirstOf, whose result is not pure: it evaluates msgs[0], which may fail or act at run time",
+		},
+		{
+			// The slice is too short, and every process of the binary dies.
+			name: "a variadic function of the workspace that makes its slice a pointer to an array",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.AsFour(1, 2, 3, 4)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.AsFour(1, 2, 3)",
+			why:  "the initialiser of made is not pure: it calls g.AsFour, whose result is not pure: it calls Four, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a function of the workspace that makes a slice a pointer to an array, by an alias",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.AsPair([]byte(\"ab\"))",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.AsPair([]byte(\"a\"))",
+			why:  "the initialiser of made is not pure: it calls g.AsPair, whose result is not pure: it calls Pair, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a variadic function of the workspace that takes functions",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.HookedAll(g.NotFound)",
+			why:  "the initialiser of made is not pure: it calls g.HookedAll, which is not known to act on its arguments alone",
 		},
 		{
 			name: "a generic function of the workspace",

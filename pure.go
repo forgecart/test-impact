@@ -45,19 +45,22 @@ import (
 // declares once, in files that all parse: the initialiser's own package,
 // whose functions it calls by their bare names, or a package its file
 // imports, whose functions it calls through the import. It is no method,
-// not generic, has one result without a name and no parameter that is
-// variadic or of a function type, and its body is one return statement of
-// one expression (workspaceCall). A call of it is pure where its arguments
-// are pure and that expression is, judged by the rules above in the scope
-// of the function's own file, each parameter a pure value that is no
-// constant: errors.New(msg) there is not pure, for msg is no constant. The
-// expression reads no name but a parameter, a constant and the predeclared
-// nil, never a variable or a function's value: what a variable holds when
-// the call runs is whatever its package's initialisers and init functions
-// made of it, which the text does not show, and the value the call returns
-// could share it with that package. A call of a function the judgement is
-// already within (a recursive one) is not pure, and neither is one more
-// than pureDepth calls deep.
+// not generic, has one result without a name and no parameter whose type is
+// written as a function type, and its body is one return statement of one
+// expression (workspaceCall). Its last parameter may be variadic, where the
+// call passes its arguments one by one: they make a new slice, or a nil one
+// where there are none, which can neither fail nor act. A call that passes
+// a slice with "..." is not pure. Any other call of such a function is pure
+// where its arguments are and that expression is, judged by the rules above
+// in the scope of the function's own file, each parameter a pure value that
+// is no constant: errors.New(msg) there is not pure, for msg is no
+// constant. The expression reads no name but a parameter, a constant and
+// the predeclared nil, never a variable or a function's value: what a
+// variable holds when the call runs is whatever its package's initialisers
+// and init functions made of it, which the text does not show, and the
+// value the call returns could share it with that package. A call of a
+// function the judgement is already within (a recursive one) is not pure,
+// and neither is one more than pureDepth calls deep.
 //
 // The judgement is pureInit's, made of both versions of the variable, each
 // with the functions of the workspace of its own tree: an old initialiser
@@ -68,13 +71,13 @@ import (
 // receive, an operator that can fail between operands that are not
 // constants, a key that may fail to hash, a conversion to a type the
 // source of the package does not show to be one a conversion to cannot
-// fail (an array type, a type named after another, a package outside the
-// workspace), a function of the workspace of any other shape; and every
-// name of a package whose files do not parse. A variable whose initialiser
-// did not change but names a declaration that did (FindUses) is judged in
-// the tree under test alone: a function of the workspace it calls whose
-// body changed is a changed function, which reaches every test whose record
-// holds it.
+// fail (an array type, a type declared as a pointer or named after another,
+// a package outside the workspace), a function of the workspace of any
+// other shape; and every name of a package whose files do not parse. A
+// variable whose initialiser did not change but names a declaration that did
+// (FindUses) is judged in the tree under test alone: a function of the
+// workspace it calls whose body changed is a changed function, which reaches
+// every test whose record holds it.
 //
 // Every test of a binary whose initialiser calls a function of the
 // workspace executes it as the binary starts, and so says each record made
@@ -416,15 +419,17 @@ func (sc initScope) pureCall(call *ast.CallExpr) (why string, fails bool) {
 // expression it returns in the scope of its own file, with its parameters
 // for names that hold pure values, no constants: what the expression does
 // with them, the function does with the arguments. A function of another
-// shape (returned), one the judgement is within already and one more than
-// pureDepth calls deep are not pure, and none is for a plan that carries
-// tests (Input.Carries).
+// shape (returned), a call of another number of arguments or with a slice
+// for the variadic ones (...), a function the judgement is within already
+// and one more than pureDepth calls deep are not pure, and none is for a
+// plan that carries tests (Input.Carries).
 func (sc initScope) workspaceCall(call *ast.CallExpr, name string, fn pureFunc) (why string, fails bool) {
 	if sc.types.carries {
 		return "it calls " + name + ", which every test of the binary executes from now on: a record carried to the next map would not say so", false
 	}
-	result, params, ok := returned(fn.decl)
-	if !ok || call.Ellipsis.IsValid() || len(call.Args) != len(params) || len(sc.calls) >= pureDepth {
+	result, params, variadic, ok := returned(fn.decl)
+	fits := len(call.Args) == len(params) || variadic && len(call.Args) >= len(params)-1
+	if !ok || call.Ellipsis.IsValid() || !fits || len(sc.calls) >= pureDepth {
 		return "it calls " + name + ", which is not known to act on its arguments alone", false
 	}
 	if slices.Contains(sc.calls, fn.key) {
@@ -452,23 +457,27 @@ func (sc initScope) workspaceCall(call *ast.CallExpr, name string, fn pureFunc) 
 
 // returned returns the one expression a function of the workspace returns
 // and the names of its parameters, one for each ("_" for one without a
-// name). ok is false for a method, a generic function, one whose body is
-// anything but a return statement of one expression, one without exactly
-// one result or with a named one, and one with a parameter that is
-// variadic or of a function type.
-func returned(fn *ast.FuncDecl) (result ast.Expr, params []string, ok bool) {
+// name); variadic is set when the last takes any number of arguments. ok is
+// false for a method, a generic function, one whose body is anything but a
+// return statement of one expression, one without exactly one result or
+// with a named one, and one with a parameter, a variadic one too, whose type
+// is written as a function type.
+func returned(fn *ast.FuncDecl) (result ast.Expr, params []string, variadic, ok bool) {
 	t := fn.Type
 	if fn.Recv != nil || t.TypeParams != nil || fn.Body == nil || len(fn.Body.List) != 1 {
-		return nil, nil, false
+		return nil, nil, false, false
 	}
 	ret, isReturn := fn.Body.List[0].(*ast.ReturnStmt)
 	if !isReturn || len(ret.Results) != 1 || t.Results == nil || len(t.Results.List) != 1 || len(t.Results.List[0].Names) != 0 {
-		return nil, nil, false
+		return nil, nil, false, false
 	}
 	for _, field := range t.Params.List {
-		switch ast.Unparen(field.Type).(type) {
-		case *ast.Ellipsis, *ast.FuncType:
-			return nil, nil, false
+		typ := field.Type
+		if rest, ok := typ.(*ast.Ellipsis); ok {
+			typ, variadic = rest.Elt, true
+		}
+		if _, isFunc := ast.Unparen(typ).(*ast.FuncType); isFunc {
+			return nil, nil, false, false
 		}
 		if len(field.Names) == 0 {
 			params = append(params, "_")
@@ -477,7 +486,7 @@ func returned(fn *ast.FuncDecl) (result ast.Expr, params []string, ok bool) {
 			params = append(params, param.Name)
 		}
 	}
-	return ret.Results[0], params, true
+	return ret.Results[0], params, variadic, true
 }
 
 // typeRead reports whether call is reflect.TypeFor[T]() followed by a
@@ -701,8 +710,9 @@ func (sc initScope) stdImport(name string) string {
 // whatever value is converted: a predeclared type the package does not
 // declare anew, a slice, map, channel, function or interface type literal,
 // a pointer to such a type, or a type the package or a workspace package it
-// imports declares as one (pureDecls); never an array type, which a slice
-// converts to only when it is long enough.
+// imports declares as one but for a pointer (pureDecls); never an array type,
+// nor a type declared as a pointer, which may be one to an array: a slice
+// converts to either only when it is long enough.
 func (sc initScope) convertible(fun ast.Expr) bool {
 	switch t := fun.(type) {
 	case *ast.ParenExpr:
@@ -825,9 +835,9 @@ func assigned(file *ast.File) map[string]bool {
 }
 
 // pureNames reads the constants and the convertible types of one package:
-// a type, not generic, declared as a struct, slice, map, channel, function,
-// interface or pointer type literal, or as a predeclared type that the
-// package does not declare anew. A name some file declares as anything else
+// a type, not generic, declared as a struct, slice, map, channel, function
+// or interface type literal, or as a predeclared type that the package does
+// not declare anew. A name some file declares as anything else
 // (another build of the package may) is neither, and a file that does not
 // parse leaves the package with none. It reads the functions and the
 // variables of the package too, of the names only one of its files
@@ -881,7 +891,7 @@ func pureNames(files [][]byte, syntax *syntaxes) pureDecls {
 					name := s.Name.Name
 					typeNames[name] = true
 					switch t := s.Type.(type) {
-					case *ast.StructType, *ast.MapType, *ast.ChanType, *ast.FuncType, *ast.InterfaceType, *ast.StarExpr:
+					case *ast.StructType, *ast.MapType, *ast.ChanType, *ast.FuncType, *ast.InterfaceType:
 						convertible[name] = true
 					case *ast.ArrayType:
 						convertible[name] = true
