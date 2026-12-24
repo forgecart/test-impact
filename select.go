@@ -1617,17 +1617,11 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 // file that a landing changed too is held against the change's base as well:
 // what the change took back of it is as the map's commit has it.
 func (s *selection) testFile(c Change) bool {
-	old, updated := s.in.Source.Old(c.Path), s.judged(c.Path)
-	held := old
-	if l := s.landedOf(c.Path); l != nil && !s.sinceBase {
-		held = l.src
-	}
 	change, _ := s.changeOf(c, false)
-	reached := s.testFileCode(c, old, change, headChanged(old, held, updated))
+	reached := s.testFileCode(c, change, false)
 	if s.againstBase(c.Path) {
-		base := s.former(c.Path)[1]
-		since := Change{Path: c.Path, Status: became(base, updated)}
-		reached = s.testFileCode(since, base, s.ownChange(c.Path, nil), headChanged(base, base, updated)) || reached
+		since := Change{Path: c.Path, Status: became(s.from(c.Path, true), s.in.Source.New(c.Path))}
+		reached = s.testFileCode(since, s.ownChange(c.Path, nil), true) || reached
 	}
 	for _, name := range s.changedChecks(c) {
 		reached = s.pickTest(path.Dir(c.Path), name, "the output its example checks changed in "+c.Path) || reached
@@ -1655,12 +1649,12 @@ func (s *selection) changedChecks(c Change) []string {
 	return names
 }
 
-// testFileCode: the code of a changed test file (testFile). old is the
-// version it is compared from and change what it differs in; head says that
-// its imports or its package did (headChanged).
-func (s *selection) testFileCode(c Change, old []byte, change GoChange, head bool) bool {
+// testFileCode: the code of a changed test file (testFile), which differs in
+// change from the map's commit's version or, with base set, from the one of the
+// change's base.
+func (s *selection) testFileCode(c Change, change GoChange, base bool) bool {
 	dir := path.Dir(c.Path)
-	updated := s.judged(c.Path)
+	updated, head := s.judged(c.Path), s.headChanged(c.Path, base)
 	if change.Empty() && !head {
 		return false
 	}
@@ -1676,7 +1670,7 @@ func (s *selection) testFileCode(c Change, old []byte, change GoChange, head boo
 		// A test function the new tree no longer has is gone, not changed.
 	}
 	if !onlyTests {
-		reached, why := s.testFileDecls(c, dir, old)
+		reached, why := s.testFileDecls(c, dir, base)
 		if why == "" && s.takesName(c, dir) {
 			why = "an import of it takes a name that the package declared, and what kept its text may read the import now"
 		}
@@ -1706,7 +1700,7 @@ func (s *selection) startsTests(dir string) bool {
 // (importTakes).
 func (s *selection) takesName(c Change, dir string) bool {
 	was, had := readGo(s.in.Source.Old(c.Path), nil)
-	is, has := readGo(s.in.Source.New(c.Path), nil)
+	is, has := readGo(s.judged(c.Path), nil)
 	return had && has && slices.ContainsFunc(is.imports, func(spec string) bool {
 		return !slices.Contains(was.imports, spec) && importTakes(spec, was, s.resolver(dir, true), s.resolver(dir, false))
 	})
@@ -1719,13 +1713,18 @@ func (s *selection) takesName(c Change, dir string) bool {
 // hold, though nothing but test functions changed with it, or nothing at all
 // (changedTestDecls judges it). What the base of the change has already is of
 // the landing that wrote it, as for the file's code (goChange), and the
-// stale pass counts it.
-func headChanged(old, base, updated []byte) bool {
-	if clause := clauseOf(updated); !bytes.Equal(clauseOf(old), clause) && !bytes.Equal(clauseOf(base), clause) {
+// stale pass counts it. With base set, the file is compared from there.
+func (s *selection) headChanged(file string, base bool) bool {
+	old, updated := s.from(file, base), s.judged(file)
+	landed := old
+	if l := s.landedOf(file); l != nil && !base && !s.sinceBase {
+		landed = l.src
+	}
+	if clause := clauseOf(updated); !bytes.Equal(clauseOf(old), clause) && !bytes.Equal(clauseOf(landed), clause) {
 		return true
 	}
 	before, _ := importSpecs(old)
-	held, _ := importSpecs(base)
+	held, _ := importSpecs(landed)
 	after, _ := importSpecs(updated)
 	return slices.ContainsFunc(before, func(spec importSpec) bool {
 		return importsPath(held, spec.path) && !importsPath(after, spec.path)

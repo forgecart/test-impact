@@ -60,6 +60,15 @@ func (s *selection) former(file string) [][]byte {
 	return versions
 }
 
+// from returns one of the versions of a file that a landing changed too: the
+// map's commit's or, with base set, the one of the change's base.
+func (s *selection) from(file string, base bool) []byte {
+	if base {
+		return s.in.Source.(BaseSource).Base(file)
+	}
+	return s.in.Source.Old(file)
+}
+
 // judged returns the version of a changed file that is held against those: the
 // one of the tree under test, or, where the stale pass judges what landed in a
 // file of the change, the one of the change's base.
