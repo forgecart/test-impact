@@ -282,7 +282,7 @@ func (w *sought) read(t *codeText, s string) {
 	w.single(t, words)
 	sql, verb, loose := false, false, false
 	for _, x := range words {
-		sql, verb = sql || sqlWords[x.text], verb || verbWords[x.text]
+		sql, verb = sql || sqlWords[x.text] || keepingWords[x.text], verb || verbWords[x.text]
 		loose = loose || x.text == "rowtype" || x.text == "setof"
 	}
 	var removed map[string]bool
@@ -302,7 +302,8 @@ func (w *sought) read(t *codeText, s string) {
 			continue
 		}
 		for _, word := range strings.Split(x.text, ".") {
-			if catalogWords[word] {
+			// "pg_get_serial_sequence($1, 'id')" takes its table from elsewhere.
+			if catalogWords[word] || word == "pg_get_serial_sequence" && !strings.HasPrefix(strings.TrimLeft(s[x.end:], " \t\r\n("), "'") {
 				t.blind = first(t.blind, "reads the catalog ("+word+")")
 			}
 		}
@@ -338,11 +339,15 @@ func (w *sought) nameIn(word string) string {
 	return parts[0]
 }
 
+// keepingWords are the words of the statements that keep a relation in order, and
+// that hold none of sqlWords ("REFRESH MATERIALIZED VIEW totals").
+var keepingWords = map[string]bool{"materialized": true, "analyze": true, "vacuum": true, "reindex": true}
+
 // relationBefore are the words of SQL after which a relation can stand.
 var relationBefore = map[string]bool{
 	"from": true, "join": true, "into": true, "update": true, "table": true, "truncate": true, "references": true, "using": true,
 	"view": true, "sequence": true, "on": true, "only": true, "copy": true, "lock": true, "analyze": true, "vacuum": true,
-	"cluster": true, "like": true, "inherits": true, "of": true, "exists": true,
+	"cluster": true, "like": true, "inherits": true, "of": true, "exists": true, "concurrently": true, "full": true, "verbose": true, "partition": true,
 }
 
 // listBefore are the words that say what a list of SQL holds: relations where
@@ -364,7 +369,11 @@ func relationAt(s string, words []textWord, i int) bool {
 	case words[i-1].text == ".":
 		// "schema"."name".
 		return relationAt(s, words, max(0, i-2))
-	case between == "" || between == "(":
+	case between == "" && words[i-1].text == "as" && strings.HasPrefix(strings.TrimLeft(s[words[i].end:], " \t\r\n"), ")"):
+		// "CAST(NULL AS tasks)": the type of a row.
+		return slices.ContainsFunc(words[:i], func(x textWord) bool { return x.text == "cast" })
+	case strings.Trim(between, " \t\r\n(") == "":
+		// "FROM ((tasks JOIN": as many as the joins behind it need.
 		return relationBefore[words[i-1].text]
 	case strings.HasSuffix(gap, "'") && strings.HasPrefix(s[words[i].end:], "'"), strings.HasSuffix(between, "::"):
 		return true
@@ -548,8 +557,9 @@ func (f *usingFile) takenBy(from, s string) bool {
 }
 
 // opened reads a text of a unit as the path of a file: one whose name it holds
-// whole says what it says. Which other files it may open the package of the test
-// decides (oldEvidence.opens).
+// whole says what it says, and so does one in a folder by whose last names the path
+// leads, as in "../../db/seeds" for code that another package's test runs. Which
+// other files it may open the package of the test decides (oldEvidence.lying).
 func (w *sought) opened(t *codeText, s string) {
 	base := path.Base(s)
 	if ext := path.Ext(base); strings.ContainsAny(base, "*%") && (ext == "" || strings.ContainsAny(ext, "*%")) {
@@ -561,14 +571,36 @@ func (w *sought) opened(t *codeText, s string) {
 		return
 	}
 	t.paths = append(t.paths, s)
+	folder := strings.TrimLeft(s, "./")
+	if path.Ext(base) != "" {
+		folder = path.Dir(folder)
+	}
+	if strings.Contains(folder, "/") {
+		w.folder(t, folder)
+	}
 	for _, file := range w.files {
-		if !strings.Contains(s, path.Base(file.path)) {
-			continue
+		if strings.Contains(s, path.Base(file.path)) {
+			t.takes(file)
 		}
-		for name, removes := range file.text.named {
-			t.note(name, removes)
+	}
+}
+
+// takes notes what the text of a file says, which the unit opens.
+func (t *codeText) takes(file *usingFile) {
+	for name, removes := range file.text.named {
+		t.note(name, removes)
+	}
+	t.open, t.blind = first(t.open, file.text.unmade()), first(t.blind, file.text.blind)
+}
+
+// folder reads the last folders of a path that leads out of the folder of the
+// test, as in filepath.Join("..", "db", "seeds", name+".sql"): the files of
+// sought.files in any folder of that name count, for where it starts is not said.
+func (w *sought) folder(t *codeText, name string) {
+	for _, file := range w.files {
+		if strings.HasSuffix("/"+path.Dir(file.path), "/"+name) {
+			t.takes(file)
 		}
-		t.open, t.blind = first(t.open, file.text.unmade()), first(t.blind, file.text.blind)
 	}
 }
 

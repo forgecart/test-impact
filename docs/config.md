@@ -963,8 +963,8 @@ A variable counts with the start code that may have put something into it, as in
 Start code counts for every test of the binary where it opens a connection to a database, and so does what it hands to code outside the workspace.
 Which branch the code takes does not matter: a landing may have moved the flag, the constant or the row that decides it.
 
-**What uses the file's tables.** A declaration with a text of SQL that names one of them, or a view, a function, an index, a type or a table by which a statement comes to one: through a trigger, a default, a check, a foreign key.
-A text is a string constant, one put together from constants, a file that `//go:embed` takes, an SQL file that the code names, or a query of sqlc that it calls.
+**What uses the file's tables.** A declaration with a text of SQL that names one of them, or a view, a function, an index, a type or a table by which a statement comes to one: through a trigger, a default, a check, a foreign key, a view or a partition that a landing brought.
+A text is a string constant, one put together from constants, a file that `//go:embed` takes, an SQL file that the code names, by the folder that holds it too, or a query of sqlc that it calls.
 A file of another kind that the code names and that lies with a package, such as one of rows in YAML, is read too where it came or changed since the map: a word of it may be the table's name.
 
 **Where the code does not say it.** Then the test is picked too, and the reason names the place:
@@ -991,11 +991,15 @@ For what it does in some tests alone, a test is picked that can
 - come to a function of it that no recorded test ran as it is now, or with which every recorded test used the changed table, or to start code of it that sends a statement and is not as it was;
 - hand it the name of the table, or a word of which it may make that name (`dbtest.Fill(t, "Invoice")`);
 - hand it a text that does not stand written out in the call, a file of rows, or a value of a type of another package, where a statement of it is not all there;
-- hand a text, a number or the like to a function of it that holds the name of the table (`dbtest.Fill(t, dbtest.Orders)`).
+- hand a text, a number or the like to a function of it that holds the name of the table (`dbtest.Fill(t, dbtest.Orders)`);
+- come to code of another package that `setupCode` calls, that came or changed since the map, that does not say what it uses, and that not every recorded test ran.
 
 **What is missed.** A test with an older record that comes to a changed table in one of these ways alone, and whose record does not show the use:
 
-- by a statement whose whole text, or whose table, comes from outside the code: the environment, a row, a query file of sqlc that another package's code opens as a file, or a file that is no SQL file and that stood when the map was recorded or lies with no package;
+- by a statement whose verb is put in too (`fmt.Sprintf("%s %s", verb, table)`) or is written by itself, or one that names no table: by an operator that the database has of its own, or by a column whose type is the row of a table;
+- by an `UPDATE` of a key that is not named `id` and that other tables follow (`ON UPDATE CASCADE`);
+- by a walk over a folder above the migrations;
+- by a statement whose whole text, or whose table, comes from outside the code: the environment, a row, a query file of sqlc that code of another package opens by a name that is put together, or a file that is no SQL file and that stood when the map was recorded or lies with no package;
 - by a package outside the workspace that was linked before, that is none of those above, and that makes the statement or names the table itself, where no recorded test of the module shows that use;
 - by code that a generator other than sqlc writes, that the tree under test does not hold, and that no recorded test executed;
 - by an option of the `setupCode` that is a field, or a method that sends nothing itself, and that no recorded test used, or by a method of it that is handed on as a value and has the name of a field;

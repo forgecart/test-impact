@@ -5,7 +5,6 @@ package testimpact
 
 import (
 	"bytes"
-	"cmp"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -51,9 +50,9 @@ type codeUnit struct {
 	kind       byte
 	// setup is set for the code that sets every test's database up alike
 	// (Config.setupCode), test for a declaration of a test file, and came for one
-	// of the first that is not as it was when the map was recorded. changed is set
-	// for one that the change itself made or changed, or that names or embeds a
-	// file of it (codeIndex.before).
+	// that is not as it was when the map was recorded. changed is set for one that
+	// the change itself made or changed, or that names or embeds a file of it
+	// (codeIndex.before).
 	setup, test, came, changed bool
 	// mentions are the names it names, until they are resolved; next is what
 	// they stand for, runs those of them it calls itself and hands those it
@@ -93,8 +92,10 @@ type codePkg struct {
 	dir   string
 	units []*codeUnit
 	decls map[string][]*codeUnit
-	// methods are those of each type, by the type's name.
+	// methods are those of each type, by the type's name, and aliases the types
+	// of the package that its other names stand for, by those.
 	methods map[string][]*codeUnit
+	aliases map[string]string
 	// starts is its start code, imports the workspace's packages it imports.
 	starts  []*codeUnit
 	imports map[string]bool
@@ -115,7 +116,7 @@ type codeIndex struct {
 	// pkgs are the packages read, by directory, and tests their test files.
 	pkgs    map[string]*codePkg
 	tests   map[string]*codePkg
-	clauses map[string]string
+	clauses map[string][]string
 	kept    map[string][]byte
 	units   []*codeUnit
 	// queries are the typed queries by name, outs the query files of each
@@ -243,7 +244,9 @@ func (ix *codeIndex) readKit() {
 			files, parsed[file] = append(files, file), f
 			for _, imp := range f.Imports {
 				target, _ := strconv.Unquote(imp.Path.Value)
-				r.from[file+"#"+ix.importName(imp, target)] = target
+				for _, name := range ix.importNames(imp, target) {
+					r.from[file+"#"+name] = target
+				}
 			}
 			for _, decl := range f.Decls {
 				switch d := decl.(type) {
@@ -429,7 +432,7 @@ func (ix *codeIndex) holdsKit(p *codePkg) bool {
 func newCodeIndex(cfg *Config, src Source, files []string, want *sought) *codeIndex {
 	ix := &codeIndex{
 		cfg: cfg, src: src, want: want, dirs: map[string][]string{}, pkgs: map[string]*codePkg{}, tests: map[string]*codePkg{},
-		clauses: map[string]string{}, kept: map[string][]byte{}, queries: map[string][]*codeUnit{}, outs: map[string][]string{}, applies: map[string]bool{}, trees: map[string]bool{},
+		clauses: map[string][]string{}, kept: map[string][]byte{}, queries: map[string][]*codeUnit{}, outs: map[string][]string{}, applies: map[string]bool{}, trees: map[string]bool{},
 		kit: map[string]map[string][]kitFunc{}, kitUnits: map[string][]*codeUnit{}, does: map[string]*kitWork{}, landed: map[string]bool{}, asked: map[string]bool{}, fields: map[string]bool{}, before: map[string][]byte{},
 		linked: map[string]map[string]bool{}, begun: map[*codeUnit]*codeStart{}, startRoots: map[string][]*codeUnit{},
 	}
@@ -441,7 +444,7 @@ func newCodeIndex(cfg *Config, src Source, files []string, want *sought) *codeIn
 }
 
 func (ix *codeIndex) newPkg(dir string) *codePkg {
-	return &codePkg{dir: dir, decls: map[string][]*codeUnit{}, methods: map[string][]*codeUnit{}, imports: map[string]bool{}}
+	return &codePkg{dir: dir, decls: map[string][]*codeUnit{}, methods: map[string][]*codeUnit{}, aliases: map[string]string{}, imports: map[string]bool{}}
 }
 
 func (ix *codeIndex) add(p *codePkg, u *codeUnit) *codeUnit {
@@ -477,24 +480,28 @@ func (ix *codeIndex) read(file string, again bool) []byte {
 	return src
 }
 
-// clause returns the name of the package in dir: that of its first Go file
-// that has one, else the last element of the directory.
-func (ix *codeIndex) clause(dir string) string {
-	if name, ok := ix.clauses[dir]; ok {
-		return name
+// clause returns the names of the package in dir: those that its Go files give
+// it, else the last element of the directory. They are more than one where a file
+// is none of the package, such as a generator (package main) that a build
+// constraint leaves out: which one is the package's the constraints would say.
+func (ix *codeIndex) clause(dir string) []string {
+	if names, ok := ix.clauses[dir]; ok {
+		return names
 	}
-	name := path.Base(dir)
+	var names []string
 	for _, file := range ix.dirs[dir] {
 		if !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
 			continue
 		}
-		if parsed, err := parser.ParseFile(token.NewFileSet(), "", ix.read(file, true), parser.PackageClauseOnly); err == nil {
-			name = parsed.Name.Name
-			break
+		if parsed, err := parser.ParseFile(token.NewFileSet(), "", ix.read(file, true), parser.PackageClauseOnly); err == nil && !slices.Contains(names, parsed.Name.Name) {
+			names = append(names, parsed.Name.Name)
 		}
 	}
-	ix.clauses[dir] = name
-	return name
+	if len(names) == 0 {
+		names = []string{path.Base(dir)}
+	}
+	ix.clauses[dir] = names
+	return names
 }
 
 // pkg reads the package in dir, its test files left out. The code generated
@@ -561,13 +568,21 @@ func (ix *codeIndex) testPkg(dir string) *codePkg {
 		}
 	}
 	ix.settle(p, p, own)
+	// The package's own code may hold a value of a type of its test files, by an
+	// interface of its own, and call an unexported method of it.
+	hidden := hiddenMethods(p)
+	for _, u := range own.units {
+		for _, m := range u.mentions {
+			if m.dir == "." {
+				u.comes(hidden[m.name], m)
+			}
+		}
+	}
 	return p
 }
 
-// settle resolves what the units of p name of their own package, whose
-// declarations are those of in, and has each type come to its exported
-// methods.
-func (ix *codeIndex) settle(p *codePkg, in ...*codePkg) {
+// hiddenMethods returns the unexported methods that the packages declare, by name.
+func hiddenMethods(in ...*codePkg) map[string][]*codeUnit {
 	hidden := map[string][]*codeUnit{}
 	for _, q := range in {
 		for _, methods := range q.methods {
@@ -578,6 +593,14 @@ func (ix *codeIndex) settle(p *codePkg, in ...*codePkg) {
 			}
 		}
 	}
+	return hidden
+}
+
+// settle resolves what the units of p name of their own package, whose
+// declarations are those of in, and has each type come to its exported
+// methods.
+func (ix *codeIndex) settle(p *codePkg, in ...*codePkg) {
+	hidden := hiddenMethods(in...)
 	for _, u := range p.units {
 		kept := u.mentions[:0]
 		for _, m := range u.mentions {
@@ -595,6 +618,14 @@ func (ix *codeIndex) settle(p *codePkg, in ...*codePkg) {
 		}
 		u.mentions = kept
 	}
+	// Who holds a value of a type may call what is declared on another name of it.
+	for alias, typ := range p.aliases {
+		for _, q := range in {
+			for _, t := range q.decls[typ] {
+				t.next = append(t.next, p.decls[alias]...)
+			}
+		}
+	}
 	for typ, methods := range p.methods {
 		for _, q := range in {
 			for _, t := range q.decls[typ] {
@@ -606,6 +637,24 @@ func (ix *codeIndex) settle(p *codePkg, in ...*codePkg) {
 			}
 		}
 	}
+}
+
+// anew reports whether a declaration, or a constant or a variable that it names,
+// is not as it was when the map was recorded.
+func (u *codeUnit) anew() bool {
+	seen := map[*codeUnit]bool{u: true}
+	for queue := []*codeUnit{u}; len(queue) > 0; queue = queue[1:] {
+		if queue[0].came {
+			return true
+		}
+		for _, v := range queue[0].next {
+			if !seen[v] && (v.kind == unitConst || v.kind == unitVar) {
+				seen[v] = true
+				queue = append(queue, v)
+			}
+		}
+	}
+	return false
 }
 
 // comes notes that u names the units, as the mention says.
@@ -634,7 +683,7 @@ func (ix *codeIndex) file(p *codePkg, name string) {
 		return
 	}
 	f := &codeFile{ix: ix, pkg: p, name: name, src: src, setup: ix.cfg.setupCode(name), imports: map[string]string{}, outside: map[string]string{}}
-	if f.setup && ix.landed[name] {
+	if ix.landed[name] {
 		f.was = declTexts(ix.src.Old(name))
 	}
 	if before, ok := ix.before[name]; ok {
@@ -650,19 +699,21 @@ func (ix *codeIndex) file(p *codePkg, name string) {
 			p.unread = first(p.unread, name+" imports the package at the root of the workspace, which is not read")
 			continue
 		}
-		local := ix.importName(imp, target)
+		names := ix.importNames(imp, target)
 		dir, inner := ix.cfg.PackageDir(target)
 		if !inner {
-			f.outside[local] = target
+			f.outside[names[0]] = target
 			continue
 		}
 		p.imports[dir] = true
-		switch local {
+		switch names[0] {
 		case ".":
 			f.dots = append(f.dots, dir)
 		case "_":
 		default:
-			f.imports[local] = dir
+			for _, name := range names {
+				f.imports[name] = dir
+			}
 		}
 	}
 	for _, decl := range file.Decls {
@@ -694,11 +745,12 @@ func (ix *codeIndex) file(p *codePkg, name string) {
 	}
 }
 
-// importName returns the name by which a file calls the package that it imports
-// from target.
-func (ix *codeIndex) importName(imp *ast.ImportSpec, target string) string {
+// importNames returns the names by which a file calls the package that it imports
+// from target: each that a Go file of its folder has, a program's too that a build
+// constraint leaves out of the package.
+func (ix *codeIndex) importNames(imp *ast.ImportSpec, target string) []string {
 	if imp.Name != nil {
-		return imp.Name.Name
+		return []string{imp.Name.Name}
 	}
 	if dir, inner := ix.cfg.PackageDir(target); inner {
 		return ix.clause(dir)
@@ -707,7 +759,7 @@ func (ix *codeIndex) importName(imp *ast.ImportSpec, target string) string {
 	if majorVersion(name) {
 		name = path.Base(path.Dir(target))
 	}
-	return name
+	return []string{name}
 }
 
 // codeFile is a Go file while it is read: the workspace's packages it
@@ -721,9 +773,9 @@ type codeFile struct {
 	setup            bool
 	imports, outside map[string]string
 	dots             []string
-	// was are the texts of the declarations that a file of the code that sets a
-	// database up held when the map was recorded, and before those that a file of
-	// the change held before it; nil where it is as it was.
+	// was are the texts of the declarations that the file held when the map was
+	// recorded, and before those that a file of the change held before it; nil where
+	// it is as it was.
 	was, before map[string]bool
 }
 
@@ -761,6 +813,9 @@ func (f *codeFile) declares(d *ast.GenDecl) {
 		case *ast.TypeSpec:
 			u := f.unit(spec, spec.Name.Name, unitType)
 			f.pkg.decls[u.name] = append(f.pkg.decls[u.name], u)
+			if spec.Assign.IsValid() {
+				f.pkg.aliases[u.name] = typeName(spec.Type)
+			}
 		case *ast.ValueSpec:
 			kind := byte(unitVar)
 			if d.Tok == token.CONST {
@@ -864,18 +919,25 @@ func (f *codeFile) unit(node ast.Node, name string, kind byte) *codeUnit {
 	if f.setup {
 		f.ix.kitUnits[f.name+"#"+name] = append(f.ix.kitUnits[f.name+"#"+name], u)
 	}
-	r := &unitReader{codeFile: f, u: u, seen: map[mention]bool{}, parts: map[ast.Node]bool{}, foreign: f.foreign(node)}
+	r := &unitReader{codeFile: f, u: u, seen: map[mention]bool{}, parts: map[ast.Node]bool{}}
+	r.local, r.foreign = f.locals(node)
 	ast.Walk(r, node)
 	return u
 }
 
-// foreign returns the names of the parameters in a declaration whose types
+// locals returns the names that a declaration gives something in itself, which
+// may hide the package of the same name, and of those the parameters whose types
 // come from outside the workspace, such as t *testing.T, where the name stands
 // for nothing else in it.
-func (f *codeFile) foreign(node ast.Node) map[string]bool {
-	out := map[string]bool{}
+func (f *codeFile) locals(node ast.Node) (local, foreign map[string]bool) {
+	out, local := map[string]bool{}, map[string]bool{}
 	ast.Inspect(node, func(n ast.Node) bool {
 		switch x := n.(type) {
+		case *ast.Field:
+			// The receiver, a parameter or a result.
+			for _, id := range x.Names {
+				local[id.Name] = true
+			}
 		case *ast.FuncType:
 			for _, field := range x.Params.List {
 				typ := field.Type
@@ -894,23 +956,23 @@ func (f *codeFile) foreign(node ast.Node) map[string]bool {
 		case *ast.AssignStmt:
 			for _, e := range x.Lhs {
 				if id, ok := e.(*ast.Ident); ok {
-					out[id.Name] = false
+					out[id.Name], local[id.Name] = false, true
 				}
 			}
 		case *ast.ValueSpec:
 			for _, id := range x.Names {
-				out[id.Name] = false
+				out[id.Name], local[id.Name] = false, true
 			}
 		case *ast.RangeStmt:
 			for _, e := range []ast.Expr{x.Key, x.Value} {
 				if id, ok := e.(*ast.Ident); ok {
-					out[id.Name] = false
+					out[id.Name], local[id.Name] = false, true
 				}
 			}
 		}
 		return true
 	})
-	return out
+	return local, out
 }
 
 // unitReader walks a declaration.
@@ -920,8 +982,9 @@ type unitReader struct {
 	seen map[mention]bool
 	// parts are the expressions read already as a part of a longer text.
 	parts map[ast.Node]bool
-	// foreign are the parameters whose types are none of the workspace's.
-	foreign map[string]bool
+	// local are the names that the declaration gives something in itself, and
+	// foreign the parameters among them whose types are none of the workspace's.
+	local, foreign map[string]bool
 	// stored is set inside a function literal that is not called where it
 	// stands, handed inside the arguments of a call out of the workspace.
 	stored, handed bool
@@ -935,18 +998,25 @@ func (r *unitReader) mention(dir, name string, called bool) {
 	}
 }
 
-// from returns where a selected name is of: the directory of a package of the
-// workspace, "" for a package from outside, and "." for a value.
-func (r *unitReader) from(x *ast.SelectorExpr) string {
+// from returns what a selected name can be of: the directory of a package of the
+// workspace, "" for a package from outside, and "." for a value; for a name that
+// the declaration gives something else too, a value besides the package.
+func (r *unitReader) from(x *ast.SelectorExpr) []string {
 	id, ok := x.X.(*ast.Ident)
 	if !ok {
-		return "."
+		return []string{"."}
 	}
 	dir, inner := r.imports[id.Name]
-	if !inner && (r.outside[id.Name] != "" || r.foreign[id.Name]) {
-		return ""
+	outer := r.outside[id.Name] != ""
+	switch {
+	case !inner && !outer && r.foreign[id.Name]:
+		return []string{""}
+	case !inner && !outer:
+		return []string{"."}
+	case !r.local[id.Name] || r.foreign[id.Name]:
+		return []string{dir}
 	}
-	return cmp.Or(dir, ".")
+	return []string{dir, "."}
 }
 
 // name notes the name an expression gives, called or not, and reports
@@ -961,12 +1031,15 @@ func (r *unitReader) name(e ast.Expr, called bool) bool {
 		return true
 	case *ast.SelectorExpr:
 		if id, ok := x.X.(*ast.Ident); ok {
-			if dir, ok := r.imports[id.Name]; ok {
+			dir, inner := r.imports[id.Name]
+			from, outer := r.outside[id.Name]
+			if inner {
 				r.mention(dir, x.Sel.Name, called)
-				return true
-			}
-			if from, ok := r.outside[id.Name]; ok {
+			} else if outer {
 				r.ix.want.outside(&r.u.text, from, x.Sel.Name)
+			}
+			// One that the declaration gives something else too may be that.
+			if (inner || outer) && !r.local[id.Name] {
 				return true
 			}
 		}
@@ -986,7 +1059,9 @@ func (r *unitReader) Visit(n ast.Node) ast.Visitor {
 		}
 	case *ast.SelectorExpr:
 		r.name(x, false)
-		r.kitCalls(r.from(x), x.Sel.Name, nil, nil)
+		for _, dir := range r.from(x) {
+			r.kitCalls(dir, x.Sel.Name, nil, nil)
+		}
 		return nil
 	case *ast.TypeAssertExpr:
 		r.u.text.looks = true
@@ -1022,7 +1097,7 @@ func (r *unitReader) Visit(n ast.Node) ast.Visitor {
 			r.ix.want.text(&r.u.text, joined(x, r.parts))
 		}
 	case *ast.BasicLit:
-		text, _ := constant(x)
+		text, _ := constantText(x)
 		if strings.Contains(text, "%") {
 			r.ix.want.text(&r.u.text, verbs(text))
 			r.u.text.looks = r.u.text.looks || strings.Contains(text, "%T")
@@ -1036,27 +1111,50 @@ func (r *unitReader) Visit(n ast.Node) ast.Visitor {
 			r.ix.want.path(&r.u.text, text)
 		}
 	case *ast.CompositeLit:
-		// pgx.Identifier{"schema", "table"}: a relation by its names.
-		if sel, ok := x.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "Identifier" {
+		// pgx.Identifier{"schema", "table"}: a relation by its names. In a list or
+		// a map of them each may leave its type out.
+		of := x.Type
+		switch t := x.Type.(type) {
+		case *ast.ArrayType:
+			of = t.Elt
+		case *ast.MapType:
+			of = t.Value
+		}
+		if sel, ok := of.(*ast.SelectorExpr); ok && sel.Sel.Name == "Identifier" {
 			for _, e := range x.Elts {
-				r.relation(e)
+				if pair, ok := e.(*ast.KeyValueExpr); ok {
+					e = pair.Value
+				}
+				switch inner, listed := e.(*ast.CompositeLit); {
+				case of == x.Type:
+					r.relation(e)
+				case listed && inner.Type == nil:
+					r.names(inner)
+				}
 			}
 		}
 	}
 	return r
 }
 
+// names reads a list that is the name of one relation, part by part.
+func (r *unitReader) names(list *ast.CompositeLit) {
+	for _, e := range list.Elts {
+		r.relation(e)
+	}
+}
+
 // relation reads an expression that names a relation without a statement.
 func (r *unitReader) relation(e ast.Expr) {
-	if name, ok := constant(e); ok {
+	if name, ok := constantText(e); ok {
 		r.ix.want.text(&r.u.text, "from "+name)
 	} else {
 		r.u.text.open = first(r.u.text.open, "a name it hands on")
 	}
 }
 
-// constant returns the value of a string constant that stands written out.
-func constant(e ast.Expr) (string, bool) {
+// constantText returns the value of a string constant that stands written out.
+func constantText(e ast.Expr) (string, bool) {
 	lit, ok := e.(*ast.BasicLit)
 	if !ok {
 		return "", false
@@ -1088,18 +1186,40 @@ func (r *unitReader) call(x *ast.CallExpr) {
 		ast.Walk(r, f.Body)
 	case *ast.SelectorExpr:
 		id, _ := f.X.(*ast.Ident)
-		kit = r.from(f)
-		args.handed = kit == "" || kit == "."
+		// One that the declaration gives something else too may be that (name).
+		of := r.from(f)
+		kit = of[0]
+		args.handed = slices.Contains(of, "") || slices.Contains(of, ".")
 		r.u.text.sends = r.u.text.sends || slices.Contains(sendingMethods, f.Sel.Name)
-		r.kitCalls(kit, f.Sel.Name, x, types)
+		for _, dir := range of {
+			r.kitCalls(dir, f.Sel.Name, x, types)
+		}
+		from := ""
+		if id != nil {
+			from = r.outside[id.Name]
+		}
 		for _, arg := range x.Args {
 			switch {
-			case id != nil && slices.Contains([]string{"os", "path", "path/filepath", "io/fs"}, r.outside[id.Name]):
-				text, _ := constant(arg)
+			case slices.Contains([]string{"os", "path", "path/filepath", "io/fs"}, from):
+				text, ok := constantText(arg)
 				r.ix.want.path(&r.u.text, text)
+				if ok && f.Sel.Name == "Join" && leadsOut(x.Args) {
+					r.ix.want.folder(&r.u.text, text)
+				}
 			case strings.HasPrefix(f.Sel.Name, "CopyIn"):
 				// pq.CopyIn("table", "column"): a relation by its name.
 				r.relation(arg)
+			case f.Sel.Name == "Identifier" && databaseLibrary(from):
+				// pgx.Identifier(parts): the name is made elsewhere.
+				r.relation(arg)
+			}
+		}
+		if f.Sel.Name == "CopyFrom" && len(x.Args) == 4 {
+			// conn.CopyFrom(ctx, []string{"table"}, columns, rows).
+			if list, ok := x.Args[1].(*ast.CompositeLit); ok {
+				if _, plain := list.Type.(*ast.ArrayType); plain {
+					r.names(list)
+				}
 			}
 		}
 		r.name(f, true)
@@ -1119,6 +1239,13 @@ func (r *unitReader) call(x *ast.CallExpr) {
 		}
 		ast.Walk(&args, arg)
 	}
+}
+
+// leadsOut reports whether a path that is joined of its parts leads out of the
+// folder in which the test runs: it begins with "..", or with what is no constant.
+func leadsOut(parts []ast.Expr) bool {
+	text, ok := constantText(parts[0])
+	return !ok || text == ".." || strings.HasPrefix(text, "../")
 }
 
 // kitCalls notes a call of a function of the code that sets a database up, for
@@ -1167,7 +1294,7 @@ func texts(e ast.Expr) []string {
 	var found []string
 	ast.Inspect(e, func(n ast.Node) bool {
 		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-			text, _ := constant(lit)
+			text, _ := constantText(lit)
 			found = append(found, text)
 		}
 		return true
@@ -1181,7 +1308,7 @@ func texts(e ast.Expr) []string {
 func (r *unitReader) written(e ast.Expr) bool {
 	switch x := e.(type) {
 	case *ast.BasicLit:
-		text, _ := constant(x)
+		text, _ := constantText(x)
 		return !strings.Contains(text, "/") && !slices.Contains(dataFiles, path.Ext(text))
 	case *ast.Ident:
 		return x.Name == "true" || x.Name == "false" || x.Name == "nil"
@@ -1209,7 +1336,7 @@ func (r *unitReader) plain(typ ast.Expr) bool {
 	case *ast.Ident:
 		return t.Name == "string" || t.Name == "any" || numbers[t.Name]
 	case *ast.SelectorExpr:
-		return r.ix.kit[r.from(t)] != nil
+		return r.ix.kit[r.from(t)[0]] != nil
 	case *ast.StarExpr:
 		return r.plain(t.X)
 	case *ast.ArrayType:
@@ -1234,20 +1361,32 @@ func (r *unitReader) tree(e ast.Expr) bool {
 	return ok && r.ix.trees[r.imports[id.Name]]
 }
 
-// puts reads the text that a call of strings.Replace, ReplaceAll or NewReplacer
-// makes, with a hole for what is no constant (joined).
+// puts reads the text that a call of strings.Replace, ReplaceAll, NewReplacer or
+// Join makes, with a hole for what is no constant (joined).
 func (r *unitReader) puts(x *ast.CallExpr) {
 	sel, ok := x.Fun.(*ast.SelectorExpr)
 	if !ok {
 		return
 	}
 	text := func(e ast.Expr) string {
-		if t, ok := constant(e); ok {
+		if t, ok := constantText(e); ok {
 			return t
 		}
 		return string(hole)
 	}
 	switch {
+	case sel.Sel.Name == "Join" && len(x.Args) == 2:
+		if list, ok := x.Args[0].(*ast.CompositeLit); ok {
+			parts := make([]string, len(list.Elts))
+			for i, e := range list.Elts {
+				parts[i] = text(e)
+			}
+			by := text(x.Args[1])
+			if by == string(hole) {
+				by = " "
+			}
+			r.ix.want.text(&r.u.text, strings.Join(parts, by))
+		}
 	case strings.HasPrefix(sel.Sel.Name, "Replace") && len(x.Args) >= 3:
 		in, old := text(x.Args[0]), text(x.Args[1])
 		if in == string(hole) {
@@ -1284,7 +1423,7 @@ func joined(e *ast.BinaryExpr, parts map[ast.Node]bool) string {
 			walk(x.X)
 			walk(x.Y)
 		case *ast.BasicLit:
-			t, _ := constant(x)
+			t, _ := constantText(x)
 			b.WriteString(verbs(t))
 		default:
 			b.WriteByte(hole)

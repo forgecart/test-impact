@@ -212,13 +212,26 @@ func (s *selection) countedUses(c Change) map[int]bool {
 
 // renamed returns the relations and the functions that a file of the change or a
 // landing gives another name, by key, each with the keys of its other names. (A
-// type of a new name is one that no rule knows: it reaches every test.)
+// type of a new name is one that no rule knows: it reaches every test.) A view that
+// such a file makes has what its statement names there, and a table and the
+// partition that it takes in each other: the catalog knows none of it.
 func (s *selection) renamed(database string) map[string][]string {
 	g := s.db(database).graph
 	out := map[string][]string{}
 	for _, file := range sortedKeys(mapKeys(g.files)) {
 		tokens, _ := scanSQL(string(s.in.Source.New(file)))
 		for _, st := range splitStatements(tokens) {
+			if view, body := madeView(st); view != "" {
+				k := g.relations[strings.ToLower(view)]
+				for i := range body {
+					for _, named := range g.namedBy(body, i) {
+						if named != k && !contains(out[k], named) {
+							out[k] = append(out[k], named)
+						}
+					}
+				}
+				continue
+			}
 			c, names := &cursor{t: st}, g.relations
 			c.word("alter")
 			c.word("materialized")
@@ -233,6 +246,13 @@ func (s *selection) renamed(database string) map[string][]string {
 			c.word("only")
 			was, _ := c.name()
 			c.skipParens()
+			if c.words("attach", "partition") {
+				part, _ := c.name()
+				if a, b := names[was], names[part]; a != "" && b != "" {
+					out[a], out[b] = append(out[a], b), append(out[b], a)
+				}
+				continue
+			}
 			if !c.words("rename", "to") {
 				continue
 			}
@@ -243,6 +263,24 @@ func (s *selection) renamed(database string) map[string][]string {
 		}
 	}
 	return out
+}
+
+// madeView returns the name of the view that a statement makes, and the tokens
+// that say what it reads; "" for another statement.
+func madeView(st []sqlToken) (view string, body []sqlToken) {
+	c := &cursor{t: st}
+	if !c.word("create") {
+		return "", nil
+	}
+	c.words("or", "replace")
+	for c.word("temp") || c.word("temporary") || c.word("recursive") || c.word("materialized") {
+	}
+	if !c.word("view") {
+		return "", nil
+	}
+	c.words("if", "not", "exists")
+	view, _ = c.name()
+	return view, st[c.i:]
 }
 
 // useOf returns what a statement that names the object can use: the object,
@@ -713,6 +751,9 @@ type oldEvidence struct {
 	// using are the files whose text names it, and unsure those whose text does
 	// not say what it uses.
 	using, unsure map[*usingFile]string
+	// alike says of a declaration whether every recorded test that held a database
+	// ran it: then the cheapest of them answer for it too (dbChange).
+	alike func(u *codeUnit) bool
 }
 
 // changedWith returns the units that the change made or changed beside its files of
@@ -739,6 +780,20 @@ func (s *selection) evidence(c Change, r *dbReach, used map[int]bool, ix *codeIn
 		if why := f.text.unread(); why != "" {
 			e.unsure[f] = why
 		}
+	}
+	e.alike = func(u *codeUnit) bool {
+		ran := map[int]bool{}
+		if place, ok := s.ix.place[u.file+"#"+u.name]; ok {
+			for _, at := range s.ix.byFunc[place] {
+				ran[at] = true
+			}
+		}
+		for at, t := range s.in.Map.Tests {
+			if (t.DB != nil || len(t.DBs) > 0) && t.Passed && !ran[at] {
+				return false
+			}
+		}
+		return len(ran) > 0
 	}
 	readers := map[string]string{}
 	if fm := s.in.Config.forDatabase(s.in.Config.dbOf(c.Path)).Database.FilesMap; fm != nil && s.in.Config.dbKind(c.Path) == "migration" {
@@ -872,7 +927,19 @@ func (e *oldEvidence) in(ix *codeIndex, dir string) func(roots []*codeUnit) stri
 		by    []*codeUnit
 	}
 	lying := e.lying(ix, dir)
-	all := []found{{e.named, ix.reached(dir, e.named, false)}, {e.read, ix.reached(dir, e.read, !ix.cfg.setupCode(dir+"/kit.go"))}, {lying, ix.reached(dir, lying, false)}}
+	walled := !ix.cfg.setupCode(dir + "/kit.go")
+	named, read := e.named, ix.reached(dir, e.read, walled)
+	if walled {
+		// What the code that sets a database up calls of the others may do another
+		// thing since a landing, in some of the tests alone.
+		named = maps.Clone(named)
+		for _, u := range ix.units {
+			if to := read[u.id]; to != nil && u.kind == unitFunc && !u.setup && !u.test && named[u] == "" && u.anew() && !e.alike(u) {
+				named[u] = "came since the map was recorded, and can come to " + to.file + " " + to.name + ", which " + e.read[to]
+			}
+		}
+	}
+	all := []found{{named, ix.reached(dir, named, false)}, {e.read, read}, {lying, ix.reached(dir, lying, false)}}
 	return func(roots []*codeUnit) string {
 		for _, f := range all {
 			for _, u := range roots {
