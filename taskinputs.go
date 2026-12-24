@@ -153,7 +153,11 @@ func (s *selection) toldSince(c Change) bool {
 		if landed.Path == c.Path {
 			continue
 		}
+		may := s.openHanded(landed)
 		for _, at := range s.ix.readers[landed.Path] {
+			if opens, handed := may[at]; handed && !opens {
+				continue
+			}
 			reached = s.pick(at, s.ix.opened(at, landed.Path)+", which changed since the map's commit, and may open "+c.Path+" by it now, which the change touches") || reached
 		}
 	}

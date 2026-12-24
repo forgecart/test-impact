@@ -44,10 +44,11 @@ import (
 //     what was opened while a test ran is handed to every test that ran at
 //     that moment (ledger.go): each test's reading holds all it opened, and
 //     at most too much. The files a test was handed while others ran are
-//     marked as such (Test.ReadBeside, a part of Test.Read), and bounded:
-//     admit lets tests run together only while their records say they open
-//     no more than spillLimit files between them, and a test that saw more
-//     opened is recorded again alone.
+//     marked as such (Test.ReadBeside, a part of Test.Read), until a recording
+//     shows that they are another test's (Test.Handed), and bounded: admit lets
+//     tests run together only while their records say they open no more than
+//     spillLimit files between them, and a test that saw more opened is recorded
+//     again alone.
 //   - A test that failed, passed its limit or was killed while others ran
 //     beside it is recorded again alone before anything of it is kept: the
 //     others, not the test, may have been the reason.
@@ -549,6 +550,8 @@ func (p *pool) finish(e ended) (again *waiting) {
 		r.counts.beside++
 	}
 	rec.ReadsLost = lost
+	// Its first run may have left it what it then did not open again.
+	rec.Partial = t.again != ""
 	dir := p.lane(e.lane)
 	if used, err := os.ReadFile(filepath.Join(dir, useFileName)); err == nil {
 		lines, err := testimpact.ReadUseLines(used)

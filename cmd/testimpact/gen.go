@@ -5,6 +5,7 @@ package main
 
 import (
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -277,6 +278,46 @@ func (t *trees) List() ([]string, bool) {
 	}
 	t.every = files
 	return files, true
+}
+
+// Links returns where each symbolic link among the files of List leads to
+// (testimpact.LinkSource). One with an absolute path leads to no file of a tree that may
+// lie anywhere.
+func (t *trees) Links() (map[string]string, bool) {
+	if t.links != nil {
+		return t.links, true
+	}
+	links := map[string]string{}
+	add := func(file, to string) {
+		if to = filepath.ToSlash(to); !path.IsAbs(to) {
+			links[file] = path.Join(path.Dir(file), to)
+		}
+	}
+	if t.head == "" {
+		files, ok := t.List()
+		if !ok {
+			return nil, false
+		}
+		for _, file := range files {
+			// An error says that the file is no link, or gone.
+			if to, err := os.Readlink(filepath.Join(t.root, filepath.FromSlash(file))); err == nil {
+				add(file, to)
+			}
+		}
+	} else {
+		out, err := t.git.output("ls-tree", "-r", "-z", t.head)
+		if err != nil {
+			return nil, false
+		}
+		for _, entry := range splitZero(out) {
+			// "<mode> blob <id>\t<file>": a link has the mode 120000, and leads to what it holds.
+			if what, file, _ := strings.Cut(entry, "\t"); strings.HasPrefix(what, "120000 ") {
+				add(file, string(t.git.show(t.head, file)))
+			}
+		}
+	}
+	t.links = links
+	return links, true
 }
 
 // allFiles lists every file in or under dir of the tree under test; ok is

@@ -1353,12 +1353,13 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 			return err
 		}
 	}
-	// A failure in Seed is the recording's to judge (backstop), and what a
-	// failed test printed is tell's to show, not the map's to keep. Both are
-	// cleared after the recorded tests are written:
+	// A failure in Seed is the recording's to judge (backstop), what a failed
+	// test printed is tell's to show, and that a record is partial matters to
+	// Carry alone: none is the map's to keep. They are cleared after the
+	// recorded tests are written:
 	// without a map before, the map is the recording itself (fresh).
 	for i := range m.Tests {
-		m.Tests[i].SeedFailure, m.Tests[i].Output = "", ""
+		m.Tests[i].SeedFailure, m.Tests[i].Output, m.Tests[i].Partial = "", "", false
 	}
 	return writeMap(m, *out, stdout)
 }
@@ -2252,6 +2253,8 @@ type trees struct {
 	texts map[string][]byte
 	// every is every file of the tree under test, once listed (List).
 	every []string
+	// links is where each symbolic link of it leads to, once listed (Links).
+	links map[string]string
 	// cfg says which test files declare tests (Config.Built) and where
 	// the fixtures lie (Database.FixturesDir).
 	cfg *testimpact.Config

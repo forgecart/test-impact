@@ -681,6 +681,7 @@ variants:
 - `merge` takes the shards of every pass together.
   A test recorded in more than one pass gets one record that holds what it did in all of them: the functions it executed, the blocks of each, the files it opened, what it used of its databases.
   It counts as passed where it passed in every pass, and as skipped only where it skipped itself in every pass.
+  A file that it was credited with because another test opened it ([Limitations](../README.md#limitations)) shows to be that one's only in a recording of every pass that the test was ever recorded in.
   The packages and what each test binary links are those of every pass's build.
   The map lists the variants it holds under `variants`. A test recorded twice in one pass is still refused.
   The map's format does not change: a map without variants is read as before, and a selector that does not know variants reads a map with them as one of the joined records.
