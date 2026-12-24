@@ -550,7 +550,7 @@ func (s *selection) testImport(dir, importPath string, external bool) closureJud
 	judged := s.linkedAnew(func(importPath string) bool { return linked[importPath] }, importPath, 0, func(facts *startFacts) string { return facts.acts })
 	switch {
 	case judged.why != "":
-	case !slices.ContainsFunc(judged.members, outside):
+	case !slices.ContainsFunc(judged.members, outsidePath):
 		judged.why = s.testOrder(dir, external, judged.members)
 	case !external:
 		judged.why = s.movers(dir, false, dir)
@@ -1005,7 +1005,7 @@ func (s *selection) startFacts(dir string) *startFacts {
 		parsed[file] = tree
 		values = values || len(valued(tree)) > 0
 		for _, value := range valued(tree) {
-			if outside(dir) && slices.Contains(ownStart[dir[1:]], value.Names[0].Name) {
+			if outsidePath(dir) && slices.Contains(ownStart[dir[1:]], value.Names[0].Name) {
 				value.Values, own = nil, true
 			}
 		}
@@ -1019,7 +1019,7 @@ func (s *selection) startFacts(dir string) *startFacts {
 		facts.imports = sortedKeys(imports)
 		facts.bare = len(imports) == 0 && !values
 	}
-	if outside(dir) {
+	if outsidePath(dir) {
 		facts.imports, _ = s.in.Source.(OutsideSource).Outside(dir[1:])
 	}
 	facts.why, facts.acts, facts.fails = s.startWork(dir, files, parsed)
@@ -1149,7 +1149,7 @@ func fileStartWork(file string, parsed *ast.File, known *typeResolver) (why, act
 	for _, group := range parsed.Comments {
 		for _, comment := range group.List {
 			for _, directive := range []string{"//go:linkname", "//go:cgo_"} {
-				if strings.HasPrefix(comment.Text, directive) && !(outside(file) && quietLink(parsed, comment.Text)) {
+				if strings.HasPrefix(comment.Text, directive) && !(outsidePath(file) && quietLink(parsed, comment.Text)) {
 					why = file + " has a " + strings.Fields(comment.Text)[0] + " directive"
 					return why, why, false
 				}

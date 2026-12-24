@@ -2265,7 +2265,7 @@ func (s *selection) structIn(dir string, old bool) func(string) bool {
 // others outside it is answered for too (packageAt).
 func (s *selection) resolver(dir string, old bool) *typeResolver {
 	at := s.in.Config.PackageDir
-	if outside(dir) {
+	if outsidePath(dir) {
 		at = s.packageAt
 	}
 	return &typeResolver{

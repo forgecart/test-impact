@@ -45,9 +45,9 @@ type OutsideSource interface {
 	Outside(importPaths ...string) (linked []string, ok bool)
 }
 
-// outside reports whether a directory or a file is one of a package outside
-// the workspace (OutsideSource). No path of the repository starts so.
-func outside(file string) bool { return strings.HasPrefix(file, "/") }
+// outsidePath reports whether a directory or a file is one of a package
+// outside the workspace (OutsideSource). No path of the repository starts so.
+func outsidePath(file string) bool { return strings.HasPrefix(file, "/") }
 
 // packageAt returns the directory of the package at an import path: of the
 // workspace (Config.PackageDir), or outside it (OutsideSource).
@@ -87,7 +87,7 @@ var ownStart = map[string][]string{
 // Go files of the binary are searched for that, but those of the standard
 // library, which brings no module and does not ask.
 func (s *selection) modulesTold(binary string, members []string) string {
-	if !slices.ContainsFunc(members, func(member string) bool { return outside(member) && domain(member[1:]) }) {
+	if !slices.ContainsFunc(members, func(member string) bool { return outsidePath(member) && domain(member[1:]) }) {
 		return ""
 	}
 	src := s.in.Source.(OutsideSource)
