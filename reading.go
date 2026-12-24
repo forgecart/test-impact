@@ -58,6 +58,9 @@ type reading struct {
 	changes  map[changeKey]kept[changeRead]
 	users    map[usersKey]kept[[]fileUses]
 	landings map[string]kept[landingRead]
+	// grew says of each changed file of the task runner that a rule of every
+	// test names whether its inputs only grew (onlyGrew).
+	grew map[string]kept[bool]
 	// answers are what else was asked of a changed file and does not depend
 	// on a level (once).
 	answers map[question]kept[any]
@@ -82,6 +85,7 @@ func newReading(in Input) *reading {
 		clauses: map[string]string{}, pure: map[string]pureDecls{}, embedded: map[string]*embedSource{}, testDecls: map[string]*testRefs{},
 		builders: map[string]*builderReach{}, values: map[string]map[string]bool{},
 		changes: map[changeKey]kept[changeRead]{}, users: map[usersKey]kept[[]fileUses]{}, landings: map[string]kept[landingRead]{}, answers: map[question]kept[any]{},
+		grew: map[string]kept[bool]{},
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {

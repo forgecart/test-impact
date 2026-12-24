@@ -241,6 +241,7 @@ func TestAProjectFileThatMayChangeARunSaysAnotherThing(t *testing.T) {
 	for name, src := range map[string]string{
 		"no file": "", "a file that does not parse": "{", "a file that is no object": "1", "a file with more behind it": "{}}",
 		"targets that are no object": `{"targets": []}`, "a target that is no object": `{"targets": {"test": 1}}`,
+		"a target whose keys count by their order": `{"targets": {"lint": {"inputs": [], "...": true}}}`,
 	} {
 		if testimpact.SameRuns([]byte(src), []byte(src), nil) {
 			t.Errorf("%s on both sides: the two cannot be compared, and are the same", name)
