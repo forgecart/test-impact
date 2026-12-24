@@ -90,7 +90,7 @@ func (s *selection) fieldsChange(dir, pkg string, fields map[string][]string, or
 	}
 	// A record older than its code may lack such code: the stale pass
 	// follows the types to those tests.
-	s.recent = append(s.recent, recentNames{dir: dir, pkg: pkg, file: origin, types: names})
+	s.recent = append(s.recent, changedNames{dir: dir, pkg: pkg, file: origin, names: names})
 	return reached
 }
 
