@@ -35,8 +35,9 @@ import (
 // target of that name its options.
 //
 // A version that is not there, does not parse or is not laid out as a
-// project file cannot be compared, nor can one beside a workspace that does
-// not parse: SameRuns then answers false. The layout of the text and the
+// project file cannot be compared, nor can one with a target whose keys count
+// by their order (fileRuns), or beside a workspace that does not parse:
+// SameRuns then answers false. The layout of the text and otherwise the
 // order of the keys do not count, but for those within the value of a key
 // that does.
 func SameRuns(old, updated, workspace []byte) bool {
@@ -53,41 +54,59 @@ func SameRuns(old, updated, workspace []byte) bool {
 }
 
 // projectRuns returns what a project file says of how the project's targets
-// run: the text of each value that counts (SameRuns), by where it stands
-// ("project" and its key, or "key", the target's name and its key), and the
-// name of each target ("target"); false for a file that cannot be compared.
-// defaults are the targetDefaults of nx.json.
+// run (fileRuns), without the inputs that do not count (SameRuns); false for
+// a file that cannot be compared. defaults are the targetDefaults of nx.json.
 func projectRuns(src []byte, defaults map[string]nxDefaults) (map[[3]string]string, bool) {
-	project, problem := objectKeys(src)
+	runs, ok := fileRuns(src, "targets")
 	var file struct{ Targets map[string]nxTarget }
-	if problem != "" || json.Unmarshal(src, &file) != nil {
+	if !ok || json.Unmarshal(src, &file) != nil {
+		return nil, false
+	}
+	for name := range file.Targets {
+		if !leaves(name, file.Targets, defaults) {
+			delete(runs, [3]string{"key", name, "inputs"})
+		}
+	}
+	return runs, true
+}
+
+// fileRuns returns what a file of the task runner says, its comments left
+// out: the text of each value, by where it stands ("project" and its key, or
+// "key", the target's name and its key), and the name of each target
+// ("target"); false for a file that cannot be compared. Its targets stand
+// under the key given: "targets" in a project file, "targetDefaults", what a
+// target of a name has where it says nothing else, in nx.json.
+func fileRuns(src []byte, under string) (map[[3]string]string, bool) {
+	file, problem := objectKeys(src)
+	if problem != "" || !json.Valid(src) {
 		return nil, false
 	}
 	runs := map[[3]string]string{}
-	for key, value := range project {
-		if key == "targets" || strings.HasPrefix(key, "//") {
+	for key, value := range file {
+		if key == under || strings.HasPrefix(key, "//") {
 			continue
 		}
 		runs[[3]string{"project", key}] = string(value)
 	}
-	if _, has := project["targets"]; !has {
+	if _, has := file[under]; !has {
 		return runs, true
 	}
-	targets, problem := objectKeys(project["targets"])
+	targets, problem := objectKeys(file[under])
 	if problem != "" {
 		return nil, false
 	}
 	for name, target := range targets {
 		runs[[3]string{"target", name}] = ""
 		keys, problem := objectKeys(target)
-		if problem != "" {
+		if _, order := keys["..."]; problem != "" || order {
+			// "..." stands for what the target has from elsewhere. That of
+			// a key before it counts, and of one behind it does not.
 			return nil, false
 		}
 		for key, value := range keys {
-			if key == "inputs" && !leaves(name, file.Targets, defaults) || strings.HasPrefix(key, "//") {
-				continue
+			if !strings.HasPrefix(key, "//") {
+				runs[[3]string{"key", name, key}] = string(value)
 			}
-			runs[[3]string{"key", name, key}] = string(value)
 		}
 	}
 	return runs, true
@@ -136,7 +155,7 @@ func leaves(name string, targets map[string]nxTarget, defaults map[string]nxDefa
 		}
 	}
 	for of, list := range defaults {
-		its := mayName(of, name) || of == own.Executor || own.Executor == "" && strings.Contains(of, ":")
+		its := mayDefault(of, name, own.Executor)
 		for _, target := range list {
 			if its && target.Outputs != nil || target.runsFirst(name) {
 				return true
@@ -157,6 +176,12 @@ func (t nxTarget) runsFirst(name string) bool {
 	})
 }
 
+// mayDefault reports whether a default of nx.json, by its key, may be one of
+// the target of a name with an executor, "" where the project's file names none.
+func mayDefault(of, name, executor string) bool {
+	return mayName(of, name) || of == executor || executor == "" && strings.Contains(of, ":")
+}
+
 // mayName reports whether text, an entry of dependsOn or a key of
 // targetDefaults, may stand for the target of a name: it is the name, holds
 // it after a project's, or is a pattern or nothing that can be read.
@@ -165,17 +190,23 @@ func mayName(text, name string) bool {
 }
 
 // sameRuns reports whether a changed project file says the same of how its
-// targets run as before the change (SameRuns): as the map's commit has it
-// and, where a landing changed the file too, as the change's base does. What
-// a landing changed of the runs no record knows, and what the change took
-// back of it is the change's.
+// targets run as before the change (SameRuns, fromBoth).
 func (s *selection) sameRuns(c Change) bool {
-	updated, workspace := s.in.Source.New(c.Path), s.in.Source.New("nx.json")
-	if slices.ContainsFunc(s.in.Since, func(landed Change) bool { return landed.Path == c.Path }) {
+	updated, workspace := s.in.Source.New(c.Path), s.in.Source.New(workspaceFile)
+	return s.fromBoth(c, func(before func(file string) []byte) bool { return SameRuns(before(c.Path), updated, workspace) })
+}
+
+// fromBoth reports whether same holds of a changed file of the task runner,
+// asked with the older tree: as the map's commit has it and, where a landing
+// changed the file or nx.json too, as the change's base does. What a landing
+// changed of the runs no record knows, and what the change took back of it is
+// the change's.
+func (s *selection) fromBoth(c Change, same func(before func(file string) []byte) bool) bool {
+	if slices.ContainsFunc(s.in.Since, func(landed Change) bool { return landed.Path == c.Path || landed.Path == workspaceFile }) {
 		base, ok := s.in.Source.(BaseSource)
-		if !ok || !SameRuns(base.Base(c.Path), updated, workspace) {
+		if !ok || !same(base.Base) {
 			return false
 		}
 	}
-	return c.Status == 'M' && SameRuns(s.in.Source.Old(c.Path), updated, workspace)
+	return c.Status == 'M' && same(s.in.Source.Old)
 }
