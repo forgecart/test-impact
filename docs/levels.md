@@ -4,7 +4,7 @@ Some rules of the selector are broad on purpose:
 
 - a function that a test executes only sometimes picks every test that executed a function of its package;
 - a change to what runs at start picks every test whose binary links the package;
-- an older record is picked again for every migration.
+- an older record is picked again for a migration by all that the test's code can come to.
 
 Impact levels let a repository narrow such a rule one step at a time.
 The recordings of every test after each landing (full runs) keep proving that the narrower level is safe.

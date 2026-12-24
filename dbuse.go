@@ -1032,6 +1032,9 @@ type dbGraph struct {
 	dependents, depends map[string][]string
 	// children are the tables whose foreign keys refer to each table.
 	children map[string][]string
+	// parents are children turned round, with lateChildren, made when first
+	// asked for (parentsOf).
+	parents map[string][]string
 	// reads are, for each function, the relations its bodies name, and
 	// dynamic whether a body runs text it builds (EXECUTE).
 	reads   map[string][]string

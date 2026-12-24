@@ -52,10 +52,12 @@
 // than the code they now run, and such a test is picked for that only
 // where a file of the change says what no record can answer: a migration,
 // a fixture or the roles, which reach a test by what its record says it
-// used of its database, a file of the task runner that would run every test did
-// its targets not run as before (SameRuns, onlyGrew; nx.json, or the file of a
-// project the module is none of, only where a recorded test of the module opened
-// it), or a data file that a test file of the test's package embeds
+// used of its database, where the test's code can come to a use of what the
+// file touches now, or does not say whether it can (olduse.go), a file of the
+// task runner that would run every test did its targets not run as before
+// (SameRuns, onlyGrew; nx.json, or the file of a project the module is none of,
+// only where a recorded test of the module opened it), or a data file that a
+// test file of the test's package embeds
 // (embedreaders.go), which reach one by what its record says it opened,
 // or a file in or under a package that came between
 // M and B: one of which M holds no Go file that the tests are built with but
@@ -154,11 +156,17 @@
 //     package, or of one that imports it, that may fail by what the import
 //     brought (mayFail);
 //   - it executed generated code whose source changed: the query of a
-//     changed .sql file, the code of a changed .proto file (one under
-//     testdata, or outside Generated.Proto.Root where the config names
-//     one, is a fixture that generates nothing: ProtoSource);
+//     changed .sql file, or the code of what changed in a .proto file or
+//     holds that. One that executed other code of the .proto file, or of
+//     another one of the change, is picked where it can meet the change
+//     without that (protochange.go has the rule and every fallback to all
+//     that executed code of the file). One under testdata, or outside
+//     Generated.Proto.Root where the config names one, is a fixture that
+//     generates nothing (ProtoSource);
+//   - it shows whether what a .proto file generates now, or a package that
+//     uses it, still compiles, where no other test does (compileProtos);
 //   - it reads the descriptor of a changed .proto file: its test function,
-//     or a test file of its package outside the test functions, names the
+//     or a declaration of the test files that it references, names the
 //     variable the generated code declares for it;
 //   - it executed a function that names a type which gained an exported
 //     method, as after any change of the type, where code that was there may
@@ -213,7 +221,8 @@
 //     in the files since the map's commit (the cheapest test of a binary
 //     that the rule of init functions above picks for its start is none).
 //     Of the others only those run that used what Seed's writes reach
-//     (dbuse.go has every fallback);
+//     (dbuse.go has every fallback). Where the record is older than the code
+//     the test runs, the names in that code count beside it (olduse.go);
 //   - its own test function changed, or that of a test whose name it hands
 //     on in a package whose test files start a test in a child process
 //     (startsTests); it names, directly or through other declarations of its
