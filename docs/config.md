@@ -942,12 +942,14 @@ Which branch the code takes does not matter: a landing may have moved the flag, 
 
 **What uses the file's tables.** A declaration with a text of SQL that names one of them, or a view, a function, an index, a type or a table by which a statement comes to one: through a trigger, a default, a check, a foreign key.
 A text is a string constant, one put together from constants, a file that `//go:embed` takes, an SQL file that the code names, or a query of sqlc that it calls.
+A file of another kind that the code names and that lies with a package, such as one of rows in YAML, is read too where it came or changed since the map: a word of it may be the table's name.
 
 **Where the code does not say it.** Then the test is picked too, and the reason names the place:
 
 - a statement whose table is put in when it is made (`"DELETE FROM " + table`, `FROM %s`, `FROM {{.Table}}`), or that a library makes of Go values or of files of rows, where the tool knows it for one by its import path (gorm, ent, bun, sqlboiler, squirrel, testfixtures and the like);
 - a read of the system catalog (`pg_class`, `information_schema`);
 - a path to the folder of the changed file, or a function of `filesMap`;
+- the opening of a file by a name that is put together (`name + ".sql"`), or of all files of a folder, where such a file lies with the test's package and names one of the tables;
 - the start of another program;
 - a package that holds C or assembler code, a Go file that does not parse, or one that ties a function to another package of the workspace (`go:linkname`);
 - a package from outside the workspace that no test binary linked when the map was recorded;
@@ -969,7 +971,7 @@ For what it does in some tests alone, a test is picked that can
 
 **What is missed.** A test with an older record that comes to a changed table in one of these ways alone, and whose record does not show the use:
 
-- by a statement whose whole text, or whose table, comes from outside the code: a file that is no SQL file, the environment, a row;
+- by a statement whose whole text, or whose table, comes from outside the code: the environment, a row, or a file that is no SQL file and that stood when the map was recorded or lies with no package;
 - by a package outside the workspace that was linked before, that is none of those above, and that makes the statement or names the table itself, where no recorded test of the module shows that use;
 - by code that a generator other than sqlc writes, and that the tree under test does not hold;
 - by an option of the `setupCode` that is a field, or a method that sends nothing itself, and that no recorded test used, or by a method of it that is handed on as a value and has the name of a field;

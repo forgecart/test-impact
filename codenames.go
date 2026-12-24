@@ -137,6 +137,9 @@ type codeIndex struct {
 	// up without knowing it. fields are the names of the fields of the structs:
 	// what is selected by one of these and not called is taken for the field.
 	asked, fields map[string]bool
+	// lying are the files that lie with a package (owner) and name one of the
+	// names sought (sought.files), by its directory.
+	lying map[string][]string
 	// linked are the packages each test binary links, begun what each unit of
 	// start code does (startOf), and startRoots what of it counts as run by
 	// every test of a binary (started).
@@ -420,7 +423,7 @@ func newCodeIndex(cfg *Config, src Source, files []string, want *sought) *codeIn
 	ix := &codeIndex{
 		cfg: cfg, src: src, want: want, dirs: map[string][]string{}, pkgs: map[string]*codePkg{}, tests: map[string]*codePkg{},
 		clauses: map[string]string{}, kept: map[string][]byte{}, queries: map[string][]*codeUnit{}, outs: map[string][]string{}, applies: map[string]bool{}, trees: map[string]bool{},
-		kit: map[string]map[string][]kitFunc{}, kitUnits: map[string][]*codeUnit{}, does: map[string]*kitWork{}, landed: map[string]bool{}, asked: map[string]bool{}, fields: map[string]bool{},
+		kit: map[string]map[string][]kitFunc{}, kitUnits: map[string][]*codeUnit{}, does: map[string]*kitWork{}, landed: map[string]bool{}, asked: map[string]bool{}, fields: map[string]bool{}, lying: map[string][]string{},
 		linked: map[string]map[string]bool{}, begun: map[*codeUnit]*codeStart{}, startRoots: map[string][]*codeUnit{},
 	}
 	for _, file := range files {
@@ -438,6 +441,19 @@ func (ix *codeIndex) add(p *codePkg, u *codeUnit) *codeUnit {
 	u.id, u.dir, u.pkg = len(ix.units), p.dir, p
 	ix.units, p.units = append(ix.units, u), append(p.units, u)
 	return u
+}
+
+// owner returns the package that a file lies with: the nearest folder above it
+// that holds Go files; "" for none.
+func (ix *codeIndex) owner(file string) string {
+	for dir := path.Dir(file); ; dir = path.Dir(dir) {
+		if slices.ContainsFunc(ix.dirs[dir], func(file string) bool { return strings.HasSuffix(file, ".go") }) {
+			return dir
+		}
+		if dir == "." {
+			return ""
+		}
+	}
 }
 
 // read returns a file of the tree under test, and keeps it where it is read
@@ -1152,9 +1168,6 @@ func (r *unitReader) written(e ast.Expr) bool {
 	}
 	return false
 }
-
-// dataFiles are the extensions of files from which a test's rows are read.
-var dataFiles = []string{".yaml", ".yml", ".json", ".csv", ".tsv", ".toml", ".xml", ".txt"}
 
 // plain reports whether the type of a value that is written out names no table:
 // one of Go, or of the code that sets a database up.

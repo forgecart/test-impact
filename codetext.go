@@ -35,9 +35,9 @@ type sought struct {
 	// stand behind.
 	relations, functions, others, schemas map[string]bool
 	odd                                   []string
-	// files are the SQL files of the tree that no database is made from and
-	// that name one of the names, each with those names, and holders the names
-	// of the folders that hold one; changed are the changed files of a
+	// files are the files of the tree that no database is made from and that
+	// name one of the names, each with those names (queryFiles), and holders the
+	// names of the folders that hold one; changed are the changed files of a
 	// database, and folders the folders they lie in.
 	files            map[string]map[string]bool
 	holders, folders map[string]bool
@@ -65,6 +65,10 @@ type codeText struct {
 	blind string
 	// folder is a folder or a file of a database that it opens by its path.
 	folder string
+	// paths are the texts by which it may open a file of SQL or of rows, whole or
+	// not: a folder that holds one of sought.files, a pattern, a name or the end
+	// of one (".sql").
+	paths []string
 	// opens is set where it opens a connection to a database, and sends where
 	// it may send a statement at all; looks where it, or a library that it uses,
 	// looks at the type of a value.
@@ -242,6 +246,17 @@ func (w *sought) single(t *codeText, words []textWord) {
 			}
 		}
 	}
+}
+
+// words returns the names that stand in a text as words, whatever it is of.
+func (w *sought) words(s string) map[string]bool {
+	var found map[string]bool
+	for _, x := range textWords(s) {
+		if name := w.nameIn(x.text); w.relations[name] || w.functions[name] || w.others[name] {
+			found = with(found, name)
+		}
+	}
+	return found
 }
 
 func with(names map[string]bool, name string) map[string]bool {
@@ -498,17 +513,23 @@ func spells(word, name string) bool {
 	return ok
 }
 
-// opened reads a text of a unit of the package in dir as the path of an SQL
-// file that names one of the names: by its base name, or below dir by a
-// pattern of it or by a folder that holds it.
+// dataFiles are the extensions of the files, beside those of SQL, from which the
+// rows of a test are read.
+var dataFiles = []string{".yaml", ".yml", ".json", ".csv", ".tsv", ".toml", ".xml", ".txt"}
+
+// opened reads a text of a unit of the package in dir as the path of a file that
+// names one of the names: by its base name, or below dir by a pattern of it or
+// by a folder that holds it.
 func (w *sought) opened(t *codeText, dir, s string) {
-	if !w.holders[path.Base(s)] && !strings.Contains(s, ".sql") {
+	base := path.Base(s)
+	if !w.holders[base] && !strings.Contains(s, ".sql") && !slices.Contains(dataFiles, path.Ext(base)) {
 		return
 	}
+	t.paths = append(t.paths, s)
 	for file, names := range w.files {
 		taken := false
 		if strings.HasPrefix(file, dir+"/") {
-			taken, _ = path.Match(path.Base(s), path.Base(file))
+			taken, _ = path.Match(base, path.Base(file))
 		}
 		if taken || strings.Contains(s, path.Base(file)) || strings.HasPrefix(file, path.Join(dir, s)+"/") {
 			for name, removes := range names {
@@ -516,6 +537,17 @@ func (w *sought) opened(t *codeText, dir, s string) {
 			}
 		}
 	}
+}
+
+// takesFile reports whether a text of codeText.paths may be of a file that a test
+// of the package in dir opens: a folder of it, a pattern, or the end of its name.
+func takesFile(dir, s, file string) bool {
+	base := path.Base(s)
+	ext := path.Ext(base)
+	if strings.ContainsAny(base, "*%") {
+		base = ext
+	}
+	return strings.HasPrefix(file, path.Join(dir, s)+"/") || ext != "" && strings.HasSuffix(file, base)
 }
 
 // path reads a text as a path of the repository: of a changed file of a

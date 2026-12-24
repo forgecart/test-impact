@@ -150,7 +150,7 @@ func (c oldUse) holds(t *testing.T) {
 			reason = pick.Reason
 		}
 	}
-	const older = "its record is older than the code it runs (executed libs/p/p.go F, which changed"
+	const older = "its record is older than the code it runs ("
 	switch {
 	case plan.Mode == testimpact.ModeFull:
 		t.Fatalf("the plan runs every test: %q", plan.Full)
@@ -417,6 +417,11 @@ func TestAStatementThatIsNotAllThereKeepsItsTest(t *testing.T) {
 func TestWhatACodeDoesThatNoTextShowsKeepsItsTest(t *testing.T) {
 	t.Parallel()
 	const kept = `"example.org/kept"`
+	// OpensSQL is a package that opens files below the folder of the test that
+	// calls it.
+	opensSQL := map[string]string{storeFile: "package store\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc Run(name string) { os.ReadFile(name + \".sql\") }\n\n" +
+		"func Each() { os.ReadDir(\"testdata\") }\n\nfunc Load(name string) { os.ReadFile(fmt.Sprintf(\"rows/%s.yaml\", name)) }\n\n" +
+		"func Seed(name string) { os.ReadFile(\"testdata/\" + name + \"_rows.yaml\") }\n"}
 	holdAll(t, []oldUse{
 		{name: "it reads the catalog", body: "_ = \"SELECT relname FROM pg_class\"", want: "which reads the catalog (pg_class)"},
 		{name: "it reads the information schema", body: "_ = \"SELECT 1 FROM information_schema.tables\"", want: "which reads the catalog (information_schema)"},
@@ -439,6 +444,22 @@ func TestWhatACodeDoesThatNoTextShowsKeepsItsTest(t *testing.T) {
 		{name: "the library of the database, first used now", imports: []string{`"database/sql"`, `_ "github.com/lib/pq"`}, body: "sql.Open(\"postgres\", \"\")"},
 		{name: "it opens an SQL file", imports: []string{`"os"`}, body: "os.ReadFile(\"testdata/ask.sql\")", files: map[string]string{"e2e/a/testdata/ask.sql": "SELECT 1 FROM tasks"}, want: namesTasks},
 		{name: "it opens the SQL files of a folder", imports: []string{`"os"`}, body: "os.ReadDir(\"testdata\")", files: map[string]string{"e2e/a/testdata/ask.sql": "SELECT 1 FROM tasks"}, want: namesTasks},
+		{name: "code elsewhere opens an SQL file that lies with its package", imports: []string{storePath}, body: "store.Run(\"ask\")", files: beside(opensSQL, "e2e/a/testdata/ask.sql", "SELECT 1 FROM tasks"), want: storeFile + " Run, which may open e2e/a/testdata/ask.sql, which names the table public.tasks"},
+		{name: "code elsewhere opens an SQL file, and another package has one that names the table", imports: []string{storePath}, body: "store.Run(\"ask\")", files: beside(opensSQL, "e2e/a/testdata/ask.sql", "SELECT 1 FROM slots", "e2e/a/more/testdata/ask.sql", "SELECT 1 FROM tasks", "e2e/a/more/more.go", "package more\n")},
+		{name: "code elsewhere opens the files of a folder that lies with its package", imports: []string{storePath}, body: "store.Each()", files: beside(opensSQL, "e2e/a/testdata/ask.sql", "SELECT 1 FROM tasks"), want: storeFile + " Each, which may open e2e/a/testdata/ask.sql, which names the table public.tasks"},
+		{name: "code elsewhere opens the files of another folder", imports: []string{storePath}, body: "store.Each()", files: beside(opensSQL, "e2e/a/more/ask.sql", "SELECT 1 FROM tasks")},
+		{name: "code elsewhere opens a file of rows that a landing brought", imports: []string{storePath}, body: "store.Load(\"ask\")", files: opensSQL, landed: map[string]string{"e2e/a/testdata/rows/ask.yaml": "- table: tasks\n"}, want: "e2e/a/testdata/rows/ask.yaml, which names the table public.tasks"},
+		{name: "code elsewhere opens a file of rows that a landing brought, named for the table", imports: []string{storePath}, body: "store.Load(\"ask\")", files: opensSQL, landed: map[string]string{"e2e/a/testdata/tasks.yaml": "- id: 1\n"}, want: "e2e/a/testdata/tasks.yaml, which names the table public.tasks"},
+		{name: "code elsewhere opens a file of rows that a landing brought, named for a function", imports: []string{storePath}, body: "store.Load(\"ask\")", files: opensSQL, landed: map[string]string{"e2e/a/testdata/ask.yaml": "- public.close_tasks\n"}, want: "names the function public.close_tasks"},
+		{name: "code elsewhere opens a file of rows that a landing brought, of another table", imports: []string{storePath}, body: "store.Load(\"ask\")", files: opensSQL, landed: map[string]string{"e2e/a/testdata/ask.yaml": "- table: slots\n"}},
+		{name: "code elsewhere opens a file of rows, and a landing brought one of another kind", imports: []string{storePath}, body: "store.Load(\"ask\")", files: opensSQL, landed: map[string]string{"e2e/a/rows/tasks.csv": "1\n"}},
+		{name: "code elsewhere opens a file of rows that a landing brought, by the end of its name", imports: []string{storePath}, body: "store.Seed(\"ask\")", files: opensSQL, landed: map[string]string{"e2e/a/testdata/ask_rows.yaml": "- table: tasks\n"}, want: storeFile + " Seed, which may open e2e/a/testdata/ask_rows.yaml, which names the table public.tasks"},
+		{name: "code elsewhere opens a file of rows, and a landing brought one with another end", imports: []string{storePath}, body: "store.Seed(\"ask\")", files: opensSQL, landed: map[string]string{"e2e/a/more/ask.yaml": "- table: tasks\n"}},
+		{name: "code elsewhere opens a file of rows that stood", imports: []string{storePath}, body: "store.Load(\"ask\")", files: beside(opensSQL, "e2e/a/testdata/tasks.yaml", "- table: tasks\n")},
+		{name: "it opens a file of rows that a landing brought", imports: []string{`"os"`}, body: "os.ReadFile(\"testdata/ask.yaml\")", landed: map[string]string{"e2e/a/testdata/ask.yaml": "- table: tasks\n"}, want: namesTasks},
+		{name: "it opens a file of rows that a landing brought and that lies with no package", imports: []string{`"os"`}, body: "os.ReadFile(\"../../docs/ask.yaml\")", landed: map[string]string{"docs/ask.yaml": "- table: tasks\n"}},
+		{name: "it opens nothing, beside an SQL file of no folder", body: "_ = \"\"", files: map[string]string{"ask.sql": "SELECT 1 FROM tasks", "e2e/a/testdata/ask.sql": "SELECT 1 FROM tasks"}},
+		{name: "a picture that a landing brought", imports: []string{`"os"`}, body: "os.ReadFile(\"testdata/tasks.png\")", landed: map[string]string{"e2e/a/testdata/tasks.png": "tasks"}},
 		{name: "it opens SQL files by a pattern", imports: []string{`"path/filepath"`}, body: "filepath.Glob(filepath.Join(\"testdata\", \"*.sql\"))", files: map[string]string{"e2e/a/testdata/ask.sql": "SELECT 1 FROM tasks"}, want: namesTasks},
 		{name: "it opens another SQL file", imports: []string{`"os"`}, body: "os.ReadFile(\"testdata/ask.sql\")", files: map[string]string{"e2e/a/testdata/ask.sql": "SELECT 1 FROM slots", "e2e/a/testdata/other.sql": "SELECT 1 FROM tasks"}},
 		{name: "it opens SQL files beside it by a pattern", imports: []string{`"path/filepath"`}, body: "filepath.Glob(\"*.sql\")", files: map[string]string{"e2e/a/ask.sql": "SELECT 1 FROM tasks"}, want: namesTasks},
@@ -728,6 +749,10 @@ func TestTheKitOfATestWithAnOldRecord(t *testing.T) {
 		{name: "a method of a type that another type gives out", imports: []string{kit}, body: "dbtest.Suite{}.Rig.Publish()", files: rig("type Suite struct{ Rig *rig }"), edit: ran("Open"), want: published},
 		{name: "a method of a type that a variable gives out", imports: []string{kit}, body: "dbtest.Main.Publish()", files: rig("var Main = &rig{}"), edit: ran("Open"), want: published},
 		{name: "a method with the name of one that the kit gives to nobody", imports: []string{kit}, body: "dbtest.Open(); own{}.Publish()", files: rig("func Quiet() {}"), edit: ran("Open", "reset")},
+		{name: "a method with the name of one of a type that a function gives to the kit alone", imports: []string{kit}, body: "dbtest.Open(); own{}.Publish()", files: rig("func rigs() *rig { return nil }"), edit: ran("Open", "reset")},
+		{name: "a method with the name of one of a type that a method gives to the kit alone", imports: []string{kit}, body: "dbtest.Open(); own{}.Publish()", files: rig("type maker struct{}\n\nfunc (maker) Rig() *rig { return nil }"), edit: ran("Open", "reset")},
+		{name: "a method with the name of one of a type that another type gives to the kit alone", imports: []string{kit}, body: "dbtest.Open(); own{}.Publish()", files: rig("type suite struct{ Rig *rig }"), edit: ran("Open", "reset")},
+		{name: "a method with the name of one of a type that a variable gives to the kit alone", imports: []string{kit}, body: "dbtest.Open(); own{}.Publish()", files: rig("var main = &rig{}"), edit: ran("Open", "reset")},
 		{name: "a method with the name of one that the kit keeps to itself", imports: []string{kit}, body: "dbtest.Open(); own{}.fill(\"slots\")", files: rig("func Quiet() {}"), edit: ran("Open", "reset")},
 		{name: "a method with the name of one of the kit's test files", imports: []string{kit}, body: "dbtest.Open(); own{}.Publish()", files: beside(rig("func Quiet() {}"), "libs/pkg/dbtest/fake_test.go", "package dbtest\n\ntype Fake struct{}\n\nfunc (Fake) Publish() { println(\"DELETE FROM slots\") }\n"), edit: ran("Open", "reset")},
 		{name: "what it does for every test", imports: []string{kit}, body: "dbtest.Open()", files: quiet, edit: ran("Open", "reset")},
@@ -743,6 +768,7 @@ func TestTheKitOfATestWithAnOldRecord(t *testing.T) {
 		{name: "a text that is no constant, handed to one that makes no statement", imports: []string{kit}, body: "x := \"slots\"; dbtest.Open().Log(x)", files: quiet, edit: ran("Open", "reset")},
 		{name: "the table's name in a value that it hands on", imports: []string{kit}, body: "dbtest.Open().Load(t.Context(), dbtest.Rows{Table: \"slots\"}, dbtest.Rows{Table: \"tasks\", Count: 2})", files: quiet, edit: ran("Open", "reset", "DB.Load"), want: handsTasks},
 		{name: "another table's name in one", imports: []string{kit}, body: "dbtest.Open().Load(t.Context(), dbtest.Rows{Table: \"slots\", Count: 2})", files: quiet, edit: ran("Open", "reset", "DB.Load")},
+		{name: "the table's name in a value of a kit without a function", imports: []string{kit}, body: "run(dbtest.Rows{Table: \"tasks\"})", files: map[string]string{"libs/pkg/dbtest/dbtest.go": "package dbtest\n\ntype Rows struct{ Table string }\n", "e2e/a/run_test.go": "package a\n\nfunc run(rows any) {}\n"}, want: handsTasks},
 		{name: "the table's name in a map", imports: []string{kit}, body: "dbtest.Open().Repeat(3, map[string]dbtest.Rows{\"a\": {Table: \"tasks\"}})", files: quiet, edit: ran("Open", "reset", "DB.Repeat"), want: handsTasks},
 		{name: "the table's name in a value made elsewhere", imports: []string{kit}, body: "dbtest.Open().Load(t.Context(), rows())", files: beside(quiet, "e2e/a/rows_test.go", "package a\n\nimport "+kit+"\n\nfunc rows() dbtest.Rows { return dbtest.Rows{Table: \"tasks\"} }\n"), edit: ran("Open", "reset", "DB.Load"), want: "e2e/a/rows_test.go rows, " + handsTasks},
 		{name: "a name put together that can be the table's", imports: []string{kit}, body: "x := \"ks\"; dbtest.Open().Load(t.Context(), dbtest.Rows{Table: \"public.tas\" + x})", files: quiet, edit: ran("Open", "reset", "DB.Load"), want: handsTasks},
@@ -786,6 +812,7 @@ func TestTheKitOfATestWithAnOldRecord(t *testing.T) {
 		{name: "a value of a type of the workspace, handed to one whose statements are all there", imports: []string{kit, storePath}, body: "dbtest.Save(store.Slot{ID: 1})", files: saves("func Save(row store.Slot) { println(\"INSERT INTO slots VALUES (1)\", row) }"), edit: ran(saveFile + "#Save")},
 		{name: "what every test hands on, to one that puts a name into a statement", imports: []string{kit}, body: "x := func() {}; dbtest.Save(t, t.Context(), x, 1)", files: saves("func Save(t *testing.T, ctx context.Context, done func(), n int) { println(\"INSERT INTO \" + t.Name(), ctx, done, n) }"), edit: ran(saveFile + "#Save")},
 		{name: "a list and a channel of numbers, handed to one that puts a name into a statement", imports: []string{kit}, body: "x, y := []int{1}, make(chan string); dbtest.Save(x, y)", files: saves("func Save(rows []int, done chan string) { println(\"INSERT INTO \" + tables[rows[0]], done) }\n\nvar tables = []string{\"slots\"}"), edit: ran(saveFile + "#Save")},
+		{name: "a transaction, handed to one that puts a name into a statement", imports: []string{kit}, body: "x := begin(); dbtest.Save(x)", files: beside(saves("func Save(tx pgx.Tx) { x := \"slots\"; println(\"INSERT INTO \"+x, tx) }"), "e2e/a/begin_test.go", "package a\n\nimport \""+pgxPath+"\"\n\nfunc begin() pgx.Tx { return nil }\n"), edit: ran(saveFile + "#Save")},
 		{name: "a name that the library of the database makes", imports: []string{kit}, body: "x := name(); dbtest.Save(x)", files: beside(saves("func Save(table pgx.Identifier) { println(\"INSERT INTO \" + table.Sanitize()) }"), "e2e/a/name_test.go", "package a\n\nimport \""+pgxPath+"\"\n\nfunc name() pgx.Identifier { return nil }\n"), edit: ran(saveFile + "#Save"), want: asksSave},
 		{name: "a file of rows, handed to one that puts a name into a statement", imports: []string{kit}, body: "dbtest.Save(\"testdata/rows.yaml\")", files: saves("func Save(file string) { println(\"INSERT INTO \" + tableOf(file)) }"), edit: ran(saveFile + "#Save"), want: asksSave},
 		{name: "a file of rows beside the test, handed to one that puts a name into a statement", imports: []string{kit}, body: "dbtest.Save(\"rows.json\")", files: saves("func Save(file string) { println(\"INSERT INTO \" + tableOf(file)) }"), edit: ran(saveFile + "#Save"), want: asksSave},

@@ -79,6 +79,11 @@ func (d *DB) Seed(t *testing.T) {
 	d.apply(t, "fixtures")
 }
 
+// Add writes a row into the table that it says it is of.
+func (d *DB) Add(row interface{ Table() string }) error {
+	return d.Exec("INSERT INTO " + row.Table() + " (id) VALUES (1)")
+}
+
 func (d *DB) apply(t *testing.T, folder string) {
 	t.Helper()
 	dir := os.Getenv("TOY_DIR")
@@ -252,13 +257,26 @@ func TestAMigrationPicksTheOldRecordsWhoseCodeCanUseItsTable(t *testing.T) {
 	const (
 		store = `package store
 
-import "example.com/repo/libs/kit"
+import (
+	"os"
+
+	"example.com/repo/libs/kit"
+)
 
 // Marks reads the marks: no recorded test calls it.
 func Marks(d *kit.DB) error { return d.Exec("SELECT id FROM marks") }
 
 // Put writes a row into a table that it is handed.
 func Put(d *kit.DB, table string) error { return d.Exec("INSERT INTO " + table + " (id) VALUES (1)") }
+
+// File sends the statement of a file that lies with the package of the test.
+func File(d *kit.DB, name string) error {
+	text, err := os.ReadFile("testdata/" + name + ".sql")
+	if err != nil {
+		return err
+	}
+	return d.Exec(string(text))
+}
 `
 		// The code of the tests: STATEMENT, CALL and the like is what the
 		// landing changes.
@@ -300,6 +318,18 @@ func Fires(d *kit.DB) error { return d.Exec("INSERT INTO fires (FIRES) VALUES (1
 func Renamed(d *kit.DB) error { return d.Exec("SELECT id FROM RENAMED") }
 
 func Apart(d *kit.DB) error { return d.Exec("SELECT APART FROM slots") }
+
+func Filed(d *kit.DB) error { return store.File(d, "FILED") }
+
+type slot struct{}
+
+func (slot) Table() string { return "slots" }
+
+type mark struct{}
+
+func (mark) Table() string { return "marks" }
+
+func Added(d *kit.DB) error { return d.Add(ADDED{}) }
 `
 		tests = `package app_test
 
@@ -327,6 +357,8 @@ func TestGenerated(t *testing.T) { run(t, app.Generated) }
 func TestFires(t *testing.T)     { run(t, app.Fires) }
 func TestRenamed(t *testing.T)   { run(t, app.Renamed) }
 func TestApart(t *testing.T)     { run(t, app.Apart) }
+func TestFiled(t *testing.T)     { run(t, app.Filed) }
+func TestAdded(t *testing.T)     { run(t, app.Added) }
 func TestSeeds(t *testing.T) {
 	d := kit.Open(t)
 	SEEDS
@@ -366,15 +398,17 @@ func (q *Queries) ListMarks() error { return q.db.Exec("SELECT id FROM marks") }
 		return out
 	}
 	maps.Copy(files, as(map[string]string{
-		"READS": "slots", "CALLS": "return nil", "HANDED": "slots", "GENERATED": "ListSlots", "FIRES": "id", "RENAMED": "tags", "APART": "id", "SEEDS": "",
+		"READS": "slots", "CALLS": "return nil", "HANDED": "slots", "GENERATED": "ListSlots", "FIRES": "id", "RENAMED": "tags", "APART": "id", "SEEDS": "", "FILED": "slots", "ADDED": "slot",
 	}, map[string]string{
-		"libs/app/ask.sql":        "SELECT id FROM slots\n",
-		"libs/app/names/names.go": "package names\n\nconst Flag = false\n\nconst Table = \"slots\"\n",
+		"libs/app/testdata/marks.sql": "SELECT id FROM marks\n",
+		"libs/app/testdata/slots.sql": "SELECT id FROM slots\n",
+		"libs/app/ask.sql":            "SELECT id FROM slots\n",
+		"libs/app/names/names.go":     "package names\n\nconst Flag = false\n\nconst Table = \"slots\"\n",
 	}))
 	w := newRealWorkspace(t, files)
 	recorded := w.record()
 	base := w.commit(as(map[string]string{
-		"READS": "marks", "CALLS": "return store.Marks(d)", "HANDED": "marks", "GENERATED": "ListMarks", "FIRES": "at", "RENAMED": "labels", "APART": "at", "SEEDS": "d.Seed(t)",
+		"READS": "marks", "CALLS": "return store.Marks(d)", "HANDED": "marks", "GENERATED": "ListMarks", "FIRES": "at", "RENAMED": "labels", "APART": "at", "SEEDS": "d.Seed(t)", "FILED": "marks", "ADDED": "mark",
 	}, map[string]string{
 		"libs/app/ask.sql":        "SELECT id FROM marks\n",
 		"libs/app/names/names.go": "package names\n\nconst Flag = true\n\nconst Table = \"marks\"\n",
@@ -389,7 +423,7 @@ func (q *Queries) ListMarks() error { return q.db.Exec("SELECT id FROM marks") }
 			t.Fatalf("%s: %s before the change", test, ended)
 		}
 	}
-	using := []string{"TestCalls", "TestEmbedded", "TestFires", "TestFlagged", "TestGenerated", "TestHanded", "TestNamed", "TestReads", "TestSeeds"}
+	using := []string{"TestAdded", "TestCalls", "TestEmbedded", "TestFiled", "TestFires", "TestFlagged", "TestGenerated", "TestHanded", "TestNamed", "TestReads", "TestSeeds"}
 	for _, c := range []struct {
 		name, migration string
 		// breaks are the tests that fail with the migration, and older those
@@ -397,11 +431,12 @@ func (q *Queries) ListMarks() error { return q.db.Exec("SELECT id FROM marks") }
 		breaks, older []string
 	}{
 		{"a table that went", "DROP TABLE marks;\n", using, using},
-		{"a column that a row has to give", "ALTER TABLE marks ADD COLUMN note text NOT NULL;\n", []string{"TestFires", "TestHanded", "TestSeeds"}, using},
-		// A name put together (TestHanded, TestNamed) may be any table's, and
-		// what Seed does no recorded test shows.
-		{"a table that a landing gave its name", "ALTER TABLE labels RENAME TO words;\n", []string{"TestRenamed"}, []string{"TestHanded", "TestNamed", "TestRenamed", "TestSeeds"}},
-		{"a table of nobody", "CREATE TABLE notes (id int);\n", nil, []string{"TestHanded", "TestNamed", "TestSeeds"}},
+		{"a column that a row has to give", "ALTER TABLE marks ADD COLUMN note text NOT NULL;\n", []string{"TestAdded", "TestFires", "TestHanded", "TestSeeds"}, using},
+		// A name put together (TestHanded, TestNamed) and one that the kit asks a
+		// value for (TestAdded) may be any table's, and what Seed does no recorded
+		// test shows.
+		{"a table that a landing gave its name", "ALTER TABLE labels RENAME TO words;\n", []string{"TestRenamed"}, []string{"TestAdded", "TestHanded", "TestNamed", "TestRenamed", "TestSeeds"}},
+		{"a table of nobody", "CREATE TABLE notes (id int);\n", nil, []string{"TestAdded", "TestHanded", "TestNamed", "TestSeeds"}},
 	} {
 		w.commit(map[string]string{"db/migrations/3.sql": c.migration})
 		var broke []string

@@ -532,13 +532,15 @@ func (s *selection) soughtNames() *sought {
 }
 
 // queryFiles notes the files of typed queries of each package that sqlc
-// generates, and the SQL files of the tree, but for those of a database, that
-// name a name sought. (A config of sqlc that does not read runs every test:
-// typedQueries.)
+// generates, and the files that name a name sought: the SQL files of the tree, but
+// for those of a database, and any other file, but for one of Go, that lies with a
+// package and came or changed since the map's commit, for a row of it may name a
+// table. (A config of sqlc that does not read runs every test: typedQueries.)
 func (s *selection) queryFiles(ix *codeIndex, files []string) {
 	cfg := s.in.Config
 	for _, file := range files {
-		if !strings.HasSuffix(file, ".sql") || cfg.dbKind(file) != "" {
+		sql := strings.HasSuffix(file, ".sql")
+		if cfg.dbKind(file) != "" || !sql && (!ix.landed[file] || strings.HasSuffix(file, ".go") || slices.Contains(notStatements, path.Ext(file))) {
 			continue
 		}
 		var outs []string
@@ -556,11 +558,21 @@ func (s *selection) queryFiles(ix *codeIndex, files []string) {
 			ix.outs[out] = append(ix.outs[out], file)
 		}
 		var t codeText
-		if ix.want.text(&t, string(s.in.Source.New(file))); len(t.named) > 0 {
-			ix.want.files[file] = t.named
-			for _, folder := range strings.Split(path.Dir(file), "/") {
-				ix.want.holders[folder] = true
-			}
+		if sql {
+			ix.want.text(&t, string(s.in.Source.New(file)))
+		} else {
+			t.named = ix.want.words(path.Base(file) + " " + string(s.in.Source.New(file)))
+		}
+		dir := ix.owner(file)
+		if len(t.named) == 0 || !sql && dir == "" {
+			continue
+		}
+		ix.want.files[file] = t.named
+		for _, folder := range strings.Split(path.Dir(file), "/") {
+			ix.want.holders[folder] = folder != "."
+		}
+		if len(outs) == 0 {
+			ix.lying[dir] = append(ix.lying[dir], file)
 		}
 	}
 }
@@ -670,11 +682,12 @@ type oldEvidence struct {
 	// the cheapest tests that hold a database answer, as for every changed file
 	// (dbChange), and the records for what it does in some of them (kitCalls).
 	named, read map[*codeUnit]string
+	reach       *dbReach
 }
 
 // evidence returns the units that tell of a use of what the file touches.
 func (s *selection) evidence(c Change, r *dbReach, used map[int]bool, ix *codeIndex) *oldEvidence {
-	e := &oldEvidence{named: map[*codeUnit]string{}, read: map[*codeUnit]string{}}
+	e := &oldEvidence{named: map[*codeUnit]string{}, read: map[*codeUnit]string{}, reach: r}
 	readers := map[string]string{}
 	if fm := s.in.Config.forDatabase(s.in.Config.dbOf(c.Path)).Database.FilesMap; fm != nil && s.in.Config.dbKind(c.Path) == "migration" {
 		readers[fm.EmbeddedOpen], readers[fm.Migrate] = "reads the embedded migrations", "applies migrations"
@@ -780,6 +793,29 @@ func (s *selection) kitCalls(ix *codeIndex, u *codeUnit, r *dbReach, used map[in
 	return ""
 }
 
+// lying returns the units that may open a file that lies with the package in dir
+// and names an object that the changed file touches: a test runs in the folder of
+// its package, so code elsewhere may open such a one for it, by a name that no text
+// shows whole.
+func (e *oldEvidence) lying(ix *codeIndex, dir string) map[*codeUnit]string {
+	found := map[*codeUnit]string{}
+	for _, file := range ix.lying[dir] {
+		why := ""
+		for _, name := range sortedKeys(mapKeys(ix.want.files[file])) {
+			why = first(why, e.reach.touched(name))
+		}
+		if why == "" {
+			continue
+		}
+		for _, u := range ix.units {
+			if slices.ContainsFunc(u.text.paths, func(s string) bool { return takesFile(dir, s, file) }) {
+				found[u] = "may open " + file + ", which names " + why
+			}
+		}
+	}
+	return found
+}
+
 // in returns, for the test binary of the package in dir, what says of the
 // roots of a test (codeIndex.roots) which of the units they come to; "" for
 // none.
@@ -788,7 +824,8 @@ func (e *oldEvidence) in(ix *codeIndex, dir string) func(roots []*codeUnit) stri
 		units map[*codeUnit]string
 		by    []*codeUnit
 	}
-	all := []found{{e.named, ix.reached(dir, e.named, false)}, {e.read, ix.reached(dir, e.read, !ix.cfg.setupCode(dir+"/kit.go"))}}
+	lying := e.lying(ix, dir)
+	all := []found{{e.named, ix.reached(dir, e.named, false)}, {e.read, ix.reached(dir, e.read, !ix.cfg.setupCode(dir+"/kit.go"))}, {lying, ix.reached(dir, lying, false)}}
 	return func(roots []*codeUnit) string {
 		for _, f := range all {
 			for _, u := range roots {
