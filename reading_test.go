@@ -349,9 +349,10 @@ func TestWhatLandedIsReadOnlyForAChangeThatAsksForIt(t *testing.T) {
 			asks: older + data + ", of which libs/n/n.go N, in a package that came after the map's commit, names \"app.late\"", asksAtCame: older + data + ", of which libs/n/n.go N",
 		},
 		{
-			name: "a keyed file, of which a key came", change: map[string]string{data: edit(t, text[data], "{\n", "{\n  \"app.new\": \"New.\",\n")},
+			name: "a keyed file, of which a key went", change: map[string]string{data: earlyAlone},
 			asks: older + data + ", which it read and of which a key came or went",
 		},
+		{name: "a keyed file, of which a key came that no code of the binary may see", change: map[string]string{data: edit(t, text[data], "{\n", "{\n  \"app.new\": \"New.\",\n")}},
 		{
 			name: "a data file that a test file embeds", change: map[string]string{"e2e/a/data.txt": "two\n"},
 			asks: older + "e2e/a/data.txt" + opened, asksAtCame: older + "e2e/a/data.txt" + opened,
