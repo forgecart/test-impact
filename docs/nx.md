@@ -181,8 +181,10 @@ The configuration is `.testimpact.yaml` at the workspace root, or the file that 
     A submodule or a link that the change touches may hold any file below its path, and set any variable; a file without an end of line is taken for a link;
   - an input that names no file of the tree: what it names may lie behind a link, in a submodule or where git ignores it, and may have changed under another path.
     An input of `nx.json` under `{projectRoot}` has to name a file in one folder, of a project or not.
+    By a last `**` a pattern takes what lies in a folder, and no file of the folder's name.
     Of the other signs of a pattern only lists of texts (`{a,b}`) and sets of signs (`[ab]`) are read here: a new pattern with a group, as `@(a|b)`, keeps the plan `full`;
-  - a file that a generator has among its inputs by its own name, or had before the change, by a path or by a pattern that ends in it, as `{workspaceRoot}/nx.json`, `{workspaceRoot}/**/project.json`, `^{projectRoot}/project.json` and `{workspaceRoot}/{nx,package}.json` do: it may write what the file says into its code.
+  - a file that a generator has among its inputs by its own name, or had there before the change: by a path or by a pattern that ends in the name, as `{workspaceRoot}/nx.json`, `{workspaceRoot}/**/project.json`, `^{projectRoot}/project.json` and `{workspaceRoot}/{nx,package}.json` do.
+    It may write what the file says into its code.
     A generator here is a target of any project with `outputs`, in the project file or in a default that may be its. An empty list of them is none;
   - a set that came, went or has another name, for a plugin may ask for it; but a project's own set that comes over one of `nx.json`, or goes, is held against that one;
   - one more pattern with `!`, and any change of the patterns of a list that has only such ones under a root, for these alone take every other file of it;

@@ -101,10 +101,11 @@ func (s *selection) onlyGrew(c Change) bool {
 			return !ok || !was.grew(is[project], project, came)
 		})
 	})
-	// What came to a list of nx.json came to that of every project: such a
-	// pattern is asked under any folder alone.
+	// What came to a list of nx.json came to that of every project: a pattern
+	// under the project's root is asked under any folder alone. The same one
+	// under the workspace's root ("") is another input.
 	maps.DeleteFunc(came, func(a arrival, _ bool) bool {
-		return a.root != "**" && came[arrival{root: "**", glob: a.glob}]
+		return a.root != "" && a.root != "**" && came[arrival{root: "**", glob: a.glob}]
 	})
 	return grew && !s.touched(c, came) && !s.unseen(came, files)
 }
@@ -237,8 +238,14 @@ func (s said) root(project string) string {
 }
 
 // arrival is what came to a list of inputs: the files of a pattern under a
-// root, both from the workspace's folder, or the value of a variable.
+// root, "" for the workspace's and "**" for that of any folder, or the value of
+// a variable.
 type arrival struct{ root, glob, variable string }
+
+// itself is the last part of the pattern that a name without a sign stands for:
+// it takes the file of the name, or all that lies in the folder. No input that is
+// read has such a part, for it holds "..".
+const itself = "..."
 
 // arrivalOf returns what an entry of a list, read as plainInput, is of, in the
 // lists of a project in the folder root (said.root); nothing for the Go version.
@@ -251,11 +258,13 @@ func arrivalOf(kind []string, root string) arrival {
 		// A path that leads up may lead anywhere.
 		return arrival{root: "**", glob: "**"}
 	case kind[2] == "{workspaceRoot}/":
-		root = "."
+		root = ""
 	}
-	if !strings.ContainsAny(glob, "*?") || strings.HasSuffix(glob, "/") {
-		// The name of a file, or of a directory with all that is in it.
-		glob += "/**"
+	switch {
+	case strings.HasSuffix("/"+glob, "/"):
+		glob += "**"
+	case !strings.ContainsAny(glob, "*?"):
+		glob += "/" + itself
 	}
 	return arrival{root: root, glob: glob}
 }
@@ -368,6 +377,12 @@ func mayTake(pattern, file []string, folder, sure bool) bool {
 		return mayTake(pattern[1:], file, folder, sure)
 	case strings.ContainsAny(pattern[0], `{(\`) || !sure && strings.Contains(pattern[0], "["):
 		return !sure
+	case pattern[0] == itself:
+		return true
+	case pattern[0] == "**" && len(pattern) == 1:
+		// A last one takes what lies in a folder. A file of the folder's name is
+		// none that it takes for certain.
+		return !sure || len(file) > 0
 	case pattern[0] == "**":
 		return mayTake(pattern[1:], file, folder, sure) || len(file) > 0 && mayTake(pattern, file[1:], folder, sure)
 	case len(file) == 0:

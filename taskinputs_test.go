@@ -455,6 +455,21 @@ func TestAPatternThatTakesNoFileOfTheTreeRunsEveryTest(t *testing.T) {
 		grown := edit(t, workspaceText, `"none": []`, `"none": [`+c.input+`]`)
 		checkBeside(t, taskTree(c.with, c.text), "nx.json", grown, map[string]beforeAfter{"docs/notes.md": {"a\n", "b\n"}}, c.grew)
 	}
+	// Beside a link and a plain file, a pattern has to take the plain one, as Nx
+	// does: by a last "**" what lies in a folder, and no file of its name. And a
+	// path under the root of each project is another input than the same one under
+	// the workspace's.
+	tree := taskTree(link, "../conf", "shared/notes.md", "a\n", "libs/shop/"+link+"/stock.txt", "a\n")
+	for inputs, grew := range map[string]bool{
+		`"{workspaceRoot}/shared/**"`: true, `"{workspaceRoot}/shared/"`: true,
+		`"{workspaceRoot}/shared/*/**"`: false, `"{workspaceRoot}/shared/*/"`: false, `"{workspaceRoot}/shared/{*/**,linked}"`: false,
+		`"{projectRoot}/shared/linked/stock.txt"`: true, `"{projectRoot}/shared/linked/stock.txt", ` + file + `/stock.txt"`: false,
+	} {
+		t.Run(inputs, func(t *testing.T) {
+			grown := edit(t, workspaceText, `tools/check.sh"]`, `tools/check.sh", `+inputs+`]`)
+			checkBeside(t, tree, "nx.json", grown, map[string]beforeAfter{"docs/notes.md": {"a\n", "b\n"}}, grew)
+		})
+	}
 	// A file of another project is none of this one's.
 	for file, grew := range map[string]bool{"proto/gen.yaml": true, "apps/shop/gen.yaml": false} {
 		checkBeside(t, taskTree(file, "a\n"), "proto/project.json", edit(t, protoText, `["checks", `, `["checks", "{projectRoot}/gen.yaml", `), nil, grew)
@@ -564,6 +579,15 @@ func TestATaskFileThatAGeneratorNamesRunsEveryTest(t *testing.T) {
 	}
 	checkBeside(t, taskTree(tools, "// Tools.\n"+named), nx, comment, map[string]beforeAfter{tools: {"// Tools.\n" + named, gen(`"checks"`)}}, false)
 	checkBeside(t, taskTree(), nx, comment, map[string]beforeAfter{tools: {"", gen(`"checks"`)}}, true)
+	// And one that takes back the name which a landing gave the list: the text that
+	// the change's base has is asked too.
+	took := []testimpact.Change{{Path: nx, Status: 'M'}, {Path: tools, Status: 'M'}}
+	for landed, grew := range map[string]bool{named: false, gen(`"checks", "code"`): true} {
+		src := baseSource{source: source{old: taskTree(tools, gen(`"checks"`)), updated: taskTree(tools, gen(`"checks"`), nx, comment)}, base: taskTree(tools, landed)}
+		if got := testimpact.OnlyGrew(testimpact.Input{Config: exampleConfig(t), Source: src, Changes: took, Since: took[1:]}, took[0]); got != grew {
+			t.Errorf("a landing gave the generator %s, and the change takes it back: only grew = %t, want %t", landed, got, grew)
+		}
+	}
 	// An input that comes with the change counts as well.
 	checkBeside(t, taskTree(), nx, edit(t, workspaceText, `tools/check.sh"]`, `tools/check.sh", "{workspaceRoot}/nx.json"]`), nil, false)
 	checkBeside(t, taskTree(), proto, edit(t, protoText, `["checks", `, `["checks", "{projectRoot}/project.json", `), nil, false)

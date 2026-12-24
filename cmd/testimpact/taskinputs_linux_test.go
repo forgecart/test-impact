@@ -200,6 +200,7 @@ func TestAnInputThatCameWithItsFileRunsEveryTest(t *testing.T) {
 		{"by a path that leads up from another folder", nil, map[string]string{nx: more(workspace, orders, `"{workspaceRoot}/tools/../conf/stock.txt"`), "conf/stock.txt": stock}, ""},
 		{"in the folder that the project's file names as its root", nil, map[string]string{apart: more(elsewhere, rooted, `"{projectRoot}/stock.txt"`), "conf/stock.txt": stock}, ""},
 		{"through a link", nil, map[string]string{proto: more(generator, codegen, `"{workspaceRoot}/conf/linked/stock.txt"`), "shared/stock.txt": stock}, ""},
+		{"through a link, by a pattern of folders beside a file", nil, map[string]string{proto: more(generator, codegen, `"{workspaceRoot}/conf/*/**"`), "shared/stock.txt": stock}, ""},
 		{"through a link, by one of two names", nil, map[string]string{proto: more(generator, codegen, `"{workspaceRoot}/conf/{linked,eu}/stock.txt"`), "shared/stock.txt": stock}, ""},
 		{"in a submodule, beside a variable", nil, map[string]string{proto: more(generator, codegen, `"{workspaceRoot}/conf/eu/stock.txt", {"env": "STOCK"}`)}, "conf/eu"},
 		{"by a variable that a landing set and the change takes back", map[string]string{env: "STOCK=eu\n", shop: wants("orders, for eu, of 1")}, map[string]string{proto: more(generator, codegen, `{"env": "STOCK"}`), env: plain}, ""},

@@ -228,6 +228,7 @@ func (c askCase) input(t *testing.T) testimpact.Input {
 		"libs/stood/stood.go": "package stood\n",
 		"db/roles.sql":        "CREATE ROLE app_runtime;\n",
 		"e2e/project.json":    projectText,
+		"nx.json":             workspaceText,
 		"e2e/a/a_test.go":     embeds("a", "TestOld"),
 		"e2e/a/data.txt":      "one\n",
 		"e2e/b/b_test.go":     embeds("b", "TestNew"),
@@ -296,6 +297,7 @@ func TestWhatLandedIsReadOnlyForAChangeThatAsksForIt(t *testing.T) {
 	inN := " in libs/n, a package that came after the map's commit"
 	text := keyedTree(appGo)
 	later := edit(t, text[data], "Too late.", "Later.")
+	grown := edit(t, workspaceText, `tools/check.sh"]`, `tools/check.sh", {"runtime": "go version"}]`)
 	cases := []askCase{
 		{name: "a Go file of a package the map knows", change: map[string]string{"libs/q/q.go": "package q\n\nfunc G() int { return 2 }\n"}},
 		{name: "a function its record executed", change: map[string]string{"libs/text/text.go": edit(t, text["libs/text/text.go"], "return b\n", "return b[:len(b)]\n")}},
@@ -311,6 +313,12 @@ func TestWhatLandedIsReadOnlyForAChangeThatAsksForIt(t *testing.T) {
 			asks: older + "e2e/project.json" + opened, asksAtCame: older + "e2e/project.json" + opened,
 		},
 		{name: "a project file whose targets run otherwise", change: map[string]string{"e2e/project.json": edit(t, projectText, `"-short"`, `"-long"`)}},
+		{
+			name: "nx.json whose inputs only grew, which a test opened", change: map[string]string{"nx.json": grown},
+			edit: func(m *testimpact.Map) { m.Tests[0].Read = []string{"nx.json"} },
+			asks: older + "nx.json" + opened, asksAtCame: older + "nx.json" + opened,
+		},
+		{name: "nx.json whose inputs only grew, which no test opened", change: map[string]string{"nx.json": grown}},
 		{
 			name: "a file of a package that came", landed: fresh, change: map[string]string{"libs/n/m.go": "package n\n"},
 			asks: older + "libs/n/m.go" + inN, asksAtCame: older + "libs/n/m.go" + inN,
