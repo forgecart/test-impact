@@ -39,6 +39,7 @@ import (
 //     profile of a binary shows every file the binary was built with
 //     coverage of, so the pool starts a second test only once a profile of
 //     this binary has been folded: until then one test runs at a time.
+//     Every other test waits for that one, so it is a short one (first).
 //   - No notice of an opened file names the process that opened it, so
 //     what was opened while a test ran is handed to every test that ran at
 //     that moment (ledger.go): each test's reading holds all it opened, and
@@ -265,7 +266,7 @@ func (p *pool) next(queue []*waiting) (int, bool) {
 	r := p.r
 	if len(p.running) == 0 {
 		r.state.rest()
-		return 0, true
+		return p.first(queue), true
 	}
 	if !p.folded || r.state.lanes <= 1 {
 		return 0, false
@@ -293,6 +294,38 @@ func (p *pool) next(queue []*waiting) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// first says which waiting test starts where none runs: the first in the
+// queue's order (inOrder), but while no profile of the binary has been folded.
+// No test starts beside the one that runs then (next), so every lane but one
+// stands empty for as long as it takes: it is the shortest by what the map
+// before says they took. What the pool waits for is a whole profile, which
+// names every block of the binary, executed or not, and any test that ends by
+// itself leaves one: tests whose record shows that theirs did are chosen
+// before those whose record names nothing they executed (Cost.Blank). A test
+// that runs alone keeps its place at the head of the queue: none may run
+// beside it in any case, and its profile opens the pool for the others. A
+// test the map before holds no time of may take long: it is chosen only where
+// none has one.
+func (p *pool) first(queue []*waiting) int {
+	r := p.r
+	if p.folded || r.state.lanes <= 1 || predict(queue[0].cost, p.seen, p.unseenKiB, r.limits).alone {
+		return 0
+	}
+	better := func(a, b testimpact.Cost) bool {
+		if a.Blank != b.Blank {
+			return b.Blank
+		}
+		return a.Millis < b.Millis
+	}
+	first := -1
+	for at, t := range queue {
+		if t.cost.Millis > 0 && (first < 0 || better(t.cost, queue[first].cost)) {
+			first = at
+		}
+	}
+	return max(first, 0)
 }
 
 // sample reads the container's use and notes it. Where the kernel killed a
@@ -583,6 +616,10 @@ func (p *pool) finish(e ended) (again *waiting) {
 	}
 	_, _ = fmt.Fprintf(r.stdout, "testimpact: recorded %s %s: %s, %d ms, %d functions, %d files opened, %s, %d MiB, %d ms of processor\n",
 		p.dir, t.name, state, rec.Millis, len(rec.Funcs), len(rec.Read), where, rec.PeakKiB/kib, rec.CPUMillis)
+	if !rec.Passed && r.printed {
+		// What tell shows in its issue (Test.Output).
+		rec.Output = kept(output, os.Environ())
+	}
 	p.tests = append(p.tests, rec)
 	return nil
 }

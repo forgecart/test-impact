@@ -112,6 +112,54 @@ func (v *validator) excepts(key string, r fullRunKeys) []string {
 	return texts(r.Except)
 }
 
+// once checks the once of a fullRun rule: it is refused where it could never
+// spare a run.
+func (v *validator) once(key string, r fullRunKeys) bool {
+	switch {
+	case r.Once && r.RecordingOnly:
+		v.refuse(key+".once", "is true beside recordingOnly: only the plan of a recording reads such a rule, and a recording rests on no earlier run")
+	case r.Once && (r.Path == "go.work" || r.Path == "go.work.sum"):
+		v.refuse(key+".once", "is true on %s, for which a built-in rule runs every test each time: the file decides what the tests are built from", string(r.Path))
+	}
+	return r.Once
+}
+
+// gateOnly checks the mark of a rule whose path the gate alone reads. A
+// recording reads what a built-in rule names, and the selector's own code
+// is the recorder's too.
+func (v *validator) gateOnly(key string, r fullRunKeys) bool {
+	switch {
+	case !r.GateOnly:
+	case r.RecordingOnly:
+		v.refuse(key+".gateOnly", "is true beside recordingOnly: a path is read by the gate alone or by the recording alone")
+	case r.Selector:
+		v.refuse(key+".gateOnly", "is true beside selector: the recorder is built from the selector's own code")
+	case slices.ContainsFunc(testimpact.BuiltinFullRun(), func(rule testimpact.Rule) bool { return rule.Pattern == string(r.Path) }):
+		v.refuse(key+".gateOnly", "is true on %s, for which a built-in rule runs every test: a recording reads it too", string(r.Path))
+	}
+	return r.GateOnly
+}
+
+// marksTheRecording refuses a mark gateOnly that says of the recording's own
+// workflow that the gate alone reads it: a marked rule takes the file, and
+// none without the mark does. It runs after the github section, which names
+// the workflow.
+func (v *validator) marksTheRecording(cfg *testimpact.Config) {
+	workflow, marked := cfg.GitHub.MapWorkflow, -1
+	for i, rule := range cfg.FullRun {
+		switch {
+		case !rule.Takes(workflow):
+		case !rule.GateOnly:
+			return
+		case marked < 0:
+			marked = i
+		}
+	}
+	if marked >= 0 {
+		v.refuse(fmt.Sprintf("fullRun[%d].gateOnly", marked), "is true on %s, which takes the recording's own workflow (github.mapWorkflow, %s): the recording reads it", cfg.FullRun[marked].Pattern, workflow)
+	}
+}
+
 // patterns checks a list of patterns.
 func (v *validator) patterns(key string, list []text, kind patternKind) []string {
 	for i, p := range list {
@@ -272,7 +320,7 @@ func (v *validator) config(f *fileKeys) testimpact.Config {
 		key := fmt.Sprintf("fullRun[%d]", i)
 		cfg.FullRun = append(cfg.FullRun, testimpact.Rule{
 			Pattern: v.pattern(key+".path", r.Path, anyPattern), Why: v.why(key+".why", r.Why),
-			Selector: r.Selector, RecordingOnly: r.RecordingOnly, Except: v.excepts(key, r),
+			Selector: r.Selector, RecordingOnly: r.RecordingOnly, GateOnly: v.gateOnly(key, r), Except: v.excepts(key, r), Once: v.once(key, r),
 		})
 	}
 	for i, t := range f.Tooling {
@@ -326,6 +374,7 @@ func (v *validator) config(f *fileKeys) testimpact.Config {
 		cfg.Nx = v.nx(f.Nx)
 	}
 	v.gitHub(f, &cfg)
+	v.marksTheRecording(&cfg)
 	if f.Names.Gate != "" {
 		cfg.Names.Gate = v.nonEmpty("names.gate", f.Names.Gate)
 	}
@@ -430,7 +479,9 @@ func (v *validator) generated(f *fileKeys, cfg *testimpact.Config) {
 		v.nonEmpty(fmt.Sprintf("generated.fromContaining[%d]", i), part)
 	}
 	cfg.Generated.FromContaining = texts(g.FromContaining)
-	if g.Proto.Root != "" {
+	// "." names no directory the .proto files lie in: it says no more than a
+	// config without the key, and no file's path begins with "./".
+	if g.Proto.Root != "" && g.Proto.Root != "." {
 		cfg.Generated.Proto.Root = v.dir("generated.proto.root", g.Proto.Root)
 	}
 	cfg.Generated.Proto.ImportsEvery = v.dirs("generated.proto.importsEvery", g.Proto.ImportsEvery)

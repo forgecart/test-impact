@@ -182,8 +182,20 @@ func readLevelsBefore(file, module, mapCommit string) (*testimpact.LevelFile, st
 // partial says why a recording is not of every test, and so no evidence:
 // its plan was not made with -every, or a test of the map it wrote is not
 // one the recording's shards hold (a shard was lost, and the map carried
-// the test's record from before). "" for a recording of every test.
+// the test's record from before). A run whose rest ran plainly (plan -rest)
+// is one of every test where each was recorded or ran. "" for a recording of
+// every test.
 func partial(whole *recordingPlan, done *recordedTests, fresh *testimpact.Map) string {
+	if whole.Rest != nil && whole.Since != "" {
+		// The tests the plan did not record ran plainly beside them.
+		switch {
+		case done.Rest == nil:
+			return "nothing says how the tests ended that ran plainly"
+		case !done.Rest.whole():
+			return "not every test ran: " + done.Rest.missing()
+		}
+		return ""
+	}
 	if whole.Mode != testimpact.ModeFull || whole.Since == "" {
 		return "the recording is not of every test (plan -every)"
 	}
@@ -269,6 +281,14 @@ func evidence(ctx context.Context, w world, root string, cfg *testimpact.Config,
 		notes = append(notes, "more landings since the recording of every test before than the selections read: those not read are no exposure")
 	}
 	judge := testimpact.NewReachJudge(before, fresh)
+	// A reach miss is read off a test's new record, and a test that ran
+	// plainly has none: its record is the one of before.
+	plainly := map[string]bool{}
+	if done.Rest != nil {
+		for _, id := range done.Rest.Ran {
+			plainly[id] = true
+		}
+	}
 	failed := map[string]bool{}
 	for _, id := range done.Failed {
 		failed[id] = true
@@ -328,6 +348,10 @@ func evidence(ctx context.Context, w world, root string, cfg *testimpact.Config,
 		for _, rule := range slices.Sorted(maps.Keys(judged.Next)) {
 			next := judged.Next[rule]
 			if !exposed || len(next.Dropped) == 0 {
+				continue
+			}
+			if unseen := failedOf(map[string][]string{"": next.Dropped}, plainly); len(unseen) > 0 {
+				notes = append(notes, fmt.Sprintf("%s (%s) is no exposure of %s: %d tests its next level leaves out ran plainly (%s first), and only a recording shows whether the landing reaches them", l.name(), short(l.Commit), rule, len(unseen), unseen[0]))
 				continue
 			}
 			misses := judge.Misses(changed, next.Dropped, fewRunners)
@@ -431,6 +455,7 @@ func replan(ctx context.Context, w world, root string, cfg testimpact.Config, mo
 	if in.Changes, in.Since, err = g.judged(before.Commit, base, commit); err != nil {
 		return nil, "the landing's change cannot be read: " + err.Error()
 	}
+	src.since = in.Since
 	in.BuildList = selectorBuildList(g, src, w, in.Changes)
 	var shared testimpact.Levels
 	for rule, level := range effective {

@@ -78,9 +78,9 @@ type Config struct {
 	// Registries are the registries whose writers an init function may call
 	// and still be seen by the readers' tests alone.
 	Registries []Registry
-	// KeyedEmbeds are the embedded files whose keys the code names: a
-	// changed value reaches the tests that may have asked for its key
-	// (keyed.go).
+	// KeyedEmbeds are the embedded files whose keys the code names: a key
+	// that came, went or changed its value reaches the tests that may have
+	// asked for it (keyed.go).
 	KeyedEmbeds []KeyedEmbed
 	// OtherFiles says what a changed file outside the planned module that
 	// no rule of the config lists reaches; Quiet are the patterns of files
@@ -120,8 +120,9 @@ type Config struct {
 	// outside the root or there is none: a change to it runs every test.
 	File string
 	// variant is the variant the config was taken for (ForVariant); ""
-	// for the plain pass.
+	// for the plain pass. plain are then the plain pass's Build.Tags.
 	variant string
+	plain   []string
 }
 
 // OtherFiles is what a changed file reaches that no rule of the config
@@ -200,6 +201,7 @@ func (c *Config) ForVariant(name string) (*Config, bool) {
 		return nil, false
 	}
 	out := *c
+	out.plain = c.Build.Tags
 	out.Build.Tags = slices.Clone(c.Build.Tags)
 	for _, tag := range v.Tags {
 		if !slices.Contains(out.Build.Tags, tag) {
@@ -231,11 +233,12 @@ type Generated struct {
 
 // Proto is the layout of the proto files.
 type Proto struct {
-	// Root is the directory of the proto files whose imports prune reads;
-	// "" for none.
+	// Root is the directory of the proto files code is generated from, by
+	// their paths under which they import each other: prune reads their
+	// imports. With "", for none, a changed one keeps every job.
 	Root string
 	// ImportsEvery are the generated packages that import every package of
-	// proto code.
+	// proto code, or that hold code made from any proto file.
 	ImportsEvery []string
 }
 
@@ -640,7 +643,8 @@ func (t Trust) Floor(rule RuleID) string {
 }
 
 // BuiltinFullRun are the rules every config has, before its own: a
-// module's files, the workspace's, and the config's own file.
+// module's files, the workspace's, and the config's own file. None is marked
+// Once; fullRules marks that of the config's file where the config says so.
 func BuiltinFullRun() []Rule {
 	return []Rule{
 		{Pattern: "**/go.mod", Why: "a module's requirements decide what every test binary is built from", moduleFile: true},
@@ -653,27 +657,32 @@ func BuiltinFullRun() []Rule {
 
 // fullRules are the rules of every test in the order they are read: the
 // built-in ones, the config's file where it lies under the root elsewhere
-// than DefaultConfigFile, then the config's own.
+// than DefaultConfigFile, then the config's own. The built-in rule of the
+// config's file is marked Once where a rule of the config so marked lists that
+// very path. A directory or a name that covers it does not mark it: the config
+// decides which tests a change picks at all.
 func (c *Config) fullRules() []Rule {
 	rules := BuiltinFullRun()
 	if c.File != "" && c.File != DefaultConfigFile {
 		rules = append(rules, Rule{Pattern: c.File, Why: configWhy})
+	}
+	if c.File != "" && slices.ContainsFunc(c.FullRun, func(r Rule) bool { return r.Once && r.Pattern == c.File }) {
+		for i := range rules {
+			rules[i].Once = rules[i].Pattern == c.File
+		}
 	}
 	return append(rules, c.FullRun...)
 }
 
 // FullRule returns the rule of every test that file falls under, as the
 // recording after a landing asks.
-func (c *Config) FullRule(file string) (Rule, bool) { return c.fullRuleBut(file, false, false) }
+func (c *Config) FullRule(file string) (Rule, bool) { return c.fullRuleBut(file, false, false, false) }
 
 // fullRuleBut is FullRule, without the two rules for a module's go.mod and
-// go.sum when butModuleFiles is set, and without the rules only the
+// go.sum when butModuleFiles is set, without the rules only the
 // recording runs when fromBase is set (Input.Blocks: the change is judged
-// from its base). A test file the go command builds into its package's
-// test binary (packageTestFile) falls under no rule of the selector's own
-// code (Rule.Selector), and a file a rule's Except names under no rule
-// that names it.
-func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase bool) (Rule, bool) {
+// from its base), and without those marked Once when butOnce is set.
+func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase, butOnce bool) (Rule, bool) {
 	for _, rule := range c.fullRules() {
 		if butModuleFiles && rule.moduleFile {
 			continue
@@ -681,14 +690,31 @@ func (c *Config) fullRuleBut(file string, butModuleFiles, fromBase bool) (Rule, 
 		if fromBase && rule.RecordingOnly {
 			continue
 		}
-		if rule.Selector && packageTestFile(file) {
+		if butOnce && rule.Once {
 			continue
 		}
-		if matches(rule.Pattern, file) && !rule.excepts(file) {
+		if rule.Takes(file) {
 			return rule, true
 		}
 	}
 	return Rule{}, false
+}
+
+// gateAlone reports whether a rule of every test takes a changed file and
+// each that does is marked GateOnly. The two rules for a module's go.mod and
+// go.sum are left out when butModuleFiles is set.
+func (c *Config) gateAlone(file string, butModuleFiles bool) bool {
+	alone := false
+	for _, rule := range c.fullRules() {
+		if butModuleFiles && rule.moduleFile || !rule.Takes(file) {
+			continue
+		}
+		if !rule.GateOnly {
+			return false
+		}
+		alone = true
+	}
+	return alone
 }
 
 // excepts reports whether a glob of the rule's Except names file, a file
@@ -771,10 +797,10 @@ func (c *Config) ProtoSource(file string) bool {
 	return root == "" || strings.HasPrefix(file, root+"/")
 }
 
-// generatedDir reports whether the package in dir is generated code the
+// GeneratedDir reports whether the package in dir is generated code the
 // tree under test does not hold: one of its path elements is one of
 // Generated.Dirs.
-func (c *Config) generatedDir(dir string) bool {
+func (c *Config) GeneratedDir(dir string) bool {
 	for _, part := range strings.Split(dir, "/") {
 		if slices.Contains(c.Generated.Dirs, part) {
 			return true
@@ -810,6 +836,8 @@ func (c *Config) IsProjectFile(file string) bool {
 // ProjectOf says why a changed project file runs every test of the module
 // in dir module, or "" when it does not: the file is the project of the
 // module, of a directory the module lies under, or of one under the module.
+// Which file it is decides here; a change that leaves how the targets run
+// as it was runs none of them (SameRuns, which the callers ask).
 // A project's targets decide how its own tests run and no other project's;
 // the projects whose targets every target runs first belong under FullRun.
 // The projects a file names as dependencies decide which jobs the task
@@ -868,12 +896,54 @@ func (c *Config) Built(file string, src []byte) bool {
 // Build.Cgo and these tags, holds the file; a file that cannot be judged is
 // held.
 func (c *Config) builds(file string, src []byte, tags []string) bool {
+	return buildHolds(file, src, c.Build.Cgo, tags)
+}
+
+// buildHolds is builds for a build with cgo or without.
+func buildHolds(file string, src []byte, cgo bool, tags []string) bool {
 	ctx := build.Default
-	ctx.CgoEnabled = c.Build.Cgo
+	ctx.CgoEnabled = cgo
 	ctx.BuildTags = slices.Clone(tags)
 	ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
 	match, err := ctx.MatchFile(path.Dir(file), path.Base(file))
 	return err != nil || match
+}
+
+// somePass reports whether a pass of the tests, the plain one or a variant's,
+// builds a Go file. Unlike Built it does not ask which test files count.
+func (c *Config) somePass(file string, src []byte) bool {
+	return c.builds(file, src, c.Build.Tags) || slices.ContainsFunc(c.Variants, func(v Variant) bool {
+		return c.builds(file, src, slices.Concat(c.Build.Tags, v.Tags))
+	})
+}
+
+// everyPass reports whether the passes of the tests, the plain one and each
+// variant's, build a Go file alike: all of them, or none.
+func (c *Config) everyPass(file string, src []byte) bool {
+	plain := c.Build.Tags
+	if c.variant != "" {
+		// Build.Tags hold that variant's too.
+		plain = c.plain
+	}
+	held := c.builds(file, src, plain)
+	return !slices.ContainsFunc(c.Variants, func(v Variant) bool {
+		return c.builds(file, src, slices.Concat(plain, v.Tags)) != held
+	})
+}
+
+// everyBuild reports whether every build of the tests for their system holds
+// a Go file, whatever Build.Cgo says of the gate's: with cgo and without, in
+// the plain pass and each variant's, and with the tag that the go command
+// sets for a flag of go test (-race, -msan, -asan).
+func (c *Config) everyBuild(file string, src []byte) bool {
+	tags := [][]string{nil, {"race"}, {"msan"}, {"asan"}}
+	for _, v := range c.Variants {
+		tags = append(tags, v.Tags)
+	}
+	return !slices.ContainsFunc(tags, func(more []string) bool {
+		with := slices.Concat(c.Build.Tags, more)
+		return !buildHolds(file, src, false, with) || !buildHolds(file, src, true, with)
+	})
 }
 
 // AllConstraints reports whether every test file counts, whatever its
@@ -960,6 +1030,22 @@ func (c *Config) dbFile(file string) bool {
 		}
 	}
 	return false
+}
+
+// dbFolder returns the folder that holds a file of a database: the one that the
+// config names with all below it, else the file's own.
+func (c *Config) dbFolder(file string) string {
+	name, kind := c.Database.databaseOf(file)
+	d := &c.Database
+	if name != "" {
+		d = c.Database.Kinds[name]
+	}
+	for _, pattern := range map[string][]string{"roles": d.Roles, "migration": d.Migrations, "fixture": d.Fixtures}[kind] {
+		if folder, ok := strings.CutSuffix(pattern, "/"); ok && matches(pattern, file) {
+			return folder
+		}
+	}
+	return path.Dir(file)
 }
 
 // setupCode reports whether a Go file is of Database.SetupCode.

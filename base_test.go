@@ -184,6 +184,7 @@ func TestWhatLandedBeforeTheBaseInAFileTheChangeTouchesIsNoPartOfTheChange(t *te
 		run     = "executed " + file + " shell.Run, which changed"
 	)
 	landed := edit(at, landRun...)
+	noinline := edit(at, "func Other", "//go:noinline\nfunc Other")
 	cases := []struct {
 		name string
 		// base and head are the files as the change's base and the tree
@@ -231,6 +232,40 @@ func TestWhatLandedBeforeTheBaseInAFileTheChangeTouchesIsNoPartOfTheChange(t *te
 			change: []testimpact.Change{{Path: file, Status: 'M'}},
 			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage"},
 			note:   file + " changed before the change's base too: what the change left as the base has it (import \"os\", shell.Run) landed there, and only marks the records older than their code",
+		},
+		{
+			name:   "a //go: directive only the landing brought",
+			base:   map[string]string{file: noinline},
+			head:   map[string]string{file: edit(noinline, ownMessage...)},
+			since:  []testimpact.Change{{Path: file, Status: 'M'}},
+			change: []testimpact.Change{{Path: file, Status: 'M'}},
+			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage"},
+			note:   file + " changed before the change's base too: what the change left as the base has it (its //go: directives) landed there, and only marks the records older than their code",
+		},
+		{
+			name:   "a //go: directive the landing brought and the change moved to another function",
+			base:   map[string]string{file: noinline},
+			head:   map[string]string{file: edit(noinline, "//go:noinline\n", "", "func Message", "//go:noinline\nfunc Message")},
+			since:  []testimpact.Change{{Path: file, Status: 'M'}},
+			change: []testimpact.Change{{Path: file, Status: 'M'}},
+			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage", "e2e/flows TestOther", "e2e/flows TestRun"},
+		},
+		{
+			name:   "an old build constraint only the landing brought",
+			base:   map[string]string{file: "// +build linux\n\n" + at},
+			head:   map[string]string{file: "// +build linux\n\n" + edit(at, ownMessage...)},
+			since:  []testimpact.Change{{Path: file, Status: 'M'}},
+			change: []testimpact.Change{{Path: file, Status: 'M'}},
+			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage"},
+			note:   file + " changed before the change's base too: what the change left as the base has it (its build constraints) landed there, and only marks the records older than their code",
+		},
+		{
+			name:   "an old build constraint the landing brought and the change changed",
+			base:   map[string]string{file: "// +build linux\n\n" + at},
+			head:   map[string]string{file: "// +build !windows\n\n" + at},
+			since:  []testimpact.Change{{Path: file, Status: 'M'}},
+			change: []testimpact.Change{{Path: file, Status: 'M'}},
+			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage", "e2e/flows TestOther", "e2e/flows TestRun"},
 		},
 		{
 			name:    "a function both the landing and the change changed",
@@ -289,12 +324,14 @@ func TestWhatLandedBeforeTheBaseInAFileTheChangeTouchesIsNoPartOfTheChange(t *te
 			want:   []string{"e2e/flows TestMessage"},
 		},
 		{
+			// The change brings back what the landing took away, Other among
+			// it: every test whose record is older than its code runs.
 			name:   "a base that does not hold the file",
 			gone:   []string{file},
 			head:   map[string]string{file: edit(landed, ownMessage...)},
 			since:  []testimpact.Change{{Path: file, Status: 'D'}},
 			change: []testimpact.Change{{Path: file, Status: 'M'}},
-			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage", "e2e/flows TestRun"},
+			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage", "e2e/flows TestOther", "e2e/flows TestRun"},
 		},
 		{
 			name:   "a base that does not parse",
@@ -307,13 +344,15 @@ func TestWhatLandedBeforeTheBaseInAFileTheChangeTouchesIsNoPartOfTheChange(t *te
 		{
 			// The landing brought a dot import that shell.Run names Base
 			// of; the change takes it away and declares a Base of its own,
-			// which shell.Run, as written at the base, now calls.
+			// which shell.Run, as written at the base, now calls. That the
+			// import is gone takes back what landed: every record is older
+			// than that.
 			name:   "a change that takes away an import a landing brought, whose name a function still names",
 			base:   map[string]string{file: edit(at, "import \"strings\"\n", "import (\n\t. \"path\"\n\t\"strings\"\n)\n", "g.dir + strings", "Base(g.dir) + strings")},
 			head:   map[string]string{file: edit(at, "g.dir + strings", "Base(g.dir) + strings") + "\nfunc Base(dir string) string { return dir }\n"},
 			since:  []testimpact.Change{{Path: file, Status: 'M'}},
 			change: []testimpact.Change{{Path: file, Status: 'M'}},
-			want:   []string{"e2e/flows TestBoth", "e2e/flows TestRun"},
+			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage", "e2e/flows TestOther", "e2e/flows TestRun"},
 		},
 		{
 			// A dot import may give any name of the file another meaning:

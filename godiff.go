@@ -19,8 +19,8 @@ import (
 
 // GoChange is what differs between two versions of a Go file, in the terms
 // a recording knows: functions by name, declarations by name. Comments
-// (but for //go: directives), blank lines and where a declaration stands in
-// the file do not count.
+// (but for //go: directives and build constraints), blank lines and where a
+// declaration stands in the file do not count.
 type GoChange struct {
 	// Package is the name in the file's package clause.
 	Package string
@@ -29,6 +29,11 @@ type GoChange struct {
 	Funcs []string
 	// Added are the functions only the new version has.
 	Added []string
+	// Gained are those of Added, each "Type.Method", that are exported
+	// methods of a type which was there and change it for nobody but who may
+	// list its methods (methods.go): neither they nor their types are among
+	// Members and Names for it.
+	Gained []string
 	// NewInit is true when the new version has an init function the old one
 	// had not: every process that links the package runs it.
 	NewInit bool
@@ -41,17 +46,25 @@ type GoChange struct {
 	HasInit bool
 	// Names are the package-level names whose declaration changed or went:
 	// a type whose fields, methods or their order changed or that got a new
-	// method (an unexported method that came, went or changed its signature
-	// only where an interface type of its package may have a method of its
-	// name), a variable whose declaration changed, a constant whose value
-	// changed. A constant of a block is what the block makes it: the
-	// expression it repeats and, where that counts with iota, its place.
+	// method (one of Gained does not count, and an unexported method that
+	// came, went or changed its signature only where an interface type of its
+	// package may have a method of its name), a variable whose declaration
+	// changed, a constant whose value changed. A constant of a block is what
+	// the block makes it: the expression it repeats and, where that counts
+	// with iota, its place.
 	Names []string
 	// Members are the fields of structs and the methods that changed, went
 	// or came: code may read one on a value without naming its type.
 	Members []string
+	// Gone are those that went with their type (typeWent). Code that stayed
+	// reads none on a value of it: a value comes from code that names the
+	// type, all of that changed when the name went, and a test's record
+	// holds what of it the test executed. Where the record is older than
+	// the code, only their names can tell (selection.stale).
+	Gone []string
 	// Vars are the package-level variables whose declaration changed, went
-	// or came.
+	// or came, and every one of the file where an import gave a name of it
+	// another meaning (File): what kept its text may make another value then.
 	Vars []string
 	// Live is true when one of Vars has, in either version, an initialiser
 	// that calls or receives (inert): it runs in every process that links
@@ -62,9 +75,12 @@ type GoChange struct {
 	// pure in both. Probe is true when a pure one may still fail when the
 	// process starts. A Live change whose initialisers are pure reaches,
 	// at start, one test of each binary that links the package (Probe) or
-	// none.
-	Impure string
-	Probe  bool
+	// none. FromProto is true when a proto file showed a pure one to be so,
+	// for generated code the tree does not hold: the tests that can see
+	// what the proto files gained are reached too (protoinit.go).
+	Impure    string
+	Probe     bool
+	FromProto bool
 	// LiveStrict is true when one of Vars has, in either version, an
 	// initialiser that may run code or fail by the stricter judgement of
 	// inertStrict. Only a rule that narrows reads it (registryOnly): the
@@ -77,19 +93,25 @@ type GoChange struct {
 	Imports []string
 	// File is true when the file as a whole changed its meaning: an import
 	// changed what a name of the file stands for (importRebinds), a //go:
-	// directive changed (a build constraint, an embed pattern), or a
-	// version does not parse. Every function and every declaration of the
+	// directive or a build constraint changed (Directives, Constraints), or
+	// a version does not parse. Every function and every declaration of the
 	// file then counts as changed. Go refuses a file that imports a package
 	// it does not use, and a use of a package the file does not import: an
 	// import that went took its uses along, and one that came brings only
 	// new ones, all in functions and declarations that changed themselves.
-	// So an import that came changes no function that was there, unless it
-	// takes a predeclared name or is a dot import; and one that went none,
-	// unless importRebinds says it does.
+	// So an import that came changes no function that was there, unless
+	// importTakes says it does; and one that went none, unless importRebinds
+	// says so.
 	File bool
-	// Directives is true when a //go: directive changed: the file may have
-	// joined or left the build, or embed other files.
+	// Directives is true when a //go: directive changed or acts on
+	// something else (sameDirectives): the file may have joined or left the
+	// build, embed other files or into another variable, or not compile.
 	Directives bool
+	// Constraints is true when an old build constraint (// +build) changed,
+	// came or went, or go vet began or ceased to refuse a comment that
+	// names one (sameConstraints): the file may have joined or left the
+	// build, or the package's tests not run.
+	Constraints bool
 	// Unreadable is true when a version does not parse.
 	Unreadable bool
 }
@@ -103,26 +125,38 @@ func (c GoChange) Empty() bool {
 type goFile struct {
 	pkg string
 	// funcs are the functions' texts by name; receivers the type of each
-	// method by the function's name.
+	// method by the function's name, and pointers the methods of a pointer.
 	funcs      map[string]string
 	receivers  map[string]string
+	pointers   map[string]bool
 	signatures map[string]string
 	// decls are the texts of the package-level constants, variables and
 	// types by name; vars marks the variables, live those whose
 	// initialiser calls or receives (inert), strict those whose initialiser
 	// may run code or fail (inertStrict). impure says, of a live one, why
-	// its initialiser is not pure, "" when it is, and probe marks a pure one
-	// that may still fail (pureInit).
+	// its initialiser is not pure, "" when it is, probe marks a pure one
+	// that may still fail (pureInit), and proto lists those that a proto
+	// file showed to be pure (protoVar).
 	decls  map[string]string
 	vars   map[string]bool
 	live   map[string]bool
 	strict map[string]bool
 	impure map[string]string
 	probe  map[string]bool
+	// valued marks the variables with a value where they are declared.
+	valued map[string]bool
+	proto  []string
 	// imports are the import specs, "name path"; directives the //go:
-	// comment lines.
+	// comment lines, and actsOn those that act on what they stand before,
+	// by what that is (readDirectives).
 	imports    []string
 	directives []string
+	actsOn     map[string]string
+	// constraints are the old build constraints, and refused is true where
+	// go vet stops the package's tests for a comment that names one
+	// elsewhere (oldConstraints).
+	constraints []string
+	refused     bool
 	// idents are the names the file's declarations hold, used or
 	// declared, but for those that follow a selector's dot and those of
 	// its imports: the names that may stand for an import.
@@ -141,6 +175,20 @@ func blankKey(n int) string { return "_#" + strconv.Itoa(n) }
 // blank reports whether a key of goFile.decls is no name any code can use:
 // a blank variable, constant or type.
 func blank(key string) bool { return key == "_" || strings.HasPrefix(key, "_#") }
+
+// gives reports whether the file declares with a value a variable that
+// GoChange.Vars gives by name (varName).
+func (f *goFile) gives(name string) bool {
+	if name != "_" {
+		return f.valued[name]
+	}
+	for key, valued := range f.valued {
+		if valued && blank(key) {
+			return true
+		}
+	}
+	return false
+}
 
 // varName is a variable's name as GoChange.Vars gives it.
 func varName(key string) string {
@@ -164,17 +212,12 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 		return tokens.between(fset.Position(node.Pos()).Offset, fset.Position(node.End()).Offset)
 	}
 	out := &goFile{
-		pkg: file.Name.Name, funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{},
+		pkg: file.Name.Name, funcs: map[string]string{}, receivers: map[string]string{}, pointers: map[string]bool{}, signatures: map[string]string{},
 		decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{},
-		impure: map[string]string{}, probe: map[string]bool{}, idents: map[string]bool{},
+		impure: map[string]string{}, probe: map[string]bool{}, valued: map[string]bool{}, idents: map[string]bool{}, actsOn: map[string]string{},
 	}
-	for _, group := range file.Comments {
-		for _, comment := range group.List {
-			if strings.HasPrefix(comment.Text, "//go:") {
-				out.directives = append(out.directives, strings.TrimSpace(comment.Text))
-			}
-		}
-	}
+	out.readDirectives(src, file, tokens)
+	out.constraints, out.refused = oldConstraints(src, file)
 	for _, spec := range file.Imports {
 		name := ""
 		if spec.Name != nil {
@@ -207,6 +250,7 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 			out.funcs[name] += text(d)
 			if d.Recv != nil && len(d.Recv.List) > 0 {
 				out.receivers[name] = typeName(d.Recv.List[0].Type)
+				_, out.pointers[name] = ast.Unparen(d.Recv.List[0].Type).(*ast.StarExpr)
 				out.signatures[name] = text(d.Type)
 			}
 		case *ast.GenDecl:
@@ -214,6 +258,98 @@ func readGo(src []byte, known *typeResolver) (*goFile, bool) {
 		}
 	}
 	return out, true
+}
+
+// What a //go: directive may act on beside a declaration (goFile.actsOn):
+// the file, right before its package clause; and nothing, which the
+// compiler refuses.
+const (
+	onFile    = "package"
+	onNothing = ""
+)
+
+// readDirectives reads the //go: directives of a file. Most act on what they
+// stand right before alone: the package clause, a function, or the one name
+// of a variable's declaration, by itself or within a group. One that shares
+// its line with code, or stands before anything else (a group, an import, a
+// type, a statement, the end of the file) acts on nothing. A generator's
+// call and a link name act wherever they stand on a line of their own.
+func (f *goFile) readDirectives(src []byte, file *ast.File, tokens tokens) {
+	offset := func(pos token.Pos) int { return int(pos - file.FileStart) }
+	on := map[int]string{offset(file.Package): onFile}
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			on[offset(d.Pos())] = funcName(d)
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				start := d.Pos()
+				if d.Lparen.IsValid() {
+					start = spec.Pos()
+				}
+				if s, ok := spec.(*ast.ValueSpec); ok && len(s.Names) == 1 {
+					on[offset(start)] = s.Names[0].Name
+				}
+			}
+		}
+	}
+	for _, group := range file.Comments {
+		for _, comment := range group.List {
+			if !strings.HasPrefix(comment.Text, "//go:") {
+				continue
+			}
+			text, at := strings.TrimSpace(comment.Text), offset(comment.Pos())
+			f.directives = append(f.directives, text)
+			target := onNothing
+			if placeOf(src, at) != afterCode {
+				switch strings.Fields(text)[0] {
+				case "//go:generate", "//go:linkname":
+					continue
+				}
+				if next := sort.SearchInts(tokens.offsets, at); next < len(tokens.offsets) {
+					target = on[tokens.offsets[next]]
+				}
+			}
+			f.actsOn[target] += text + "\n"
+		}
+	}
+}
+
+// declares reports whether a file has what a directive may act on
+// (readDirectives): every file has a package clause, and room for one that
+// acts on nothing.
+func (f *goFile) declares(target string) bool {
+	_, fn := f.funcs[target]
+	_, decl := f.decls[target]
+	return fn || decl || target == onFile || target == onNothing
+}
+
+// sameDirectives reports whether two versions of a file, was and is, hold
+// the same //go: directives, by their text and by what each acts on. One
+// before a declaration that only one version has came, went or was renamed
+// with it, and the declaration answers for both.
+func sameDirectives(was, is *goFile) bool {
+	if !slices.Equal(was.directives, is.directives) {
+		return false
+	}
+	for _, targets := range []map[string]string{was.actsOn, is.actsOn} {
+		for target := range targets {
+			if was.actsOn[target] != is.actsOn[target] && was.declares(target) && is.declares(target) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// sameConstraints reports whether the old build constraints of two versions
+// of a file, was and is, come to the same, for the go command and for go
+// vet. Beside a //go:build line the go command reads none of them, and go
+// vet asks alone that both say the same: those that went from there change
+// nothing.
+func sameConstraints(was, is *goFile) bool {
+	spare := len(is.constraints) == 0 && strings.Contains(is.actsOn[onFile], "//go:build")
+	return was.refused == is.refused && (spare || slices.Equal(was.constraints, is.constraints))
 }
 
 func readGenDecl(out *goFile, d *ast.GenDecl, text func(ast.Node) string, scope initScope) {
@@ -235,10 +371,15 @@ func readGenDecl(out *goFile, d *ast.GenDecl, text func(ast.Node) string, scope 
 					}
 					out.decls[key] = body
 					out.vars[key] = true
+					out.valued[key] = len(s.Values) > 0
 					out.live[key] = !inert(s, scope.conversions)
 					out.strict[key] = !inertStrict(s, scope)
 					if out.live[key] {
+						answered := scope.types.answered()
 						out.impure[key], out.probe[key] = pureInit(s, scope)
+						if scope.types.answered() > answered {
+							out.proto = append(out.proto, key)
+						}
 					}
 				}
 				continue
@@ -313,9 +454,17 @@ type typeResolver struct {
 	// importedStructs reports whether the workspace package at an import
 	// path declares a name as a struct type.
 	importedStructs func(importPath, name string) bool
+	// gain says why an exported method that a type of the package gained is
+	// a change of the type, "" where it is none; pointer tells a method of
+	// the type's pointer (methodGain).
+	gain func(receiver, method string, pointer bool) string
 	// interfaces reports whether an interface type of the package has a
 	// method of a name (interfaceMethods).
 	interfaces func(name string) bool
+	// went reports whether the package defined a name as a type in the
+	// map's commit and declares it nowhere in the tree under test
+	// (selection.wentFrom).
+	went func(name string) bool
 	// constants, convertible and typeNames report whether the package
 	// declares a name as a constant, as a type a conversion to cannot
 	// fail, or as a type of any kind; the
@@ -330,10 +479,28 @@ type typeResolver struct {
 	// package whose files do not parse (pureNames).
 	funcs         func(name string) (pureFunc, bool)
 	importedFuncs func(importPath, name string) (pureFunc, bool)
+	// carries is set for the tree under test of a plan that carries tests
+	// (Input.Carries): no call of such a function is pure (workspaceCall).
+	carries bool
 	// vars and importedVars return a variable so, of a package's name
 	// that only one of its files declares, as a variable (pureVar).
 	vars         func(name string) (pureVar, bool)
 	importedVars func(importPath, name string) (pureVar, bool)
+	// protos counts the variables a proto file answered for, where proto
+	// files are asked for generated code that is not in the tree
+	// (resolverWithProtos); nil where they are not.
+	protos *protoAnswers
+	// syntax keeps the Go files parsed last (files).
+	syntax *syntaxes
+}
+
+// files are the resolver's Go files parsed last; nil, which keeps none, for a
+// nil resolver.
+func (r *typeResolver) files() *syntaxes {
+	if r == nil {
+		return nil
+	}
+	return r.syntax
 }
 
 // structTypes is the resolver's struct types of the package; nil for a nil
@@ -352,6 +519,13 @@ func (r *typeResolver) interfaceMethod(name string) bool {
 	return r == nil || r.interfaces == nil || r.interfaces(name)
 }
 
+// typeWent reports whether a type went from the package with the change. One
+// of a predeclared name did not, for code may name that still. A nil
+// resolver, or one that cannot tell, says it did not.
+func (r *typeResolver) typeWent(name string) bool {
+	return r != nil && r.went != nil && types.Universe.Lookup(name) == nil && r.went(name)
+}
+
 // interfaceMethods returns the names of the methods the interface types of
 // one package's Go files have: every interface type literal of the files,
 // declared as a type or written in place (a parameter, a type assertion, a
@@ -360,13 +534,13 @@ func (r *typeResolver) interfaceMethod(name string) bool {
 // has the name is itself one of these literals, and one of another package
 // has no unexported method of this package, which can be named nowhere
 // else (a package that this one imports cannot import it back).
-func interfaceMethods(files [][]byte) (map[string]bool, bool) {
+func interfaceMethods(files [][]byte, syntax *syntaxes) (map[string]bool, bool) {
 	names := map[string]bool{}
 	for _, src := range files {
 		if src == nil {
 			continue
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+		file, err := syntax.parse(src)
 		if err != nil {
 			return nil, false
 		}
@@ -612,9 +786,8 @@ func (sc initScope) importOf(name string) string {
 // methods of an interface type, in order, from the text of its declaration
 // parsed again; nil for any other type. An embedded member is named by its
 // type.
-func members(src []byte, name string) []string {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
+func members(src []byte, name string, syntax *syntaxes) []string {
+	file, err := syntax.parse(src)
 	if err != nil {
 		return nil
 	}
@@ -664,11 +837,11 @@ func DiffGo(old, updated []byte) GoChange {
 // a package-level declaration the change left as the base has it (the
 // same text, or none in either: same) landed before the change, whatever
 // differs from the map's commit there; so did an import the base holds as
-// written, and //go: directives the base holds as they are. One the change
-// touched is compared from the map's commit, as any is: what a landing did
-// to it too counts with the change's own.
+// written, and //go: directives and build constraints the base holds as
+// they are. One the change touched is compared from the map's commit, as
+// any is: what a landing did to it too counts with the change's own.
 func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile) GoChange {
-	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}, impure: map[string]string{}, probe: map[string]bool{}}
+	empty := &goFile{funcs: map[string]string{}, receivers: map[string]string{}, signatures: map[string]string{}, decls: map[string]string{}, vars: map[string]bool{}, live: map[string]bool{}, strict: map[string]bool{}, impure: map[string]string{}, probe: map[string]bool{}, valued: map[string]bool{}}
 	before, after := empty, empty
 	if old != nil {
 		file, ok := readGo(old, oldTypes)
@@ -703,7 +876,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 	change.InitChanged = before.funcs["init"] != after.funcs["init"] && !landedFunc("init")
 
 	names := map[string]bool{}
-	fields := map[string]bool{}
+	fields, gone := map[string]bool{}, map[string]bool{}
 	// method notes a method that came, went or changed its signature: code
 	// may select it on a value (a member), and it changes what its type can
 	// do, the interfaces it satisfies. An unexported method can be named in
@@ -720,13 +893,19 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 		if after.funcs[name] != body && !landedFunc(name) {
 			change.Funcs = append(change.Funcs, name)
 			if receiver, isMethod := before.receivers[name]; isMethod {
-				if _, kept := after.funcs[name]; !kept || after.signatures[name] != before.signatures[name] {
+				_, kept := after.funcs[name]
+				switch {
+				case !kept && newTypes.typeWent(receiver):
+					gone[name[strings.LastIndexByte(name, '.')+1:]] = true
+				case !kept || after.signatures[name] != before.signatures[name]:
 					method(receiver, name)
 				}
 			}
 		}
 	}
-	for name := range after.funcs {
+	// In the order of their names: a method that came may leave a note
+	// (onlyGained).
+	for _, name := range slices.Sorted(maps.Keys(after.funcs)) {
 		if _, had := before.funcs[name]; had || landedFunc(name) {
 			continue
 		}
@@ -745,7 +924,13 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 			// type is new with it, and nothing that was there names it.
 			_, declared := after.decls[receiver]
 			_, was := before.decls[receiver]
-			if !declared || was {
+			// Nor so an exported one that nothing which was there can ask
+			// for (methods.go).
+			switch {
+			case declared && !was:
+			case newTypes.onlyGained(name, after.pointers[name]):
+				change.Gained = append(change.Gained, name)
+			default:
 				method(receiver, name)
 			}
 		}
@@ -763,35 +948,52 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 			landedPath[spec[strings.IndexByte(spec, ' ')+1:]] = true
 		}
 	}
+	// renamed is set when an import that came or went gave a name of the file
+	// another meaning.
+	renamed := false
 	for _, spec := range after.imports {
-		local, importPath, _ := strings.Cut(spec, " ")
+		_, importPath, _ := strings.Cut(spec, " ")
 		if !had[importPath] && !landedPath[importPath] {
 			change.Imports = append(change.Imports, strings.Trim(importPath, `"`))
 		}
 		if slices.Contains(before.imports, spec) || old == nil || landedImport(spec) {
 			continue
 		}
-		// An import that came: no function that was there names it, unless
-		// it takes the name of something predeclared or of everything.
-		if local == "" {
-			local = path.Base(strings.Trim(importPath, `"`))
-		}
-		if local == "." || types.Universe.Lookup(local) != nil {
-			change.File = true
-		}
+		renamed = renamed || importTakes(spec, before, oldTypes, newTypes)
 	}
 	for _, spec := range before.imports {
 		// An import that went, or is written otherwise: with a base, one
 		// the base still holds (a landing took the others away).
-		if updated != nil && !slices.Contains(after.imports, spec) && (base == nil || landedImport(spec)) && importRebinds(spec, after, oldTypes, newTypes) {
-			change.File = true
+		if updated != nil && !slices.Contains(after.imports, spec) && (base == nil || landedImport(spec)) {
+			renamed = renamed || importRebinds(spec, after, oldTypes, newTypes)
 		}
 	}
-	if old != nil && updated != nil && !slices.Equal(before.directives, after.directives) && (base == nil || !slices.Equal(base.directives, after.directives)) {
-		change.File, change.Directives = true, true
+	if old != nil && updated != nil {
+		change.Directives = !sameDirectives(before, after) && (base == nil || !sameDirectives(base, after))
+		change.Constraints = !sameConstraints(before, after) && (base == nil || !sameConstraints(base, after))
 	}
+	change.File = renamed || change.Directives || change.Constraints
 
 	pure := pureJudge{change: &change}
+	// variable notes one that Vars lists, by what each version of the file
+	// makes its value of as a process starts; a version may lack it.
+	variable := func(name string) {
+		change.Vars = append(change.Vars, varName(name))
+		change.Live = change.Live || before.live[name] || after.live[name]
+		change.LiveStrict = change.LiveStrict || before.strict[name] || after.strict[name]
+		pure.judge(name, "the initialiser", after)
+		pure.judge(name, "the old initialiser", before)
+	}
+	// Each version is parsed once for the members of all its types.
+	syntax := &syntaxes{}
+	members := func(src []byte, name string) []string { return members(src, name, syntax) }
+	embeds := func(src []byte, name string) bool { return embeds(src, name, syntax) }
+	memberTexts := func(src []byte, typ string) map[string]string {
+		if len(members(src, typ)) == 0 {
+			return nil
+		}
+		return memberTexts(src, typ)
+	}
 	for name, body := range before.decls {
 		now, kept := after.decls[name]
 		if (kept && now == body) || landedDecl(name) {
@@ -801,15 +1003,12 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 			names[name] = true
 		}
 		if before.vars[name] || after.vars[name] {
-			change.Vars = append(change.Vars, varName(name))
-			change.Live = change.Live || before.live[name] || after.live[name]
-			change.LiveStrict = change.LiveStrict || before.strict[name] || after.strict[name]
-			pure.judge(name, "the initialiser", after)
-			pure.judge(name, "the old initialiser", before)
+			variable(name)
 		}
 		// The members of a struct or an interface that changed, went or
 		// came: all of them when their order changed.
 		was, is := members(old, name), members(updated, name)
+		wasText, isText := memberTexts(old, name), memberTexts(updated, name)
 		common := func(of, in []string) []string {
 			return slices.DeleteFunc(slices.Clone(of), func(member string) bool { return !slices.Contains(in, member) })
 		}
@@ -819,10 +1018,14 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 		// or would not now. But for a type that embeds another: there the
 		// name may have been, or now be, the embedded one's member.
 		embedding := embeds(old, name) || embeds(updated, name)
+		noted := fields
+		if newTypes.typeWent(name) {
+			noted = gone
+		}
 		for _, member := range append(append([]string(nil), was...), is...) {
-			before, after := memberText(old, name, member), memberText(updated, name, member)
+			before, after := wasText[member], isText[member]
 			if reordered || (before != after && (embedding || (before != "" && after != ""))) {
-				fields[member] = true
+				noted[member] = true
 			}
 		}
 	}
@@ -837,10 +1040,7 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 			names[name] = true
 		}
 		if after.vars[name] {
-			change.Vars = append(change.Vars, varName(name))
-			change.Live = change.Live || after.live[name]
-			change.LiveStrict = change.LiveStrict || after.strict[name]
-			pure.judge(name, "the initialiser", after)
+			variable(name)
 		}
 	}
 	if change.File {
@@ -860,16 +1060,32 @@ func diffGo(old, updated []byte, oldTypes, newTypes *typeResolver, base *goFile)
 			}
 		}
 	}
+	if renamed {
+		// A variable that kept its text is made anew as a process starts, of
+		// what the file's names stand for now. What it was made of before
+		// counts as it does for one whose text changed: a test may have seen
+		// what that did.
+		for name := range after.vars {
+			if same(before.decls, after.decls, name) {
+				variable(name)
+			}
+		}
+	}
 	for name := range names {
 		change.Names = append(change.Names, name)
 	}
 	for name := range fields {
 		change.Members = append(change.Members, name)
 	}
+	for name := range gone {
+		change.Gone = append(change.Gone, name)
+	}
 	sort.Strings(change.Funcs)
 	sort.Strings(change.Added)
+	sort.Strings(change.Gained)
 	sort.Strings(change.Names)
 	sort.Strings(change.Members)
+	sort.Strings(change.Gone)
 	sort.Strings(change.Imports)
 	change.Vars = sortedSet(change.Vars)
 	change.Impure = pure.first()
@@ -885,12 +1101,26 @@ func same(a, b map[string]string, name string) bool {
 	return had == has && was == is
 }
 
+// likeBase returns the names that one table of two versions of a file (same)
+// holds in the second as in base's, and in the first otherwise.
+func likeBase(before, after, base map[string]string) []string {
+	var names []string
+	for _, table := range []map[string]string{before, after} {
+		for name := range table {
+			if !same(before, after, name) && same(base, after, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
 // landedOnly names what differs between two versions of a file, old and
 // updated, only as the change's base has it (base, see diffGo): the
 // functions, the package-level declarations (a blank variable as "_"),
-// the imports, each "import <spec>", and the //go: directives. It is what
-// landed before the base and is no part of the change. Sorted; nil where a
-// version does not parse.
+// the imports, each "import <spec>", the //go: directives and the build
+// constraints. It is what landed before the base and is no part of the
+// change. Sorted; nil where a version does not parse.
 func landedOnly(old, updated []byte, base *goFile) []string {
 	versions := [2]*goFile{{}, {}}
 	for at, src := range [][]byte{old, updated} {
@@ -905,22 +1135,19 @@ func landedOnly(old, updated []byte, base *goFile) []string {
 	}
 	before, after := versions[0], versions[1]
 	names := map[string]bool{}
-	for _, tables := range [][3]map[string]string{{before.funcs, after.funcs, base.funcs}, {before.decls, after.decls, base.decls}} {
-		for _, table := range tables[:2] {
-			for name := range table {
-				if !same(tables[0], tables[1], name) && same(tables[2], tables[1], name) {
-					names[varName(name)] = true
-				}
-			}
-		}
+	for _, name := range slices.Concat(likeBase(before.funcs, after.funcs, base.funcs), likeBase(before.decls, after.decls, base.decls)) {
+		names[varName(name)] = true
 	}
 	for _, spec := range slices.Concat(before.imports, after.imports) {
 		if has := slices.Contains(after.imports, spec); slices.Contains(before.imports, spec) != has && slices.Contains(base.imports, spec) == has {
 			names["import "+strings.TrimSpace(spec)] = true
 		}
 	}
-	if !slices.Equal(before.directives, after.directives) && slices.Equal(base.directives, after.directives) {
+	if !sameDirectives(before, after) && sameDirectives(base, after) {
 		names["its //go: directives"] = true
+	}
+	if !sameConstraints(before, after) && sameConstraints(base, after) {
+		names["its build constraints"] = true
 	}
 	return slices.Sorted(maps.Keys(names))
 }
@@ -964,6 +1191,35 @@ func importRebinds(spec string, after *goFile, oldTypes, newTypes *typeResolver)
 			bound = true
 		}
 		if !bound && after.idents[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// importTakes reports whether an import of the new version of a file, "name
+// path", that the old version does not have as written changes what code of
+// the old version means that kept its text. Go lets no file import a package
+// under a name that the package of the file declares, and a name an import
+// had is importRebinds' question. What is left is an import that takes the
+// name of something predeclared or, with a dot, of anything; and one that
+// takes a name the old version of the file holds and its package declared
+// then, in this file or another: a declaration that went or was renamed.
+// Code that read a field of the variable limits, or called a method of it,
+// reads the package limits now, and says the same.
+func importTakes(spec string, before *goFile, oldTypes, newTypes *typeResolver) bool {
+	local, quoted, _ := strings.Cut(spec, " ")
+	importPath := strings.Trim(quoted, `"`)
+	named := local
+	if named == "" {
+		named = path.Base(importPath)
+	}
+	if named == "." || types.Universe.Lookup(named) != nil {
+		return true
+	}
+	for _, name := range importNames(local, importPath, newTypes) {
+		_, declared := before.decls[name]
+		if before.idents[name] && (declared || oldTypes != nil && oldTypes.declares(name)) {
 			return true
 		}
 	}
@@ -1038,6 +1294,7 @@ func (p *pureJudge) judge(key, version string, file *goFile) {
 		return
 	}
 	p.change.Probe = p.change.Probe || file.probe[key]
+	p.change.FromProto = p.change.FromProto || slices.Contains(file.proto, key)
 }
 
 // first returns, of the variables in name order, why the first one's
@@ -1056,11 +1313,11 @@ func (p *pureJudge) first() string {
 
 // embeds reports whether the struct or interface type of that name in a
 // file embeds another type.
-func embeds(src []byte, name string) bool {
+func embeds(src []byte, name string, syntax *syntaxes) bool {
 	if src == nil {
 		return false
 	}
-	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+	file, err := syntax.parse(src)
 	if err != nil {
 		return true
 	}
@@ -1087,19 +1344,20 @@ func embeds(src []byte, name string) bool {
 	return found
 }
 
-// memberText returns the tokens of one member of a struct or interface
-// type of a file, empty when the type has none of that name.
-func memberText(src []byte, typ, member string) string {
+// memberTexts returns the tokens of each member of a struct or interface
+// type of a file by the member's name, none when the file has no such type.
+// The file is parsed once for all of them.
+func memberTexts(src []byte, typ string) map[string]string {
 	if src == nil {
-		return ""
+		return nil
 	}
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
 	if err != nil {
-		return ""
+		return nil
 	}
 	tokens := scanTokens(src)
-	found := ""
+	texts := map[string]string{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		spec, ok := n.(*ast.TypeSpec)
 		if !ok || spec.Name.Name != typ {
@@ -1116,19 +1374,19 @@ func memberText(src []byte, typ, member string) string {
 			return false
 		}
 		for _, field := range list.List {
-			named := len(field.Names) == 0 && typeName(field.Type) == member
-			for _, n := range field.Names {
-				named = named || n.Name == member
+			// Its type and its tag: the other names of one line of fields
+			// are not part of it.
+			text := "member " + tokens.between(fset.Position(field.Type.Pos()).Offset, fset.Position(field.End()).Offset)
+			if len(field.Names) == 0 {
+				texts[typeName(field.Type)] = text
 			}
-			if named {
-				// Its type and its tag: the other names of one line of
-				// fields are not part of it.
-				found = "member " + tokens.between(fset.Position(field.Type.Pos()).Offset, fset.Position(field.End()).Offset)
+			for _, n := range field.Names {
+				texts[n.Name] = text
 			}
 		}
 		return false
 	})
-	return found
+	return texts
 }
 
 func sortedSet(values []string) []string {

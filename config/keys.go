@@ -44,7 +44,9 @@ type fullRunKeys struct {
 	Why           text   `yaml:"why"`
 	Selector      bool   `yaml:"selector"`
 	RecordingOnly bool   `yaml:"recordingOnly"`
+	GateOnly      bool   `yaml:"gateOnly"`
 	Except        []text `yaml:"except"`
+	Once          bool   `yaml:"once"`
 }
 
 type toolKeys struct {

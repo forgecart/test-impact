@@ -273,6 +273,42 @@ func TestAChangeNoBuilderReachesIsJudgedByTheTestsThatExecutedIt(t *testing.T) {
 	}
 }
 
+// What a builder meets as it builds is in no test's record. So a method that
+// a type under the paths of a share gains reaches every test that stands on
+// what was built, as any change beyond the bodies of functions does, though
+// nothing asks for a method of its name, the builder names nothing of the type
+// and the holder executed nothing that changed.
+func TestAMethodThatATypeOfASharesCodeGainsReachesAllThatStandOnIt(t *testing.T) {
+	t.Parallel()
+	const (
+		file = "libs/p/p.go"
+		src  = "package p\n\ntype Step struct{ n int }\n\nfunc (s Step) Serve() int { return s.n }\n\nfunc Take() {}\n\nfunc build() {}\n"
+	)
+	rec := func(name string, funcs ...string) testimpact.Recorded {
+		return testimpact.Recorded{Test: testimpact.Test{Package: "e2e/a", Name: name, Passed: true, Millis: int64(len(name))}, Funcs: funcs, Holder: name == ""}
+	}
+	m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+		rec("", file+"#Take", file+"#build"), rec("TestOne", file+"#Take"), rec("TestOther", file+"#Take"), rec("TestNoDatabase", "libs/z/z.go#Z"),
+	}, map[string]testimpact.Package{"e2e/a": {Imports: []string{"libs/p", "libs/z"}}, "libs/p": {}, "libs/z": {}})
+	m.Methods = &testimpact.Methods{Version: testimpact.MethodsVersion}
+	for name, share := range map[string]testimpact.Share{"builders": {Builders: []string{file + "#build"}}, "a holder": {Held: true}} {
+		share.Paths, share.Package, share.Entry, share.Why = []string{"libs/p/"}, "libs/p", file+"#Take", "the database every test copies"
+		cfg := fixtureConfig(t)
+		cfg.Shared = []testimpact.Share{share}
+		plan := selectPlan(t, testimpact.Input{Config: cfg,
+			Map: m, Tests: map[string][]string{"e2e/a": {"TestNoDatabase", "TestOne", "TestOther"}}, Changes: []testimpact.Change{{Path: file, Status: 'M'}},
+			Source: source{old: map[string]string{file: src}, updated: map[string]string{file: src + "\nfunc (s Step) Half() int { return s.n / 2 }\n"}},
+		})
+		var got []string
+		for _, pick := range plan.Picks {
+			got = append(got, pick.Name)
+		}
+		if want := []string{"TestOne", "TestOther"}; !slices.Equal(got, want) {
+			t.Errorf("a share with %s: picked %q, want %q; notes %q", name, got, want, plan.Notes)
+		}
+	}
+}
+
 // A file under the paths of two shares is judged by each: a change only
 // the second's builders reach picks the tests that stand on its state, and
 // not those that stand on the first's.
@@ -308,5 +344,46 @@ func TestAFileOfTwoSharesIsJudgedByEach(t *testing.T) {
 	}
 	if want := []string{"TestGuard", "TestShared"}; !slices.Equal(got, want) {
 		t.Errorf("picked %q, want %q", got, want)
+	}
+}
+
+// The builders' reach is read in both trees: the code of the map's commit built
+// what the recorded tests stood on. A call that the change takes out of a
+// package outside the share's paths still led a builder to what changed with
+// it.
+func TestWhatABuilderReachedAtTheMapsCommitCounts(t *testing.T) {
+	t.Parallel()
+	const (
+		entry  = builderFile + "#server.makeTemplate"
+		quotes = "libs/quotes/quotes.go"
+	)
+	rec := func(name string, funcs ...string) testimpact.Recorded {
+		return testimpact.Recorded{Test: testimpact.Test{Package: "e2e/a", Name: name, Passed: true}, Funcs: funcs}
+	}
+	m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+		rec("TestBuilder", entry, builderFile+"#prepare", quotes+"#Quote", migrateFile+"#Unused"),
+		rec("TestSecond", entry),
+		rec("TestNoDatabase", "libs/z/z.go#Z"),
+	}, nil)
+	cfg := fixtureConfig(t)
+	cfg.Shared = []testimpact.Share{{
+		Paths: []string{"libs/pkg/dbtest/", "libs/pkg/db/"}, Package: "libs/pkg/dbtest", Entry: entry,
+		Builders: []string{entry}, Why: "the template every test process copies",
+	}}
+	old := map[string]string{
+		builderFile: strings.NewReplacer("libs/pkg/db\"", "libs/pkg/db\"\nimport \"example.com/repo/libs/quotes\"", "quote(name)", "quotes.Quote(name)").Replace(builderSrc),
+		quotes:      "package quotes\n\nimport \"example.com/repo/libs/pkg/db\"\n\nfunc Quote(name string) string { return name + db.Unused() }\n",
+		migrateFile: migrateSrc,
+	}
+	updated := treeWith(old, map[string]string{
+		quotes:      "package quotes\n\nfunc Quote(name string) string { return name }\n",
+		migrateFile: edit(t, migrateSrc, `return ""`, `return "x"`),
+	})
+	got, reasons := picked(selectPlan(t, testimpact.Input{
+		Config: cfg, Map: m, Tests: map[string][]string{"e2e/a": {"TestBuilder", "TestNoDatabase", "TestSecond"}},
+		Source: source{old: old, updated: updated}, Changes: changesBetween(old, updated),
+	}))
+	if want := []string{"TestBuilder", "TestSecond"}; !slices.Equal(got, want) {
+		t.Errorf("picked %q (%q), want %q", got, reasons, want)
 	}
 }

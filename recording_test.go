@@ -126,19 +126,20 @@ func TestTheCostsOfAMapAreOfTheTestsTheTreeHas(t *testing.T) {
 	t.Parallel()
 	m := sideBySide()
 	m.Tests = append(m.Tests,
-		testimpact.Test{Package: "e2e/x", Name: "TestFailed", Millis: 50, Read: []string{"a", "b"}},
+		testimpact.Test{Package: "e2e/x", Name: "TestFailed", Millis: 50, Read: []string{"a", "b"}, Executed: []int{0}},
 		testimpact.Test{Package: "e2e/x", Name: "TestLost", Passed: true, ReadsLost: true, Millis: 60},
 		testimpact.Test{Package: "e2e/gone", Name: "TestGone", Passed: true, Millis: 70},
 	)
 	got := m.Costs(map[string][]string{"e2e/x": {"TestWide", "TestNear", "TestAlone", "TestFailed", "TestLost", "TestNew"}})
 	want := map[string]testimpact.Cost{
 		// One of its three files it opened itself; the two others it was
-		// only seen to open beside other tests.
-		"e2e/x TestWide":   {Millis: 900, PeakKiB: 204800, CPUMillis: 450, Reads: 1},
-		"e2e/x TestNear":   {Millis: 300, Alone: true},
-		"e2e/x TestAlone":  {Millis: 100, Reads: 1},
+		// only seen to open beside other tests. The map names no function
+		// that any of them executed but TestFailed.
+		"e2e/x TestWide":   {Millis: 900, PeakKiB: 204800, CPUMillis: 450, Reads: 1, Blank: true},
+		"e2e/x TestNear":   {Millis: 300, Alone: true, Blank: true},
+		"e2e/x TestAlone":  {Millis: 100, Reads: 1, Blank: true},
 		"e2e/x TestFailed": {Millis: 50, Reads: 2, Failed: true},
-		"e2e/x TestLost":   {Millis: 60, Failed: true},
+		"e2e/x TestLost":   {Millis: 60, Failed: true, Blank: true},
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("costs = %+v, want %+v", got, want)
@@ -178,10 +179,8 @@ func TestAFileOpenedBesideOtherTestsSelectsTheTest(t *testing.T) {
 
 // The shards of a recording fold into a map that keeps each test's cost
 // and what it opened beside others; and the map of a landing keeps, of a
-// test recorded again, what either recording saw it open, its own opens
-// for good: a file it opened alone once is its own from then on. A file it
-// was only handed leaves it where this recording shows it to be another
-// test's (TestAFileAnotherTestWasSeenToOpenIsTakenBack).
+// test recorded again, everything either recording saw it open, its own
+// opens for good: a file it opened alone once is its own from then on.
 func TestMergeAndCarryKeepCostsAndWhatWasOpenedBesideOthers(t *testing.T) {
 	t.Parallel()
 	previous := sideBySide()
@@ -209,14 +208,12 @@ func TestMergeAndCarryKeepCostsAndWhatWasOpenedBesideOthers(t *testing.T) {
 		t.Fatalf("Carry: %v", err)
 	}
 	wide := testNamed(t, m, "TestWide")
-	// schemas/a.json was TestNear's, which opened it while TestWide did not
-	// run; the directory no test opened this time, so it may be TestWide's.
-	if want := []string{"e2e/x/testdata/", "e2e/x/testdata/own.json", "schemas/c.json"}; !slices.Equal(wide.Read, want) {
-		t.Errorf("carried TestWide opened %q, want %q: what either recording saw, but for the file that was TestNear's", wide.Read, want)
+	if want := []string{"e2e/x/testdata/", "e2e/x/testdata/own.json", "schemas/a.json", "schemas/c.json"}; !slices.Equal(wide.Read, want) {
+		t.Errorf("carried TestWide opened %q, want %q: what either recording saw", wide.Read, want)
 	}
 	// own.json it opened itself before: seen beside others now, it stays
 	// its own.
-	if want := []string{"e2e/x/testdata/", "schemas/c.json"}; !slices.Equal(wide.ReadBeside, want) {
+	if want := []string{"e2e/x/testdata/", "schemas/a.json", "schemas/c.json"}; !slices.Equal(wide.ReadBeside, want) {
 		t.Errorf("carried TestWide's opens beside others = %q, want %q", wide.ReadBeside, want)
 	}
 	if wide.PeakKiB != 307200 || wide.CPUMillis != 500 || wide.Beside != 1 || wide.Millis != 1000 {
@@ -229,142 +226,8 @@ func TestMergeAndCarryKeepCostsAndWhatWasOpenedBesideOthers(t *testing.T) {
 	if got, want := testNamed(t, m, "TestAlone"), testNamed(t, previous, "TestAlone"); !reflect.DeepEqual(got, want) {
 		t.Errorf("the test that was not recorded again = %+v, want as before, %+v", got, want)
 	}
-	if got, want := m.Costs(tests)["e2e/x TestWide"], (testimpact.Cost{Millis: 1000, PeakKiB: 307200, CPUMillis: 500, Reads: 1}); got != want {
+	if got, want := m.Costs(tests)["e2e/x TestWide"], (testimpact.Cost{Millis: 1000, PeakKiB: 307200, CPUMillis: 500, Reads: 1, Blank: true}); got != want {
 		t.Errorf("the carried map's cost of TestWide = %+v, want %+v", got, want)
-	}
-}
-
-// A file a test was only seen to open beside other tests (Test.ReadBeside)
-// is taken back by a recording that ran the test to its end without it and
-// saw another test of the package open it. Whatever that recording does not
-// show stays: the map before is then all that is known.
-func TestAFileAnotherTestWasSeenToOpenIsTakenBack(t *testing.T) {
-	t.Parallel()
-	const handed = "schemas/a.json"
-	// before is the map before: TestWide was handed the file, or opened it
-	// itself, while TestNear, which always opens it, ran beside it.
-	before := func(own bool) *testimpact.Map {
-		wide := testimpact.Test{Package: "e2e/x", Name: "TestWide", Passed: true, Beside: 1, Read: []string{handed}, ReadBeside: []string{handed}}
-		if own {
-			wide.ReadBeside = nil
-		}
-		return testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
-			{Test: wide},
-			{Test: testimpact.Test{Package: "e2e/x", Name: "TestNear", Passed: true, Beside: 1, Read: []string{handed}, ReadBeside: []string{handed}}},
-		}, nil)
-	}
-	// ran is TestWide as this recording saw it, near a test that opened the
-	// file while it did not run.
-	ran := testimpact.Test{Package: "e2e/x", Name: "TestWide", Passed: true, Beside: 1, Read: []string{"schemas/c.json"}, ReadBeside: []string{"schemas/c.json"}}
-	near := testimpact.Test{Package: "e2e/x", Name: "TestNear", Passed: true, Beside: 1, Read: []string{handed}, ReadBeside: []string{handed}}
-	with := func(test testimpact.Test, change func(*testimpact.Test)) testimpact.Test {
-		change(&test)
-		return test
-	}
-	proxied := func(cfg *testimpact.Config) {
-		cfg.Variants = []testimpact.Variant{{Name: "proxy", Tags: []string{"viaproxy"}}}
-	}
-	cases := []struct {
-		name     string
-		own      bool
-		recorded []testimpact.Test
-		config   func(*testimpact.Config)
-		// held are the variants the map before holds, now those this
-		// recording does.
-		held, now []string
-		want      []string
-		marked    bool
-	}{
-		{name: "another test opened it beside others", recorded: []testimpact.Test{ran, near}},
-		{name: "another test opened it alone", recorded: []testimpact.Test{ran, with(near, func(n *testimpact.Test) { n.Beside, n.ReadBeside = 0, nil })}},
-		{name: "the other test failed", recorded: []testimpact.Test{ran, with(near, func(n *testimpact.Test) { n.Passed = false })}},
-		{
-			name:     "every pass the map before holds was recorded",
-			recorded: []testimpact.Test{ran, near}, config: proxied, held: []string{"proxy"}, now: []string{"proxy"},
-		},
-		{
-			name:     "a pass neither the map before nor this recording holds",
-			recorded: []testimpact.Test{ran, near}, config: proxied,
-		},
-		{
-			name:     "a pass the config no longer declares was not recorded",
-			recorded: []testimpact.Test{ran, near}, held: []string{"proxy"},
-		},
-		{
-			name:     "no test of the package opened it this time",
-			recorded: []testimpact.Test{ran, with(near, func(n *testimpact.Test) { n.Read, n.ReadBeside = nil, nil })},
-			want:     []string{handed}, marked: true,
-		},
-		{
-			name:     "a test of another package opened it",
-			recorded: []testimpact.Test{ran, with(near, func(n *testimpact.Test) { n.Package = "e2e/y" })},
-			want:     []string{handed}, marked: true,
-		},
-		{
-			name:     "it was opened while the test ran again",
-			recorded: []testimpact.Test{with(ran, func(r *testimpact.Test) { r.Read, r.ReadBeside = []string{handed}, []string{handed} }), near},
-			want:     []string{handed}, marked: true,
-		},
-		{
-			name: "the test opened it itself once",
-			own:  true, recorded: []testimpact.Test{ran, near},
-			want: []string{handed},
-		},
-		{
-			name:     "the test failed",
-			recorded: []testimpact.Test{with(ran, func(r *testimpact.Test) { r.Passed = false }), near},
-			want:     []string{handed}, marked: true,
-		},
-		{
-			name:     "the test skipped itself",
-			recorded: []testimpact.Test{with(ran, func(r *testimpact.Test) { r.Skipped = true }), near},
-			want:     []string{handed}, marked: true,
-		},
-		{
-			name:     "opens of the test were lost",
-			recorded: []testimpact.Test{with(ran, func(r *testimpact.Test) { r.ReadsLost = true }), near},
-			want:     []string{handed}, marked: true,
-		},
-		{
-			name:     "the test was not recorded",
-			recorded: []testimpact.Test{near},
-			want:     []string{handed}, marked: true,
-		},
-		{
-			name:     "a pass the map before holds was not recorded",
-			recorded: []testimpact.Test{ran, near}, config: proxied, held: []string{"proxy"},
-			want: []string{handed}, marked: true,
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			cfg := fixtureConfig(t)
-			if c.config != nil {
-				c.config(cfg)
-			}
-			var recorded []testimpact.Recorded
-			for _, test := range c.recorded {
-				recorded = append(recorded, testimpact.Recorded{Test: test})
-			}
-			previous, fresh := before(c.own), testimpact.Build("c1", "e2e", nil, recorded, nil)
-			previous.Variants, fresh.Variants = c.held, c.now
-			tests := map[string][]string{"e2e/x": {"TestWide", "TestNear"}, "e2e/y": {"TestNear"}}
-			m, err := testimpact.Carry(cfg, previous, fresh, false, tests, func(string) bool { return false }, nil)
-			if err != nil {
-				t.Fatalf("Carry: %v", err)
-			}
-			wide := testNamed(t, m, "TestWide")
-			among := func(files []string) []string {
-				return slices.DeleteFunc(slices.Clone(files), func(file string) bool { return file != handed })
-			}
-			if got := among(wide.Read); !slices.Equal(got, c.want) {
-				t.Errorf("TestWide opened %q, %q of it named %s, want %q", wide.Read, got, handed, c.want)
-			}
-			if got := len(among(wide.ReadBeside)) > 0; got != c.marked {
-				t.Errorf("TestWide's opens beside others = %q: %s marked %v, want %v", wide.ReadBeside, handed, got, c.marked)
-			}
-		})
 	}
 }
 
@@ -774,5 +637,25 @@ func TestATestRecordedBesideOthersWeighsItsShare(t *testing.T) {
 	want := map[string]int64{"e2e/host TestAlone": 4000, "e2e/host TestBeside": 2000, "e2e/host TestNew": 3000}
 	if !timed || !maps.Equal(weights, want) {
 		t.Errorf("the weights = %v (timed %v), want %v", weights, timed, want)
+	}
+}
+
+// DealBeside counts what the shards hold already: a package that fits into
+// the part of a shard that is left to it goes there whole, and to the shard
+// that holds least.
+func TestDealBesideCountsWhatTheShardsHold(t *testing.T) {
+	t.Parallel()
+	tests := map[string][]string{"m/a": {"TestOne", "TestTwo"}}
+	weights := map[string]int64{"m/a TestOne": 50, "m/a TestTwo": 50}
+	got := testimpact.DealBeside(tests, weights, []int64{60, 50})
+	if len(got) != 2 || len(got[0]) != 0 || len(got[1]) != 1 || !got[1][0].Holds("TestOne") || !got[1][0].Holds("TestTwo") {
+		t.Errorf("beside 60 and 50 the package of 100 is dealt %+v, want it whole to the second shard", got)
+	}
+	// Alone it is more than half of what there is, and is cut.
+	if got := testimpact.DealBeside(tests, weights, []int64{0, 0}); len(got[0]) != 1 || len(got[1]) != 1 {
+		t.Errorf("with nothing beside it the package is dealt %+v, want a part to each shard", got)
+	}
+	if got := testimpact.DealBeside(tests, weights, nil); got != nil {
+		t.Errorf("over no shard: %+v, want nothing", got)
 	}
 }

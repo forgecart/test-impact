@@ -4,6 +4,7 @@
 package testimpact_test
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -117,6 +118,8 @@ func TestAReachedTestIsNotLeftOut(t *testing.T) {
 		{"N2 a new Go file a package embeds", add("e2e/markers/new.go", "package markers\n"), []string{hold}},
 		{"B2 a changed build constraint", replace("libs/p/e.go", "//go:build linux", "//go:build !linux"), []string{hold, other, task}},
 		{"B2 a changed embed pattern", replace("libs/p/e.go", "//go:embed a/*.sql", "//go:embed b/*.sql"), []string{hold, other, task}},
+		{"B2 an embed directive moved to another variable", replace("libs/p/e.go", "//go:embed a/*.sql\nvar files embed.FS\n", "var files embed.FS\n\n//go:embed a/*.sql\nvar others embed.FS\n"), []string{hold, other, task}},
+		{"B2 an old build constraint that came", replace("libs/p/a.go", "package p\n", "// +build linux\n\npackage p\n"), []string{hold, other, task}},
 		{"B2 a new TestMain in a test file", replace("e2e/team/team_test.go", "package team\n", "package team\n\nfunc TestMain(m *testing.M) { m.Run() }\n"), []string{other, task}},
 		{"B2 a new TestMain in a new test file", add("e2e/team/main_test.go", "package team\n\nfunc TestMain(m *testing.M) { m.Run() }\n"), []string{other, task}},
 		{"B2 a new method on a type", replace("libs/p/t.go", "func UseT", "func (T) String() string { return \"x\" }\n\nfunc UseT"), []string{hold}},
@@ -189,15 +192,56 @@ func TestANewImportPicksOnlyTheBinariesThatDoNotLinkItYet(t *testing.T) {
 		updated[file] = body
 	}
 	updated["libs/p/t.go"] = strings.Replace(tree["libs/p/t.go"], "package p\n", "package p\n\nimport _ \"example.com/driver\"\n", 1)
+	// What libs/p imports has an init function, as text/template does by sync: so
+	// libs/p has its place after the driver, by its name, with the import or
+	// without.
+	updated["/text/template/template.go"] = "package template\n\nfunc init() { println() }\n"
+	updated["/example.com/driver/driver.go"] = "package driver\n\nfunc init() { println() }\n"
 	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
-		Map: m, Tests: tests, Source: source{old: tree, updated: updated}, Changes: []testimpact.Change{{Path: "libs/p/t.go", Status: 'M'}},
+		Map: m, Tests: tests, Source: beyond{source{old: tree, updated: updated}}, Changes: []testimpact.Change{{Path: "libs/p/t.go", Status: 'M'}},
 	})
 	var got []string
 	for _, pick := range plan.Picks {
 		got = append(got, pick.Package+" "+pick.Name)
 	}
 	if want := []string{"e2e/team TestOther", "e2e/team TestTask"}; !slices.Equal(got, want) {
-		t.Errorf("picked %q, want %q: the binary of e2e/host links the driver already", got, want)
+		t.Errorf("picked %q (%q), want %q: the binary of e2e/host links the driver already", got, reasonsOf(plan), want)
+	}
+}
+
+// A test that asks the go command what a package imports opens the
+// package's directory: the files themselves are in the go command's index.
+// It runs for each import a file of the package gains, whatever its own
+// binary links, at the gate and for a recording alike.
+func TestATestThatOpenedAPackagesDirectoryRunsForAnImportThePackageGains(t *testing.T) {
+	t.Parallel()
+	const imports = "whose file libs/i/a.go imports " + mp + "libs/f, which it did not"
+	m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+		passedTest("e2e/a", "TestI", 10, []string{"libs/i/i.go#I"}),
+		{Test: testimpact.Test{Package: "e2e/graph", Name: "TestBeside", Passed: true, Millis: 30, Read: []string{"libs/i/"}, ReadBeside: []string{"libs/i/"}}},
+		passedTest("e2e/graph", "TestI", 30, nil, "libs/i/"),
+		passedTest("e2e/graph", "TestK", 30, nil, "libs/", "libs/k/"),
+	}, nil)
+	m.SetLinked(map[string][]string{"e2e/a": startupLinked, "e2e/graph": {"os/exec"}})
+	src, changes := firstImport(map[string]string{"libs/f/f.go": "package f\n\nconst F = 1\n"}, mp+"libs/f")
+	for _, carries := range []bool{false, true} {
+		plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: testsOf(m), Source: src, Changes: changes, Carries: carries})
+		got, reasons := picksOf(t, plan)
+		want := map[string]string{
+			"e2e/graph TestBeside": "ran beside other tests while the directory libs/i/ was opened, by it or by one of them, " + imports,
+			"e2e/graph TestI":      "opened the directory libs/i/, " + imports,
+		}
+		if !maps.Equal(reasons, want) {
+			t.Errorf("a plan that carries tests = %v: picked %q for %q, want %q", carries, got, reasons, want)
+		}
+		if len(plan.Unreached) != 0 {
+			t.Errorf("a plan that carries tests = %v: %q reached no test, want none: the import reaches the two", carries, plan.Unreached)
+		}
+	}
+	// A file of the package that changed and imports what it did.
+	src.updated["libs/i/a.go"] = strings.Replace(src.old["libs/i/a.go"], "return 1", "return 2", 1)
+	if got, reasons := picksOf(t, selectPlan(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: testsOf(m), Source: src, Changes: changes})); len(got) != 0 {
+		t.Errorf("no import came: picked %q for %q, want none", got, reasons)
 	}
 }
 

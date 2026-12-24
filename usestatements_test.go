@@ -150,8 +150,9 @@ func TestTheStatementsATestSentAddWhatTheyName(t *testing.T) {
 		"TestTruncates": {named: []string{"table public.audit", "table public.lonely", "table public.tasks"}, truncates: []string{"table public.audit", "table public.lonely"}},
 		"TestCalls":     {named: []string{"function public.holds_guard"}},
 		"TestWalker":    {named: []string{"function public.watched_guard"}, catalog: "a statement it sent calls the function public.watched_guard, which builds its statements (EXECUTE)"},
-		// The code's reading of the catalogs comes first.
-		"TestCatalog": {catalog: "a statement of its code reads the catalog (pg_class)"},
+		// Both its code and a statement it sent read the catalogs: what it
+		// sent comes first, for the text of the code is read again each time.
+		"TestCatalog": {catalog: "a statement it sent reads the catalog (pg_class)"},
 		// Code that a string held is masked with it.
 		"TestDo":    {catalog: "a statement it sent runs code that its text masks (DO)"},
 		"TestMakes": {catalog: "a statement it sent runs code that its text masks (CREATE FUNCTION)"},

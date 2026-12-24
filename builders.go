@@ -5,8 +5,6 @@ package testimpact
 
 import (
 	"go/ast"
-	"go/parser"
-	"go/token"
 	"path"
 	"slices"
 	"strconv"
@@ -33,9 +31,10 @@ import (
 // what no name leads to, as the migrations a migrator opens through an
 // fs.FS value), or one a package embeds; for a change beyond the bodies of
 // functions (a declaration, an import, an init function, a variable, a
-// //go: directive, a method that came, went or changed its signature, a
-// version that does not parse); and where the reach cannot be worked out (a
-// builder neither tree declares, a reached file that does not parse).
+// //go: directive, a build constraint, a method that came, went or changed
+// its signature, a version that does not parse); and where the reach cannot
+// be worked out (a builder neither tree declares, a reached file that does
+// not parse).
 //
 // The reach is by name, as a repository's guard that everything the
 // builders reach lies under the share's paths follows it, and wider:
@@ -68,10 +67,11 @@ type builderReach struct {
 
 // reachWalk follows what the builders reach in one tree.
 type reachWalk struct {
-	src  Source
-	cfg  *Config
-	read func(string) []byte
-	out  *builderReach
+	src    Source
+	cfg    *Config
+	read   func(string) []byte
+	syntax *syntaxes
+	out    *builderReach
 	// files are the parsed Go files of each package directory, test files
 	// left out.
 	files map[string][]*reachFile
@@ -101,7 +101,7 @@ func (s *selection) builderReachOf(share Share) *builderReach {
 	}
 	r := &builderReach{seen: map[string]bool{}, selected: map[string]bool{}, types: map[string]bool{}, values: map[string]bool{}}
 	for _, read := range []func(string) []byte{s.in.Source.Old, s.in.Source.New} {
-		w := &reachWalk{src: s.in.Source, cfg: s.in.Config, read: read, out: r,
+		w := &reachWalk{src: s.in.Source, cfg: s.in.Config, read: read, syntax: s.read.syntax, out: r,
 			files: map[string][]*reachFile{}, entered: map[string]bool{}, visited: map[string]bool{}}
 		for _, builder := range share.Builders {
 			file, fn := splitKey(builder)
@@ -134,7 +134,7 @@ func (w *reachWalk) parse(dir string) []*reachFile {
 		if data == nil {
 			continue
 		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), "", data, parser.SkipObjectResolution)
+		parsed, err := w.syntax.parse(data)
 		if err != nil {
 			if w.out.problem == "" {
 				w.out.problem = file + ", which the builders' package or one they reach holds, does not parse"
@@ -370,7 +370,7 @@ func (s *selection) valuesIn(dir string) (map[string]bool, bool) {
 			if data == nil {
 				continue
 			}
-			parsed, err := parser.ParseFile(token.NewFileSet(), "", data, parser.SkipObjectResolution)
+			parsed, err := s.read.syntax.parse(data)
 			if err != nil {
 				values = nil
 				break

@@ -13,8 +13,9 @@ import (
 // The reading is of statements, not of the grammar: each statement is
 // taken by its first words, and of each kind this file knows it takes the
 // object the statement changes and the objects the change hangs new
-// duties on (the tables a new foreign key refers to). A statement of a kind
-// it does not know, or of a known kind in a form it does not know, makes
+// duties on (the tables a new foreign key refers to). Of a statement that
+// makes or alters an object it also keeps the words, for all else the object
+// may refer to (sqlRefers). A statement of a kind it does not know, or of a known kind in a form it does not know, makes
 // the whole file unknown: the selection then runs every test that applied
 // the file, as before this reading existed (dbuse.go).
 
@@ -115,6 +116,21 @@ type sqlHook struct {
 	like     bool
 }
 
+// sqlRefers is a statement that makes or alters an object, as it stands.
+// What the object refers to from then on is among the names of the
+// statement: the tables behind REFERENCES and those a view reads, the type of
+// a column, the functions and the sequences of a default, a check, a policy or
+// an index, the function of a trigger. PostgreSQL refuses to drop these, and
+// to alter some of them, so they reach the tests whose code does (dbuse.go,
+// dbChange). Any name counts, that of a column too: it takes too much rather
+// than too little, and few tests drop or alter anything.
+type sqlRefers struct {
+	// what is the statement, with the object it touches: "CREATE TABLE
+	// archive_notes".
+	what   string
+	tokens []sqlToken
+}
+
 // computedCalls are the functions of the system that touch a relation by
 // the name they are handed: a call whose first argument is no string
 // constant touches a relation no name of the text says.
@@ -135,6 +151,8 @@ type sqlFile struct {
 	// table or a domain that runs when rows are written.
 	writes []sqlWrite
 	hooks  []sqlHook
+	// refers are its statements that make or alter an object.
+	refers []sqlRefers
 	// global says why every test that holds a database runs; full, why
 	// every test runs; unknown, which statement was not understood.
 	global, full, unknown string
@@ -292,9 +310,9 @@ func (f *sqlFile) touch(class byte, role int, name, what string) {
 func (f *sqlFile) statement(c *cursor) {
 	switch {
 	case c.word("create"):
-		f.create(c)
+		f.referring(c, f.create)
 	case c.word("alter"):
-		f.alter(c)
+		f.referring(c, f.alter)
 	case c.word("drop"):
 		f.drop(c)
 	case c.word("comment"):
@@ -325,6 +343,17 @@ func (f *sqlFile) statement(c *cursor) {
 		f.full = "the statement " + head(c.t) + " changes a setting of the session that applies the migrations"
 	default:
 		f.lost(c)
+	}
+}
+
+// referring reads a statement that makes or alters an object by read, and
+// keeps its words where it touches one that read knows (sqlRefers).
+func (f *sqlFile) referring(c *cursor, read func(*cursor)) {
+	before := len(f.refs)
+	read(c)
+	if len(f.refs) > before {
+		touched := f.refs[before]
+		f.refers = append(f.refers, sqlRefers{what: touched.what + " " + touched.name, tokens: c.t})
 	}
 }
 

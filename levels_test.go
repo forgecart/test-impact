@@ -23,7 +23,8 @@ import (
 // plans are the same JSON bytes: no level changes a plan until it narrows
 // a rule. And it selects with each rule at each narrower level on its own,
 // the others at their widest, and fails the test unless every test that
-// plan picks is one the widest plan picks.
+// plan picks is one the widest plan picks, and unless the plan is the same
+// JSON bytes when it is made from what the widest plan read (reading.go).
 func selectPlan(t testing.TB, in testimpact.Input) testimpact.Plan {
 	t.Helper()
 	plan := testimpact.Select(in)
@@ -60,6 +61,17 @@ func selectPlan(t testing.TB, in testimpact.Input) testimpact.Plan {
 			// widest level's.
 			if !maps.Equal(reached, wideReached) {
 				t.Errorf("at %s=%s the tests reached by code are %v, want the widest level's %v", l.Rule, level, slices.Sorted(maps.Keys(reached)), slices.Sorted(maps.Keys(wideReached)))
+			}
+			alone, err := json.Marshal(narrowPlan)
+			if err != nil {
+				t.Fatalf("marshal the plan at %s=%s: %v", l.Rule, level, err)
+			}
+			after, err := json.Marshal(testimpact.SelectAfter(plan, narrow))
+			if err != nil {
+				t.Fatalf("marshal the plan at %s=%s after the widest one: %v", l.Rule, level, err)
+			}
+			if !bytes.Equal(after, alone) {
+				t.Errorf("at %s=%s the plan made from what the widest one read is\n%s\nwant the plan that reads by itself\n%s", l.Rule, level, after, alone)
 			}
 		}
 	}

@@ -115,11 +115,11 @@ func (st *sqlcState) reads(file string) (query, schema bool) {
 // commit hold, in the map's commit too. Elsewhere the two trees have the
 // same config.
 func (s *selection) typed() *sqlcState {
-	if s.sqlc != nil {
-		return s.sqlc
+	if s.read.sqlc != nil {
+		return s.read.sqlc
 	}
 	st := &sqlcState{entries: map[string][]sqlcEntry{}, broken: map[string]string{}}
-	s.sqlc = st
+	s.read.sqlc = st
 	if sqlc := s.in.Config.Generated.Sqlc; sqlc == nil || len(sqlc.ConfigFiles) == 0 {
 		return st
 	}
@@ -250,7 +250,7 @@ func (s *selection) typedQueries(c Change, plan *Plan) bool {
 		}
 	}
 	if len(queryOuts) > 0 {
-		before, after := Queries(s.in.Source.Old(c.Path)), Queries(s.in.Source.New(c.Path))
+		before, after := Queries(s.in.Source.Old(c.Path)), Queries(s.judged(c.Path))
 		for _, out := range sortedSet(queryOuts) {
 			reached = s.queriesOf(c.Path, out, before, after) || reached
 		}

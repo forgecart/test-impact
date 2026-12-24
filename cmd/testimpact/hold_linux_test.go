@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -70,7 +71,12 @@ func TestMain(m *testing.M) {
 //     launcher, in a session of its own as the recorder does, but without
 //     the word of its own end (Pdeathsig), passes the holder's output on
 //     and waits for ever: killed, it ends the holder's input, the holder
-//     ends on its own, and the launcher has outlived its parent untold.
+//     ends on its own, and the launcher has outlived its parent untold;
+//   - ending: as parent, but once its own input ends it stays, as every
+//     process that ends is for a moment, for as long as it is left to: its
+//     first thread ends, by which the kernel says that a process is ending,
+//     the holder's input is closed after that, and the launcher keeps its
+//     parent, since other threads of it go on.
 func fakeKit(role string) int {
 	switch role {
 	case "holds", "stays":
@@ -115,7 +121,7 @@ func fakeKit(role string) int {
 			return 2
 		}
 		waitForEver()
-	case "parent":
+	case "parent", "ending":
 		self, err := os.Executable()
 		if err != nil {
 			return 2
@@ -127,16 +133,40 @@ func fakeKit(role string) int {
 		launcher.Stdout, launcher.Stderr = os.Stdout, os.Stderr
 		// The holder's input is a pipe only this process writes to: it ends
 		// when this process does.
-		if _, err := launcher.StdinPipe(); err != nil {
+		input, err := launcher.StdinPipe()
+		if err != nil {
 			return 2
 		}
 		if err := launcher.Start(); err != nil {
 			fmt.Println("no launcher:", err)
 			return 2
 		}
+		if role == "ending" {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			go func() {
+				waitUntil(time.Minute, func() bool { return !alive(os.Getpid()) })
+				_ = input.Close()
+			}()
+			endFirstThread()
+		}
 		waitForEver()
 	}
 	return 3
+}
+
+// The goroutine that runs TestMain stays on the process's first thread where
+// the role ends that thread: what an init function locks, main runs on.
+func init() {
+	if os.Getenv(kitRole) == "ending" {
+		runtime.LockOSThread()
+	}
+}
+
+// endFirstThread ends the thread it runs on, which is the process's first
+// (init), and leaves the others running: exit(2) as the kernel has it, not
+// exit_group(2), which os.Exit calls.
+func endFirstThread() {
+	_, _, _ = syscall.Syscall(syscall.SYS_EXIT, 0, 0, 0)
 }
 
 // waitForEver waits for ever, on a timer: a process whose every goroutine
@@ -364,13 +394,44 @@ func TestNoRealHolderOutlivesItsRecorder(t *testing.T) {
 // it does when the recorder's end ends its input.
 func TestALauncherThatOutlivesItsRecorderUntoldLeavesNothingRunning(t *testing.T) {
 	t.Parallel()
+	untoldLauncher(t, "parent", func(parent *exec.Cmd, _ io.Closer) {
+		if err := parent.Process.Signal(syscall.SIGKILL); err != nil {
+			t.Fatalf("kill the parent: %v", err)
+		}
+		_ = parent.Wait()
+	})
+}
+
+// The kernel closes the files of a process that ends before it hands its
+// children to a new parent: a holder may have ended by its input's end while
+// its launcher still is the recorder's. That lasts a moment for a recorder,
+// or longer on a busy machine, and for ever here.
+func TestALauncherWhoseRecorderIsStillEndingLeavesNothingRunning(t *testing.T) {
+	t.Parallel()
+	untoldLauncher(t, "ending", func(parent *exec.Cmd, input io.Closer) {
+		_ = input.Close()
+		if !waitUntil(30*time.Second, func() bool { return !alive(parent.Process.Pid) }) {
+			t.Fatalf("the parent's first thread still runs")
+		}
+	})
+}
+
+// untoldLauncher starts this binary as a parent of the role, which starts a
+// holder with a child through a launcher that is not told of its end, has
+// the parent end, and wants nothing of the three left running.
+func untoldLauncher(t *testing.T, role string, end func(parent *exec.Cmd, input io.Closer)) {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatalf("find the test binary: %v", err)
 	}
 	scratch := t.TempDir()
 	parent := exec.Command(self)
-	parent.Env = append(os.Environ(), kitRole+"=parent", kitScratch+"="+scratch)
+	parent.Env = append(os.Environ(), kitRole+"="+role, kitScratch+"="+scratch)
+	input, err := parent.StdinPipe()
+	if err != nil {
+		t.Fatalf("pipe the parent's input: %v", err)
+	}
 	out, err := parent.StdoutPipe()
 	if err != nil {
 		t.Fatalf("pipe the parent's output: %v", err)
@@ -405,13 +466,10 @@ func TestALauncherThatOutlivesItsRecorderUntoldLeavesNothingRunning(t *testing.T
 	if !alive(holder) || !alive(launcher) || !alive(child) {
 		t.Fatalf("holder %d, launcher %d, child %d running: %v, %v, %v; want all three while the parent runs", holder, launcher, child, alive(holder), alive(launcher), alive(child))
 	}
-	if err := parent.Process.Signal(syscall.SIGKILL); err != nil {
-		t.Fatalf("kill the parent: %v", err)
-	}
-	_ = parent.Wait()
+	end(parent, input)
 	for name, pid := range map[string]int{"holder": holder, "launcher": launcher, "child": child} {
 		if !waitUntil(30*time.Second, func() bool { return !alive(pid) }) {
-			t.Errorf("the %s (%d) still runs 30 s after its parent was killed", name, pid)
+			t.Errorf("the %s (%d) still runs 30 s after its parent's end", name, pid)
 		}
 	}
 	if got, err := os.ReadFile(filepath.Join(scratch, "mark")); err != nil || string(got) != "input ended\n" {
