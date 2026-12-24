@@ -78,7 +78,7 @@ What the reader does:
 - It adds them. A test's names are those of its code and those of its statements together: a statement can add a name, and never take one away.
 - A name handed over as a string is masked with the string: `nextval('orders_id_seq')` and `nextval($1)` name nothing. Where a string constant of the test's code holds the name, the code still names it.
 - A statement that starts with `TRUNCATE` truncates the tables it names, as one of the code does.
-- A statement that starts with `DROP` or `ALTER` drops or alters the objects it names, as one of the code does. Its test also runs for a migration that makes something refer to one of these, such as a foreign key to the table or a view that reads it: PostgreSQL may then refuse the statement.
+- A statement that starts with `DROP` drops the objects it names, and one that starts with `ALTER` alters the object whose name follows, not what it adds to that, as one of the code does. Its test also runs for a migration that makes something refer to one of these, such as a foreign key to the table or a view that reads it: PostgreSQL may then refuse the statement.
 - A statement that reads the system catalogs (`pg_class`, `information_schema` and the like), calls a function of the catalog that reads them or builds its statements, or runs code a string holds (`DO`, `CREATE FUNCTION`, `CREATE PROCEDURE`), whose text the mask hid, makes the test run for every changed migration, as such a statement of its code does.
 - The names add to the counts, and stand for no count: where the counts may miss something, such as what the shards of a distributed database read and its coordinator does not count, set `unsure` as before.
 

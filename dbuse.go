@@ -801,8 +801,8 @@ type DBUse struct {
 	// a function the test executed or in its own test code, or in a
 	// statement the kit saw it send (statements); Truncates the tables
 	// among them that a TRUNCATE names, and Alters the objects among them
-	// that a DROP or an ALTER names (NameUse), which a record of an earlier
-	// version lacks.
+	// that a DROP drops or an ALTER alters (NameUse), which a record of an
+	// earlier version lacks.
 	Named     []string `json:"named,omitempty"`
 	Truncates []string `json:"truncates,omitempty"`
 	Alters    []string `json:"alters,omitempty"`
