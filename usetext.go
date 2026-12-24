@@ -404,8 +404,8 @@ func (ix *textIndex) testsOf(dir string) *testText {
 		}
 		return all
 	}
-	structs := structTypes(sources(tests))
-	own, _ := ownTypes(tests, others, nil)
+	structs := structTypes(sources(tests), nil)
+	own, _ := ownTypes(tests, others, nil, nil)
 	for _, f := range slices.Concat(tests, others) {
 		if linkedAside(f) != "" {
 			own = nil
@@ -450,7 +450,7 @@ func (ix *textIndex) testsOf(dir string) *testText {
 		return types
 	}
 	t.aside = own == nil
-	implied, parsed := interfaceMethods(sources(others))
+	implied, parsed := interfaceMethods(sources(others), nil)
 	for _, f := range files {
 		t.made, t.blank = append(t.made, f.made...), append(t.blank, f.blank...)
 		for _, units := range []map[string]*textUnit{f.decls, f.types} {

@@ -5,7 +5,6 @@ package testimpact
 
 import (
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"path"
 	"strconv"
@@ -55,8 +54,7 @@ func FindUses(src []byte, importPath, pkg string, same bool, names, members map[
 // tree under test, which pureInit asks of a Live initialiser; nil knows
 // nothing of it.
 func findUses(src []byte, importPath, pkg string, same bool, names, members map[string]bool, isStruct func(string) bool, known *typeResolver) (Uses, bool) {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
+	file, err := known.files().parse(src)
 	if err != nil {
 		return Uses{}, false
 	}
@@ -296,13 +294,13 @@ func (k nilConversions) runsNothing(call *ast.CallExpr) bool {
 // not generic. A name some file declares as any other type (another build
 // of the package may) is left out, and a file that does not parse adds
 // nothing.
-func structTypes(files [][]byte) map[string]bool {
+func structTypes(files [][]byte, syntax *syntaxes) map[string]bool {
 	structs, other := map[string]bool{}, map[string]bool{}
 	for _, src := range files {
 		if src == nil {
 			continue
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+		file, err := syntax.parse(src)
 		if err != nil {
 			continue
 		}
