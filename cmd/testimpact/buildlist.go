@@ -42,7 +42,7 @@ var moduleFiles = []string{"go.mod", "go.sum", "go.work", "go.work.sum"}
 func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.BuildList {
 	var changed []testimpact.Change
 	for _, c := range changes {
-		if base := path.Base(c.Path); base == "go.mod" || base == "go.sum" {
+		if saysVersions(c) {
 			changed = append(changed, c)
 		}
 	}
@@ -86,7 +86,7 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 		}
 		before, err := beyondRequirements(c.Path, src.Old(c.Path), uses, src.Old)
 		if err != nil {
-			return problem("it did not parse at the map's commit")
+			return problem("it did not parse before the change")
 		}
 		after, err := beyondRequirements(c.Path, src.New(c.Path), uses, src.New)
 		if err != nil {
@@ -98,7 +98,7 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 	}
 	old, err := resolve(g, src, true)
 	if err != nil {
-		return problem("the versions of the map's commit could not be resolved without the network (" + firstLine(err) + ")")
+		return problem("the versions before the change could not be resolved without the network (" + firstLine(err) + ")")
 	}
 	head, err := resolve(g, src, false)
 	if err != nil {
@@ -138,6 +138,12 @@ func (t *trees) held(file string) []byte {
 		}
 	}
 	return t.New(file)
+}
+
+// saysVersions reports whether a changed file is one that buildList reads.
+func saysVersions(c testimpact.Change) bool {
+	base := path.Base(c.Path)
+	return base == "go.mod" || base == "go.sum"
 }
 
 // firstLine is the first line of an error's text.

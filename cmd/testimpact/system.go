@@ -158,11 +158,18 @@ func (s *system) blob(ctx context.Context, root, rev, file string) ([]byte, erro
 		return nil, err
 	}
 	header, err := s.stdout.ReadString('\n')
+	// An answer that repeats the name holds the line ends of the name too.
+	for left := strings.Count(file, "\n"); err == nil && left > 0 && strings.HasPrefix(header, rev+":"); left-- {
+		var rest string
+		rest, err = s.stdout.ReadString('\n')
+		header += rest
+	}
 	if err != nil {
 		return nil, fail.Wrap(err, codeGit, "git cat-file --batch -z gave no answer for "+rev+":"+file)
 	}
-	// "<object> <type> <size>", or "<name> missing".
-	if strings.HasSuffix(header, " missing\n") {
+	// "<object> <type> <size>", or "<name> missing". A submodule is no file
+	// either: git answers "<object> submodule", and an older one "missing".
+	if strings.HasSuffix(header, " missing\n") || strings.HasSuffix(header, " submodule\n") {
 		return nil, nil
 	}
 	fields := strings.Fields(header)

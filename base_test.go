@@ -324,12 +324,14 @@ func TestWhatLandedBeforeTheBaseInAFileTheChangeTouchesIsNoPartOfTheChange(t *te
 			want:   []string{"e2e/flows TestMessage"},
 		},
 		{
+			// The change brings back what the landing took away, Other among
+			// it: every test whose record is older than its code runs.
 			name:   "a base that does not hold the file",
 			gone:   []string{file},
 			head:   map[string]string{file: edit(landed, ownMessage...)},
 			since:  []testimpact.Change{{Path: file, Status: 'D'}},
 			change: []testimpact.Change{{Path: file, Status: 'M'}},
-			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage", "e2e/flows TestRun"},
+			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage", "e2e/flows TestOther", "e2e/flows TestRun"},
 		},
 		{
 			name:   "a base that does not parse",
@@ -342,13 +344,15 @@ func TestWhatLandedBeforeTheBaseInAFileTheChangeTouchesIsNoPartOfTheChange(t *te
 		{
 			// The landing brought a dot import that shell.Run names Base
 			// of; the change takes it away and declares a Base of its own,
-			// which shell.Run, as written at the base, now calls.
+			// which shell.Run, as written at the base, now calls. That the
+			// import is gone takes back what landed: every record is older
+			// than that.
 			name:   "a change that takes away an import a landing brought, whose name a function still names",
 			base:   map[string]string{file: edit(at, "import \"strings\"\n", "import (\n\t. \"path\"\n\t\"strings\"\n)\n", "g.dir + strings", "Base(g.dir) + strings")},
 			head:   map[string]string{file: edit(at, "g.dir + strings", "Base(g.dir) + strings") + "\nfunc Base(dir string) string { return dir }\n"},
 			since:  []testimpact.Change{{Path: file, Status: 'M'}},
 			change: []testimpact.Change{{Path: file, Status: 'M'}},
-			want:   []string{"e2e/flows TestBoth", "e2e/flows TestRun"},
+			want:   []string{"e2e/flows TestBoth", "e2e/flows TestMessage", "e2e/flows TestOther", "e2e/flows TestRun"},
 		},
 		{
 			// A dot import may give any name of the file another meaning:
