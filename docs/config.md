@@ -736,6 +736,9 @@ Every test that executed code generated from the file runs, and every test of a 
 - a landing changed the file too and the change's base cannot be read, or code that landed since the map's commit can meet what changed;
 - the generated code is [shared](#shared), or the map is imported.
 
+Where the repository commits the generated code, its Go files change with the `.proto` file and are judged as any others.
+The raw descriptor in them is read as a process starts, so every test whose binary links the package runs, as [`startup`](levels.md) has it.
+
 A test that meets what changed in a way no text shows is left out: through a library that reads the registry of its own accord, by a name that is read from a file or put together from parts, by reflection on a Go value of which no function it executed names the type, or in a program that no recording follows, such as a container.
 
 When its `go_package` names no directory of the workspace, nothing says which code it makes, and every test runs.

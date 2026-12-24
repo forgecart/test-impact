@@ -331,7 +331,6 @@ func (r *routes) read(d protofile.Declared, file string, of *protoChange) {
 		}
 	case "service":
 		if changed {
-			r.changed[name] = true
 			for _, way := range []string{"Services", "Methods", "Parent"} {
 				r.ways[way] = true
 			}

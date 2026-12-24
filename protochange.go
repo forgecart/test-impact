@@ -73,11 +73,12 @@ import (
 // that read what was generated as a text (textReaders).
 //
 // None of this reads the generated code. A repository may commit it, and then
-// its changed Go files are judged as any others are, or a job may make it, and
-// then the map holds the functions of the code made at the map's commit and
-// nothing in the tree has them. So a function is told by its name alone, and by
-// the declarations of the file at the map's commit and now: whichever of the
-// two the map was recorded with, its function is found.
+// its changed Go files are judged as any others are: the raw descriptor in them
+// is read as a process starts, and reaches every binary that links the package.
+// Or a job may make it, and then the map holds the functions of the code made at
+// the map's commit and nothing in the tree has them. So a function is told by
+// its name alone, and by the declarations of the file at the map's commit and
+// now: whichever of the two the map was recorded with, its function is found.
 
 // protoChange is what a changed proto file does to the code generated from it.
 type protoChange struct {
