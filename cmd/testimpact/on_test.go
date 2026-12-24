@@ -639,13 +639,19 @@ func TestTheLevelsDocIsLinkedAndTheCommandsHaveRows(t *testing.T) {
 	}
 }
 
-// Each testimpact call docs/levels.md sketches names a command and flags
-// that command has.
-func TestTheLevelsDocNamesTheRealFlags(t *testing.T) {
+// Each testimpact call that docs/levels.md and docs/after-merge.md sketch names
+// a command and flags that command has.
+func TestTheDocsNameTheRealFlags(t *testing.T) {
 	t.Parallel()
-	doc := string(mustRead(t, filepath.Join("..", "..", "docs", "levels.md")))
+	for _, name := range []string{"docs/levels.md", "docs/after-merge.md"} {
+		namesRealFlags(t, name, string(mustRead(t, filepath.Join("..", "..", filepath.FromSlash(name)))))
+	}
+}
+
+func namesRealFlags(t *testing.T, doc, text string) {
+	t.Helper()
 	calls := 0
-	for _, line := range strings.Split(strings.ReplaceAll(doc, "\\\n", " "), "\n") {
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\\\n", " "), "\n") {
 		at := strings.Index(line, "testimpact ")
 		if at < 0 || !strings.Contains(line[at:], " -") {
 			continue
@@ -658,7 +664,7 @@ func TestTheLevelsDocNamesTheRealFlags(t *testing.T) {
 		var usage bytes.Buffer
 		_ = command(context.Background(), []string{name, "-h"}, world{getenv: func(string) string { return "" }}, io.Discard, &usage)
 		if usage.Len() == 0 {
-			t.Errorf("docs/levels.md calls testimpact %s, which prints no flags", name)
+			t.Errorf("%s calls testimpact %s, which prints no flags", doc, name)
 			continue
 		}
 		calls++
@@ -668,11 +674,11 @@ func TestTheLevelsDocNamesTheRealFlags(t *testing.T) {
 				continue
 			}
 			if !strings.Contains(usage.String(), "\n  "+flag+" ") && !strings.Contains(usage.String(), "\n  "+flag+"\n") {
-				t.Errorf("docs/levels.md calls testimpact %s %s, a flag it does not have", name, flag)
+				t.Errorf("%s calls testimpact %s %s, a flag it does not have", doc, name, flag)
 			}
 		}
 	}
 	if calls < 8 {
-		t.Errorf("docs/levels.md sketches %d testimpact calls with flags, want the map workflow's and the gate's", calls)
+		t.Errorf("%s sketches %d testimpact calls with flags, want those of its workflows", doc, calls)
 	}
 }
