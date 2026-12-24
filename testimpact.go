@@ -1072,6 +1072,9 @@ func Merge(shards []*Map) (*Map, error) {
 	}
 	m.Catalog = joinCatalogs(catalogs...)
 	m.Catalogs = joinKindCatalogs(kinds)
+	for _, name := range m.databases() {
+		m.catalogOf(name).unread(shards, name)
+	}
 	return m, nil
 }
 

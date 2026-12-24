@@ -63,8 +63,8 @@ type textUnit struct {
 	idents []string
 	pairs  [][2]string
 	// selected are the names it selects, those of the fields and the methods
-	// of a value among them, and names all the names in its text; only a unit
-	// of a test file has them.
+	// of a value among them, and names all the names in its text, which only a
+	// unit of a test file has. The unit of a type has its idents alone.
 	selected, names []string
 }
 
@@ -84,7 +84,8 @@ type textFile struct {
 	// types are the types of a test file by name, and aliases the type that
 	// each alias among them stands for, where a method may be declared on it
 	// (carriesMethods). made are its variables whose initialisers call or
-	// receive (inert), and blank those of them that have no name.
+	// receive (inert), but for those with a blank name among their names,
+	// which are in blank.
 	types       map[string]*textUnit
 	aliases     map[string]string
 	made, blank []*textUnit
@@ -104,6 +105,9 @@ func (ix *textIndex) readText(dir string, parsed parsedFile, structs func(name s
 		return f
 	}
 	f.pkg = file.Name.Name
+	// known are the names that are certain. Any other import's is taken from
+	// its path, and the package may have another.
+	known := map[string]string{}
 	for _, imp := range file.Imports {
 		target, err := strconv.Unquote(imp.Path.Value)
 		if err != nil {
@@ -114,15 +118,16 @@ func (ix *textIndex) readText(dir string, parsed parsedFile, structs func(name s
 		case !inWorkspace:
 		case imp.Name == nil && inner == dir:
 			// An external test package: its own name says the package's.
-			f.imports[strings.TrimSuffix(f.pkg, "_test")] = inner
+			known[strings.TrimSuffix(f.pkg, "_test")] = inner
 		case imp.Name == nil:
 			f.imports[path.Base(target)] = inner
 		case imp.Name.Name == ".":
 			f.dots = append(f.dots, inner)
 		default:
-			f.imports[imp.Name.Name] = inner
+			known[imp.Name.Name] = inner
 		}
 	}
+	maps.Copy(f.imports, known)
 	test := structs != nil
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
@@ -138,28 +143,33 @@ func (ix *textIndex) readText(dir string, parsed parsedFile, structs func(name s
 			}
 			f.funcs[funcName(d)] = unit
 		case *ast.GenDecl:
+			var value *textUnit
 			for _, spec := range d.Specs {
 				switch s := spec.(type) {
 				case *ast.ValueSpec:
-					unit := f.unit(s, test)
-					named := false
+					// A constant without a type and a value repeats those of
+					// the one before.
+					if value == nil || s.Type != nil || len(s.Values) > 0 {
+						value = f.unit(s, test)
+					}
+					blank := false
 					for _, name := range s.Names {
-						f.decls[name.Name] = unit
-						named = named || name.Name != "_"
+						f.decls[name.Name] = value
+						blank = blank || name.Name == "_"
 					}
 					switch {
 					case !test || d.Tok != token.VAR || inert(s, nilConversions{isStruct: structs, bare: true}):
-					case named:
-						f.made = append(f.made, unit)
+					case blank:
+						f.blank = append(f.blank, value)
 					default:
-						f.blank = append(f.blank, unit)
+						f.made = append(f.made, value)
 					}
 				case *ast.TypeSpec:
 					if test {
-						// No statement: the string constants of a type are
-						// the tags of its fields.
-						unit := f.unit(s, test)
-						unit.literals = nil
+						// It sends no statement and calls nothing: its string
+						// constants are the tags of fields, and of its names
+						// those of types lead on, not those of fields.
+						unit := &textUnit{file: f, idents: f.unit(s, test).idents}
 						f.types[s.Name.Name] = unit
 						if s.Assign.IsValid() && carriesMethods(s) {
 							// The names it holds are its own and the type's.
@@ -196,8 +206,8 @@ func (f *textFile) unit(decl ast.Node, test bool) *textUnit {
 			}
 		case *ast.SelectorExpr:
 			// What it selects is a declaration of an import, or a field or a
-			// method of a value: a name of the file's own package only where
-			// an external test package imports that.
+			// method of a value: it names one of the file's own package only
+			// where an external test package imports that.
 			given[x.Sel] = true
 			if pkg, ok := x.X.(*ast.Ident); ok {
 				if dir, ok := f.imports[pkg.Name]; ok && dir == f.dir {
@@ -206,9 +216,7 @@ func (f *textFile) unit(decl ast.Node, test bool) *textUnit {
 					unit.pairs = append(unit.pairs, [2]string{pkg.Name, x.Sel.Name})
 				}
 			}
-			if test {
-				unit.selected = append(unit.selected, x.Sel.Name)
-			}
+			unit.selected = append(unit.selected, x.Sel.Name)
 		case *ast.Ident:
 			if test {
 				unit.names = append(unit.names, x.Name)
@@ -228,17 +236,27 @@ func (f *textFile) unit(decl ast.Node, test bool) *textUnit {
 // function, a constant, a variable and a type are named wherever their name
 // stands by itself, whichever of the two packages declares them.
 //
-// A method is not named so: its name stands behind a value, and may be that
-// of any other type's method, or of a declaration of another package. But a
-// method runs on a value of its type, and a value of a type that the test
-// files alone define (ownTypes) comes from code of theirs that names the type,
-// or that leads to such code. So the method is reached (textWalk.reaches) where
-// the walk has met the name of its type and either
+// A name that is selected is that of a field or a method of a value, or of a
+// declaration of another package. A field may hold a function, a constant or a
+// variable of its own name. The text that put it there has that name by
+// itself, so the walk comes to it there, unless that text ran before the test:
+// a selected name leads to what that has met (startOf). It also leads to a
+// constant or a variable of the package's other code, which code anywhere may
+// have put into a field.
 //
-//   - the method's own name, selected on anything, or
-//   - a method that code outside the test files may call without that: an
-//     exported one, through an interface or by reflection, or one an
+// A method runs on a value of its type. A value of a type that the test files
+// alone define (ownTypes) comes from a text of theirs that holds the type's
+// name, or that leads to such a text; one that ran before the test counts, and
+// a constant without a type has the text of the one it repeats. So a method of
+// such a type is reached where the name of the type has been met, and either
+//
+//   - the text of the walk selects its own name, on anything
+//     (textWalk.selects), or
+//   - other code may call it (textWalk.lends): a text that ran before and
+//     selects its name, or code outside the test files, which may call an
+//     exported one, through an interface or by reflection, and one that an
 //     interface type of the package's own code has a method of the name of.
+//     Nothing says that such code does call it.
 //
 // A method declared on an alias is one of the type that the alias stands for.
 //
@@ -248,9 +266,12 @@ func (f *textFile) unit(decl ast.Node, test bool) *textUnit {
 // its bare name, wherever a text the walk goes through has it. So are all
 // methods of a package with a file that does not parse, or that may bind a
 // name to any symbol (linkedAside): what its types are, and who makes a value
-// of one, is not known.
+// of one, is not known. There a selected name leads to every declaration of
+// that name.
 type testText struct {
 	dir string
+	// aside is set for such a package.
+	aside bool
 	// named are the functions, constants, variables and types, by name;
 	// funcs the functions among them.
 	named, funcs map[string][]*textUnit
@@ -420,7 +441,7 @@ func (ix *textIndex) testsOf(dir string) *testText {
 			of, alias := aliases[pkg+"."+name]
 			switch {
 			case slices.Contains(types, name):
-			case own[pkg+"."+name], alias && !coded[name]:
+			case own[pkg+"."+name], alias && !coded[name] && own != nil:
 				types, queue = append(types, name), append(queue, of...)
 			default:
 				return nil
@@ -428,6 +449,7 @@ func (ix *textIndex) testsOf(dir string) *testText {
 		}
 		return types
 	}
+	t.aside = own == nil
 	implied, parsed := interfaceMethods(sources(others))
 	for _, f := range files {
 		t.made, t.blank = append(t.made, f.made...), append(t.blank, f.blank...)
@@ -457,11 +479,13 @@ func (ix *textIndex) testsOf(dir string) *testText {
 	return t
 }
 
-// textWalk is a walk over the text of a package's test files: the objects it
-// found, and the names it came by: those it met by themselves, those that
-// were selected, and all.
+// textWalk is a walk over the text of a package's test files, and the names it
+// came by: those it met by themselves, those that were selected, and all.
 type textWalk struct {
-	found                *textNames
+	// found are the objects named by the text that the walk goes through, and
+	// lent those named by what only other code may call (lends, startOf) and by
+	// what that leads to: the test may not run it.
+	found, lent          *textNames
 	met, selected, names map[string]bool
 	// before is a walk whose names count as met; nil for none.
 	before *textWalk
@@ -475,22 +499,30 @@ func (w *textWalk) hasSelected(name string) bool {
 	return w != nil && (w.selected[name] || w.before.hasSelected(name))
 }
 
-// reaches reports whether the names the walk has met lead to the method
-// (testText).
-func (w *textWalk) reaches(m *textMethod) bool {
+// selects reports whether the text of the walk itself leads to the method by
+// its name (testText).
+func (w *textWalk) selects(m *textMethod) bool {
 	if m.types == nil {
 		return w.names[m.name]
 	}
+	return w.selected[m.name] && slices.ContainsFunc(m.types, w.hasMet)
+}
+
+// lends reports whether other code may call the method on a value that the
+// text of the walk makes: code outside the test files, or a text that ran
+// before and selects its name (testText).
+func (w *textWalk) lends(m *textMethod) bool {
 	return (m.called || w.hasSelected(m.name)) && slices.ContainsFunc(m.types, w.hasMet)
 }
 
 // walk goes from the units start of a package's test files to what they
-// name, and so on. The names that the walk before met, whose text this one
-// does not count, are met here as well: a value of a type that one names may
-// run a method the other names.
-func (ix *textIndex) walk(t *testText, start []*textUnit, before *textWalk) *textWalk {
+// name, and so on, and then from the units lent and the methods that are lent
+// on the way. The names that the walk before met, whose text this one does not
+// count, are met here as well: a value of a type that one names may run a
+// method the other names, and a field may hold what that has put into it.
+func (ix *textIndex) walk(t *testText, start, lent []*textUnit, before *textWalk) *textWalk {
 	ix.walks++
-	w := &textWalk{found: newTextNames(), met: map[string]bool{}, selected: map[string]bool{}, names: map[string]bool{}, before: before}
+	w := &textWalk{found: newTextNames(), lent: newTextNames(), met: map[string]bool{}, selected: map[string]bool{}, names: map[string]bool{}, before: before}
 	decls := ix.read(t.dir)
 	seen := map[*textUnit]bool{}
 	var queue []*textUnit
@@ -504,68 +536,85 @@ func (ix *textIndex) walk(t *testText, start []*textUnit, before *textWalk) *tex
 	}
 	methods := func(among []*textMethod) {
 		for _, m := range among {
-			if w.reaches(m) {
+			if w.selects(m) {
 				add([]*textUnit{m.unit})
+			} else if w.lends(m) {
+				lent = append(lent, m.unit)
 			}
 		}
 	}
-	for add(start); len(queue) > 0; queue = queue[1:] {
-		unit := queue[0]
-		w.found.add(ix.own(unit))
-		if unit.file.dir != t.dir {
-			// A declaration of another package names nothing here.
-			add(ix.next(unit))
-			continue
-		}
-		for _, name := range unit.idents {
-			if !w.met[name] {
-				w.met[name] = true
-				add(decls[name])
-				add(t.named[name])
-				methods(t.byType[name])
+	add(start)
+	for into := w.found; ; into = w.lent {
+		for ; len(queue) > 0; queue = queue[1:] {
+			unit := queue[0]
+			into.add(ix.own(unit))
+			if unit.file.dir != t.dir {
+				// A declaration of another package names nothing here.
+				add(ix.next(unit))
+				continue
 			}
-		}
-		for _, name := range unit.selected {
-			if !w.selected[name] {
-				w.selected[name] = true
-				methods(t.byName[name])
+			for _, name := range unit.idents {
+				if !w.met[name] {
+					w.met[name] = true
+					add(decls[name])
+					add(t.named[name])
+					methods(t.byType[name])
+				}
 			}
-		}
-		for _, name := range unit.names {
-			if !w.names[name] {
-				w.names[name] = true
-				methods(t.byName[name])
+			for _, name := range unit.selected {
+				if !w.selected[name] {
+					w.selected[name] = true
+					add(decls[name])
+					if t.aside || before.hasMet(name) {
+						add(t.named[name])
+					}
+					methods(t.byName[name])
+				}
 			}
+			for _, name := range unit.names {
+				if !w.names[name] {
+					w.names[name] = true
+					methods(t.byName[name])
+				}
+			}
+			add(ix.imported(unit))
 		}
-		add(ix.imported(unit))
+		if len(lent) == 0 {
+			return w
+		}
+		add(lent)
+		lent = nil
 	}
-	return w
 }
 
 // startOf returns the walk over what every test of the package runs before
 // its own function, or may run whatever its function names:
 //
-//   - each init function, TestMain, and an initialiser that calls or receives
-//     for a variable without a name;
+//   - each init function and TestMain;
+//   - an initialiser that calls or receives where a name of its specification
+//     is blank, which no test can name;
 //   - each method that code outside the test files may call and whose type is
 //     not the test files' own: a value of it may come from any code (as
 //     testRefs.lent has it);
 //   - the methods that any other initialiser leads to which calls or receives:
 //     it may hand such code a value of each type it names. What else it names
 //     is not counted, for it says more of the tests that name its variable
-//     than of every test.
+//     than of every test. A test that selects a name it has met reaches the
+//     declaration of that name (walk).
+//
+// All but the first are lent.
 func (ix *textIndex) startOf(t *testText) *textWalk {
 	if t.start != nil {
 		return t.start
 	}
-	before := ix.walk(t, t.made, nil)
-	start := slices.Concat(t.whole, t.blank, t.funcs["TestMain"], t.funcs["init"])
+	before := ix.walk(t, t.made, nil, nil)
+	lent := slices.Clone(t.blank)
 	for _, m := range t.methods {
-		if m.called && m.types == nil || before.reaches(m) {
-			start = append(start, m.unit)
+		if m.called && m.types == nil || before.selects(m) || before.lends(m) {
+			lent = append(lent, m.unit)
 		}
 	}
-	t.start = ix.walk(t, start, before)
+	t.start = ix.walk(t, slices.Concat(t.whole, t.funcs["TestMain"], t.funcs["init"]), lent, before)
 	return t.start
 }
 
@@ -607,12 +656,16 @@ func (ix *textIndex) own(unit *textUnit) *textNames {
 
 // next returns the constants and variables a unit names: those of its own
 // package, its test files left out, by their name, and those of others
-// (imported).
+// (imported). A name that is selected counts too: it may be that of a field
+// into which an initialiser has put one, and no recording holds what the
+// initialiser of a variable names.
 func (ix *textIndex) next(unit *textUnit) []*textUnit {
 	var found []*textUnit
 	decls := ix.read(unit.file.dir)
-	for _, name := range unit.idents {
-		found = append(found, decls[name]...)
+	for _, names := range [][]string{unit.idents, unit.selected} {
+		for _, name := range names {
+			found = append(found, decls[name]...)
+		}
 	}
 	return append(found, ix.imported(unit)...)
 }
@@ -821,9 +874,14 @@ func nameUse(cfg *Config, m *Map, src TextSource) *textIndex {
 	setup, reads := map[string]bool{}, map[string]string{}
 	for at, fnKey := range m.Funcs {
 		why := lookup(at).catalog
-		if file, _ := splitKey(fnKey); why != "" && cfg.setupCode(file) {
-			setup[fnKey] = true
-		} else if why != "" {
+		file, _ := splitKey(fnKey)
+		switch {
+		case cfg.setupCode(file):
+			if why != "" {
+				setup[fnKey] = true
+			}
+		case why != "" || ix.files[file] == nil:
+			// "" for a function whose file is not there to read.
 			reads[fnKey] = why
 		}
 	}
@@ -850,13 +908,14 @@ func nameUse(cfg *Config, m *Map, src TextSource) *textIndex {
 		// The SQL files it opened itself, which it may have run. A file it
 		// was only handed because it was opened while the test ran beside
 		// other tests (Test.ReadBeside) may be another test's, or its own:
-		// the record cannot tell. What such a file names is taken wherever
-		// a name can only add to what runs the test, which is everywhere
-		// but one place: a test on the shared database whose record names
-		// nothing runs for every migration, and names it may not owe to its
-		// own code would have it judged by them alone. There the handed
-		// names are added to names of the test's own, and never stand in
-		// their place.
+		// the record cannot tell. Nor can the text of the package's test
+		// files tell of a method that is lent whether the test runs it
+		// (textWalk). What these name is taken wherever a name can only add
+		// to what runs the test, which is everywhere but one place: a test
+		// on the shared database whose record names nothing runs for every
+		// migration, and names it may not owe to its own code would have it
+		// judged by them alone. There the handed names are added to names of
+		// the test's own, and never stand in their place.
 		var handed []*textNames
 		for _, file := range t.Read {
 			if strings.HasSuffix(file, ".sql") {
@@ -875,8 +934,14 @@ func nameUse(cfg *Config, m *Map, src TextSource) *textIndex {
 		// every test of the package runs first.
 		code := ix.testsOf(t.Package)
 		start := ix.startOf(code)
+		own := ix.walk(code, code.funcs[t.Name], nil, start)
 		use.add(start.found)
-		use.add(ix.walk(code, code.funcs[t.Name], start).found)
+		use.add(own.found)
+		for _, lent := range []*textNames{start.lent, own.lent} {
+			// That it reads the catalogs only adds to what runs the test.
+			use.catalog = first(use.catalog, lent.catalog)
+			handed = append(handed, lent)
+		}
 		// The statements the kit saw it send: their names are its own, as
 		// those of its code are.
 		sent := newTextNames()

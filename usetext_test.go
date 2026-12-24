@@ -207,7 +207,10 @@ func TestResult(t *testing.T) { made().count() }
 
 func TestBoth(t *testing.T) { each(fake{}, made()) }
 
-type world struct{ store fake }
+type world struct {
+	rows  int
+	store fake
+}
 
 func TestInAField(t *testing.T) { var w world; w.store.count() }
 
@@ -263,6 +266,45 @@ func TestExpression(t *testing.T) { fake.count(fake{}); (*fake).clear(&fake{}) }
 func TestTable(t *testing.T) { steps[0]() }
 `)},
 		map[string]string{"TestValue": "tasks", "TestExpression": "actors tasks", "TestTable": "actors"},
+	},
+	{
+		"constants without a type and a value, which repeat those of the last one that has them",
+		map[string]string{"a_test.go": goFile("shop", `type rule int
+
+func (rule) clear() { pg.Exec("DELETE FROM actors") }
+
+type other int
+
+func (other) clear() { pg.Exec("DELETE FROM audit") }
+
+const (
+	plain       = iota
+	keyed  rule = iota
+	named
+	_
+	last
+	apart other = iota
+	next
+)
+
+const (
+	first = "DELETE FROM tasks"
+	second
+)
+
+func TestNamed(t *testing.T) { named.clear() }
+
+func TestLast(t *testing.T) { last.clear() }
+
+func TestNext(t *testing.T) { next.clear() }
+
+func TestText(t *testing.T) { pg.Exec(second) }
+
+func TestOfTheCode(t *testing.T) { pg.Exec("DELETE FROM " + kept) }
+
+func TestNeither(t *testing.T) { _ = plain }
+`), "held.go": "package shop\n\nconst (\n\tHeld = \"holds\"\n\tkept\n)\n"},
+		map[string]string{"TestNamed": "actors", "TestLast": "actors", "TestNext": "audit", "TestText": "tasks", "TestOfTheCode": "holds", "TestNeither": ""},
 	},
 	{
 		"generic types and functions",
@@ -389,9 +431,9 @@ func TestShadow(t *testing.T) { fake := other{}; fake.count() }
 		map[string]string{
 			"a_test.go":       goFile("shop", "func TestMade(t *testing.T) { made().count() }\n"),
 			"b_test.go":       goFile("shop", "func made() *fake { return &shared }\n\nvar shared fake\n"),
-			"c_test.go":       goFile("shop", "type fake struct{}\n\nfunc (f *fake) count() { pg.Exec(\"DELETE FROM \" + f.table()) }\n"),
-			"d_linux_test.go": goFile("shop", "func (*fake) table() string { return \"actors\" }\n"),
-			"d_other_test.go": "//go:build !linux\n\n" + goFile("shop", "func (*fake) table() string { return \"tasks\" }\n"),
+			"c_test.go":       goFile("shop", "type fake struct{}\n\nfunc (f *fake) count() { pg.Exec(\"DELETE FROM \" + f.held()) }\n"),
+			"d_linux_test.go": goFile("shop", "func (*fake) held() string { return \"actors\" }\n"),
+			"d_other_test.go": "//go:build !linux\n\n" + goFile("shop", "func (*fake) held() string { return \"tasks\" }\n"),
 		},
 		map[string]string{"TestMade": "actors tasks"},
 	},
@@ -434,6 +476,69 @@ func TestQuiet(t *testing.T) {}
 		map[string]string{"TestRunsIt": "actors", "TestQuiet": "actors"},
 	},
 	{
+		"what an initialiser hands on by a method that a test file gives a type of the package, for every test",
+		map[string]string{"a_test.go": goFile("shop", `type double struct{}
+
+func (double) Run() { pg.Exec("DELETE FROM actors") }
+
+func (s *Store) enrol() bool { return Register(double{}) }
+
+var enrolled = (&Store{}).enrol()
+
+func TestRunsIt(t *testing.T) { RunRegistered() }
+
+func TestQuiet(t *testing.T) {}
+`)},
+		map[string]string{"TestRunsIt": "actors", "TestQuiet": "actors"},
+	},
+	{
+		"a function, a constant and a variable that an initialiser puts into fields of their names, for the tests that select them",
+		map[string]string{"a_test.go": goFile("shop", `type till struct {
+	empty       func()
+	rows, lines string
+}
+
+func fill(h *till, run func(), one, other string) bool {
+	h.empty, h.rows, h.lines = run, one, other
+	return true
+}
+
+var open = &till{}
+
+var filled = fill(open, empty, rows, lines)
+
+func empty() { pg.Exec("DELETE FROM actors") }
+
+const rows = "tasks"
+
+var lines = "audit"
+
+func TestFunction(t *testing.T) { open.empty() }
+
+func TestConstant(t *testing.T) { pg.Exec("DELETE FROM " + open.rows) }
+
+func TestVariable(t *testing.T) { pg.Exec("DELETE FROM " + open.lines) }
+
+func TestNeither(t *testing.T) { _ = open }
+`)},
+		map[string]string{"TestFunction": "actors", "TestConstant": "tasks", "TestVariable": "audit", "TestNeither": ""},
+	},
+	{
+		"a constant that the package's code puts into a field of its name as the process starts, for the tests that select it",
+		map[string]string{
+			"a_test.go": goFile("shop", `func TestHeld(t *testing.T) {
+	for _, s := range All {
+		pg.Exec("DELETE FROM " + s.table)
+	}
+}
+
+func TestNeither(t *testing.T) { _ = All }
+`),
+			"shop.go": "package shop\n\nconst table = \"holds\"\n\ntype Store struct{ table string }\n\nvar All []*Store\n\nvar added = add(&Store{table: table})\n\nfunc add(s *Store) bool { All = append(All, s); return true }\n",
+		},
+		map[string]string{"TestHeld": "holds", "TestNeither": ""},
+	},
+	{
 		"what an initialiser names itself, for the tests that name its variable",
 		map[string]string{"a_test.go": goFile("shop", `func listed(all ...string) []string { return all }
 
@@ -464,6 +569,22 @@ func TestRunsIt(t *testing.T) { RunRegistered() }
 func TestQuiet(t *testing.T) {}
 `)},
 		map[string]string{"TestRunsIt": "actors tasks", "TestQuiet": "actors tasks"},
+	},
+	{
+		"what the initialiser of a variable without a name calls beside one with a name, for every test",
+		map[string]string{"a_test.go": goFile("shop", `var ready, _ = true, prepare()
+
+var _, open = check(), true
+
+func prepare() error { pg.Exec("DELETE FROM actors"); return nil }
+
+func check() error { pg.Exec("DELETE FROM tasks"); return nil }
+
+func TestReady(t *testing.T) { _ = ready }
+
+func TestQuiet(t *testing.T) {}
+`)},
+		map[string]string{"TestReady": "actors tasks", "TestQuiet": "actors tasks"},
 	},
 	{
 		"a value that an init function hands to the code under test, for every test",
@@ -589,9 +710,13 @@ func TestInterface(t *testing.T) { var r interface{ reset() } = &Store{}; r.rese
 
 func TestVariable(t *testing.T) { reset := 1; _ = reset }
 
+type till struct{ reset func() }
+
+func TestType(t *testing.T) { opened(); _ = till{} }
+
 func TestNeither(t *testing.T) { opened() }
 `)},
-		map[string]string{"TestDrives": "actors audit", "TestSelects": "actors audit tasks", "TestInterface": "actors audit tasks", "TestVariable": "actors audit tasks", "TestNeither": "actors audit"},
+		map[string]string{"TestDrives": "actors audit", "TestSelects": "actors audit tasks", "TestInterface": "actors audit tasks", "TestVariable": "actors audit tasks", "TestType": "actors audit", "TestNeither": "actors audit"},
 	},
 	{
 		"a method that a test file gives a type of the package, which hands the code under test a value of a test type",
@@ -622,10 +747,19 @@ func All() {
 		map[string]string{"TestQuiet": "actors"},
 	},
 	{
-		"methods of a package that binds a name aside, by their names",
+		"methods of a package that binds a name aside, by their names, and functions by a name that is selected",
 		map[string]string{
-			"a_test.go": goFile("shop", "type fake struct{}\n\nfunc (fake) count() { pg.Exec(\"DELETE FROM actors\") }\n\nfunc newFake() any { return fake{} }\n\nfunc TestCounts(t *testing.T) { Kept().count() }\n"),
-			"shop.go":   "package shop\n\nimport _ \"unsafe\"\n\n//go:linkname kept example.com/repo/e2e/shop.newFake\nfunc kept() any\n\nfunc Kept() interface{ count() } { return kept().(interface{ count() }) }\n",
+			"a_test.go": goFile("shop", "type fake struct{}\n\nfunc (fake) count() { pg.Exec(\"DELETE FROM actors\") }\n\nfunc newFake() any { return fake{} }\n\nfunc empty() { pg.Exec(\"DELETE FROM tasks\") }\n\nfunc TestCounts(t *testing.T) { Kept().count() }\n\nfunc TestEmpties(t *testing.T) { Held.empty() }\n"),
+			"shop.go":   "package shop\n\nimport _ \"unsafe\"\n\n//go:linkname kept example.com/repo/e2e/shop.newFake\nfunc kept() any\n\n//go:linkname emptied example.com/repo/e2e/shop.empty\nfunc emptied()\n\nvar Held = struct{ empty func() }{emptied}\n\nfunc Kept() interface{ count() } { return kept().(interface{ count() }) }\n",
+		},
+		map[string]string{"TestCounts": "actors", "TestEmpties": "actors tasks"},
+	},
+	{
+		"a method of two names, each of which is an alias of the other in one build, in a package that binds a name aside",
+		map[string]string{
+			"a_test.go":       "package shop\n\nimport (\n\t\"testing\"\n\t_ \"unsafe\"\n\n\t\"example.com/repo/libs/pg\"\n)\n\nfunc (one) count() { pg.Exec(\"DELETE FROM actors\") }\n\n//go:linkname kept example.com/repo/e2e/shop.newOne\nfunc kept() any\n\nfunc TestCounts(t *testing.T) { kept().(interface{ count() }).count() }\n",
+			"b_linux_test.go": "package shop\n\ntype one = two\n\ntype two struct{}\n\nfunc newOne() any { return one{} }\n",
+			"b_other_test.go": "//go:build !linux\n\npackage shop\n\ntype one struct{}\n\ntype two = one\n\nfunc newOne() any { return two{} }\n",
 		},
 		map[string]string{"TestCounts": "actors"},
 	},
@@ -693,6 +827,25 @@ func TestNeither(t *testing.T) { fake{}.hidden(); _ = shop.Store{} }
 		map[string]string{"TestByItsName": "actors", "TestByAnother": "actors"},
 	},
 	{
+		"packages whose names are not the last elements of their paths, beside one that has such a name",
+		map[string]string{
+			"export_test.go":    goFile("shop", "func Prepare() { pg.Exec(\"DELETE FROM actors\") }\n"),
+			"a_test.go":         "package shop_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/repo/e2e/shop\"\n\t\"example.com/repo/libs/shop\"\n)\n\nfunc TestBefore(t *testing.T) { shop.Prepare(); till.Open() }\n",
+			"b_test.go":         "package shop_test\n\nimport \"example.com/repo/libs/shop\"\n\nimport (\n\t\"testing\"\n\n\t\"example.com/repo/e2e/shop\"\n)\n\nfunc TestAfter(t *testing.T) { shop.Prepare(); till.Open() }\n",
+			"c_test.go":         "package shop_test\n\nimport (\n\t\"testing\"\n\n\tshop \"example.com/repo/libs/names\"\n\t\"example.com/repo/libs/pg\"\n\t\"example.com/repo/libs/shop\"\n)\n\nfunc TestGiven(t *testing.T) { pg.Exec(\"DELETE FROM \" + shop.Tasks); till.Open() }\n",
+			"libs/shop/till.go": "package till\n\nfunc Open() {}\n",
+		},
+		map[string]string{"TestBefore": "actors", "TestAfter": "actors", "TestGiven": "tasks"},
+	},
+	{
+		"a test of the package and one of its external test package that share a name",
+		map[string]string{
+			"a_test.go": goFile("shop", "func TestSame(t *testing.T) { pg.Exec(\"DELETE FROM actors\") }\n"),
+			"b_test.go": goFile("shop_test", "func TestSame(t *testing.T) { pg.Exec(\"DELETE FROM tasks\") }\n"),
+		},
+		map[string]string{"TestSame": "actors tasks"},
+	},
+	{
 		"constants of the package, and of another by a dot import and by its path",
 		map[string]string{
 			"a_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t. \"example.com/repo/libs/names\"\n\t\"example.com/repo/libs/pg\"\n)\n\nfunc TestDot(t *testing.T) { pg.Exec(\"DELETE FROM \" + Tasks) }\n",
@@ -709,7 +862,7 @@ func TestNeither(t *testing.T) { fake{}.hidden(); _ = shop.Store{} }
 		map[string]string{"TestType": "actors", "TestFunction": "tasks"},
 	},
 	{
-		"a name selected on a value is no function, constant or variable of the package",
+		"a name selected on a value is no function, constant or variable of the test files, and may be one of the package's code",
 		map[string]string{"a_test.go": goFile("shop", `type plan struct{ prepare func(); rows string }
 
 func prepare() { pg.Exec("DELETE FROM actors") }
@@ -721,13 +874,15 @@ func TestField(t *testing.T) { p := plan{}; _ = p.prepare; pg.Exec("SELECT 1" + 
 func TestGiven(t *testing.T) { plan{prepare: prepare}.prepare() }
 
 func TestStore(t *testing.T) { _ = (&Store{}).actors }
+
+func TestOfTheCode(t *testing.T) { _ = (&Store{}).table }
 `)},
-		map[string]string{"TestField": "", "TestGiven": "actors", "TestStore": ""},
+		map[string]string{"TestField": "", "TestGiven": "actors", "TestStore": "", "TestOfTheCode": "holds"},
 	},
 	{
-		"the tags of a struct's fields are no statements",
-		map[string]string{"a_test.go": goFile("shop", "type row struct{ ID int `check:\"delete from actors\"` }\n\nfunc TestRow(t *testing.T) { _ = row{} }\n")},
-		map[string]string{"TestRow": ""},
+		"the tags of a struct's fields and the length of an array are no statements",
+		map[string]string{"a_test.go": goFile("shop", "type row struct{ ID int `check:\"delete from actors\"` }\n\ntype rows [len(names.Tasks)]row\n\nfunc TestRow(t *testing.T) { _ = row{} }\n\nfunc TestRows(t *testing.T) { _ = rows{} }\n")},
+		map[string]string{"TestRow": "", "TestRows": ""},
 	},
 }
 
@@ -776,29 +931,46 @@ func methodTree(files map[string]string) textSource {
 	return tree
 }
 
-// namesOf returns what the code of each test of the tree names: its tables
-// by their names without the schema, sorted, each test with a database of
-// its own.
-func namesOf(t *testing.T, tree textSource) map[string]string {
+// usesOf returns what the code of each test of the tree says of its use of
+// the database, where the kit wrote the line of it.
+func usesOf(t *testing.T, tree textSource, line testimpact.UseLine) map[string]*testimpact.DBUse {
 	t.Helper()
-	var recorded []testimpact.Recorded
-	for _, file := range slices.Sorted(maps.Keys(tree)) {
+	// Two tests of a name, one of the package and one of its external test
+	// package, are recorded as one.
+	recorded := map[string]testimpact.Recorded{}
+	for file, text := range tree {
 		if !strings.HasSuffix(file, "_test.go") {
 			continue
 		}
-		for _, name := range testimpact.ParseFuncs([]byte(tree[file])).Names() {
+		for _, name := range testimpact.ParseFuncs([]byte(text)).Names() {
 			if strings.HasPrefix(name, "Test") && name != "TestMain" {
-				recorded = append(recorded, testimpact.Recorded{Test: testimpact.Test{Package: path.Dir(file), Name: name, Passed: true, DB: &testimpact.DBUse{}}})
+				recorded[name] = testimpact.Recorded{Test: testimpact.Test{Package: path.Dir(file), Name: name, Passed: true, DB: testimpact.FoldUse([]testimpact.UseLine{line})}}
 			}
 		}
 	}
 	fixture, _ := dbFixture()
-	m := testimpact.Build("c0", "e2e", nil, recorded, nil)
+	m := testimpact.Build("c0", "e2e", nil, slices.Collect(maps.Values(recorded)), nil)
 	m.Catalog = fixture.Catalog
 	testimpact.NameUse(fixtureConfig(t), m, tree)
-	names := map[string]string{}
+	uses := map[string]*testimpact.DBUse{}
 	for _, test := range m.Tests {
-		names[test.Name] = strings.ReplaceAll(strings.Join(test.DB.Named, " "), "table public.", "")
+		uses[test.Name] = test.DB
+	}
+	return uses
+}
+
+// tablesOf returns the names of tables by themselves, without the schema.
+func tablesOf(named []string) string {
+	return strings.ReplaceAll(strings.Join(named, " "), "table public.", "")
+}
+
+// namesOf returns what the code of each test of the tree names: its tables,
+// sorted, each test with a database of its own.
+func namesOf(t *testing.T, tree textSource) map[string]string {
+	t.Helper()
+	names := map[string]string{}
+	for name, use := range usesOf(t, tree, testimpact.UseLine{Database: "test_1"}) {
+		names[name] = tablesOf(use.Named)
 	}
 	return names
 }
@@ -810,6 +982,69 @@ func TestAMethodOfATestFileIsReachedThroughItsType(t *testing.T) {
 			t.Parallel()
 			if got := namesOf(t, methodTree(c.files)); !maps.Equal(got, c.want) {
 				t.Errorf("the tests name\n%q, want\n%q", got, c.want)
+			}
+		})
+	}
+}
+
+// A test on the shared database runs for every migration while its record names
+// nothing, and is judged by its names alone once it has one. So what only other
+// code may call never stands alone: nothing says that the test runs it. Beside
+// a name that the test's own text gives it counts, as on a database of the
+// test's own, and that it reads the catalogs always counts.
+func TestWhatOnlyOtherCodeMayCallNeverStandsAlone(t *testing.T) {
+	t.Parallel()
+	const quiet = "\n\nfunc TestQuiet(t *testing.T) {}\n\nfunc TestNames(t *testing.T) { pg.Exec(\"DELETE FROM lonely\") }\n"
+	for _, c := range []struct{ name, body, test, want string }{
+		{
+			"a method that a test file gives a type of the package",
+			"func (s *Store) Empty() { pg.Exec(\"DELETE FROM actors\") }", "", "actors",
+		},
+		{
+			"what such a method leads to",
+			"func (s *Store) Empty() { empty() }\n\nfunc empty() { made().count() }\n\ntype fake struct{}\n\nfunc (fake) count() { pg.Exec(\"DELETE FROM actors\") }\n\nfunc made() fake { return fake{} }", "", "actors",
+		},
+		{
+			"a method of a type that the test hands to the code under test",
+			"type double struct{}\n\nfunc (double) Run() { pg.Exec(\"DELETE FROM actors\") }", "Drive(double{})", "actors",
+		},
+		{
+			"what an initialiser hands to the code under test",
+			"type double struct{}\n\nfunc (double) Run() { pg.Exec(\"DELETE FROM actors\") }\n\nvar given = Register(double{})", "", "actors",
+		},
+		{
+			"what init hands to the code under test",
+			"type double struct{}\n\nfunc (double) Run() { pg.Exec(\"DELETE FROM actors\") }\n\nfunc init() { Register(double{}) }", "", "actors",
+		},
+		{
+			"what the initialiser of a variable without a name calls",
+			"var _ = prepare()\n\nfunc prepare() bool { pg.Exec(\"DELETE FROM actors\"); return true }", "", "actors",
+		},
+		{
+			"a method by the name of a type that a type of the test holds",
+			"type fake struct{}\n\nfunc (fake) File() { pg.Exec(\"DELETE FROM actors\") }\n\ntype held struct{ *os.File }", "_ = held{}; Drive(fake{})", "actors",
+		},
+		{
+			"a method that a function calls which an initialiser has kept for the test",
+			"type fake struct{}\n\nfunc (fake) count() { pg.Exec(\"DELETE FROM actors\") }\n\nvar steps []func(any)\n\nvar kept = keep(func(value any) { value.(interface{ count() }).count() })\n\nfunc keep(step func(any)) bool { steps = append(steps, step); return true }", "steps[0](fake{})", "actors",
+		},
+		{
+			"a method that a function calls which init has kept for the test",
+			"type fake struct{}\n\nfunc (fake) count() { pg.Exec(\"DELETE FROM actors\") }\n\nvar steps []func(any)\n\nfunc init() { steps = append(steps, func(value any) { value.(interface{ count() }).count() }) }", "steps[0](fake{})", "actors",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			tree := methodTree(map[string]string{"a_test.go": goFile("shop", c.body+quiet+"\nfunc TestRuns(t *testing.T) { "+c.test+" }\n\nfunc TestRunsAndNames(t *testing.T) { "+c.test+"; pg.Exec(\"DELETE FROM tasks\") }\n")})
+			own, shared := usesOf(t, tree, testimpact.UseLine{Database: "test_1"}), usesOf(t, tree, testimpact.UseLine{Database: "shared", Shared: true})
+			if got := tablesOf(own["TestRuns"].Named); got != c.want {
+				t.Errorf("on a database of its own TestRuns names %q, want %q", got, c.want)
+			}
+			if got := tablesOf(shared["TestRuns"].Named); got != "" {
+				t.Errorf("on the shared database TestRuns names %q, want nothing", got)
+			}
+			if got, want := tablesOf(shared["TestRunsAndNames"].Named), c.want+" tasks"; got != want {
+				t.Errorf("on the shared database TestRunsAndNames names %q, want %q", got, want)
 			}
 		})
 	}

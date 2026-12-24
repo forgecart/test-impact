@@ -154,8 +154,9 @@ import (
 //   - a test without one named statement runs for every migration and
 //     fixture, as one whose use is not known: its recording held no
 //     catalog to read the names against, because no test recorded with it
-//     took a database of its own. So does every test that holds a database
-//     in a map without a catalog at all.
+//     took a database of its own. So does one whose only names are of what it
+//     may not have run (nameUse), and every test that holds a database in a
+//     map without a catalog at all.
 //
 // In such a map Seed is no use that tells one test from another: the kit
 // applies the fixtures once to the shared database and copies the same
@@ -235,7 +236,8 @@ type Catalog struct {
 	// read the system catalogs (NameUse).
 	SetupReads []string `json:"setupReads,omitempty"`
 	// CodeReads are the other functions of a recording whose statements read
-	// them, by key, each with the mark it gives a test (DBUse.Catalog). Carry
+	// them, by key, each with the mark it gives a test (DBUse.Catalog), and
+	// those whose text the recording has not read, with "" (unread). Carry
 	// asks them whether the mark of the record before still stands
 	// (stillReads), and leaves them out of the map it makes. nil in a
 	// recording of an earlier version, which does not say.
@@ -277,6 +279,30 @@ func joinCatalogs(catalogs ...*Catalog) *Catalog {
 		}
 	}
 	return joined
+}
+
+// unread adds to what a recording's catalog of a database says of the code the
+// functions whose text none of its shards has read against it. A shard in which
+// no test held the database has no catalog of it, and reads no text (nameUse).
+func (c *Catalog) unread(shards []*Map, database string) {
+	if c == nil || c.CodeReads == nil {
+		return
+	}
+	read := map[string]bool{}
+	for _, shard := range shards {
+		if shard.catalogOf(database) != nil {
+			for _, key := range shard.Funcs {
+				read[key] = true
+			}
+		}
+	}
+	for _, shard := range shards {
+		for _, key := range shard.Funcs {
+			if !read[key] {
+				c.CodeReads[key] = ""
+			}
+		}
+	}
 }
 
 // joined returns the catalog as the map that Carry makes holds it: without
@@ -483,20 +509,20 @@ type ranBefore struct {
 // the test sent once is one it may send again.
 //
 // It also stays where the recording has not read all of that code
-// (ranBefore.unread), and where it does not say what the code reads: c is nil
-// where it lacks a pass that the map before holds.
+// (ranBefore.unread, Catalog.unread), and where it does not say what the code
+// reads: c is nil where it lacks a pass that the map before holds.
 func (c *Catalog) stillReads(mark string, ran ranBefore) string {
 	if !strings.HasPrefix(mark, markOfCode) || c == nil || c.CodeReads == nil || ran.unread {
 		return mark
 	}
 	for _, key := range ran.funcs {
-		if why := c.CodeReads[key]; why != "" {
-			return why
+		if why, told := c.CodeReads[key]; told {
+			return first(why, mark)
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(c.CodeReads)) {
 		if file, _ := splitKey(key); slices.Contains(ran.lost, path.Dir(file)) {
-			return c.CodeReads[key]
+			return first(c.CodeReads[key], mark)
 		}
 	}
 	return ""
