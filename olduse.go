@@ -468,7 +468,7 @@ func (s *selection) codeOf(tests []int) *oldCode {
 		return code
 	}
 	ix := newCodeIndex(s.in.Config, s.in.Source, files, s.soughtNames())
-	code.ix = ix
+	code.ix, ix.generated = ix, s.generated
 	for _, c := range slices.Concat(s.in.Since, s.in.Changes) {
 		ix.landed[c.Path] = true
 	}

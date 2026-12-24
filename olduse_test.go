@@ -640,6 +640,25 @@ func TestAnOldRecordRunsForTheDatabaseOfItsKind(t *testing.T) {
 	})
 }
 
+// ran is an edit by which TestOld executed more functions as it was recorded: by
+// their keys, or by their names alone those of kitFiles.
+func ran(names ...string) func(in *testimpact.Input) {
+	return func(in *testimpact.Input) {
+		funcs := []string{"libs/p/p.go#F"}
+		for _, name := range names {
+			if !strings.Contains(name, "#") {
+				name = "libs/pkg/dbtest/dbtest.go#" + name
+			}
+			funcs = append(funcs, name)
+		}
+		recorded := in.Map
+		in.Map = testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+			{Test: testimpact.Test{Package: "e2e/a", Name: "TestOld", Passed: true, Millis: 10}, Funcs: funcs},
+		}, map[string]testimpact.Package{"e2e/a": {Imports: []string{"libs/p"}}, "libs/p": {}, "libs/pkg/dbtest": {}})
+		in.Map.Catalog, in.Map.Paths, in.Map.Linked = recorded.Catalog, recorded.Paths, recorded.Linked
+	}
+}
+
 // kitFiles is the code that sets every test's database up, whose functions
 // name tables, build statements and read the catalog.
 func kitFiles(more string) map[string]string {
@@ -705,22 +724,6 @@ func (d *DB) fill(table string) { println("INSERT INTO " + table + " VALUES (1)"
 func TestTheKitOfATestWithAnOldRecord(t *testing.T) {
 	t.Parallel()
 	const kit = `"` + mp + `libs/pkg/dbtest"`
-	ran := func(names ...string) func(in *testimpact.Input) {
-		return func(in *testimpact.Input) {
-			funcs := []string{"libs/p/p.go#F"}
-			for _, name := range names {
-				if !strings.Contains(name, "#") {
-					name = "libs/pkg/dbtest/dbtest.go#" + name
-				}
-				funcs = append(funcs, name)
-			}
-			recorded := in.Map
-			in.Map = testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
-				{Test: testimpact.Test{Package: "e2e/a", Name: "TestOld", Passed: true, Millis: 10}, Funcs: funcs},
-			}, map[string]testimpact.Package{"e2e/a": {Imports: []string{"libs/p"}}, "libs/p": {}, "libs/pkg/dbtest": {}})
-			in.Map.Catalog, in.Map.Paths, in.Map.Linked = recorded.Catalog, recorded.Paths, recorded.Linked
-		}
-	}
 	// Quiet is the kit without the function that names tasks.
 	quiet := kitFiles("")
 	quiet["libs/pkg/dbtest/dbtest.go"] = strings.ReplaceAll(quiet["libs/pkg/dbtest/dbtest.go"], "INTO tasks", "INTO slots")
@@ -1008,7 +1011,14 @@ func TestAnOldRecordRunsWhereItsCodeCannotBeRead(t *testing.T) {
 		}},
 		{name: "the tree lacks a package", imports: []string{storePath}, body: "store.Rests()", want: notKnown + "the tree under test holds no Go file of the package libs/store"},
 		{name: "a generated package, which the tree lacks, where no proto files say so", imports: []string{`"` + mp + `libs/team/api/gen/v1"`}, body: "v1.File()", edit: func(in *testimpact.Input) { in.Config.Generated.Proto.Root = "" }, want: notKnown + "the tree under test holds no Go file of the package libs/team/api/gen/v1"},
-		{name: "a package of proto code, which the tree lacks", imports: []string{`"` + mp + `libs/team/api/gen/v1"`}, body: "v1.File()"},
+		{name: "a package of proto code, which the tree lacks", imports: []string{`"` + mp + `libs/team/api/gen/v1"`}, body: "v1.File()", edit: ran("libs/team/api/gen/v1/a.pb.go#File")},
+		{name: "a package of sqlc code, which the tree lacks", imports: []string{`"` + mp + `libs/team/store/gen"`}, body: "gen.New(nil).ListSlots(t.Context())", files: map[string]string{"libs/team/store/queries/tasks.sql": "-- name: ListSlots :many\nSELECT id FROM slots;\n"}, edit: ran("libs/team/store/gen/tasks.sql.go#Queries.ListSlots")},
+		{name: "a package lacks generated code that a recorded test ran", imports: []string{storePath}, body: "store.Rests()", files: map[string]string{storeFile: "package store\n\n" + restsIt}, edit: ran(storeFile+"#Rests", "libs/store/made.go#Make"), want: notKnown + "the tree under test does not hold libs/store/made.go, which is generated"},
+		{name: "a package lost code that a recorded test ran", imports: []string{storePath}, body: "store.Rests()", files: map[string]string{storeFile: "package store\n\n" + restsIt}, edit: func(in *testimpact.Input) {
+			ran(storeFile+"#Rests", "libs/store/more.go#More")(in)
+			in.Source.(source).old["libs/store/more.go"] = "package store\n\nfunc More() {}\n"
+			in.Since = append(in.Since, testimpact.Change{Path: "libs/store/more.go", Status: 'D'})
+		}},
 		{name: "a test without a database, in a map that holds no catalog, that opens one", imports: []string{`"` + pgxPath + `"`}, body: "pgx.Connect(t.Context(), \"\"); _ = pgx.ErrNoRows", edit: func(in *testimpact.Input) { in.Map.Catalog = nil }, want: "which opens a connection to a database, and the map holds no catalog to read what a statement names against"},
 		{name: "a test without a database, in a map that holds no catalog, that opens one of the standard library", imports: []string{`"database/sql"`}, body: "sql.Open(\"postgres\", \"\")", edit: func(in *testimpact.Input) { in.Map.Catalog = nil }, want: "which opens a connection to a database"},
 		{name: "a test without a database, in a map that holds no catalog, that opens a pool", imports: []string{`"` + pgxPath + `/pgxpool"`}, body: "pgxpool.New(t.Context(), \"\")", edit: func(in *testimpact.Input) { in.Map.Catalog = nil }, want: "which opens a connection to a database"},

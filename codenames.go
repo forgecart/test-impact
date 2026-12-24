@@ -140,6 +140,9 @@ type codeIndex struct {
 	// lying are the files that lie with a package (owner) and name one of the
 	// names sought (sought.files), by its directory.
 	lying map[string][]string
+	// generated returns a file of a package that the tree does not hold
+	// (selection.generated).
+	generated func(dir string) string
 	// linked are the packages each test binary links, begun what each unit of
 	// start code does (startOf), and startRoots what of it counts as run by
 	// every test of a binary (started).
@@ -501,7 +504,8 @@ func (ix *codeIndex) pkg(dir string) *codePkg {
 	ix.pkgs[dir] = p
 	// A package that the tree does not hold is one generated from proto files
 	// or from typed queries.
-	found := ix.outs[dir] != nil || ix.cfg.GeneratedDir(dir) && ix.cfg.Generated.Proto.Root != ""
+	known := ix.outs[dir] != nil || ix.cfg.GeneratedDir(dir) && ix.cfg.Generated.Proto.Root != ""
+	found := known
 	for _, file := range ix.dirs[dir] {
 		switch {
 		case strings.HasSuffix(file, ".s") || strings.HasSuffix(file, ".syso"):
@@ -520,6 +524,8 @@ func (ix *codeIndex) pkg(dir string) *codePkg {
 	}
 	if !found {
 		p.unread = "the tree under test holds no Go file of the package " + dir
+	} else if file := ix.generated(dir); !known && file != "" {
+		p.unread = first(p.unread, "the tree under test does not hold "+file+", which is generated")
 	}
 	ix.settle(p, p)
 	for _, file := range ix.outs[dir] {
