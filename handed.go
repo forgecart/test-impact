@@ -41,8 +41,9 @@ import (
 // package that is gone (Test.Lost), and where code names the type that came since the
 // map's commit, for of that no record knows.
 //
-// The code may open the file by a way of inputuse.go, or by one of two more, where
-// it opens a file by its name:
+// The code may open the file by a way of inputuse.go (to ask who may run a file counts
+// here like to ask how large it is), or by one of two more, where it opens a file by its
+// name:
 //
 //   - a file that the test opened, and that it was not merely handed, holds the
 //     name;
@@ -186,6 +187,9 @@ func (s *selection) mayOpen(o *openers, units *openUnits, file string, at int) b
 		by = &units.moved
 	}
 	comes := s.comesBy(o, at)
+	come := func(units []*codeUnit) int {
+		return slices.IndexFunc(units, func(u *codeUnit) bool { return comes[u.id] })
+	}
 	to := func(way int) *codeUnit {
 		for u := range by[way] {
 			if !comes[u.id] {
@@ -197,12 +201,16 @@ func (s *selection) mayOpen(o *openers, units *openUnits, file string, at int) b
 				return u
 			}
 		}
+		if i := come(o.modes); way == wayOpens && i >= 0 {
+			// Who may run a file changes with it as what it holds does.
+			return o.modes[i]
+		}
 		return nil
 	}
 	if by.why("", to) != "" {
 		return true
 	}
-	return to(wayOpens) != nil && (slices.ContainsFunc(o.shares, func(u *codeUnit) bool { return comes[u.id] }) ||
+	return to(wayOpens) != nil && (come(o.shares) >= 0 ||
 		slices.ContainsFunc(t.Read, func(other string) bool {
 			return other != file && !s.isHanded(at, other) && strings.Contains(o.textOf(other), path.Base(file))
 		}))

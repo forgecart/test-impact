@@ -311,6 +311,7 @@ func TestAChangedFileRunsATestThatWasHandedItWhereItsCodeMayOpenIt(t *testing.T)
 		{name: "it starts a program", imports: "\t\"os/exec\"\n", f: "return len(exec.Command(\"git\", \"status\").Args)", runs: true},
 		{name: "it asks a library for files", imports: "\t\"golang.org/x/tools/go/packages\"\n", f: "l, _ := packages.Load(nil); return len(l)", runs: true},
 		{name: "it hands on a function of a library that reads files", imports: "\t\"golang.org/x/tools/go/packages\"\n", f: "load := packages.Load; l, _ := load(nil); return len(l)", runs: true},
+		{name: "it calls a generic function of a library that reads files", imports: "\t\"golang.org/x/tools/go/packages\"\n", f: "return packages.LoadAll[int](nil)", runs: true},
 		{name: "it names a type of a library", imports: "\t\"golang.org/x/tools/go/packages\"\n", f: "var mode packages.LoadMode; return int(mode)"},
 		{name: "it calls a function of a library that is global", imports: "\t\"golang.org/x/tools/go/packages\"\n", f: "return packages.SetGlobal(2)"},
 		{name: "it names a file whose text holds the name, and never opened it", imports: byOS, f: "b, _ := os.ReadFile(\"names.txt\"); return len(b)", files: map[string]string{shop + "names.txt": "rates.json\n"}},

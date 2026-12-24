@@ -141,9 +141,9 @@ type opening struct {
 	texts                                    []string
 	lists, walks                             map[string][]string
 	reads, folder, opens, sizes, goes, moves bool
-	// parses is set where it may open a Go file by its name, and shares where it names a
-	// folder that tests share (sharedPlaces).
-	parses, shares bool
+	// parses is set where it may open a Go file by its name, modes where it may ask who may
+	// run a file, and shares where it names a folder that tests share (sharedPlaces).
+	parses, modes, shares bool
 }
 
 // openers is the code of the tests of some packages, by what it says of the files that
@@ -172,12 +172,13 @@ type openers struct {
 	// places are the places in the map of the functions that it knows, by the place of
 	// their declaration, and -1 for any other.
 	places []int
-	// shares are the declarations that name a folder that tests share, and read the files
-	// of the tree under test that were asked for what they name (textOf).
-	shares []*codeUnit
-	source Source
-	came   map[*codeUnit]bool
-	read   map[string]string
+	// modes are the declarations that may ask who may run a file, shares those that name a
+	// folder that tests share, and read the files of the tree under test that were asked
+	// for what they name (textOf).
+	modes, shares []*codeUnit
+	source        Source
+	came          map[*codeUnit]bool
+	read          map[string]string
 }
 
 // heldText is a text and the declarations that hold it: head is what of it may begin the
@@ -308,6 +309,9 @@ func (o *openers) gather(files []string) {
 				n.naming = append(n.naming, u)
 			}
 		}
+		if at.modes {
+			o.modes = append(o.modes, u)
+		}
 		if at.shares {
 			o.shares = append(o.shares, u)
 		}
@@ -411,7 +415,8 @@ func (at *opening) calls(from, name, folder string, called bool) {
 	switch {
 	case from == "":
 		at.reads = at.reads || slices.Contains(listMethods, name)
-		at.sizes = at.sizes || name == "Size" || name == "Mode"
+		at.sizes = at.sizes || name == "Size"
+		at.modes = at.modes || name == "Mode"
 	case has(lists):
 		at.lists[key] = append(at.lists[key], folder)
 	case has(walks):
