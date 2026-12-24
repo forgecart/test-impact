@@ -192,15 +192,20 @@ func TestANewImportPicksOnlyTheBinariesThatDoNotLinkItYet(t *testing.T) {
 		updated[file] = body
 	}
 	updated["libs/p/t.go"] = strings.Replace(tree["libs/p/t.go"], "package p\n", "package p\n\nimport _ \"example.com/driver\"\n", 1)
+	// What libs/p imports has an init function, as text/template does by sync: so
+	// libs/p has its place after the driver, by its name, with the import or
+	// without.
+	updated["/text/template/template.go"] = "package template\n\nfunc init() { println() }\n"
+	updated["/example.com/driver/driver.go"] = "package driver\n\nfunc init() { println() }\n"
 	plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
-		Map: m, Tests: tests, Source: source{old: tree, updated: updated}, Changes: []testimpact.Change{{Path: "libs/p/t.go", Status: 'M'}},
+		Map: m, Tests: tests, Source: beyond{source{old: tree, updated: updated}}, Changes: []testimpact.Change{{Path: "libs/p/t.go", Status: 'M'}},
 	})
 	var got []string
 	for _, pick := range plan.Picks {
 		got = append(got, pick.Package+" "+pick.Name)
 	}
 	if want := []string{"e2e/team TestOther", "e2e/team TestTask"}; !slices.Equal(got, want) {
-		t.Errorf("picked %q, want %q: the binary of e2e/host links the driver already", got, want)
+		t.Errorf("picked %q (%q), want %q: the binary of e2e/host links the driver already", got, reasonsOf(plan), want)
 	}
 }
 

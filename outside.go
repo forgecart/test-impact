@@ -135,7 +135,13 @@ func (s *selection) otherModules(binary string) (dirs []string, ok bool) {
 			dirs, paths = append(dirs, "/"+importPath), append(paths, importPath)
 		}
 	}
-	_, ok = s.in.Source.(OutsideSource).Outside(paths...)
+	if len(paths) == 0 {
+		return nil, true
+	}
+	src, ok := s.in.Source.(OutsideSource)
+	if ok {
+		_, ok = src.Outside(paths...)
+	}
 	return dirs, ok
 }
 
@@ -167,7 +173,7 @@ func (s *selection) firstOutside(importer, binary string, members []string) stri
 	if !ok {
 		if _, why = s.testLinks(binary, false); why == "" {
 			if why = s.lostEdge(importer); why == "" {
-				why = s.movers(binary, false, importer, binary)
+				why = s.movers(binary, false, later, importer, binary)
 			}
 		}
 		s.start.moved[key] = why
@@ -179,29 +185,37 @@ func (s *selection) firstOutside(importer, binary string, members []string) stri
 }
 
 // movers says why it may matter that packages of the test binary of the
-// package binary start later than they did, "" where it does not. Those are
+// package binary start later than they did, or earlier (when), "" where it does
+// not. Those are
 // the packages from, every other of the binary that waits for one of them, by
 // the map or in the tree under test, and its test files; or, where external is
 // set, the files of its external test package alone, which no package waits
-// for.
-func (s *selection) movers(binary string, external bool, from ...string) string {
-	cfg, src, linked := s.in.Config, s.in.Source.(OutsideSource), s.ix.linked[binary]
-	known := s.resolver(binary, false)
-	known.funcs, known.importedFuncs = nil, nil
-	var files, changed, of []string
-	for _, file := range src.TestFiles(binary) {
-		data := src.New(file)
-		if external && !s.externalTest(binary, data) {
-			continue
+// for. Where the map does not list what the binary links, all that waits for
+// one of them counts.
+func (s *selection) movers(binary string, external bool, when string, from ...string) string {
+	cfg, src, linked := s.in.Config, s.in.Source, s.ix.linked[binary]
+	var files, changed []string
+	tests := func(of string) string {
+		known := s.resolver(of, false)
+		known.funcs, known.importedFuncs = nil, nil
+		for _, file := range src.TestFiles(of) {
+			data := src.New(file)
+			if external && !s.externalTest(of, data) {
+				continue
+			}
+			tree, err := parser.ParseFile(token.NewFileSet(), "", data, parser.SkipObjectResolution|parser.ParseComments)
+			if err != nil {
+				return moved + file + " does not parse"
+			}
+			if _, acts, _ := fileStartWork(file, tree, known); acts != "" {
+				return moved + "the test files of " + of + " start " + when + ", and " + acts
+			}
+			files = append(files, file)
 		}
-		tree, err := parser.ParseFile(token.NewFileSet(), "", data, parser.SkipObjectResolution|parser.ParseComments)
-		if err != nil {
-			return moved + file + " does not parse"
-		}
-		if _, acts, _ := fileStartWork(file, tree, known); acts != "" {
-			return moved + "the test files of " + binary + " start later, and " + acts
-		}
-		files = append(files, file)
+		return ""
+	}
+	if why := tests(binary); why != "" {
+		return why
 	}
 	for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
 		if strings.HasSuffix(c.Path, ".go") && !strings.HasSuffix(c.Path, "_test.go") {
@@ -216,25 +230,31 @@ func (s *selection) movers(binary string, external bool, from ...string) string 
 			continue
 		}
 		waits[dir] = true
-		// The package under test may be one of test files alone.
-		held := src.GoFiles(dir)
-		if acts := s.startFacts(dir).acts; acts != "" && (len(held) > 0 || dir != binary) {
-			return moved + dir + " starts later, and " + acts
+		// The package under test may be one of test files alone, and so may the
+		// program that the tests of an imported map ran against.
+		held, program := src.GoFiles(dir), dir
+		if of, outer := strings.CutSuffix(dir, "_test"); outer && len(held) == 0 {
+			program = of
+		}
+		served := s.in.Map.Imported && dir != binary && len(src.TestFiles(program)) > 0
+		if acts := s.startFacts(dir).acts; acts != "" && (len(held) > 0 || dir != binary && !served) {
+			return moved + dir + " starts " + when + ", and " + acts
 		}
 		files = append(files, held...)
+		waiting := len(queue)
 		for _, user := range slices.Concat(s.ix.importers[dir], changed) {
-			if linked[cfg.ImportPath(user)] && (slices.Contains(s.ix.importers[dir], user) || slices.Contains(s.startFacts(user).imports, cfg.ImportPath(dir))) {
+			if (linked == nil || linked[cfg.ImportPath(user)]) && (slices.Contains(s.ix.importers[dir], user) || slices.Contains(s.startFacts(user).imports, cfg.ImportPath(dir))) {
 				queue = append(queue, user)
 			}
 		}
-	}
-	for importPath := range linked {
-		if _, ok := cfg.PackageDir(importPath); !ok {
-			of = append(of, importPath)
+		if served && len(queue) == waiting {
+			// Nothing of the program waits for it: it is the program.
+			if why := tests(program); why != "" {
+				return why
+			}
 		}
 	}
-	// All at once: what follows asks for many of them one by one.
-	src.Outside(of...)
+	s.outsideAtHand(binary)
 	if _, ok := s.otherModules(binary); !ok && !external {
 		// The map does not say which packages of other modules import one of
 		// the workspace.
@@ -242,7 +262,7 @@ func (s *selection) movers(binary string, external bool, from ...string) string 
 	}
 	for _, file := range files {
 		if read := s.readsOther(file); read != "" {
-			return moved + file + " starts later, and an initialiser of it reads " + read + ", which another package may have changed by then"
+			return moved + file + " starts " + when + ", and an initialiser of it reads " + read + ", which another package may have changed by then"
 		}
 	}
 	return ""
