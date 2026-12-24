@@ -38,11 +38,12 @@
 // revert, an edit that ends at M's text, a file that came and goes again.
 // Where the change takes back a function, a block of one that the map can
 // judge, a declaration, a typed query, or a file that holds none of these,
-// every test whose record is older than the code it runs is picked, and a
-// file that is back as a whole makes none older by itself. What it takes back
-// of a test file reaches the tests that name it; and a file that came or went,
-// the statements of a migration and the versions of modules are compared from
-// B too (takenback.go). The files
+// every test whose record is older than the code it runs is picked; a file
+// that is back as a whole makes none older, unless a landed file that decides
+// how every test runs stays. What it takes back of a test file reaches the
+// tests that name it; and a file that came or went, the statements of a
+// migration and the versions of modules are compared from B too
+// (takenback.go). The files
 // that differ between M and B and that the change does not touch
 // (Input.Since) keep the selection honest about the map's age, and pick
 // nothing by themselves: the tests they reach by the rules below (FullRun,
