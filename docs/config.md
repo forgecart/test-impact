@@ -552,7 +552,8 @@ So does one that names a key, or one of `every`, that a test executes in one run
 Where the map holds no function of its package at all, it stands for every test whose binary links the package.
 A test that executed a function of its package under a name the tree no longer has is picked too: this may be the function it executes now.
 Where code that came after the map's commit names a changed key, a package or a function that a landing brought, the tests whose record is older than the code they run are picked, as for a change of a package that came since.
-Where a key came or went, so are those of them that executed a reader, whatever names the key, unless the level is `stale=came` ([levels](levels.md)): a landing may have brought such a test to a function that stood already, which its record does not hold.
+Where a key went, so are those of them that executed a reader, whatever names the key, unless the level is `stale=came` ([levels](levels.md)): a landing may have brought such a test to a function that stood already, which its record does not hold.
+Where the change only adds keys to the file, code that stood before does not know them, and of these tests only [those whose code may see a key all the same](#a-key-that-came-and-an-older-record) are picked.
 What a landing did to the file counts too: a key that it brought and that the change takes back went, though the file is then as the map knows it.
 An `init` function that names one, or a package-level initialiser that names one and calls, stands for every test whose binary links the package, also where the package holds nothing else.
 
@@ -592,6 +593,26 @@ The plan cannot check that, so `why` should say why it holds for these files, an
 The first of these matters most for a key that comes or goes: a function that only counts the keys sees no changed value, but it does see a key more or less.
 Where a reader hands the whole object to its callers, name those of them that do any of this; where test code does it itself, outside a function of the map, do not list the files.
 The tests of the embedding package, for their part, have to read every file through the reader, and to fail where the reader refuses one.
+
+#### A key that came, and an older record
+
+A landing after the map's commit may have changed the code of a test, so that it now runs functions its record does not hold.
+Where all that a change does to a keyed file is to add keys, such a test that executed a reader is picked where its test binary may hold code of one of these kinds:
+
+- code that uses a function of `every`: it calls it, or hands it on.
+  A function is found by its name in its package, a method by its name on any value, but for a parameter or a receiver whose struct type has a field of that name.
+  The code may stand in any package that the binary linked when the map was recorded, or that the tree under test has it import, in any build.
+  Of the test files of the test's own package, only what the test comes to by name counts;
+- code that named the key before the file had it: it asks whether there is such a key, can do without it, or knows it from another file of the set.
+
+Every such test that executed a reader is picked, as for a key that went, where names do not tell: the tree under test has no such function of `every`, a test whose record is not older came to one and no name shows how, or a Go file that has to be read does not parse.
+
+A test with an older record is missed where a landing has it
+
+- run code that the change itself wrote or edited to ask for the key: an older record is trusted there, as for every change of code;
+- come to a function of `every` that runs without its name, by reflection, in a template or as a method that a library calls through an interface, and no recorded test did so before;
+- come to a function that sees every key and that `every` does not list;
+- read the file by its name, or start another program that sees the key.
 
 ### `build`
 
