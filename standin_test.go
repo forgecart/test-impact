@@ -895,41 +895,56 @@ func TestWhatLandedCountsForSeedWhereAnOlderRecordIsTrusted(t *testing.T) {
 }
 
 // A keyed file whose changed key landed code names brings the stale tests
-// into the plan, as a migration does: those the stale pass's stand-in
-// answered for are the plan's too.
-func TestAKeyThatLandedCodeNamesKeepsWhatAStandInAnsweredFor(t *testing.T) {
+// into the plan, as a migration does, and so does one of which a key went, for
+// the tests that read it: those the stale pass's stand-in answered for are the
+// plan's too.
+func TestAKeyThatOlderRecordsMayAskForKeepsWhatAStandInAnsweredFor(t *testing.T) {
 	t.Parallel()
 	const data = "libs/text/data/app.json"
 	files := maps.Clone(standInFixtures)
-	files["libs/text/text.go"] = keyedTree(appGo)["libs/text/text.go"]
-	c := standInCase{
-		fixtures: files,
-		edits:    map[string][2]string{data: {earlyAlone, lateAlone}},
-		since: map[string][2]string{
-			"db/migrations/team/2.sql": {"", renameHolds},
-			"libs/more/more.go":        {"", "package more\n\nfunc Text() string { return \"app.late\" }\n"},
-		},
-		edit: func(m *testimpact.Map, _ map[string][]string) {
-			addFunc(m, "libs/text/text.go#Load", "TestNoDatabase")
-			addFunc(m, "libs/text/text.go#Keys")
-			m.Packages["libs/text"] = testimpact.Package{Embeds: []string{data}, Patterns: []string{"data"}}
-		},
-	}
-	cfg := withArguments(exampleConfig(t), map[string]string{"enable_row_policy": policyDigest()})
-	cfg.KeyedEmbeds = keyedConfig(t).KeyedEmbeds
-	plan, today := selectStandIn(t, cfg, c, false), selectStandIn(t, cfg, c, true)
-	if want := []string{cheapStandIn}; !slices.Equal(plan.SeedStandIns, want) {
-		t.Errorf("SeedStandIns = %q, want %q", plan.SeedStandIns, want)
-	}
-	picks := names(plan)
-	var dropped []string
-	for _, name := range names(today) {
-		if !slices.Contains(picks, name) {
-			dropped = append(dropped, "e2e/db "+name)
-		}
-	}
-	if len(dropped) == 0 || !slices.Equal(plan.SeedDropped, dropped) {
-		t.Errorf("SeedDropped = %q, want %q, what the older records pick and this plan does not", plan.SeedDropped, dropped)
+	files["libs/text/text.go"], files["libs/text/text_test.go"] = keyedTree(appGo)["libs/text/text.go"], keyedTree(appGo)["libs/text/text_test.go"]
+	for name, c := range map[string]struct {
+		edit [2]string
+		// more is a Go file that landed with the migration, and readers are the
+		// tests that read the file, nil for all.
+		more    string
+		readers []string
+	}{
+		"landed code names it": {[2]string{earlyAlone, lateAlone}, "package more\n\nfunc Text() string { return \"app.late\" }\n", []string{"TestNoDatabase"}},
+		"it went":              {[2]string{keyedTree(appGo)[data], earlyAlone}, "package more\n", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			in := standInCase{
+				fixtures: files, edits: map[string][2]string{data: c.edit},
+				since: map[string][2]string{"db/migrations/team/2.sql": {"", renameHolds}, "libs/more/more.go": {"", c.more}},
+				edit: func(m *testimpact.Map, tests map[string][]string) {
+					readers := c.readers
+					if readers == nil {
+						readers = tests["e2e/db"]
+					}
+					addFunc(m, "libs/text/text.go#Load", readers...)
+					addFunc(m, "libs/text/text.go#Keys")
+					m.Packages["libs/text"] = testimpact.Package{Embeds: []string{data}, Patterns: []string{"data"}}
+				},
+			}
+			cfg := withArguments(exampleConfig(t), map[string]string{"enable_row_policy": policyDigest()})
+			cfg.KeyedEmbeds = keyedConfig(t).KeyedEmbeds
+			plan, today := selectStandIn(t, cfg, in, false), selectStandIn(t, cfg, in, true)
+			if want := []string{cheapStandIn}; !slices.Equal(plan.SeedStandIns, want) {
+				t.Errorf("SeedStandIns = %q, want %q", plan.SeedStandIns, want)
+			}
+			picks := names(plan)
+			var dropped []string
+			for _, name := range names(today) {
+				if !slices.Contains(picks, name) {
+					dropped = append(dropped, "e2e/db "+name)
+				}
+			}
+			if len(dropped) == 0 || !slices.Equal(plan.SeedDropped, dropped) {
+				t.Errorf("SeedDropped = %q, want %q, what the older records pick and this plan does not", plan.SeedDropped, dropped)
+			}
+		})
 	}
 }
 

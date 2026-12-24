@@ -795,6 +795,12 @@ func (r *testRefs) reach(changed []changedDecl) testReach {
 		}
 	}
 	slices.Sort(queue)
+	return r.follow(out, queue)
+}
+
+// follow adds to out the declarations that name one of queue, which out
+// holds, directly or through others.
+func (r *testRefs) follow(out testReach, queue []int) testReach {
 	for len(queue) > 0 {
 		at := queue[0]
 		queue = queue[1:]

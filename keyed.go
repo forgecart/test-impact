@@ -52,7 +52,7 @@ import (
 //   - where code that came after the map's commit names the key, a package
 //     or a function that a landing brought, the tests whose record is older
 //     than the code they run (namedSince); where a key came or went, those of
-//     them that executed a reader (keysSince).
+//     them that executed a reader and may ask for it (keysSince).
 //
 // What named a key that went may have gone with it: the functions and the
 // test files are read for it at the map's commit too.
@@ -102,6 +102,8 @@ type keyReach struct {
 	// executed a reader and that no changed key is seen to reach (keysSince).
 	moved bool
 	left  map[int]bool
+	// added says that all the change does to the file is to add keys (onlyAdds).
+	added bool
 	// entry is the config's entry of the file, and names finds what names a
 	// changed key in the tree under test.
 	entry *KeyedEmbed
@@ -197,6 +199,7 @@ func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyRe
 	for at, t := range s.in.Map.Tests {
 		byPackage[t.Package] = append(byPackage[t.Package], at)
 	}
+	r.added = s.onlyAdds(base, after)
 	r.mark(byPackage[dir], "is a test of "+dir+", which holds the files to its rules")
 	now.testFiles(byPackage, r)
 	// A function of Every is asked where no key changed too: one that
@@ -410,19 +413,36 @@ func (s *selection) namedSince(file string, came map[string]bool) string {
 	return asks
 }
 
-// keysSince returns the tests that executed a reader of a keyed file of which
-// a key came or went, and that the key is not seen to reach (keyReach.left).
-// That is read off the functions they executed: one whose code changed since
-// the map's commit may ask for the key through a function that stood already,
-// and that its record does not hold (stale).
-func (s *selection) keysSince(file string) map[int]bool {
-	left := map[int]bool{}
-	for of, r := range s.keyed {
-		if strings.HasSuffix(of, " "+file) {
-			maps.Copy(left, r.left)
+// keysSince returns the tests that executed a reader of a keyed file of which a key
+// came or went, that the key is not seen to reach (keyReach.left), and that may ask
+// for it all the same where their record is older than the code they run, each with
+// the reason. What a test asks for is read off the functions it executed: such a
+// test may ask for the key through a function that stood already, and that its record
+// does not hold (stale). Where the change only adds keys to the file, and names tell
+// which code may see one (unnamed), that code is looked for (newKeySeen).
+func (s *selection) keysSince(file string) map[int]string {
+	asks := map[int]string{}
+	for _, of := range sortedKeys(mapKeys(s.keyed)) {
+		if !strings.HasSuffix(of, " "+file) {
+			continue
 		}
+		r, wide := s.keyed[of], "it may ask for that through a function its record does not hold"
+		left := slices.Sorted(maps.Keys(r.left))
+		if r.added {
+			blind := once(s, "unnamed "+of, Change{Path: file}, func() string { return s.unnamed(r.entry) })
+			if blind == "" {
+				for _, at := range left {
+					if why := s.newKeySeen(of, r, at); why != "" {
+						firstReason(asks, []int{at}, why)
+					}
+				}
+				continue
+			}
+			wide += ", for " + blind
+		}
+		firstReason(asks, left, wide)
 	}
-	return left
+	return asks
 }
 
 // askedSince is namedSince for one of the packages landed returns and for
@@ -673,6 +693,8 @@ type keyDir struct {
 	// external test package has a clause of its own.
 	clauses []string
 	files   []*keyFile
+	// broken is a file of it that does not parse, "" for none.
+	broken string
 	// consts are the declarations of the package's constants by name, each
 	// with its file and the expression of its value; those of its test files
 	// are in testConsts. values holds what those of consts asked for may be.
@@ -754,6 +776,7 @@ func (k *keyNames) dir(p string, tests bool) *keyDir {
 			}
 			parsed, ok := parseForEmbeds(name, body)
 			if !ok {
+				d.broken = name
 				if k.problem == "" {
 					k.problem = name + " does not parse"
 					if k.old {
