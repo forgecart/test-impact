@@ -993,8 +993,8 @@ func TestAFieldOfATypeThatNoTestReachesPicksNobody(t *testing.T) {
 	in.Map.Tests = slices.DeleteFunc(in.Map.Tests, func(one testimpact.Test) bool { return one.Name != "TestOther" })
 	in.Tests = map[string][]string{"e2e/x": {"TestOther"}}
 	in.Map.Outside = nil
-	if plan := selectPlan(t, in); plan.Mode != testimpact.ModeEmpty || len(plan.Notes) > 0 {
-		t.Errorf("the plan is %s, picks %+v and says %q, want an empty one that says nothing", plan.Mode, plan.Picks, plan.Notes)
+	if plan := selectPlan(t, in); plan.Mode != testimpact.ModeEmpty || len(plan.Notes) > 0 || !slices.Equal(plan.Unreached, []string{"libs/box/box.go"}) {
+		t.Errorf("the plan is %s, picks %+v, says %q and names %q as what reaches no test, want an empty one that says nothing and names the file", plan.Mode, plan.Picks, plan.Notes, plan.Unreached)
 	}
 }
 
@@ -1108,8 +1108,8 @@ func TestAFieldLeavesOneTestOfEachPackageToCompileIt(t *testing.T) {
 	}, in.Map.Packages)
 	in.Tests["e2e/y"] = []string{"TestLong", "TestShort", "TestFree"}
 	got, plan := wholePicks(t, in)
-	if !slices.Equal(got, []string{"TestSee", "TestShort"}) {
-		t.Errorf("picked %q, want TestSee of e2e/x and TestShort of e2e/y; the plan says %q", got, plan.Notes)
+	if !slices.Equal(got, []string{"TestSee", "TestShort"}) || len(plan.Unreached) > 0 {
+		t.Errorf("picked %q, and %q reach no test, want TestSee of e2e/x and TestShort of e2e/y; the plan says %q", got, plan.Unreached, plan.Notes)
 	}
 	_, reasons := picked(plan)
 	for name, want := range map[string]string{

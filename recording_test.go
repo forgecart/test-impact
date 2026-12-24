@@ -136,7 +136,7 @@ func TestAMapSaysWhichPackagesCodeFromOutsideImports(t *testing.T) {
 	}
 	none, box, show := []string{}, []string{"libs/box"}, []string{"libs/show"}
 	for name, c := range map[string]struct{ first, second, merged, carried []string }{
-		"both":            {box, show, []string{"libs/box", "libs/show"}, show},
+		"both":            {show, box, []string{"libs/box", "libs/show"}, box},
 		"the same twice":  {box, box, box, box},
 		"none":            {none, none, none, none},
 		"the first alone": {box, none, box, none},
