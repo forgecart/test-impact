@@ -209,7 +209,7 @@ func (s *selection) whoRuns(at codeAt) []int {
 	switch {
 	case at.fn == "" || at.fn == "init":
 		return append(tests, s.ix.linkers[dir]...)
-	case !recorded && funcIn(s.in.Source.Old(at.file), at.fn):
+	case !recorded && slices.Contains(ParseFuncs(s.in.Source.Old(at.file)).Names(), at.fn):
 		// It was there, and no recording could see it.
 		return append(tests, s.ix.linkers[dir]...)
 	case !recorded:
