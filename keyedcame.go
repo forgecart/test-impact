@@ -200,6 +200,77 @@ func (s *selection) mayLink(dir string) []string {
 	})
 }
 
+// mayHold reports whether a binary made of the package in dir, its test binary or a
+// program, may hold the code of the one in inner: it may link it (mayLink), or a
+// package of which neither the tree under test nor the map says what it imports.
+func (s *selection) mayHold(dir, inner string) bool {
+	links := s.mayLink(dir)
+	if _, held := slices.BinarySearch(links, inner); held {
+		return true
+	}
+	return once(s, "may link what no one knows", Change{Path: dir}, func() bool {
+		return slices.ContainsFunc(links, func(p string) bool {
+			_, known := s.in.Map.Packages[p]
+			return !known && s.notInTree(p)
+		})
+	})
+}
+
+// mayRun reports whether the test at place at may run the code of the package in
+// dir: in its test binary, or in a program that it started when it was recorded
+// (programs). A program that a landing has it start, and that its record does not
+// show, is not known here.
+func (s *selection) mayRun(at int, dir string) bool {
+	return s.mayHold(s.in.Map.Tests[at].Package, dir) ||
+		slices.ContainsFunc(s.programs()[at], func(program string) bool { return program == "" || s.mayHold(program, dir) })
+}
+
+// programs returns the main packages of the programs that each test started when it
+// was recorded, or the holder of its package did (Map.Holders), by the test's place:
+// those of which it executed a function and that its own binary cannot hold. "" is
+// one of them where the record shows no main package that explains all it executed
+// elsewhere: such a program may hold any code.
+func (s *selection) programs() map[int][]string {
+	return once(s, "programs", Change{}, func() map[int][]string {
+		elsewhere := map[int][]string{}
+		executed := func(at int, dir string) {
+			if !s.mayHold(s.in.Map.Tests[at].Package, dir) && !slices.Contains(elsewhere[at], dir) {
+				elsewhere[at] = append(elsewhere[at], dir)
+			}
+		}
+		for _, dir := range sortedKeys(mapKeys(s.ix.byDir)) {
+			for _, at := range s.ix.testsOf(dir) {
+				executed(at, dir)
+			}
+		}
+		held := map[string][]string{}
+		for _, h := range s.in.Map.Holders {
+			dirs := slices.Clone(h.Lost)
+			for _, fn := range h.Executed {
+				file, _ := splitKey(s.in.Map.Funcs[fn])
+				dirs = append(dirs, path.Dir(file))
+			}
+			slices.Sort(dirs)
+			held[h.Package] = slices.Compact(dirs)
+		}
+		for at, t := range s.in.Map.Tests {
+			for _, dir := range slices.Concat(t.Lost, held[t.Package]) {
+				executed(at, dir)
+			}
+		}
+		for at, dirs := range elsewhere {
+			programs := slices.DeleteFunc(slices.Clone(dirs), func(dir string) bool { return s.clauseOf(dir, false) != "main" })
+			if slices.ContainsFunc(dirs, func(dir string) bool {
+				return !slices.ContainsFunc(programs, func(program string) bool { return s.mayHold(program, dir) })
+			}) {
+				programs = append(programs, "")
+			}
+			elsewhere[at] = programs
+		}
+		return elsewhere
+	})
+}
+
 // notInTree reports whether the tree under test lacks code of the package in dir,
 // which is generated before the tests are built: all of it, or a file that the map
 // holds a function of and the map's commit did not have either.
