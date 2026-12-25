@@ -437,6 +437,8 @@ When every statement of the `init` functions of the changed file, before and aft
 | `writers` | list of exported function names | required | empty list; a name that is not exported |
 | `helpers` | list of unexported function names | `[]` | a name that is exported |
 | `readers` | list of function keys | required | empty list; see function keys |
+| `acts` | `at-start` or `on-call` | `at-start` | any other value |
+| `enumerators` | list of function keys, of any package | required with `acts: on-call` | missing there (write `[]` for none); given with `at-start`; see function keys |
 | `why` | reason | required | blank |
 
 Default: `[]`.
@@ -454,6 +456,41 @@ registries:
     helpers: [add]
     readers: [internal/plugins/plugins.go#All]
     why: "only All reads the registered plugins"
+```
+
+`acts` says when an entry does something.
+With `at-start` it acts as soon as a program that reads the registry starts, as a job does that a clock starts: every test that starts such a program runs the new entry, and the readers' tests are the right answer.
+With `on-call` it does nothing until a caller names it, as a command, a route or a handler does. By that word you say of the registry:
+
+- the start of a program only hands the entries on, each under its name, and fails where an entry is wrong or its name is taken: no entry replaces another, and none changes what another does;
+- a function that goes through all the entries for whoever asks, or through all the names an entry may be called by, is listed under `enumerators`: a list of the commands for the user, or of the methods of a contract that a test calls one after the other. One that only a test file declares is listed by that file;
+- a test that expects a name to be refused as long as nothing registers it goes through such a function too, or changes together with the entry.
+
+A change that only adds entries to such a registry can then reach fewer tests, at the level `on-call` of the rule `registration` ([`trust`](#trust)):
+
+- the tests that executed an enumerator, and those whose own test code names the variable or a reader, directly or through the package's test files;
+- the cheapest test of each binary that links the package, and for each reader the cheapest test of each such binary that executed it: a program that does not start fails in every test alike.
+
+The other readers' tests are left out. At the wider levels they run too, and so they do at every level for an entry that changed, went or moved.
+The same level judges a package that a file imports for the first time by its entries, where registering into listed registries is all it does at start and no package starts at another point for it; at the wider levels every test whose binary links it runs.
+
+What the source can show, the selector checks in the tree under test, whenever such an entry is new:
+
+- each writer only stores what it is handed. It, and the functions of the package that it calls, may append to the registry's variable or a field of it, set a key of a map there after a look that ends the function where the key is taken, hold a mutex, read what is there, make values, return and panic. It may not call what it is handed, start a goroutine, use a channel, write anything else, or return what it saw;
+- no other function of the package comes to the entries but the listed readers and enumerators. List every function that names the variable and does more than store: a reader where a program calls it as it starts, an enumerator where a caller asks for the entries;
+- the variable is not exported, and each enumerator is declared.
+
+A setting that does not hold is refused, not the plan: the entry reaches every test whose binary links the package, as if the registry were not listed, and the reason names the function and what it does.
+
+```yaml
+registries:
+  - package: internal/commands
+    var: commands
+    writers: [Register]
+    readers: [internal/commands/commands.go#Open]
+    acts: on-call
+    enumerators: [internal/commands/commands.go#Names]
+    why: "a command runs only for a caller that names it, and only Names lists them"
 ```
 
 ### `otherFiles` and `quiet`
@@ -1222,7 +1259,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 |---|---|---|
 | `sometimes` | `package`, `function` | a changed function that a test executes only sometimes picks the tests that executed it, not every test that executed its package |
 | `stale` | `db+came`, `came` | an older record is picked again only for a change that takes back what landed since the map's commit (a revert, or an edit that ends at the old text), for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit and holds another now, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles by [what the test's code can come to](#records-older-than-the-code), nor for a keyed file of which any key came or went, nor for a [`.proto` file](#generated) of which the record does not show the test to meet what changed |
-| `registration` | `readers+probe`, `readers` | an init function that only registers picks the readers' tests, without the cheapest test of each binary |
+| `registration` | `readers+probe`, `readers`, `on-call` | `readers`: an init function that only registers picks the readers' tests, without the cheapest test of each binary; `on-call`: a new entry of a [registry](#registries) whose entries act on call picks the tests that go through the entries and a few of the cheapest tests, not every reader's |
 | `startup` | `every-linker`, `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive`, `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |
 

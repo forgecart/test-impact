@@ -1,0 +1,482 @@
+// Copyright 2026 Forgecart Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package testimpact
+
+import (
+	"bytes"
+	"cmp"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+)
+
+// Entries that act on call.
+//
+// An init function that only registers is seen by the tests that executed a
+// reader of the registry (registryOnly). Where the entries act by themselves,
+// as the jobs that a clock starts each of, that is the smallest answer: every
+// test that starts the clock runs the new one. A command, a route or a handler
+// does nothing until a caller names it. The program that starts reads them all,
+// to put each under its name, and every test that starts the program executes
+// that reader, but a new name changes nothing for a test that calls another.
+//
+// So the config says of a registry when its entries act (Registry.OnCall),
+// and which functions go through all of them for whoever asks
+// (Registry.Enumerators): a list of the commands, or of the names a command
+// may be called by. At the level registration=on-call an entry that is new
+// (onlyCame) then reaches
+//
+//   - the tests that executed an enumerator, and those whose own test code
+//     names the registry's variable or a reader of it, directly or through
+//     others of their package's test files (pickLookers): they look at the
+//     entries themselves;
+//   - the cheapest test of each binary that links the package, as before: the
+//     init function may fail there, in every test of the binary alike;
+//   - for each reader the cheapest test of each such binary that executed it
+//     (pickReaderProbes): an entry that is wrong, or whose name is taken, fails
+//     where the program reads the entries as it starts, alike in every test
+//     that starts it.
+//
+// The levels before it pick the readers' tests as for any registry, and the
+// tests of the first list beside them. An entry that changed or went is judged
+// so at every level.
+//
+// What the entries promise is the config's word, but the selector holds it
+// against the source of the registry's package in the tree under test
+// (refusedOnCall). Each writer only stores what it is handed (storeCode): it
+// calls none of it, starts nothing, writes nothing else, and replaces no
+// entry. And no function of the package comes to the entries that the config
+// does not list as a reader or as an enumerator. A registry whose setting does
+// not hold is judged as one that is not listed: every test whose binary links
+// the package runs, and the reason names the function and what it does.
+//
+// At the same level a package that a file imports for the first time, and
+// that does nothing at start but register into listed registries, is judged by
+// its entries too (entersAnew): all of them are new to the binaries that link
+// it for the first time. Whether it leaves every other package to start where
+// it did is judged as for a package that does nothing at start (firstLink).
+
+// initStatements are the statements of the init functions of a Go file, in
+// their order, each with its tokens as its text, and what the file's names
+// stand for as registryCall reads them. ok is false where the file does not
+// parse; a file that is not there has none.
+func (s *selection) initStatements(src []byte, dir string, old bool) (stmts []ast.Stmt, texts []string, scope initScope, ok bool) {
+	if src == nil {
+		return nil, nil, initScope{}, true
+	}
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution|parser.ParseComments)
+	if err != nil {
+		return nil, nil, initScope{}, false
+	}
+	tokens := scanTokens(src)
+	for _, decl := range parsed.Decls {
+		if !isInit(decl) {
+			continue
+		}
+		for _, stmt := range decl.(*ast.FuncDecl).Body.List {
+			stmts = append(stmts, stmt)
+			texts = append(texts, tokens.between(fset.Position(stmt.Pos()).Offset, fset.Position(stmt.End()).Offset))
+		}
+	}
+	return stmts, texts, newInitScope(parsed.Imports, s.resolver(dir, old), nilConversions{}), true
+}
+
+// isInit reports whether a declaration is an init function with a body.
+func isInit(decl ast.Decl) bool {
+	fn, ok := decl.(*ast.FuncDecl)
+	return ok && fn.Recv == nil && fn.Name.Name == "init" && fn.Body != nil
+}
+
+// onlyCame reports whether the init functions of a changed file gained
+// statements and did nothing else: each one they had, at the map's commit and,
+// where a landing changed the file too, as the change came to it, still stands
+// in the same order. Every other entry of the file is then the one it was. on
+// says that each statement that came writes a registry whose entries act on
+// call. The init functions of every version only register (registryOnly).
+func (s *selection) onlyCame(c Change) (came, on bool) {
+	read := once(s, "what came to its init functions", c, func() [2]bool {
+		stmts, now, scope, ok := s.initStatements(s.judged(c.Path), path.Dir(c.Path), false)
+		if !ok {
+			return [2]bool{}
+		}
+		on := true
+		for _, src := range s.former(c.Path) {
+			_, was, _, ok := s.initStatements(src, path.Dir(c.Path), true)
+			if !ok {
+				return [2]bool{}
+			}
+			for at, text := range now {
+				if len(was) > 0 && was[0] == text {
+					was = was[1:]
+					continue
+				}
+				registry, ok := registryCall(stmts[at], path.Dir(c.Path), scope, s.in.Config)
+				on = on && ok && s.in.Config.Registries[registry].OnCall
+			}
+			if len(was) > 0 {
+				return [2]bool{}
+			}
+		}
+		return [2]bool{true, on}
+	})
+	return read[0], read[1]
+}
+
+// newOnCall reports whether a changed file's init functions only gained
+// entries that act on call, at the level that judges those by themselves: the
+// tests that executed the init function are not picked for it then, for
+// initChange answers.
+func (s *selection) newOnCall(c Change, change GoChange) bool {
+	if !s.narrowed(RuleRegistration, levelOnCall) || !change.InitChanged {
+		return false
+	}
+	if came, on := s.onlyCame(c); !came || !on {
+		return false
+	}
+	_, _, narrow := s.registryOnly(c, change)
+	return narrow
+}
+
+// pickReadersOf picks the tests that executed a reader of a registry; into says
+// what registers into it, and tag ends each reason (levelTag).
+func (s *selection) pickReadersOf(r Registry, into, tag string) bool {
+	which := "the one reader"
+	if len(r.Readers) > 1 {
+		which = "a reader"
+	}
+	reached := false
+	for _, key := range r.Readers {
+		reached = s.pickKey(key, "executed "+show(key)+", "+which+" of "+r.Var+", "+into+tag) || reached
+	}
+	return reached
+}
+
+// pickLookers picks the tests that look at the entries of a registry
+// themselves, whatever they call: those that executed an enumerator, and those
+// whose test code names an enumerator that a test file declares, the
+// registry's variable or one of its readers.
+func (s *selection) pickLookers(r Registry, into, tag string) bool {
+	reached := false
+	for _, key := range r.Enumerators {
+		file, fn := splitKey(key)
+		if packageTestFile(file) {
+			reached = s.pickNaming(path.Dir(file), []string{lastName(fn)}, func(name string) string {
+				return "its test code names " + name + " of " + file + ", which goes through the entries of " + r.Var + ", " + into + tag
+			}) || reached
+			continue
+		}
+		reached = s.pickKey(key, "executed "+show(key)+", which goes through the entries of "+r.Var+", "+into+tag) || reached
+	}
+	// The variable is not exported (refusedOnCall): the test files of its own
+	// package alone can name it. A reader may be called by any.
+	names := map[string][]string{r.Package: {r.Var}}
+	for _, key := range r.Readers {
+		file, fn := splitKey(key)
+		name := lastName(fn)
+		if path.Dir(file) == r.Package {
+			names[r.Package] = append(names[r.Package], name)
+		}
+		if !ast.IsExported(name) {
+			continue
+		}
+		at, held := s.ix.place[key]
+		if !held {
+			continue
+		}
+		for _, test := range s.ix.byFunc[at] {
+			if dir := s.in.Map.Tests[test].Package; dir != r.Package && !slices.Contains(names[dir], name) {
+				names[dir] = append(names[dir], name)
+			}
+		}
+	}
+	for _, dir := range slices.Sorted(maps.Keys(names)) {
+		reached = s.pickNaming(dir, names[dir], func(name string) string {
+			return "its test code names " + name + ", by which it may look at the entries of " + r.Var + " itself, " + into + tag
+		}) || reached
+	}
+	return reached
+}
+
+// lastName is the name of a function without its receiver's type.
+func lastName(fn string) string { return fn[strings.LastIndexByte(fn, '.')+1:] }
+
+// pickNaming picks the tests of the package in dir whose test code names one
+// of names, directly or through others of the package's test files
+// (testrefs.go), and every test of it where those do not show which: one of
+// them may name it as the test process starts, or by a method that other code
+// may call. reason words it for the name.
+func (s *selection) pickNaming(dir string, names []string, reason func(name string) string) bool {
+	var tests []int
+	for at, t := range s.in.Map.Tests {
+		if t.Package == dir {
+			tests = append(tests, at)
+		}
+	}
+	mentioned := ""
+	if len(tests) > 0 {
+		mentioned = s.mentioned(dir, names)
+	}
+	if mentioned == "" {
+		return false
+	}
+	refs := s.testRefsOf(dir)
+	wanted := make([]changedDecl, 0, len(names))
+	for _, name := range names {
+		wanted = append(wanted, changedDecl{key: name + " as a name", triggers: []string{name}})
+	}
+	by, whole := map[string]string{}, ""
+	if refs.why != "" {
+		// What its test files name is not known.
+		whole = mentioned
+	} else {
+		reach := refs.reach(wanted)
+		lent := refs.lent(reach) != ""
+		for at, d := range refs.decls {
+			if _, ok := reach.next[at]; !ok {
+				continue
+			}
+			name := reach.changed[at].triggers[0]
+			if lent || d.start {
+				whole = name
+				break
+			}
+			if d.test {
+				by[d.key] = name
+			}
+		}
+	}
+	reached := false
+	for _, at := range tests {
+		if name := cmp.Or(whole, by[s.in.Map.Tests[at].Name]); name != "" {
+			reached = s.pick(at, reason(name)) || reached
+		}
+	}
+	return reached
+}
+
+// mentioned returns the first of the names that a test file of the package in
+// dir may hold, one that cannot be read holding any; "" for none.
+func (s *selection) mentioned(dir string, names []string) string {
+	for _, file := range s.in.Source.TestFiles(dir) {
+		src := s.in.Source.New(file)
+		for _, name := range names {
+			if src == nil || bytes.Contains(src, []byte(name)) {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// pickReaderProbes picks, for each reader of a registry, the cheapest test
+// that executed it of each binary that links the package in dir: an entry that
+// the program refuses as it starts fails there, in every such test alike.
+func (s *selection) pickReaderProbes(r Registry, dir, into string) bool {
+	reached := false
+	for _, key := range r.Readers {
+		at, held := s.ix.place[key]
+		if !held {
+			continue
+		}
+		binaries := map[string][]int{}
+		for _, test := range s.ix.byFunc[at] {
+			if links, known := s.ix.links(test, s.in.Config.ImportPath(dir)); links || !known {
+				binary := s.in.Map.Tests[test].Package
+				binaries[binary] = append(binaries[binary], test)
+			}
+		}
+		for _, binary := range slices.Sorted(maps.Keys(binaries)) {
+			if probe := s.cheapest(binaries[binary]); probe >= 0 {
+				reached = s.pick(probe, "the cheapest test of its binary that executed "+show(key)+", which reads "+r.Var+", "+into+
+					": an entry acts only on call, and one that is wrong fails where it is read as the program starts, in every such test alike"+levelTag(RuleRegistration, levelOnCall)) || reached
+			}
+		}
+	}
+	return reached
+}
+
+// entries is what a package that a binary links for the first time registers
+// as it starts, where that is all it does (entersAnew): the registries by
+// their places in the config, sorted, and why it may do something else, ""
+// where it does not.
+type entries struct {
+	into []int
+	why  string
+}
+
+// entriesOf reads what the package in dir of the tree under test does at
+// start beside init functions that only register into listed registries.
+func (s *selection) entriesOf(dir string) entries {
+	if read, ok := s.start.entries[dir]; ok {
+		return read
+	}
+	files := s.in.Source.GoFiles(dir)
+	parsed, into := map[string]*ast.File{}, map[int]bool{}
+	for _, file := range files {
+		src := s.in.Source.New(file)
+		tree, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution|parser.ParseComments)
+		if src == nil || err != nil {
+			continue
+		}
+		scope := newInitScope(tree.Imports, s.resolver(dir, false), nilConversions{})
+		tree.Decls = slices.DeleteFunc(tree.Decls, func(decl ast.Decl) bool {
+			if !isInit(decl) {
+				return false
+			}
+			for _, stmt := range decl.(*ast.FuncDecl).Body.List {
+				at, ok := registryCall(stmt, dir, scope, s.in.Config)
+				if !ok {
+					return false
+				}
+				into[at] = true
+			}
+			return true
+		})
+		parsed[file] = tree
+	}
+	read := entries{into: slices.Sorted(maps.Keys(into))}
+	read.why, _, _ = s.startWork(dir, files, parsed, false)
+	s.start.entries[dir] = read
+	return read
+}
+
+// entersAnew returns the registries that a package registers into which a
+// first-time import in file links into the binary of the test at place at, at
+// the level that judges it by its entries. ok is false where they do not say
+// what it does there: it is no package of the workspace or does something else
+// at start, it links another anew, the packages may start in another order
+// (firstLink), a registry's setting does not hold, or the map does not hold one
+// of its readers.
+func (s *selection) entersAnew(at int, file, imported string) (touched []Registry, ok bool) {
+	if !s.narrowed(RuleRegistration, levelOnCall) || s.in.Carries {
+		return nil, false
+	}
+	dir, inner := s.in.Config.PackageDir(imported)
+	if !inner {
+		return nil, false
+	}
+	read := s.entriesOf(dir)
+	if read.why != "" || len(read.into) == 0 {
+		return nil, false
+	}
+	facts := s.startFacts(dir)
+	if !facts.readable || slices.ContainsFunc(facts.imports, func(next string) bool {
+		links, known := s.ix.links(at, next)
+		return !links || !known
+	}) {
+		return nil, false
+	}
+	importer := path.Dir(file)
+	if _, kept := s.orderKept(importer, dir); !kept || s.edgeRule(importer, dir) != "" {
+		return nil, false
+	}
+	for _, at := range read.into {
+		r := s.in.Config.Registries[at]
+		if why := s.refusedOnCall(r); why != "" {
+			s.note(refusal(r, why))
+			return nil, false
+		}
+		if s.readerLost(r) != "" {
+			return nil, false
+		}
+		touched = append(touched, r)
+	}
+	return touched, true
+}
+
+// pickEntering picks, of the tests whose binary links the package imported for
+// the first time, those that its entries reach (entersAnew): the ones that
+// look at the entries of a registry that acts on call, or that executed a
+// reader of another, and the probes of each binary. importer is the directory
+// of the package whose file imports it, and reason says so.
+func (s *selection) pickEntering(tests []int, touched []Registry, importer, imported, reason string) bool {
+	if len(tests) == 0 {
+		return false
+	}
+	among := map[int]*Pick{}
+	binaries := map[string][]int{}
+	for _, at := range tests {
+		among[at] = &Pick{}
+		binary := s.in.Map.Tests[at].Package
+		binaries[binary] = append(binaries[binary], at)
+	}
+	was := s.only
+	s.only = among
+	defer func() { s.only = was }()
+	into, tag := "into which "+imported+", which "+importer+" imports for the first time, only registers", levelTag(RuleRegistration, levelOnCall)
+	reached := false
+	for _, r := range touched {
+		if !r.OnCall {
+			reached = s.pickReadersOf(r, into, tag) || reached
+			continue
+		}
+		reached = s.pickLookers(r, into, tag) || reached
+		reached = s.pickReaderProbes(r, importer, into) || reached
+	}
+	for _, binary := range slices.Sorted(maps.Keys(binaries)) {
+		if probe := s.cheapest(binaries[binary]); probe >= 0 {
+			reached = s.pick(probe, reason+": all that does at start is to register, and a failure there fails every test of the binary alike: the cheapest test of its binary"+tag) || reached
+		}
+	}
+	return reached
+}
+
+// readerLost returns the first reader of a registry whose tests cannot be
+// found, since the map does not hold it or no test executed it; "" for none.
+func (s *selection) readerLost(r Registry) string {
+	for _, key := range r.Readers {
+		if place, held := s.ix.place[key]; !held || len(s.ix.byFunc[place]) == 0 {
+			return key
+		}
+	}
+	return ""
+}
+
+// refusal says that a registry's setting is not used, and why.
+func refusal(r Registry, why string) string {
+	return "the setting of the registry " + r.Var + " of " + r.Package + ", whose entries act on call, is refused: " + why
+}
+
+// refusedOnCall says why the setting of a registry whose entries act on call
+// does not hold in the tree under test, "" where it does, and for any other
+// registry.
+func (s *selection) refusedOnCall(r Registry) string {
+	if !r.OnCall {
+		return ""
+	}
+	key := r.Package + " " + r.Var
+	why, judged := s.start.refused[key]
+	if !judged {
+		why = s.judgeOnCall(r)
+		s.start.refused[key] = why
+	}
+	return why
+}
+
+// judgeOnCall is refusedOnCall's judgement.
+func (s *selection) judgeOnCall(r Registry) string {
+	if ast.IsExported(r.Var) {
+		return "the variable is exported, and code of any package may come to its entries"
+	}
+	for _, key := range r.Enumerators {
+		file, fn := splitKey(key)
+		declares := func(src []byte) bool { return slices.Contains(ParseFuncs(src).Names(), fn) }
+		if !declares(s.in.Source.New(file)) {
+			return "the tree under test does not declare its enumerator " + show(key)
+		}
+		// One that the map does not hold was executed by no test, unless it
+		// came to its place since: the map then holds it by another key.
+		if _, held := s.ix.place[key]; !held && !packageTestFile(file) && !declares(s.in.Source.Old(file)) {
+			return "its enumerator " + show(key) + " came since the map's commit, or was moved, and the map does not say which tests execute it"
+		}
+	}
+	files, _ := s.parsedFiles(r.Package)
+	code, why := readStore(r, files)
+	return cmp.Or(why, code.refused())
+}

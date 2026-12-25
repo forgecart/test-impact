@@ -186,6 +186,12 @@ type Registry struct {
 	Writers, Helpers []string
 	// Readers are the keys of the functions that read the state.
 	Readers []string
+	// OnCall says when an entry acts: false for as soon as the program that
+	// reads it starts, true for a caller that names it and for no other
+	// (oncall.go). Enumerators are then the keys of the functions that go
+	// through all entries, or all names one may be called by.
+	OnCall      bool
+	Enumerators []string
 	// Why says who reads the state.
 	Why string
 }
@@ -2003,6 +2009,11 @@ func (s *selection) goFile(c Change) bool {
 		return s.pickLinks(dir, "its binary links the package "+dir+", whose file "+c.Path+" changed and does not parse") || reached
 	}
 	for _, fn := range change.Funcs {
+		if fn == "init" && s.newOnCall(c, change) {
+			// Its new entries answer for it (initChange).
+			s.withhold(func() bool { return s.pickKey(FuncKey(c.Path, fn), "executed "+c.Path+" "+fn+", which changed") })
+			continue
+		}
 		if picked, judged := s.pickBlocks(c, change, fn); judged {
 			// The function's blocks answered for the change to its body.
 			reached = picked || reached
