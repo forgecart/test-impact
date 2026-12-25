@@ -52,10 +52,10 @@ import (
 //   - the tests of a package whose test files name the key, the same way;
 //   - where code that came after the map's commit names the key, a package
 //     or a function that a landing brought, the tests whose record is older
-//     than the code they run (namedSince) and that may run that code (mayRun);
-//     where a key came or went, or a landing changed the file too, the tests
-//     with an older record that executed a reader and may ask for it
-//     (keysSince).
+//     than the code they run (namedSince) and that may run that code (mayRun)
+//     or start another program now (startsNow); where a key came or went, or a
+//     landing changed the file too, the tests with an older record that
+//     executed a reader and may ask for it (keysSince).
 //
 // What named a key that went may have gone with it: the functions and the
 // test files are read for it at the map's commit too.
@@ -116,8 +116,9 @@ type keyReach struct {
 	// seen to reach (keysSince).
 	moved, landed bool
 	left          map[int]bool
-	// added says that all the change does to the file is to add keys (onlyAdds).
-	added bool
+	// keeps says that the change takes no key away from what its base has in the
+	// file; false where no source reads the base.
+	keeps bool
 	// entry is the config's entry of the file, and names finds what names a
 	// changed key in the tree under test.
 	entry *KeyedEmbed
@@ -233,7 +234,8 @@ func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyRe
 	for at, t := range s.in.Map.Tests {
 		byPackage[t.Package] = append(byPackage[t.Package], at)
 	}
-	r.added = s.onlyAdds(before, after)
+	_, based := s.in.Source.(BaseSource)
+	r.keeps = based && len(went) == 0
 	r.mark(byPackage[dir], "is a test of "+dir+", which holds the files to its rules")
 	now.testFiles(byPackage, r)
 	// A function of Every is asked where no key changed too: one that
@@ -470,8 +472,8 @@ func (s *selection) namedSince(file string, came map[string]bool) []landedAsk {
 // for it all the same where their record is older than the code they run, each with
 // the reason. What a test asks for is read off the functions it executed: such a
 // test may ask for the key through a function that stood already, and that its record
-// does not hold (stale). Where the change only adds keys to the file, and names tell
-// which code may see one (unnamed), that code is looked for (newKeySeen).
+// does not hold (stale). Where the change takes no key away from the file, and names
+// tell which code may see one (unnamed), that code is looked for (newKeySeen).
 //
 // So it is for a value that the change edits in a file that a landing changed too
 // (keyReach.landed), of the tests that the landing's keys reach: one may take another
@@ -487,7 +489,7 @@ func (s *selection) keysSince(file string) map[int]string {
 		if old := s.landedReach(of, r); old != nil {
 			left = slices.DeleteFunc(left, func(at int) bool { return old.tests[at] == "" && old.spread[at] == "" })
 		}
-		if r.added || r.landed && !r.moved {
+		if r.keeps {
 			blind := once(s, "unnamed "+of, Change{Path: file}, func() string { return s.unnamed(r.entry) })
 			if blind == "" {
 				for _, at := range left {

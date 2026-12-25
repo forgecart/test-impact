@@ -617,9 +617,9 @@ So does one that names a key, or one of `every`, that a test executes in one run
 Where the map holds no function of its package at all, it stands for every test whose binary links the package.
 A test that executed a function of its package under a name the tree no longer has is picked too: this may be the function it executes now.
 Where code that came after the map's commit names a changed key, a package or a function that a landing brought, the tests whose record is older than the code they run are picked, as for a change of a package that came since, where they may run that code: their test binary may hold it, by what it linked when it was recorded and by what the tree under test has it import, or a program may that they, or the holder of their package, started when they were recorded.
-A test that starts such a program only since a landing is missed.
+So are those of them whose code may start another program now, for no record says what that one holds.
 Where a key went, of the tests with an older record those that executed a reader are picked too, whatever names the key, unless the level is `stale=came` ([levels](levels.md)): a landing may have brought such a test to a function that stood already, which its record does not hold.
-Where the change only adds keys to the file, of these tests only [those whose binary may hold code that sees one](#a-key-that-came-and-an-older-record) are.
+Where one came and none went, of these tests only [those that may run code that sees a changed key](#a-key-that-came-and-an-older-record) are.
 What a landing did to the file counts too: a key that it brought and that the change takes back went, though the file is then as the map knows it.
 An `init` function that names one, or a package-level initialiser that names one and calls, stands for every test whose binary links the package, also where the package holds nothing else.
 
@@ -682,18 +682,20 @@ Such a function has no need to stand in `every`.
 A landing after the map's commit may have brought a test to functions that its record does not hold.
 A key that a landing changed in a file that the change edits too is the landing's, not the change's: it makes the records of the tests that may ask for it older than their code, and where the change edits another value, those of them whose binary may hold code that names its key run (but at the level `stale=came`).
 So does one that the level `sometimes=function` leaves out, where a key came or went or a landing changed the file: an older record does not say what its test executes in every run by now.
-Where all that a change does to a keyed file is to add keys, such a test that executed a reader runs only where its test binary may hold code that names a changed key, that uses a function of `every`, or that does not parse.
+Where a change adds keys to a keyed file and takes none away, such a test that executed a reader runs only where one of its processes may hold code that names a changed key, that uses a function of `every`, or that does not parse: its test binary, or a program that it or the holder of its package started when it was recorded.
 So the tests whose binary holds code that names the key stay picked, whether they come to that code or not.
+A test runs too where its code may start another program now (`exec.Command`, say): what that program holds no record says.
 
-That code is looked for by name, in every package that the binary linked when the map was recorded or that the tree under test has it import, in any build; of the test files of the test's own package, only what the test comes to by name counts.
+That code is looked for by name, in every package that the binary linked when the map was recorded or that the tree under test has it or the program import, in any build; of the test files of the test's own package, only what the test comes to by name counts.
 A method counts wherever its name stands after a dot, but for a field of a parameter or a receiver.
 A package of which the tree lacks generated code stands for the use of each function that its imports led to.
 
 Where names do not tell, every such test runs, as for a key that went: the tree under test has no such function of `every`, or it is an `init` function; or a recorded test came to one and executed nothing that names it.
 
-A test with an older record is missed where a landing has it read the file by its name, start another program that sees the key, or come to
+A test with an older record is missed where a landing has it read the file by its name, or come to
 
 - code that sees every key and that `every` does not list;
+- a program that sees the key and that its own code is not seen to start: a library from outside the workspace starts it, generated code that the tree lacks, a program that the test started before, or an `init` function by a value that no variable of a package holds, such as one out of a list;
 - a function of `every` without its name (by reflection, in a template, or as a method that a library or generated code calls), where no recorded test did.
 
 ### `build`

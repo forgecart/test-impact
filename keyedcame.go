@@ -4,7 +4,6 @@
 package testimpact
 
 import (
-	"bytes"
 	"cmp"
 	"go/ast"
 	"go/parser"
@@ -17,37 +16,25 @@ import (
 // A key that came to a keyed file, and the tests with a record older than their
 // code (keysSince). Code sees a key that the file did not have in two ways alone:
 // through a function that sees every key (KeyedEmbed.Every), and by its name. So
-// where all that a change does to the file is to add keys, such a test runs only
-// where its binary may hold code that uses such a function, or that names a key
-// that came (newKeySeen). So is a value that it edits, where the way of the test may
-// have changed with another key of the file (keysSince). That is read by name off the tree under test, every file
-// of every build, and errs wide. Of the test files of the test's own package only
-// what the test comes to by name counts (testReaders).
+// where a change takes no key away from the file, such a test runs only where one of
+// its processes, its test binary or a program that it started when it was recorded,
+// may hold code that uses such a function, or that names a key that the change adds
+// or edits (newKeySeen). That is read by name off the tree under test, every file of
+// every build, and errs wide. Of the test files of the test's own package only what
+// the test comes to by name counts (testReaders). What a program holds that the test
+// starts since a landing nothing says: where its code may start one now, it runs
+// (startsNow).
 //
 // A test that breaks in one of these ways is left out. A landing has it come to a
 // function of Every that runs without its name, and no recorded test did (unnamed),
 // or to one that sees every key and that Every does not list, as one that makes the
-// names of keys at run time. Or it reads the file by its name, or starts another
-// program that sees the key, and its record does not say so.
-
-// onlyAdds reports whether all the change does to a keyed file is to add keys, by
-// what its base and the tree under test have in it; false where no source reads
-// the base.
-func (s *selection) onlyAdds(base, after map[string][]byte) bool {
-	if _, ok := s.in.Source.(BaseSource); !ok {
-		return false
-	}
-	for key, value := range base {
-		if !bytes.Equal(value, after[key]) {
-			return false
-		}
-	}
-	return true
-}
+// names of keys at run time. Or it reads the file by its name, or has a program run
+// that its own code is not seen to start (startsNow), and its record does not say so.
 
 // newKeySeen says how the test at place at may see a key that came to the file of
-// r, which of names, "" for no way: through code of its binary that uses a function
-// of Every, that names the key, or that does not parse.
+// r, which of names, "" for no way: through code that one of its processes may hold
+// and that uses a function of Every, names the key, or does not parse, or by another
+// program that it may start now.
 func (s *selection) newKeySeen(of string, r *keyReach, at int) string {
 	for _, key := range r.entry.Every {
 		// What comes to another function of Every names that one.
@@ -55,7 +42,8 @@ func (s *selection) newKeySeen(of string, r *keyReach, at int) string {
 			return why + ", which " + r.entry.readsEvery()
 		}
 	}
-	for _, p := range s.mayLink(s.in.Map.Tests[at].Package) {
+	packages, which := s.heldBy(at)
+	for _, p := range packages {
 		why := once(s, "names a new key of "+of, Change{Path: p}, func() string {
 			why := ""
 			r.names.namers(p, func(key, named string) { why = cmp.Or(why, show(key)+", which names "+named) },
@@ -66,10 +54,13 @@ func (s *selection) newKeySeen(of string, r *keyReach, at int) string {
 			return why
 		})
 		if why != "" {
-			return "its test binary may hold " + why
+			return which + " may hold " + why
 		}
 	}
-	return ""
+	if slices.Contains(s.programs()[at], "") {
+		return "a program that it started when it was recorded may hold any code"
+	}
+	return s.startsNow(at)
 }
 
 // unnamed says why names do not show which code comes to a function of Every, ""
@@ -106,9 +97,9 @@ type everyUse struct {
 	fn  bool
 }
 
-// everyWays are the ways to a function of Every that the test binary of a package
-// may hold: uses are the declarations that use it, but for those of test files, and
-// by says how else each test of the package may come to it, "" for all of them.
+// everyWays are the ways to a function of Every that the processes of a test may
+// hold: uses are the declarations that use it, but for those of test files, and by
+// says how else each test of the package may come to it, "" for all of them.
 type everyWays struct {
 	uses []everyUse
 	by   map[string]string
@@ -119,12 +110,13 @@ type everyWays struct {
 // code that the tree lacks, or through the test files of its package.
 func (s *selection) comesTo(key string, at int, counts func(use everyUse) bool) string {
 	t := s.in.Map.Tests[at]
-	ways := once(s, "comes to "+key, Change{Path: t.Package}, func() everyWays {
+	packages, which := s.heldBy(at)
+	ways := once(s, "comes to "+key+" in "+which, Change{Path: t.Package}, func() everyWays {
 		ways, inTests := everyWays{by: map[string]string{}}, map[string]bool{}
 		file, _ := splitKey(key)
-		for _, p := range s.mayLink(t.Package) {
+		for _, p := range packages {
 			if s.notInTree(p) && s.mayImport(p, path.Dir(file)) {
-				ways.by[""] = cmp.Or(ways.by[""], "its test binary may hold code of "+p+" that the tree under test does not hold, and that may use "+show(key))
+				ways.by[""] = cmp.Or(ways.by[""], which+" may hold code of "+p+" that the tree under test does not hold, and that may use "+show(key))
 			}
 			for _, use := range s.everyUses(key, p) {
 				if file, _ := splitKey(use.key); !strings.HasSuffix(file, "_test.go") {
@@ -157,7 +149,7 @@ func (s *selection) comesTo(key string, at int, counts func(use everyUse) bool) 
 	})
 	for _, use := range ways.uses {
 		if counts(use) {
-			return "its test binary may hold " + show(use.key) + ", which uses " + show(key)
+			return which + " may hold " + show(use.key) + ", which uses " + show(key)
 		}
 	}
 	return cmp.Or(ways.by[""], ways.by[t.Name])
@@ -218,11 +210,24 @@ func (s *selection) mayHold(dir, inner string) bool {
 
 // mayRun reports whether the test at place at may run the code of the package in
 // dir: in its test binary, or in a program that it started when it was recorded
-// (programs). A program that a landing has it start, and that its record does not
-// show, is not known here.
+// (programs). Whether it may start another now, startsNow says.
 func (s *selection) mayRun(at int, dir string) bool {
 	return s.mayHold(s.in.Map.Tests[at].Package, dir) ||
 		slices.ContainsFunc(s.programs()[at], func(program string) bool { return program == "" || s.mayHold(program, dir) })
+}
+
+// heldBy returns the packages that the test binary of the test at place at may hold, and
+// those that a program may that it started when it was recorded (programs), by
+// directory, and says for a reason which of these processes there are.
+func (s *selection) heldBy(at int) (packages []string, which string) {
+	dir := s.in.Map.Tests[at].Package
+	packages, which = s.mayLink(dir), "its test binary"
+	for _, program := range s.programs()[at] {
+		if program != "" {
+			packages, which = slices.Concat(packages, s.mayLink(program)), which+" or the program "+program
+		}
+	}
+	return packages, which
 }
 
 // programs returns the main packages of the programs that each test started when it

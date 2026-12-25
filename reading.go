@@ -92,7 +92,8 @@ type reading struct {
 	oldUses map[string]map[int]string
 	// openers is the code of the packages named by its key, by what it says of the
 	// files it opens (openersOf), and oldOpens why the tests with an older record
-	// may open each changed file of the task runner (opensNow).
+	// may open each changed file of the task runner (opensNow), and start another
+	// program, under "" (startsNow).
 	openers  map[string]*openers
 	oldOpens map[string]map[int]string
 }

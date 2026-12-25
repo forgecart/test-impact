@@ -139,11 +139,25 @@ func databaseLibrary(from string) bool {
 	return from == "database/sql" || strings.Contains(from, "pgx") || strings.HasSuffix(from, "/pq")
 }
 
+// startsBinary reports whether name of the package from starts code of another
+// binary, a program or a plugin.
+func startsBinary(from, name string) bool {
+	switch from {
+	case "os/exec":
+		return strings.HasPrefix(name, "Command") || name == "Cmd"
+	case "syscall":
+		return strings.HasSuffix(name, "Exec") || name == "StartProcess"
+	case "net/http/cgi":
+		return name == "Handler"
+	}
+	return from == "plugin" || name == "StartProcess"
+}
+
 // outside notes that the unit takes name of the package from, which is not
 // the workspace's.
 func (w *sought) outside(t *codeText, from, name string) {
 	switch {
-	case from == "os/exec" && (strings.HasPrefix(name, "Command") || name == "Cmd"), from == "plugin", name == "StartProcess", from == "syscall" && strings.HasSuffix(name, "Exec"):
+	case startsBinary(from, name):
 		t.blind = first(t.blind, "starts code of another binary ("+from+"."+name+")")
 	case databaseLibrary(from):
 		t.sends = true

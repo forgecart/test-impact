@@ -1468,7 +1468,8 @@ func TestAKeyNamedByAFunctionThatLandedReachesOnlyTheTestsThatMayRunIt(t *testin
 	const load, other = "libs/text/text.go#Load", "libs/web/web.go#Other"
 	tree := keyedTree(appGo)
 	tree[data], tree[webTest] = withNew, "package web\n\nfunc TestNamed(t *testing.T) {}\n"
-	tree[program], tree[boot], tree[more] = main, "package boot\n\nfunc Boot() {}\n", "package more\n"
+	tree[program], tree[more] = main, "package more\n"
+	tree[boot] = "package boot\n\nimport \"os/exec\"\n\nfunc Boot() {}\n\nfunc Start() { exec.Command(\"app\").Run() }\n"
 	// TestNamed's own code changed since: it calls a function that the map holds.
 	late := edit(t, tree[web], "func Other() {}", "func Other() { app.Late() }")
 	// calls is a file whose function calls Second, of a package that it did not import.
@@ -1476,6 +1477,7 @@ func TestAKeyNamedByAFunctionThatLandedReachesOnlyTheTestsThatMayRunIt(t *testin
 		pkg, body, _ := strings.Cut(tree[file], "\n\n")
 		return pkg + "\n\nimport \"example.com/repo/libs/more\"\n\n" + edit(t, body, fn+" {}", fn+" { more.Second() }")
 	}
+	booted := edit(t, tree[web], "import ", "import \"example.com/repo/libs/boot\"\nimport ", "func Other() {}", "func Other() { boot.Start() }")
 	own, older := []string{"TestKeys", "TestRules"}, []string{"TestKeys", "TestNamed", "TestRules"}
 	const reason = "the change touches " + data + ", of which libs/more/more.go Second, which the map does not hold, names \"app.new\""
 	cases := []struct {
@@ -1489,6 +1491,8 @@ func TestAKeyNamedByAFunctionThatLandedReachesOnlyTheTestsThatMayRunIt(t *testin
 		executed, held []string
 		lost           string
 		want           []string
+		// more is what the reason of TestNamed says further.
+		more string
 	}{
 		{name: "in a program that no test started", landed: map[string]string{web: late, program: main + "\nfunc Refuse() string { return \"app.new\" }\n"}, want: own},
 		{name: "in a package that only such a program links", landed: map[string]string{web: late, more: second, program: calls(program, "func main()")}, want: own},
@@ -1525,6 +1529,15 @@ func TestAKeyNamedByAFunctionThatLandedReachesOnlyTheTestsThatMayRunIt(t *testin
 			name:   "in a package that a program may link of which the test executed a function that is gone",
 			landed: map[string]string{web: late, more: second}, lost: "libs/boot", want: older,
 		},
+		{
+			name:   "in a package that no program links that the test started, which may start another since",
+			landed: map[string]string{more: second, web: booted, webTest: edit(t, tree[webTest], "{}", "{ Other() }")}, want: older,
+			more: ", and its code can come to " + boot + " Start, which starts code of another binary (os/exec.Command)",
+		},
+		{
+			name:   "in a package that no program links that the test started, in a binary whose other code starts one",
+			landed: map[string]string{more: second, web: booted}, want: own,
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1553,8 +1566,8 @@ func TestAKeyNamedByAFunctionThatLandedReachesOnlyTheTestsThatMayRunIt(t *testin
 				if !slices.Equal(got, c.want) {
 					t.Errorf("at the levels %q: picked %q, want %q", level, got, c.want)
 				}
-				if slices.Contains(c.want, "TestNamed") && !strings.Contains(reasons["TestNamed"], reason) {
-					t.Errorf("at the levels %q: the reasons of TestNamed = %q, want one that holds %q", level, reasons["TestNamed"], reason)
+				if slices.Contains(c.want, "TestNamed") && !strings.Contains(reasons["TestNamed"], reason+c.more) {
+					t.Errorf("at the levels %q: the reasons of TestNamed = %q, want one that holds %q", level, reasons["TestNamed"], reason+c.more)
 				}
 			}
 		})
@@ -2000,6 +2013,9 @@ func TestAKeyedFileThatLandedIsJudgedByTheKeysOfTheChange(t *testing.T) {
 	tree := keyedTree(edit(t, appGo, "\"app.early\"", "\"web.json\""))
 	tree["libs/web/web_test.go"] = "package web\n\nfunc TestNamed(t *testing.T) {}\n"
 	tree["libs/app/app_test.go"] = "package app\n\nimport \"example.com/repo/libs/text\"\n\nfunc TestLate(t *testing.T) { Late() }\n\nfunc TestKeys(t *testing.T) { text.Keys() }\n"
+	// The binary of each test linked all that the test executed: none started a program.
+	m, linked := keyedMap(nil), []string{mp + "libs/app", mp + "libs/text", mp + "libs/web"}
+	m.SetLinked(map[string][]string{"libs/app": linked, "libs/web": linked})
 	own := []string{"TestKeys", "TestRules"}
 	with := func(more ...string) []string { return slices.Sorted(slices.Values(append(more, own...))) }
 	late := with("TestLate", "TestShown", "TestTable")
@@ -2019,7 +2035,7 @@ func TestAKeyedFileThatLandedIsJudgedByTheKeysOfTheChange(t *testing.T) {
 		base, updated := maps.Clone(tree), maps.Clone(tree)
 		base[file], updated[file] = landed, c.changed
 		for _, level := range []string{"", "came"} {
-			in := landedKeyed(t, keyedMap(nil), tree, base, updated)
+			in := landedKeyed(t, m, tree, base, updated)
 			in.Levels = testimpact.Levels{Stale: level}
 			want := c.want
 			if level == "" && c.wide != nil {
