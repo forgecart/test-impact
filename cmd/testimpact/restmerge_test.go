@@ -754,16 +754,21 @@ func TestARecordingOfEveryTestHasAnEmptyRest(t *testing.T) {
 			t.Errorf("a recording of every test: %v, recorded at %s, ran at %s, %+v", err, short(m.FullCommit), short(m.RanCommit), done.Rest)
 		}
 	}
-	m, done, _, err := r.merge(whole[0])
+	// With TestG's shard lost there is no map: the one before stays the newest.
+	if _, _, _, err := r.merge(whole[0]); !fail.Has(err, codeRead) {
+		t.Errorf("with TestG's shard lost: %v, want %s", err, codeRead)
+	}
+	// Its shard's map is there and does not hold it: not every test ran.
+	m, done, _, err := r.merge(whole[0], r.shards[1])
 	if err != nil || m.FullCommit != secondCommit || m.RanCommit != firstCommit || !slices.Equal(done.Rest.Lost, []string{testG}) {
-		t.Errorf("with TestG's shard lost: %v, ran at %s, lost %q; want since the run before", err, short(m.RanCommit), done.Rest.Lost)
+		t.Errorf("with TestG in no shard: %v, ran at %s, lost %q; want since the run before", err, short(m.RanCommit), done.Rest.Lost)
 	}
 	// The next plan counts the landings from there.
 	c := r.clone
 	c.changed = ""
 	_, next := c.plan(append([]string{"-map", c.writeMap("next", m)}, restFlagsOf...)...)
 	if p := recordingOf(t, next); p.Since != firstCommit || !slices.Contains(names(p.Picks), "TestG") {
-		t.Errorf("the plan after a lost shard: since %s, picks %q; want since %s, and TestG", short(p.Since), names(p.Picks), short(firstCommit))
+		t.Errorf("the plan after a lost test: since %s, picks %q; want since %s, and TestG", short(p.Since), names(p.Picks), short(firstCommit))
 	}
 }
 
