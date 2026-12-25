@@ -1731,7 +1731,7 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 func (s *selection) testFile(c Change) bool {
 	if once(s, "in no test binary", c, func() bool { return s.inNoTestBinary(c) }) {
 		s.notes = append(s.notes, c.Path+" changed, and no pass of the tests builds it, before the change or after it, for its build line or the system in its name: its code is in no test binary, and reaches no test")
-		return false
+		return s.vetsUnbuilt(c)
 	}
 	change, _ := s.changeOf(c, false)
 	reached := s.testFileCode(c, change, false)
@@ -1757,6 +1757,16 @@ func (s *selection) inNoTestBinary(c Change) bool {
 	}
 	versions := slices.DeleteFunc(append(s.former(c.Path), updated), func(src []byte) bool { return src == nil })
 	return len(versions) > 0 && !slices.ContainsFunc(versions, func(src []byte) bool { return s.in.Config.someBuild(c.Path, src) })
+}
+
+// vetsUnbuilt picks the cheapest test of the package of a changed test file that
+// no build of the tests holds, where go vet may refuse the file (vetMayRefuse).
+func (s *selection) vetsUnbuilt(c Change) bool {
+	if !vetMayRefuse(s.judged(c.Path)) {
+		return false
+	}
+	at := s.cheapest(s.testsIn(path.Dir(c.Path)))
+	return at >= 0 && s.pick(at, "go vet, which go test runs on a package, may refuse "+c.Path+" for a comment, though no pass of the tests builds it, and no test of the package runs then: the cheapest")
 }
 
 // changedChecks returns the examples of a changed test file whose output,

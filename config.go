@@ -6,6 +6,7 @@ package testimpact
 import (
 	"bytes"
 	"go/build"
+	"go/build/constraint"
 	"io"
 	"maps"
 	"path"
@@ -950,10 +951,11 @@ func (c *Config) everyBuild(file string, src []byte) bool {
 // someBuild reports whether some build of the tests for their system may hold
 // a Go file, whatever Build.Cgo says of the gate's: with cgo or without, in the
 // plain pass or a variant's, with or without the tag that the go command sets for
-// a flag of go test (-race, -msan, -asan), and by a later release of Go than the
-// one that built the selector.
+// a flag of go test (-race, -msan, -asan) and those that its environment has it
+// set (environmentTags), and by a later release of Go than the one that built the
+// selector.
 func (c *Config) someBuild(file string, src []byte) bool {
-	passes, more := [][]string{nil}, [][]string{nil, {"race"}, {"msan"}, {"asan"}, nil}
+	passes, more := [][]string{nil}, [][]string{nil, {"race"}, {"msan"}, {"asan"}, environmentTags(src), nil}
 	for _, v := range c.Variants {
 		passes = append(passes, v.Tags)
 	}
@@ -966,6 +968,26 @@ func (c *Config) someBuild(file string, src []byte) bool {
 			return buildHolds(file, src, false, with) || buildHolds(file, src, true, with)
 		})
 	})
+}
+
+// environmentTags returns the tags of a Go file's build lines that the go command
+// may set for its environment, which is not known where a plan is made:
+// goexperiment.jsonv2 for GOEXPERIMENT, amd64.v3 for GOAMD64. They hold a dot.
+func environmentTags(src []byte) (tags []string) {
+	for line := range strings.Lines(string(src)) {
+		if !constraint.IsGoBuild(line) {
+			continue
+		}
+		if of, err := constraint.Parse(line); err == nil {
+			of.Eval(func(tag string) bool {
+				if strings.Contains(tag, ".") {
+					tags = append(tags, tag)
+				}
+				return false
+			})
+		}
+	}
+	return tags
 }
 
 // AllConstraints reports whether every test file counts, whatever its
