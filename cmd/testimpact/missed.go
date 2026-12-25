@@ -35,6 +35,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/forgecart/test-impact"
 	"github.com/forgecart/test-impact/internal/entry"
@@ -72,6 +74,22 @@ func wholeRecording(g *git, m *testimpact.Map, result *testimpact.Plan, why stri
 	result.Stead()
 	result.Full = []string{why}
 	return whole
+}
+
+// recordedWhole is the plan of a recording of every test, for the reason
+// given, of which the rules were not asked what they would have picked (plan
+// -instead=false). It says all that the recording is made by, and no Instead.
+func recordedWhole(in testimpact.Input, why string) testimpact.Plan {
+	p := testimpact.Plan{Module: in.Map.Module, MapCommit: in.Map.Commit, Mode: testimpact.ModeFull, Full: []string{why}, Notes: in.Proven.Notes(), Changed: len(in.Changes)}
+	for _, names := range in.Tests {
+		p.Tests += len(names)
+	}
+	for _, t := range in.Map.Tests {
+		if contains(in.Tests[t.Package], t.Name) {
+			p.Millis += t.Millis
+		}
+	}
+	return p
 }
 
 // gateSelection is what one run of the gate selected of a module's tests.
@@ -208,14 +226,15 @@ func gateSelections(ctx context.Context, args []string, w world, stdout, stderr 
 	workflow := flags.String("workflow", "", "the workflow file whose merge-queue runs selected the tests (default: the config's github.gateWorkflow)")
 	most := flags.Int("most", 30, "the most landings read: an older recording before is held against the newest of them only, and says so")
 	requests := flags.Int("requests", 600, "the most requests to GitHub; the landings not read by then, the oldest, say so")
+	atOnce := flags.Int("at-once", 1, "how many landings are read side by side, the newest first: each takes some seconds, for every plan its run kept is an artifact of its own")
 	out := flags.String("out", "", "write the selections to this file as JSON")
 	pullRequestRuns := flags.Bool("pull-request-runs", false, "for a landing no merge-queue run has (an admin merge), also read the gate's newest pull_request run of its pull request's head commit, which testimpact attribute judges the landing by; backstop and levels do not")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
 	base, err := url.Parse(*api)
-	if err != nil || base.Host == "" || *repo == "" || *dir == "" || *out == "" || *most < 1 {
-		return fail.New(entry.CodeUsage, "selections takes -repo owner/name, -dir <plans>, -out <file>, an -api URL and -most of at least 1")
+	if err != nil || base.Host == "" || *repo == "" || *dir == "" || *out == "" || *most < 1 || *atOnce < 1 {
+		return fail.New(entry.CodeUsage, "selections takes -repo owner/name, -dir <plans>, -out <file>, an -api URL, and -most and -at-once of at least 1")
 	}
 	cfg, err := readConfig(*configFile, *root)
 	if err != nil {
@@ -287,13 +306,30 @@ func gateSelections(ctx context.Context, args []string, w world, stdout, stderr 
 		gate: cfg.GateName(), artifact: cfg.GitHub.SelectionArtifact, pullRequests: *pullRequestRuns,
 	}
 	// The newest first: a failed test is judged from the newest landing
-	// back, and the requests may run out.
+	// back, and the requests may run out. Each is said in that order too, as
+	// soon as it is read, whichever of those read side by side ends first.
 	unread := 0
+	landed := make([]chan struct{}, len(read.Landings))
+	for i := range landed {
+		landed[i] = make(chan struct{})
+	}
+	var next atomic.Int64
+	next.Store(int64(len(read.Landings)))
+	var reading sync.WaitGroup
+	for range min(*atOnce, len(read.Landings)) {
+		reading.Go(func() {
+			for i := next.Add(-1); i >= 0; i = next.Add(-1) {
+				l := &read.Landings[i]
+				if err := reader.read(l); err != nil {
+					l.Problem, l.Selections = err.Error(), nil
+				}
+				close(landed[i])
+			}
+		})
+	}
 	for i := len(read.Landings) - 1; i >= 0; i-- {
+		<-landed[i]
 		l := &read.Landings[i]
-		if err := reader.read(l); err != nil {
-			l.Problem, l.Selections = err.Error(), nil
-		}
 		if l.Problem != "" {
 			unread++
 			_, _ = fmt.Fprintf(stdout, "testimpact: selections: %s (%s): not read: %s\n", l.name(), short(l.Commit), l.Problem)
@@ -306,6 +342,7 @@ func gateSelections(ctx context.Context, args []string, w world, stdout, stderr 
 		}
 		_, _ = fmt.Fprintf(stdout, "testimpact: selections: %s (%s): the %s's merge-queue run %s kept the plans of %d modules\n", l.name(), short(l.Commit), cfg.GateName(), runNames(l.Runs), len(l.Selections))
 	}
+	reading.Wait()
 	_, _ = fmt.Fprintf(stdout, "testimpact: selections: %d landings since the recordings before of %d modules, %d of them not read; %d modules' recording before is older than the %d landings read\n", len(read.Landings), len(since), unread, len(read.Cut), *most)
 	data, err := json.MarshalIndent(read, "", " ")
 	if err != nil {
@@ -331,9 +368,11 @@ type gateReader struct {
 	repo     string
 	workflow string
 	// left is how many requests may still be sent, and capped is set once
-	// a request was refused for it.
-	left   int
-	capped bool
+	// a request was refused for it. counting guards both: landings are read
+	// side by side (selections -at-once).
+	counting sync.Mutex
+	left     int
+	capped   bool
 	// gate is how outputs name the CI check (names.gate), artifact what
 	// the names of the artifacts of its jobs' plans start with
 	// (github.selectionArtifact).
@@ -358,13 +397,24 @@ func (r *gateReader) get(target string) ([]byte, error) {
 // ask puts one question once (askGitHub); again says that the answer was
 // GitHub's own trouble, which another try may not meet.
 func (r *gateReader) ask(target string) (body []byte, again bool, err error) {
-	if r.left <= 0 {
-		r.capped = true
+	if !r.count() {
 		return nil, false, fail.New(codeFetch, "the limit of requests to GitHub was reached before this landing")
 	}
-	r.left--
 	body, _, again, err = askGitHub(r.ctx, r.client, r.token, target)
 	return body, again, err
+}
+
+// count takes one of the requests that may still be sent, false where none
+// is left.
+func (r *gateReader) count() bool {
+	r.counting.Lock()
+	defer r.counting.Unlock()
+	if r.left <= 0 {
+		r.capped = true
+		return false
+	}
+	r.left--
+	return true
 }
 
 // read fills a landing with the plans the gate's merge-queue runs of its
