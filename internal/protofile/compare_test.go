@@ -357,7 +357,11 @@ func TestTheRPCsOfAServiceAreNamedWithWhatTheyTakeAndReturn(t *testing.T) {
 	t.Parallel()
 	f := parse(t, "syntax = \"proto3\";\npackage desk.v1;\nservice Desk {\n  option deprecated = true;\n  rpc Place(PlaceRequest) returns (.desk.v1.PlaceResponse);\n  rpc Watch(stream Order.Line) returns (stream google.protobuf.Empty) { option deprecated = true; }\n  rpc Tell(Order) returns (stream Order);\n}\nservice Shelf {}\nmessage Order { message Line {} }\n")
 	want := map[string][]protofile.Call{
-		"Desk":  {{Name: "Place", Request: "PlaceRequest", Response: "PlaceResponse"}, {Name: "Watch", Request: "Line", Response: "Empty", Streams: [2]bool{true, true}}, {Name: "Tell", Request: "Order", Response: "Order", Streams: [2]bool{false, true}}},
+		"Desk": {
+			{"Place", "PlaceRequest", "PlaceResponse", "( PlaceRequest ) returns ( . desk . v1 . PlaceResponse )"},
+			{"Watch", "Line", "Empty", "( stream Order . Line ) returns ( stream google . protobuf . Empty )"},
+			{"Tell", "Order", "Order", "( Order ) returns ( stream Order )"},
+		},
 		"Shelf": {},
 	}
 	if got := f.Calls(); !maps.EqualFunc(got, want, slices.Equal[[]protofile.Call]) {

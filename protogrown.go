@@ -98,7 +98,8 @@ func (s *selection) regrown(of *protoChange) map[string][]grownCall {
 func (s *selection) listsRPCs(of *protoChange) (reached bool) {
 	var types, methods []string
 	why, grown := "", s.regrown(of)
-	for _, service := range slices.Sorted(maps.Keys(grown)) {
+	services := slices.Sorted(maps.Keys(grown))
+	for _, service := range services {
 		for _, kind := range serviceTypes {
 			types = append(types, service+kind, "Unimplemented"+service+kind)
 		}
@@ -110,12 +111,21 @@ func (s *selection) listsRPCs(of *protoChange) (reached bool) {
 		return false
 	}
 	origin := of.file + " (another method for each rpc that did, for a test that may list the methods of a type or render a template that names one)"
-	// They stand beside the messages, or where connect's generator puts them.
+	// They stand beside the messages, or where connect's generator puts them. One of
+	// a generator with other names is told by the methods that the map has of it.
 	for _, at := range [][2]string{{of.dir, of.pkg}, {path.Join(of.dir, of.pkg+"connect"), of.pkg + "connect"}} {
+		named := slices.Clone(types)
+		for _, f := range s.ix.byDir[at[0]] {
+			_, fn := splitKey(s.in.Map.Funcs[f])
+			receiver, _, method := strings.Cut(fn, ".")
+			if method && !slices.Contains(named, receiver) && slices.ContainsFunc(services, func(service string) bool { return strings.Contains(receiver, service) }) {
+				named = append(named, receiver)
+			}
+		}
 		if why != "" {
-			reached = s.users(at[0], at[1], types, nil, origin+": "+why) || reached
+			reached = s.users(at[0], at[1], named, nil, origin+": "+why) || reached
 		} else {
-			reached = s.usersWhoList(at[0], at[1], types, methods, origin) || reached
+			reached = s.usersWhoList(at[0], at[1], named, methods, origin) || reached
 		}
 	}
 	return reached

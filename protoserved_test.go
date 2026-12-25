@@ -59,6 +59,7 @@ func TestATypeThatServesByHandRunsATestOfItsBinaryForANewRPC(t *testing.T) {
 		{name: "an rpc streams what it takes", desk: deskEdit("rpc Place(PlaceRequest)", "rpc Place(stream PlaceRequest)"), test: calls("fake", place, cancel), want: binary},
 		{name: "its own method hides the one of what answers every rpc, which takes another message", desk: deskEdit("rpc Place(PlaceRequest)", "rpc Place(CancelRequest)"), test: answers + calls("fake", place), want: binary},
 		{name: "it hides that of an rpc that streams what it takes", desk: deskEdit("rpc Place(PlaceRequest)", "rpc Place(stream PlaceRequest)"), test: answers + calls("fake", place), want: binary},
+		{name: "one takes the message of that name of another package", desk: deskEdit("rpc Place(PlaceRequest)", "rpc Place(desk.v2.PlaceRequest)"), test: calls("fake", place, cancel), want: binary},
 		{name: "one returns another", desk: deskEdit("returns (PlaceResponse)", "returns (CancelResponse)"), test: calls("fake", place, cancel), want: binary},
 		{name: "one has another name", desk: deskEdit("rpc Place(", "rpc Order("), test: calls("fake", place, cancel), want: binary},
 		{name: "the file cannot be read", desk: deskProto + "?\n", test: calls("fake", place, cancel), want: binary},

@@ -92,10 +92,12 @@ func (s *selection) readServers(of *protoChange) handServers {
 				served := !slices.ContainsFunc(calls, lacks) || t.embeds && slices.ContainsFunc(calls, func(call protofile.Call) bool { return !lacks(call) })
 				wants := func(call protofile.Call) bool {
 					_, own := t.methods[goTypeName([]string{call.Name})]
-					// That the method has another form where the rpc streams its
-					// messages by now, or did, does not show in their names.
-					streams := func(was protofile.Call) bool { return was.Name == call.Name && was.Streams != call.Streams }
-					return lacks(call) && !t.generated[service] || own && (lacks(call) || slices.ContainsFunc(calls, streams))
+					// That the rpc takes the messages of that name of another
+					// package now, or a stream of them, their names do not show.
+					unlike := func(was protofile.Call) bool {
+						return was.Name == call.Name && was.Request == call.Request && was.Response == call.Response && was.Ends != call.Ends
+					}
+					return lacks(call) && !t.generated[service] || own && (lacks(call) || slices.ContainsFunc(calls, unlike))
 				}
 				if served && (!readable || slices.ContainsFunc(now[service], wants)) {
 					servers[dir] = append(servers[dir], t)

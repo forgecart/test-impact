@@ -51,6 +51,7 @@ func TestATestThatAsksForTheInterfaceOfAServiceSeesANewRPC(t *testing.T) {
 		{"an rpc streams what it takes", deskEdit("rpc Place(PlaceRequest)", "rpc Place(stream PlaceRequest)"), seeing("_, ok := to.(deskv1connect.OrderServiceHandler); count(ok)"), handler},
 		{"the file cannot be read", deskProto + "?\n", seeing("_, ok := to.(deskv1connect.ReturnServiceHandler); count(ok)"), "asks for ReturnServiceHandler"},
 
+		{"it keeps what it asks with", tracked, seeing("count(typ.Implements(kept))", "var kept = reflect.TypeFor[deskv1connect.OrderServiceHandler]()"), handler},
 		{"it asks for that of another service", tracked, seeing("_, ok := to.(deskv1connect.ReturnServiceHandler); count(ok)"), ""},
 		{"a message changed", shelf, seeing("_, ok := to.(deskv1connect.OrderServiceHandler); count(ok)"), ""},
 		{"an rpc has another option", deskEdit("option deprecated = true;", "option deprecated = false;"), seeing("_, ok := to.(deskv1connect.OrderServiceHandler); count(ok)"), ""},
@@ -82,6 +83,7 @@ func TestATestThatListsTheMethodsOfAServerSeesANewRPC(t *testing.T) {
 		{"it renders a template that names the method", tracked, seeing(`count(template.Must(template.New("").Parse("{{.Track}}")), server{})`, server), listed},
 		{"it renders one that names another", tracked, seeing(`count(template.Must(template.New("").Parse("{{.Place}}")), server{})`, server), ""},
 		{"it lists those of the interface", tracked, seeing("count(reflect.TypeFor[deskv1connect.OrderServiceHandler]().NumMethod())"), "OrderServiceHandler"},
+		{"it embeds what another generator wrote", tracked, seeing("count(reflect.TypeOf(server{}).NumMethod())", "type server struct{ deskv1.DRPCOrderServiceUnimplementedServer }"), listed},
 		{"it embeds gRPC's", tracked, seeing("count(reflect.TypeOf(server{}).NumMethod())", "type server struct{ deskv1.UnimplementedOrderServiceServer }"), listed},
 
 		{"it serves one, and lists nothing", tracked, seeing("serve(server{})", server), ""},
@@ -91,7 +93,10 @@ func TestATestThatListsTheMethodsOfAServerSeesANewRPC(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			why := deskCase{desk: c.desk, more: map[string]string{seeFile: c.see}, change: listsNoMethods}.apart(t)
+			why := deskCase{desk: c.desk, more: map[string]string{seeFile: c.see}, change: func(in *testimpact.Input) {
+				listsNoMethods(in)
+				in.Map.Funcs = append(in.Map.Funcs, deskGen+"/desk_drpc.pb.go#DRPCOrderServiceUnimplementedServer.Place")
+			}}.apart(t)
 			if (why != "") != (c.how != "") || !strings.Contains(why, c.how) {
 				t.Errorf("picked for %q, want %q", why, c.how)
 			}
