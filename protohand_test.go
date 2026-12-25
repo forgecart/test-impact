@@ -119,6 +119,38 @@ func TestAMessageLeadsToWhatItsFileImports(t *testing.T) {
 	}
 }
 
+// What a file declares is registered in the processes that hold its code.
+func TestABinaryThatDoesNotLinkTheCodeHasNothingAtHand(t *testing.T) {
+	t.Parallel()
+	got, reasons, _ := deskCase{desk: tracked, more: map[string]string{seeFile: seeing("count(types.NumMessages(), " + `types.FindDescriptorByName("desk.v1.OrderService")` + ")")}, change: func(in *testimpact.Input) {
+		in.Tests = map[string][]string{"e2e/a": {"TestApart"}, "e2e/b": {"TestFar"}}
+		in.Map = testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+			passedTest("e2e/a", "TestApart", 1, []string{seeFile + "#See"}), passedTest("e2e/b", "TestFar", 1, []string{seeFile + "#See"}),
+		}, map[string]testimpact.Package{"e2e/a": {Imports: []string{"libs/see", deskGen}}, "e2e/b": {Imports: []string{"libs/see"}}, "libs/see": {}, deskGen: {}})
+	}}.plan(t)
+	if !slices.Equal(got, []string{"TestApart"}) {
+		t.Errorf("picked %q, want the test alone whose binary links the code (reasons %q)", got, reasons)
+	}
+}
+
+// Of a function that a variable holds the record says who executed one of its
+// file: whoever names the variable alone has nothing at hand.
+func TestAFunctionThatAVariableHoldsIsAskedOfTheTestsThatExecutedOne(t *testing.T) {
+	t.Parallel()
+	c := deskCase{desk: tracked, more: map[string]string{seeFile: seeing("count(scopes)", "var scopes = func() int { return count(deskv1.File_desk_v1_desk_proto.Services().Get(0).Methods()) }")}}
+	if why := c.apart(t); why != "" {
+		t.Errorf("one that names the variable is picked for %q", why)
+	}
+	c.change = func(in *testimpact.Input) {
+		in.Map.Funcs = append(in.Map.Funcs, testimpact.FuncKey(seeFile, testimpact.VarsFunc))
+		at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestApart" })
+		in.Map.Tests[at].Executed = append(in.Map.Tests[at].Executed, len(in.Map.Funcs)-1)
+	}
+	if why := c.apart(t); !strings.Contains(why, "names File_desk_v1_desk_proto") {
+		t.Errorf("one that executed the function is picked for %q", why)
+	}
+}
+
 // A test's own function, and a helper of its file, have it at hand too.
 func TestATestFileThatHasAProtoFileAtHandReachesItsTests(t *testing.T) {
 	t.Parallel()
