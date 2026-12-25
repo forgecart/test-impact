@@ -6,6 +6,8 @@ package testimpact
 import (
 	"cmp"
 	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"path"
 	"slices"
@@ -24,8 +26,10 @@ import (
 // without a word of the rpc, and without executing anything that was generated:
 //
 //   - It asks a value whether it is one of the interfaces, or a type whether it
-//     has the methods of one. What serves the service by hand is no such value any
-//     more (inHand.asks).
+//     has the methods of one, by the name that the generated code has for it or by
+//     one that the workspace gives it (otherNames). What serves the service by hand
+//     is no such value any more (inHand.asks). One that asks by the address of a
+//     variable, as errors.As does, is not seen.
 //   - It lists the methods of a type that embeds the one that answers. For that
 //     type the method came as one does that is written there, and the tests see it
 //     that would see such a one (listsRPCs, usersWhoList).
@@ -131,9 +135,8 @@ func (s *selection) askedByName(call grownCall) string {
 
 // asks says how an expression asks a value, or a type, for a generated interface
 // of a service that has other rpcs now: by an assertion, a case of a switch, a
-// type's argument as in reflect.TypeFor[T](), or a nil of its pointer, by which
-// reflect.TypeOf gets it. Any name that holds the service's counts, for each
-// generator has a name of its own for the interface.
+// type's argument as in reflect.TypeFor[T](), or a pointer to it, by which
+// reflect.TypeOf gets it: a nil, or a new one.
 func (h *inHand) asks(node ast.Node) string {
 	var of []ast.Expr
 	switch x := node.(type) {
@@ -150,22 +153,76 @@ func (h *inHand) asks(node ast.Node) string {
 	case *ast.CallExpr:
 		if to, ok := x.Fun.(*ast.ParenExpr); ok && len(x.Args) == 1 {
 			of = []ast.Expr{to.X}
+		} else if by, ok := x.Fun.(*ast.Ident); ok && by.Name == "new" {
+			of = x.Args
 		}
 	}
 	for _, e := range of {
-		if pointer, ok := e.(*ast.StarExpr); ok {
-			e = pointer.X
-		}
-		name := ""
-		switch x := e.(type) {
-		case *ast.Ident:
-			name = x.Name
-		case *ast.SelectorExpr:
-			name = x.Sel.Name
-		}
-		if slices.ContainsFunc(h.services, func(service string) bool { return strings.Contains(name, service) }) {
+		if name := h.interfaceIn(e); name != "" {
 			return "asks for " + name
 		}
 	}
 	return ""
+}
+
+// interfaceIn returns the name in the text of a type that may be a generated
+// interface of a service that has other rpcs now, "" where there is none. Any that
+// holds the service's may be, for each generator has a name of its own for it, but
+// for the constants that connect's and gRPC's have for the names of services and
+// rpcs.
+func (h *inHand) interfaceIn(of ast.Expr) (name string) {
+	if of == nil {
+		return ""
+	}
+	ast.Inspect(of, func(node ast.Node) bool {
+		if x, ok := node.(*ast.Ident); ok && name == "" {
+			constant := strings.HasSuffix(x.Name, "Name") || strings.HasSuffix(x.Name, "Procedure")
+			if h.renamed[x.Name] || !constant && slices.ContainsFunc(h.services, func(service string) bool { return strings.Contains(x.Name, service) }) {
+				name = x.Name
+			}
+		}
+		return name == ""
+	})
+	return name
+}
+
+// otherNames finds the types of the workspace that are such an interface under a
+// name of their own: declared as one, or an interface that embeds one.
+func (s *selection) otherNames(h *inHand) {
+	h.renamed = map[string]bool{}
+	for more := len(h.services) > 0; more; {
+		more = false
+		for dir := range s.in.Map.Packages {
+			for _, file := range slices.Concat(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)) {
+				src := s.in.Source.New(file)
+				if !mentionsAny(src, h.services...) && !mentionsAny(src, slices.Collect(maps.Keys(h.renamed))...) {
+					continue
+				}
+				parsed, _ := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+				ast.Inspect(parsed, func(node ast.Node) bool {
+					spec, ok := node.(*ast.TypeSpec)
+					if !ok || h.interfaceIn(spec.Name) != "" {
+						return true
+					}
+					of := []ast.Expr{spec.Type}
+					switch t := spec.Type.(type) {
+					case *ast.Ident, *ast.SelectorExpr:
+					case *ast.InterfaceType:
+						of = nil
+						for _, field := range t.Methods.List {
+							if len(field.Names) == 0 {
+								of = append(of, field.Type)
+							}
+						}
+					default:
+						return true
+					}
+					if slices.ContainsFunc(of, func(e ast.Expr) bool { return h.interfaceIn(e) != "" }) {
+						h.renamed[spec.Name.Name], more = true, true
+					}
+					return true
+				})
+			}
+		}
+	}
 }

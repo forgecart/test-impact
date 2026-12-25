@@ -36,11 +36,18 @@ func TestATestThatAsksForTheInterfaceOfAServiceSeesANewRPC(t *testing.T) {
 		{"it asks whether a type has its methods", tracked, seeing("count(typ.Implements(reflect.TypeFor[deskv1connect.OrderServiceHandler]()))"), handler},
 		{"it asks so by a nil", tracked, seeing("count(typ.Implements(reflect.TypeOf((*deskv1connect.OrderServiceHandler)(nil)).Elem()))"), handler},
 		{"it hands it on beside another", tracked, seeing("count(as[string, deskv1connect.OrderServiceHandler](to))"), handler},
+		{"it asks so by a new one", tracked, seeing("count(typ.Implements(reflect.TypeOf(new(deskv1connect.OrderServiceHandler)).Elem()))"), handler},
+		{"it asserts to an interface that it writes in place", tracked, seeing("_, ok := to.(interface { fmt.Stringer; deskv1connect.OrderServiceHandler }); count(ok)"), handler},
+		{"it asserts to a type that is another name for it", tracked, seeing("_, ok := to.(desk); count(ok)", "type desk = deskv1connect.OrderServiceHandler"), "asks for desk"},
+		{"it asserts to one that is declared as it", tracked, seeing("_, ok := to.(desk); count(ok)", "type desk deskv1connect.OrderServiceHandler"), "asks for desk"},
+		{"it asserts to an interface that embeds one which does", tracked, seeing("_, ok := to.(closer); count(ok)", "type closer interface {\n\tdesk\n\tClose() error\n}", "type desk interface{ deskv1connect.OrderServiceHandler }"), "asks for closer"},
+		{"the package of the interface asks", tracked, seeing("_, ok := to.(OrderServiceHandler); count(ok)"), handler},
 		{"it asks for the client's", tracked, seeing("_, ok := to.(deskv1connect.OrderServiceClient); count(ok)"), "asks for OrderServiceClient"},
 		{"it asks for the one that gRPC has", tracked, seeing("_, ok := to.(deskv1.OrderServiceServer); count(ok)"), "asks for OrderServiceServer"},
 		{"it asks for twirp's", tracked, seeing("_, ok := to.(deskv1.OrderService); count(ok)"), "asks for OrderService"},
 		{"it asks for drpc's", tracked, seeing("_, ok := to.(deskv1.DRPCOrderServiceServer); count(ok)"), "asks for DRPCOrderServiceServer"},
 		{"an rpc takes another message", deskEdit("rpc Place(PlaceRequest)", "rpc Place(CancelRequest)"), seeing("_, ok := to.(deskv1connect.OrderServiceHandler); count(ok)"), handler},
+		{"an rpc went", deskEdit("  // Place places one.\n  rpc Place(PlaceRequest) returns (PlaceResponse);\n", ""), seeing("_, ok := to.(deskv1connect.OrderServiceHandler); count(ok)"), handler},
 		{"an rpc streams what it takes", deskEdit("rpc Place(PlaceRequest)", "rpc Place(stream PlaceRequest)"), seeing("_, ok := to.(deskv1connect.OrderServiceHandler); count(ok)"), handler},
 		{"the file cannot be read", deskProto + "?\n", seeing("_, ok := to.(deskv1connect.ReturnServiceHandler); count(ok)"), "asks for ReturnServiceHandler"},
 
@@ -48,6 +55,9 @@ func TestATestThatAsksForTheInterfaceOfAServiceSeesANewRPC(t *testing.T) {
 		{"a message changed", shelf, seeing("_, ok := to.(deskv1connect.OrderServiceHandler); count(ok)"), ""},
 		{"an rpc has another option", deskEdit("option deprecated = true;", "option deprecated = false;"), seeing("_, ok := to.(deskv1connect.OrderServiceHandler); count(ok)"), ""},
 		{"it is handed one", tracked, seeing("var h deskv1connect.OrderServiceHandler = wanted(); count(h)"), ""},
+		{"it asserts to a type that has it in a field", tracked, seeing("_, ok := to.(desk); count(ok)", "type desk struct{ of deskv1connect.OrderServiceHandler }"), ""},
+		{"it asserts to an interface that hands one out", tracked, seeing("_, ok := to.(desk); count(ok)", "type desk interface{ Desk() deskv1connect.OrderServiceHandler }"), ""},
+		{"it looks up what it has for the name of another rpc", tracked, seeing(`count(rules[deskv1connect.OrderServicePlaceProcedure], rules[deskv1.OrderService_Place_FullMethodName], rules["/desk.v1.OrderService/Place"])`), ""},
 		{"it takes the type of whatever it has", tracked, seeing("switch v := to.(type) { case string: count(v) }"), ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -114,6 +124,7 @@ func TestATestThatMayAskForTheMethodOfANewRPCSeesIt(t *testing.T) {
 		{name: "nobody knows what the libraries ask for", desk: parcel, see: serves, how: "the map does not say"},
 		{name: "another reader read them", desk: parcel, see: serves, methods: &testimpact.Methods{Version: reader + 1}, how: "the map does not say"},
 		{name: "others may be linked since", desk: parcel, see: serves, methods: &testimpact.Methods{Version: reader}, landed: map[string]fileEdit{"go.mod": {"module example.com/repo\n", "module example.com/repo\n\ngo 1.30\n"}}, how: "go.mod changed since the map's commit"},
+		{name: "a package that nobody knows is linked since", desk: parcel, see: serves, methods: &testimpact.Methods{Version: reader}, landed: map[string]fileEdit{"libs/names/more.go": {"", "package names\n\nimport _ \"example.com/repo/libs/later\"\n"}}, how: "the map does not know the package example.com/repo/libs/later"},
 		{name: "the file could not be read, and has a service without an rpc", was: deskProto + "?\n", desk: deskProto + "service StockService {}\n", see: seeing("count(reflect.TypeOf(server{}).NumMethod())", "type server struct{ deskv1connect.UnimplementedStockServiceHandler }"), methods: &testimpact.Methods{Version: reader}, how: "another method for each rpc that did"},
 
 		{name: "the interface has a message of its own for it", desk: parcel, see: asks, methods: &testimpact.Methods{Version: reader}},

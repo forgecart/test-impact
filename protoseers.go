@@ -741,6 +741,9 @@ type protoSeen struct {
 	// those a narrower level of a rule leaves out.
 	how      map[int]string
 	withheld map[int]bool
+	// asks are those of both that ask for an interface which has other methods
+	// now (atHand).
+	asks map[int]bool
 }
 
 // protoSeers returns the tests that can see what the proto files gained

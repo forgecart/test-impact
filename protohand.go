@@ -50,7 +50,7 @@ func (s *selection) atHand(of *protoChange) *protoSeen {
 	if of.places == nil {
 		of.places = s.placesOf(of)
 	}
-	seen := &protoSeen{how: map[int]string{}, withheld: map[int]bool{}}
+	seen := &protoSeen{how: map[int]string{}, withheld: map[int]bool{}, asks: map[int]bool{}}
 	for _, p := range of.places {
 		tests, binaries := map[int]string{}, map[string]bool{}
 		for _, at := range s.ix.linkers[of.dir] {
@@ -73,11 +73,13 @@ func (s *selection) atHand(of *protoChange) *protoSeen {
 		for _, dir := range slices.Sorted(maps.Keys(binaries)) {
 			o.testsSee(p, dir)
 		}
+		asks := len(p.newcomers.hand.services) > 0
 		for at := range tests {
 			if pick := o.picks[at]; pick != nil {
-				seen.how[at] = pick.Reason
-			} else if o.codeReached[at] {
-				seen.withheld[at] = true
+				seen.how[at], seen.asks[at] = pick.Reason, asks
+				delete(seen.withheld, at)
+			} else if o.codeReached[at] && seen.how[at] == "" {
+				seen.withheld[at], seen.asks[at] = true, asks
 			}
 		}
 	}
@@ -85,16 +87,14 @@ func (s *selection) atHand(of *protoChange) *protoSeen {
 }
 
 // placesOf makes what atHand asks for: what leads to a changed proto file's
-// declarations, for every test, and the way up from a message, for those that
-// executed code generated from a file that imports it.
+// declarations, for every test, the way up from a message, for those that executed
+// code generated from a file that imports it, and the interfaces of the services
+// that have other rpcs now, for every test again.
 func (s *selection) placesOf(of *protoChange) []*protoSources {
 	shared, importers := s.protoSources(), map[int]bool{}
 	hand := &inHand{names: map[string]bool{}, every: of.whole != "", changed: map[string]bool{}}
 	for _, name := range registryLists {
 		hand.names[name] = true
-	}
-	for service := range s.regrown(of) {
-		hand.services = append(hand.services, service)
 	}
 	importing := s.importersOf(of.file)
 	for file := range importing {
@@ -128,11 +128,13 @@ func (s *selection) placesOf(of *protoChange) []*protoSources {
 			hand.read(file, f, func(d protofile.Declared) bool { return of.held[file][d.Name()] }, nil)
 		}
 	}
+	asks := &inHand{services: slices.Collect(maps.Keys(s.regrown(of)))}
+	s.otherNames(asks)
 	var places []*protoSources
 	for _, ask := range []struct {
 		hand  *inHand
 		tests map[int]bool
-	}{{hand, nil}, {&inHand{names: map[string]bool{"ParentFile": true}}, importers}} {
+	}{{hand, nil}, {&inHand{names: map[string]bool{"ParentFile": true}}, importers}, {asks, nil}} {
 		p := &protoSources{
 			read: true, names: shared.names, tree: shared.tree, changed: map[string]bool{}, tests: ask.tests,
 			gained: []gainedProto{{file: of.file, dir: of.dir, pkg: of.pkg}}, sighted: map[string]sighted{}, tested: map[string]tested{},
@@ -163,9 +165,11 @@ type inHand struct {
 	// every is set where all of the file counts as changed.
 	changed map[string]bool
 	every   bool
-	// services are the names in Go of the services that have other rpcs now
+	// services are the names in Go of the services that have other rpcs now, and
+	// renamed the names that types of the workspace have for an interface of theirs
 	// (asks).
 	services []string
+	renamed  map[string]bool
 }
 
 // read notes what a version of a proto file declares that counts, and which of the
@@ -214,7 +218,7 @@ func (h *inHand) read(file string, f protofile.File, counts func(protofile.Decla
 
 // near reports whether a text of Go code may name any of it.
 func (h *inHand) near(src []byte) bool {
-	return mentionsAny(src, h.texts...) || mentionsAny(src, h.services...) || mentionsAny(src, slices.Collect(maps.Keys(h.names))...)
+	return mentionsAny(src, h.texts...) || mentionsAny(src, h.services...) || mentionsAny(src, slices.Collect(maps.Keys(h.renamed))...) || mentionsAny(src, slices.Collect(maps.Keys(h.names))...)
 }
 
 // in says how a part of a Go file has it at hand, "" where it does not. What a
