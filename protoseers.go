@@ -60,7 +60,7 @@ import (
 // file's, from a file or puts it together from parts. One that asks by its place
 // for a method of a type which embeds one that the generated code gives a method
 // for each rpc (Unimplemented<Service>Handler) is found by the changed file
-// itself (protoserved.go).
+// itself (protogrown.go).
 
 // serviceTypes are what the generators of Go code add to a service's name to
 // name the interfaces of its client and of what serves it, which hold a
