@@ -527,7 +527,14 @@ func TestATestWhoseOwnCodeLooksAtTheEntriesIsReached(t *testing.T) {
 		return map[string]string{"libs/desk/serve.go": strings.Replace(serve, "CHECK", as, 1)}
 	}
 	everyCheck, checked := but("", "libs/shop TestCheck"), map[string]string{"libs/shop TestCheck": names("Check")}
-	const shopTests = "package shop_test\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestCheck(t *testing.T) {}\n\nfunc TestOpen(t *testing.T) { os.Open(\"a\") }\n\nfunc TestSell(t *testing.T) {}\n\nfunc TestShow(t *testing.T) {}\n"
+	// shop has the test files of libs/shop hold one that imports the desk by a
+	// name, and a TestOpen of the body given.
+	shop := func(desk, open string) map[string]string {
+		return map[string]string{"libs/shop/shop_test.go": "package shop_test\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t" + desk + "\"example.com/repo/libs/desk\"\n)\n\nfunc opened() { " + open + " }\n\nfunc TestCheck(t *testing.T) {}\n\nfunc TestOpen(t *testing.T) { opened() }\n\nfunc TestSell(t *testing.T) { os.Exit(0) }\n\nfunc TestShow(t *testing.T) {}\n"}
+	}
+	method := shop("_ ", "desked().Open()")
+	method[commandFile] = strings.NewReplacer("func Open() (", "type Desk struct{}\n\nfunc (Desk) Open() (").Replace(deskSource)
+	method["libs/desk/serve.go"] = strings.NewReplacer("CHECK", ") error", "Open()", "Desk{}.Open()").Replace(serve)
 	for _, c := range []struct {
 		name    string
 		more    map[string]string
@@ -539,12 +546,10 @@ func TestATestWhoseOwnCodeLooksAtTheEntriesIsReached(t *testing.T) {
 		{"a reader that hands on what it reads by a result", check(") []entry"), nil, everyCheck, checked},
 		{"a reader that hands on what it reads to a function", check("each func(entry)) error"), nil, everyCheck, checked},
 		{"a reader that hands on what it reads by a pointer", check("names *[]string) error"), nil, everyCheck, checked},
-		{"a function of the name in another package", map[string]string{"libs/shop/shop_test.go": shopTests}, nil, but("libs/shop TestOpen"), nil},
-		{
-			"a method of the name, whose package the test files need not import",
-			map[string]string{"libs/shop/shop_test.go": strings.Replace(shopTests, "os.Open", "opened().Open", 1), commandFile: strings.NewReplacer("func Open() (", "type Desk struct{}\n\nfunc (Desk) Open() (").Replace(deskSource), "libs/desk/serve.go": strings.Replace(strings.Replace(serve, "CHECK", ") error", 1), "Open()", "Desk{}.Open()", 1)},
-			nil, but(""), map[string]string{"libs/shop TestOpen": names("Open")},
-		},
+		{"a function of the name in another package", shop("", "os.Open(\"a\")"), nil, but("libs/shop TestOpen"), nil},
+		{"a function by the name its package is imported under", shop("board ", "board.Open()"), nil, but(""), map[string]string{"libs/shop TestOpen": names("Open")}},
+		{"a function of a package whose names are the file's own", shop(". ", "Open()"), nil, but(""), map[string]string{"libs/shop TestOpen": names("Open")}},
+		{"a method of the name, on a value that another function returned", method, nil, but(""), map[string]string{"libs/shop TestOpen": names("Open")}},
 		{
 			"an enumerator that a test file declares", map[string]string{"libs/desk/list_test.go": "package desk\n\nimport \"testing\"\n\nfunc listed() []string { return read() }\n\nfunc read() []string { return nil }\n\nfunc TestTotal(t *testing.T) { listed() }\n"},
 			func(r *testimpact.Registry) { r.Enumerators = append(r.Enumerators, "libs/desk/list_test.go#read") },

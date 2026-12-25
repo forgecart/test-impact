@@ -13,6 +13,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -168,7 +169,7 @@ func (s *selection) pickLookers(r Registry, into, tag string) bool {
 	for _, key := range r.Enumerators {
 		file, fn := splitKey(key)
 		if packageTestFile(file) {
-			reached = s.pickNaming(path.Dir(file), lastName(fn), s.testsIn(path.Dir(file)), "its test code names "+lastName(fn)+" of "+file+", which goes through the entries of "+r.Var+", "+into+tag) || reached
+			reached = s.pickNaming(path.Dir(file), lastName(fn), "", s.testsIn(path.Dir(file)), "its test code names "+lastName(fn)+" of "+file+", which goes through the entries of "+r.Var+", "+into+tag) || reached
 			continue
 		}
 		reached = s.pickKey(key, "executed "+show(key)+", which goes through the entries of "+r.Var+", "+into+tag) || reached
@@ -178,7 +179,7 @@ func (s *selection) pickLookers(r Registry, into, tag string) bool {
 	}
 	// The variable is not exported (refusedOnCall): the test files of its own
 	// package alone can name it.
-	reached = s.pickNaming(r.Package, r.Var, s.testsIn(r.Package), looks(r.Var)) || reached
+	reached = s.pickNaming(r.Package, r.Var, "", s.testsIn(r.Package), looks(r.Var)) || reached
 	for _, key := range r.Readers {
 		at, held := s.ix.place[key]
 		if !held {
@@ -189,29 +190,23 @@ func (s *selection) pickLookers(r Registry, into, tag string) bool {
 			binary := s.in.Map.Tests[test].Package
 			executed[binary] = append(executed[binary], test)
 		}
-		_, fn := splitKey(key)
+		file, fn := splitKey(key)
+		name, from := lastName(fn), ""
+		if !strings.Contains(fn, ".") {
+			from = s.in.Config.ImportPath(path.Dir(file))
+		}
 		for _, dir := range slices.Sorted(maps.Keys(executed)) {
-			if s.hands(key, dir) {
-				reached = s.pickNaming(dir, lastName(fn), executed[dir], looks(lastName(fn))) || reached
+			switch {
+			case dir == path.Dir(file):
+				// It may leave what it reads in a variable or a field, for the
+				// tests beside it to look at.
+				reached = s.pickNaming(dir, name, "", executed[dir], looks(name)) || reached
+			case ast.IsExported(name) && s.handsOut(file, fn):
+				reached = s.pickNaming(dir, name, from, executed[dir], looks(name)) || reached
 			}
 		}
 	}
 	return reached
-}
-
-// hands reports whether the function of a key may hand what it reads to test
-// code of the package in dir that names it. To that of its own package it may
-// in any case, by what it leaves in a variable or a field. To another's it does
-// by its result, or by what it is called with, where it is exported and, unless
-// it is a method, which code may call on a value that any function returned, a
-// test file imports its package.
-func (s *selection) hands(key, dir string) bool {
-	file, fn := splitKey(key)
-	if path.Dir(file) == dir {
-		return true
-	}
-	return ast.IsExported(lastName(fn)) && s.handsOut(file, fn) &&
-		(strings.Contains(fn, ".") || s.testsImport(dir, s.in.Config.ImportPath(path.Dir(file))))
 }
 
 // handsOut reports whether a function has a result that is no error, or takes
@@ -238,15 +233,6 @@ func (s *selection) handsOut(file, fn string) bool {
 	})
 }
 
-// testsImport reports whether a test file of the package in dir imports a path,
-// or does not say.
-func (s *selection) testsImport(dir, importPath string) bool {
-	return slices.ContainsFunc(s.in.Source.TestFiles(dir), func(file string) bool {
-		specs, ok := importSpecs(s.in.Source.New(file))
-		return !ok || importsPath(specs, importPath)
-	})
-}
-
 // lastName is the name of a function without its receiver's type.
 func lastName(fn string) string { return fn[strings.LastIndexByte(fn, '.')+1:] }
 
@@ -254,8 +240,9 @@ func lastName(fn string) string { return fn[strings.LastIndexByte(fn, '.')+1:] }
 // those whose test code names name, directly or through others of the package's
 // test files (testrefs.go), and all of them where those do not show which: one of
 // them may name it as the test process starts, or by a method that other code
-// may call.
-func (s *selection) pickNaming(dir, name string, of []int, reason string) bool {
+// may call. from is the import path of the package whose function it is, where
+// that is another and code names it by its import.
+func (s *selection) pickNaming(dir, name, from string, of []int, reason string) bool {
 	if len(of) == 0 || !slices.ContainsFunc(s.in.Source.TestFiles(dir), func(file string) bool {
 		src := s.in.Source.New(file)
 		return src == nil || bytes.Contains(src, []byte(name))
@@ -266,7 +253,12 @@ func (s *selection) pickNaming(dir, name string, of []int, reason string) bool {
 	// What its test files name may not be known.
 	every, by := refs.why != "", map[string]bool{}
 	if !every {
-		reach := refs.reach([]changedDecl{{key: name + " as a name", triggers: []string{name}}})
+		reach := testReach{next: map[int]int{}, changed: map[int]changedDecl{}}
+		if from == "" {
+			reach = refs.reach([]changedDecl{{key: name + " as a name", triggers: []string{name}}})
+		} else {
+			reach = refs.follow(reach, s.namingImported(refs, dir, name, from, reach))
+		}
 		every = refs.lent(reach) != ""
 		for at, d := range refs.decls {
 			if _, ok := reach.next[at]; ok {
@@ -282,6 +274,59 @@ func (s *selection) pickNaming(dir, name string, of []int, reason string) bool {
 		}
 	}
 	return reached
+}
+
+// namingImported returns the declarations of a package's test files that name
+// a function of the package at an import path, by a name that their file imports
+// it under or, where the file takes all its names for its own, by the function's;
+// reach then holds each (testReach).
+func (s *selection) namingImported(refs *testRefs, dir, name, importPath string, reach testReach) []int {
+	naming := map[string]bool{}
+	for _, file := range s.in.Source.TestFiles(dir) {
+		parsed, err := s.read.syntax.parse(s.in.Source.New(file))
+		if err != nil {
+			// testRefs.why says so of one that counts.
+			continue
+		}
+		as := map[string]bool{}
+		for _, spec := range parsed.Imports {
+			if of, err := strconv.Unquote(spec.Path.Value); err == nil && of == importPath {
+				local := ""
+				if spec.Name != nil {
+					local = spec.Name.Name
+				}
+				for _, bound := range importNames(local, importPath, s.resolver(dir, false)) {
+					as[bound] = true
+				}
+			}
+		}
+		for _, decl := range parsed.Decls {
+			found := false
+			ast.Inspect(decl, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.SelectorExpr:
+					of, ok := x.X.(*ast.Ident)
+					found = found || ok && as[of.Name] && x.Sel.Name == name
+				case *ast.Ident:
+					found = found || as["."] && x.Name == name
+				}
+				return !found && len(as) > 0
+			})
+			if found {
+				for _, key := range declaredKeys(decl) {
+					naming[file+" "+key] = true
+				}
+			}
+		}
+	}
+	var found []int
+	for at, d := range refs.decls {
+		if naming[d.file+" "+d.key] {
+			reach.next[at] = -1
+			found = append(found, at)
+		}
+	}
+	return found
 }
 
 // pickReaderProbes picks, for each reader of a registry, the cheapest test
