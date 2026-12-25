@@ -168,6 +168,7 @@ func (s *selection) testRefsOf(dir string) *testRefs {
 func (s *selection) testResolver(dir string, old bool) *typeResolver {
 	known := s.resolver(dir, old)
 	known.funcs = nil
+	known.inTurn = func(names []string) bool { return s.inTurn(dir, old, true, names) }
 	importedFuncs := known.importedFuncs
 	known.importedFuncs = func(importPath, name string) (pureFunc, bool) {
 		if inner, ok := known.dirOf(importPath); ok && inner == dir {

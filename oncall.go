@@ -443,7 +443,7 @@ func (s *selection) entriesOf(dir string) entries {
 		parsed[file] = tree
 	}
 	read := entries{into: slices.Sorted(maps.Keys(into))}
-	read.why, _, _ = s.startWork(dir, files, parsed, false)
+	read.why, _, _, _ = s.startWork(dir, files, parsed, false)
 	s.start.entries[dir] = read
 	return read
 }

@@ -134,8 +134,8 @@ func (r *rewrites) steady(p *typedPackage, decl *ast.FuncDecl, old bool) bool {
 // steadyName reports whether steady code may name what p does: what is known,
 // but no function whose body may stand elsewhere (aside), no field and no type
 // that holds what is not known (known), and no variable of a package, unless
-// that is fixed. Fixed is an embedded file system, and an error or a pattern that
-// a call of pureCalls makes.
+// that is fixed. Fixed is an embedded file system, and an error of errors.New or a
+// pattern of regexp.MustCompile.
 func (r *rewrites) steadyName(p *typedPackage, of types.Object, old bool) bool {
 	switch of := of.(type) {
 	case nil:
@@ -168,9 +168,11 @@ func (r *rewrites) steadyName(p *typedPackage, of types.Object, old bool) bool {
 		if q, ok := selector.X.(*ast.Ident); ok {
 			// No argument is asked here: strconv.Itoa(os.Getpid()) is another
 			// text in every run.
-			in := v.scope.stdImport(q.Name)
-			_, pure := pureCalls[in][selector.Sel.Name]
-			return pure && (in == "errors" || in == "regexp") || made == v.spec.Type && q.Name == "embed" && selector.Sel.Name == "FS"
+			switch v.scope.stdImport(q.Name) + "." + selector.Sel.Name {
+			case "errors.New", "regexp.MustCompile", "regexp.MustCompilePOSIX":
+				return true
+			}
+			return made == v.spec.Type && q.Name == "embed" && selector.Sel.Name == "FS"
 		}
 	}
 	return false

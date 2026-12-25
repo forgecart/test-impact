@@ -207,8 +207,8 @@ func (s *selection) movers(binary string, external bool, when string, from ...st
 			if err != nil {
 				return moved + file + " does not parse"
 			}
-			if _, acts, _ := fileStartWork(file, tree, known); acts != "" {
-				return moved + "the test files of " + of + " start " + when + ", and " + acts
+			if _, _, moves, _ := fileStartWork(file, tree, known); moves != "" {
+				return moved + "the test files of " + of + " start " + when + ", and " + moves
 			}
 			files = append(files, file)
 		}
@@ -237,8 +237,8 @@ func (s *selection) movers(binary string, external bool, when string, from ...st
 			program = of
 		}
 		served := s.in.Map.Imported && dir != binary && len(src.TestFiles(program)) > 0
-		if acts := s.startFacts(dir).acts; acts != "" && (len(held) > 0 || dir != binary && !served) {
-			return moved + dir + " starts " + when + ", and " + acts
+		if moves := s.startFacts(dir).moves; moves != "" && (len(held) > 0 || dir != binary && !served) {
+			return moved + dir + " starts " + when + ", and " + moves
 		}
 		files = append(files, held...)
 		waiting := len(queue)
@@ -278,6 +278,13 @@ func (s *selection) readsOther(file string) string {
 		return "what cannot be told"
 	}
 	read := ""
+	// fixed are the variables that nothing sets anew (plainNames).
+	fixed := func(q, name string) bool {
+		return slices.ContainsFunc(tree.Imports, func(spec *ast.ImportSpec) bool {
+			importPath, _ := strconv.Unquote(spec.Path.Value)
+			return plainNames[importPath][name] != "" && (spec.Name == nil && path.Base(importPath) == q || spec.Name != nil && spec.Name.Name == q)
+		})
+	}
 	names := func(q string) pureDecls {
 		for _, spec := range tree.Imports {
 			importPath, _ := strconv.Unquote(spec.Path.Value)
@@ -299,7 +306,7 @@ func (s *selection) readsOther(file string) string {
 				if selector, ok := n.(*ast.SelectorExpr); ok {
 					if q, ok := selector.X.(*ast.Ident); ok {
 						of, name := names(q.Name), selector.Sel.Name
-						if _, function := of.funcs[name]; !function && !of.constants[name] && !of.typeNames[name] {
+						if _, function := of.funcs[name]; !function && !of.constants[name] && !of.typeNames[name] && !fixed(q.Name, name) {
 							read = cmp.Or(read, q.Name+"."+name)
 						}
 					}

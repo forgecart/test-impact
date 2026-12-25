@@ -438,6 +438,8 @@ func inert(spec *ast.ValueSpec, conversions nilConversions) bool {
 // struct types of each workspace package it imports, all read from the
 // same tree as the file.
 type typeResolver struct {
+	// dir is the directory of the package.
+	dir string
 	// dirOf returns the directory of a workspace package's import path,
 	// and false for the path of a package outside the workspace
 	// (Config.PackageDir).
@@ -485,9 +487,22 @@ type typeResolver struct {
 	// uncalled is set where no call of such a function counts as pure at all
 	// (startWork), and only its name does, as what runs later (runsLater).
 	uncalled bool
-	// inTurn reports whether two variables of the package or more are made by code
-	// that acts as a process starts (selection.inTurn).
-	inTurn func() bool
+	// apart is set where it matters which names are those of variables of other
+	// packages (judged.other, readTurns): one of a package outside the workspace is
+	// then looked up in the source of that (outer).
+	apart bool
+	// outer returns the name in the package clause of a package outside the
+	// workspace, and what it declares (OutsideSource); false where that is not at
+	// hand.
+	outer func(importPath string) (clause string, decls pureDecls, ok bool)
+	// valueOf returns the variable or the constant of that name which the package
+	// declares once, and importedValueOf one that the workspace package at an import
+	// path does (kindOf).
+	valueOf         func(name string) (of pureVar, constant, ok bool)
+	importedValueOf func(importPath, name string) (of pureVar, constant, ok bool)
+	// inTurn reports whether another initialiser of these variables may have two
+	// others of the package run the other way round (selection.inTurn).
+	inTurn func(names []string) bool
 	// vars and importedVars return a variable so, of a package's name
 	// that only one of its files declares, as a variable (pureVar).
 	vars         func(name string) (pureVar, bool)
@@ -570,18 +585,20 @@ func interfaceMethods(files [][]byte, syntax *syntaxes) (map[string]bool, bool) 
 // its file, whether one of them is a dot import, what the resolver knows of
 // its package, and the nil conversions that run nothing. Within the result
 // of a function of the workspace that a pure initialiser calls
-// (workspaceCall), params are the function's parameters and calls the
-// functions the judgement is within, outermost first (pureFunc.key); both
-// are empty outside one. named is set to true where the judgement counts on
-// a declared function that runs later (runsLater), and nil where nobody asks.
+// (workspaceCall), params are the function's parameters and what it declares for
+// itself, and calls the functions the judgement is within, outermost first
+// (pureFunc.key); both are empty outside one. home is the directory of the package
+// whose initialiser is judged, and uses what the judgement notes of that one, nil
+// where nobody asks.
 type initScope struct {
 	types       *typeResolver
 	imports     []*ast.ImportSpec
 	dot         bool
 	conversions nilConversions
-	params      map[string]bool
+	params      map[string]held
 	calls       []string
-	named       *bool
+	home        string
+	uses        *startUse
 }
 
 // newInitScope is the scope of a file with the imports given.
@@ -678,7 +695,7 @@ func (sc initScope) inert(e ast.Expr, elided ast.Expr) bool {
 // and a parameter of the function whose result is judged hides an import
 // of its name.
 func (sc initScope) packageName(name string) bool {
-	return sc.types != nil && !sc.params[name] && !sc.types.declares(name) && types.Universe.Lookup(name) == nil && (!ast.IsExported(name) || !sc.dot)
+	return sc.types != nil && !sc.isLocal(name) && !sc.types.declares(name) && types.Universe.Lookup(name) == nil && (!ast.IsExported(name) || !sc.dot)
 }
 
 // The ways a composite literal's keys are read.
@@ -752,7 +769,7 @@ func (sc initScope) literalKeys(typ ast.Expr) (keys int, elem ast.Expr) {
 		}
 		return keysUnknown, t.Value
 	case *ast.Ident:
-		if sc.types != nil && sc.types.structs != nil && sc.types.structs(t.Name) {
+		if sc.types != nil && sc.types.structs != nil && !sc.isLocal(t.Name) && sc.types.structs(t.Name) {
 			return keysFields, nil
 		}
 	case *ast.SelectorExpr:
@@ -769,7 +786,7 @@ func (sc initScope) literalKeys(typ ast.Expr) (keys int, elem ast.Expr) {
 // the import of that name, or a workspace package's whose package clause is
 // that name; "" when neither, or when a parameter hides the name.
 func (sc initScope) importOf(name string) string {
-	if sc.params[name] {
+	if sc.isLocal(name) {
 		return ""
 	}
 	for _, spec := range sc.imports {

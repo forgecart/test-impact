@@ -61,7 +61,7 @@ func pureTree(v string) map[string]string {
 	return map[string]string{
 		"libs/v/v.go": v,
 		"libs/g/g.go": "package g\n\nconst Pattern = `^[a-z]+$`\n\nconst Year = 2020\n\ntype Code string\n\nconst NotFound Code = \"not_found\"\n\nvar Bytes = []byte(\"ab\")\n\n" +
-			"type Member interface{ Hold() }\n\nvar Registry registry\n\ntype registry struct{}\n\nfunc (registry) Add(string) int { return 0 }\n\nfunc Register(func()) int { return 0 }\n\nvar Table = map[string]int{}\n",
+			"type Member interface{ Hold() }\n\nvar Registry registry\n\ntype registry struct{}\n\nfunc (registry) Add(string) int { return 0 }\n\nfunc Register(func()) int {\n\tTable[\"\"]++\n\treturn 0\n}\n\nvar Table = map[string]int{}\n",
 		"libs/g/errors.go": "package g\n\nimport \"regexp\"\n\ntype Error struct {\n\tcode Code\n\tmsg  string\n}\n\nfunc (e *Error) Error() string { return e.msg }\n\n" +
 			"func New(code Code, msg string) *Error { return &Error{code: code, msg: msg} }\n\n" +
 			"func Compile() *regexp.Regexp { return regexp.MustCompile(Pattern) }\n\n" +
@@ -334,10 +334,10 @@ func TestAnInitialiserThatIsNotPureReachesEveryLinker(t *testing.T) {
 		why      string
 	}{
 		{
-			// A parameter is no constant, whatever the call passes.
-			name: "a call of the package's own function",
+			// A parameter holds what the call passes.
+			name: "a pattern that the package's own function compiles of a variable",
 			old:  "var pattern = compile(digits)",
-			new:  "var pattern = compile(`^` + digits)",
+			new:  "var pattern = compile(`^` + from)",
 			why:  "the initialiser of pattern is not pure: it calls compile, whose result is not pure: it calls regexp.MustCompile with s, which is no constant",
 		},
 		{
@@ -348,7 +348,7 @@ func TestAnInitialiserThatIsNotPureReachesEveryLinker(t *testing.T) {
 		},
 		{
 			name: "an initialiser that was not pure",
-			old:  "var pattern = compile(digits)",
+			old:  "var pattern = compile(from)",
 			new:  "var pattern = regexp.MustCompile(digits)",
 			why:  "the old initialiser of pattern is not pure: it calls compile, whose result is not pure: it calls regexp.MustCompile with s, which is no constant",
 		},
@@ -473,21 +473,14 @@ func TestAnInitialiserThatIsNotPureReachesEveryLinker(t *testing.T) {
 			more: "\t\"time\"\n",
 			old:  "var pattern = regexp.MustCompile(digits)",
 			new:  "var pattern = regexp.MustCompile(digits)\n\nvar first = time.Date(2020, time.March, 1, 12, 0, 0, 0, time.Local)",
-			why:  "the initialiser of first is not pure: it calls time.Date with time.Local, which is no constant",
+			why:  "the initialiser of first is not pure: it calls time.Date with time.Local, which is no zone that the text shows",
 		},
 		{
 			name: "a date in the zone a variable holds",
 			more: "\t\"time\"\n",
 			old:  "var pattern = regexp.MustCompile(digits)\n\nvar zone = time.UTC",
 			new:  "var pattern = regexp.MustCompile(digits)\n\nvar zone = time.UTC\n\nvar first = time.Date(2020, time.March, 1, 12, 0, 0, 0, zone)",
-			why:  "the initialiser of first is not pure: it calls time.Date with zone, which is no constant",
-		},
-		{
-			name: "a date in a zone a call makes",
-			more: "\t\"time\"\n",
-			old:  "var pattern = regexp.MustCompile(digits)",
-			new:  "var pattern = regexp.MustCompile(digits)\n\nvar first = time.Date(2020, time.March, 1, 12, 0, 0, 0, time.FixedZone(\"\", 3600))",
-			why:  "the initialiser of first is not pure: it calls time.Date with time.FixedZone(\"\", 3600), which is no constant",
+			why:  "the initialiser of first is not pure: it calls time.Date with zone, which is no zone that the text shows",
 		},
 		{
 			name: "the time of the start",
@@ -508,7 +501,7 @@ func TestAnInitialiserThatIsNotPureReachesEveryLinker(t *testing.T) {
 			more: "\t\"os\"\n\t\"strconv\"\n",
 			old:  "var pattern = regexp.MustCompile(digits)",
 			new:  "var pattern = regexp.MustCompile(digits)\n\nvar process = strconv.Itoa(os.Getpid())",
-			why:  "the initialiser of process is not pure: it calls strconv.Itoa with os.Getpid(), which is no constant",
+			why:  "the initialiser of process is not pure: it calls os.Getpid, which is not known to act on its arguments alone",
 		},
 		{
 			name: "a text repeated as often as a variable says",
@@ -529,30 +522,6 @@ func TestAnInitialiserThatIsNotPureReachesEveryLinker(t *testing.T) {
 			old:  "var pattern = regexp.MustCompile(digits)",
 			new:  "var pattern = regexp.MustCompile(digits)\n\nvar errMade = g.Made(g.NotFound)",
 			why:  "the initialiser of errMade is not pure: it calls g.Made, which is not known to act on its arguments alone",
-		},
-		{
-			name: "a function of the workspace that reads a variable of its package",
-			old:  "var pattern = regexp.MustCompile(digits)",
-			new:  "var pattern = regexp.MustCompile(digits)\n\nvar errWrapped = g.Wrap(\"wrapped\")",
-			why:  "the initialiser of errWrapped is not pure: it calls g.Wrap, whose result is not pure: it reads Default, which is not known to be a parameter or a constant",
-		},
-		{
-			name: "a function of the workspace that takes a function",
-			old:  "var pattern = regexp.MustCompile(digits)",
-			new:  "var pattern = regexp.MustCompile(digits)\n\nvar errHooked = g.Hooked(g.NotFound, func() {})",
-			why:  "the initialiser of errHooked is not pure: it calls g.Hooked, which is not known to act on its arguments alone",
-		},
-		{
-			name: "a variadic function of the workspace that is passed a slice",
-			old:  "var pattern = regexp.MustCompile(digits)",
-			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.Joined([]string{\"a\"}...)",
-			why:  "the initialiser of made is not pure: it calls g.Joined, which is not known to act on its arguments alone",
-		},
-		{
-			name: "a variadic function of the workspace that passes its slice on",
-			old:  "var pattern = regexp.MustCompile(digits)",
-			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.Passed(\"a\")",
-			why:  "the initialiser of made is not pure: it calls g.Passed, whose result is not pure: it calls Joined, which is not known to act on its arguments alone",
 		},
 		{
 			name: "an argument of a variadic function that may fail",
@@ -584,12 +553,6 @@ func TestAnInitialiserThatIsNotPureReachesEveryLinker(t *testing.T) {
 			old:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.AsPair([]byte(\"ab\"))",
 			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.AsPair([]byte(\"a\"))",
 			why:  "the initialiser of made is not pure: it calls g.AsPair, whose result is not pure: it calls Pair, which is not known to act on its arguments alone",
-		},
-		{
-			name: "a variadic function of the workspace that takes functions",
-			old:  "var pattern = regexp.MustCompile(digits)",
-			new:  "var pattern = regexp.MustCompile(digits)\n\nvar made = g.HookedAll(g.NotFound)",
-			why:  "the initialiser of made is not pure: it calls g.HookedAll, which is not known to act on its arguments alone",
 		},
 		{
 			name: "a generic function of the workspace",

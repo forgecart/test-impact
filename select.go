@@ -2391,8 +2391,9 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 		at = s.packageAt
 	}
 	return &typeResolver{
+		dir:      dir,
 		carries:  s.in.Carries && !old,
-		inTurn:   func() bool { return s.inTurn(dir, old) },
+		inTurn:   func(names []string) bool { return s.inTurn(dir, old, false, names) },
 		syntax:   s.read.syntax,
 		dirOf:    at,
 		declares: s.declaredIn(dir, old),
@@ -2417,7 +2418,7 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 			return s.pureIn(dir, old).constants[name]
 		},
 		convertible: func(name string) bool {
-			return s.pureIn(dir, old).convertible[name]
+			return s.convertibleIn(dir, old, name, 0)
 		},
 		typeNames: func(name string) bool {
 			return s.pureIn(dir, old).typeNames[name]
@@ -2428,7 +2429,7 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 		},
 		importedConvertible: func(importPath, name string) bool {
 			inner, ok := at(importPath)
-			return ok && s.pureIn(inner, old).convertible[name]
+			return ok && s.convertibleIn(inner, old, name, 0)
 		},
 		importedTypeNames: func(importPath, name string) bool {
 			inner, ok := at(importPath)
@@ -2454,6 +2455,26 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 			}
 			return s.pureVarIn(inner, old, name)
 		},
+		valueOf: func(name string) (pureVar, bool, bool) {
+			return s.valueIn(dir, old, name)
+		},
+		importedValueOf: func(importPath, name string) (pureVar, bool, bool) {
+			inner, ok := at(importPath)
+			if !ok {
+				return pureVar{}, false, false
+			}
+			return s.valueIn(inner, old, name)
+		},
+		outer: func(importPath string) (string, pureDecls, bool) {
+			// The tree under test alone has their source. A module that has
+			// another version there than in the map's commit reaches its tests by
+			// a rule of its own.
+			inner, ok := s.packageAt(importPath)
+			if !ok || !outsidePath(inner) {
+				return "", pureDecls{}, false
+			}
+			return s.clauseOf(inner, false), s.pureIn(inner, false), true
+		},
 	}
 }
 
@@ -2466,9 +2487,51 @@ func (s *selection) pureVarIn(dir string, old bool, name string) (pureVar, bool)
 	if !ok {
 		return pureVar{}, false
 	}
+	return s.scoped(dir, old, name, v), true
+}
+
+// scoped is a variable or a constant of the package in dir with the scope of its
+// file.
+func (s *selection) scoped(dir string, old bool, name string, v packageVar) pureVar {
 	known := s.resolver(dir, old)
 	scope := newInitScope(v.imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
-	return pureVar{packageVar: v, scope: scope, key: dir + " " + name}, true
+	return pureVar{packageVar: v, scope: scope, key: dir + " " + name}
+}
+
+// valueIn returns the variable or the constant of that name that the package in dir
+// declares once, as pureVarIn does; false for any other name.
+func (s *selection) valueIn(dir string, old bool, name string) (of pureVar, constant, ok bool) {
+	decls := s.pureIn(dir, old)
+	v, constant := decls.consts[name]
+	if !constant {
+		if v, ok = decls.vars[name]; !ok {
+			return pureVar{}, false, false
+		}
+	}
+	return s.scoped(dir, old, name, v), constant, true
+}
+
+// convertibleIn reports whether the package in dir declares a name as a type that a
+// conversion to cannot fail (pureDecls.convertible), itself or by the name of
+// another such type, deep of these names away from the one that is asked for.
+func (s *selection) convertibleIn(dir string, old bool, name string, deep int) bool {
+	decls := s.pureIn(dir, old)
+	of, renamed := decls.renamed[name]
+	if decls.convertible[name] || !renamed || deep >= pureDepth {
+		return decls.convertible[name]
+	}
+	known := s.resolver(dir, old)
+	scope := newInitScope(of.imports, known, nilConversions{})
+	if inner, ok := of.typ.(*ast.Ident); ok {
+		return s.convertibleIn(dir, old, inner.Name, deep+1)
+	}
+	pkg, inner := scope.imported(of.typ)
+	if importPath := scope.importOf(pkg); importPath != "" {
+		if at, ok := known.dirOf(importPath); ok {
+			return s.convertibleIn(at, old, inner, deep+1)
+		}
+	}
+	return scope.typeKind(of.typ) != "" || scope.outerConvertible(of.typ)
 }
 
 // pureFuncIn returns the function of that name the package in dir
@@ -2510,34 +2573,152 @@ func (s *selection) pureIn(dir string, old bool) pureDecls {
 	return decls
 }
 
-// inTurn reports whether two variables of the package in dir or more are made by an
-// initialiser that is not pure, or may be, in the map's commit when old is true, else
-// in the tree under test. Its test files' come after all of these. The files are those
-// the tree under test lists, as for structIn.
-func (s *selection) inTurn(dir string, old bool) bool {
-	known, read, acting := s.resolver(dir, old), s.in.Source.New, 0
+// inTurn reports whether another initialiser of the variables names of the package in
+// dir may have two others of it run the other way round, in a way that can be told: in
+// the map's commit when old is true, else in the tree under test. Go makes the
+// variables in the order of their declaration, each after those that its initialiser
+// names, by itself or by the functions that it names. So no two others change places
+// for it unless one of them waits for one of names. Where it does by its own text,
+// it uses the variable, and is followed for that (FindUses): what is asked here is
+// whether one does by a function. That counts where it can tell what has run before
+// it, as an initialiser can that is not pure and one that names a variable, and
+// where there is another such, one of the two not pure.
+//
+// tests asks it for variables of test files. The compiler takes these after all
+// others, which cannot name one of them.
+func (s *selection) inTurn(dir string, old, tests bool, names []string) bool {
+	key := fmt.Sprint(old, tests, " ", dir)
+	of, ok := s.start.turns[key]
+	if !ok {
+		of = s.readTurns(dir, old, tests)
+		s.start.turns[key] = of
+	}
+	return of.unread || of.mayTurn(names)
+}
+
+// startTurns is what inTurn reads of a package once.
+type startTurns struct {
+	// unread is set where a file does not parse.
+	unread bool
+	// tells are the variables whose initialiser can tell what has run before it.
+	tells []turnTeller
+	// vars and funcs hold, by the name of a variable and of a function or a method,
+	// every name in its declaration: more than Go takes it to wait for, never less.
+	vars, funcs map[string]map[string]bool
+}
+
+type turnTeller struct {
+	name  string
+	acts  bool
+	named map[string]bool
+}
+
+// mayTurn is inTurn for the variables names.
+func (t *startTurns) mayTurn(names []string) bool {
+	acts, others := false, []turnTeller{}
+	for _, teller := range t.tells {
+		if teller.name == "_" || !slices.Contains(names, teller.name) {
+			acts, others = acts || teller.acts, append(others, teller)
+		}
+	}
+	if !acts || len(others) < 2 {
+		return false
+	}
+	return slices.ContainsFunc(others, func(teller turnTeller) bool {
+		// By a function, or by variables alone.
+		type way struct {
+			name string
+			call bool
+		}
+		seen := map[way]bool{}
+		var queue []way
+		add := func(names map[string]bool, call bool) {
+			for name := range names {
+				if to := (way{name, call}); !seen[to] {
+					seen[to] = true
+					queue = append(queue, to)
+				}
+			}
+		}
+		for add(teller.named, false); len(queue) > 0; queue = queue[1:] {
+			at := queue[0]
+			if at.call && at.name != "_" && slices.Contains(names, at.name) {
+				return true
+			}
+			add(t.vars[at.name], at.call)
+			add(t.funcs[at.name], true)
+		}
+		return false
+	})
+}
+
+// readTurns reads the startTurns of the package in dir, from the files that the tree
+// under test lists and, for the map's commit, those that went since.
+func (s *selection) readTurns(dir string, old, tests bool) *startTurns {
+	known, read, files := s.resolver(dir, old), s.in.Source.New, slices.Clone(s.in.Source.GoFiles(dir))
+	if tests {
+		known, files = s.testResolver(dir, old), append(files, s.in.Source.TestFiles(dir)...)
+	}
 	if old {
 		read = s.in.Source.Old
+		for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
+			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !slices.Contains(files, c.Path) && (tests || !strings.HasSuffix(c.Path, "_test.go")) {
+				files = append(files, c.Path)
+			}
+		}
 	}
-	for _, file := range s.in.Source.GoFiles(dir) {
+	known.apart = true
+	of := &startTurns{vars: map[string]map[string]bool{}, funcs: map[string]map[string]bool{}}
+	note := func(into map[string]map[string]bool, name string, decl ast.Node) {
+		held := everyName(decl)
+		maps.Copy(held, into[name])
+		into[name] = held
+	}
+	for _, file := range files {
 		src := read(file)
 		if src == nil {
 			continue
 		}
 		tree, err := s.read.syntax.parse(src)
 		if err != nil {
-			return true
+			return &startTurns{unread: true}
+		}
+		for _, decl := range tree.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				note(of.funcs, fn.Name.Name, fn)
+			}
 		}
 		scope := newInitScope(tree.Imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
 		for _, spec := range valued(tree) {
-			for _, value := range spec.Values {
-				if why, _ := scope.pure(value, nil); why != "" {
-					acting++
+			for i, value := range spec.Values {
+				names := spec.Names
+				if len(names) == len(spec.Values) {
+					names = names[i : i+1]
+				}
+				for _, name := range names {
+					note(of.vars, name.Name, value)
+				}
+				made, uses := judgeInit(&ast.ValueSpec{Values: []ast.Expr{value}}, scope)
+				acts := made.why != ""
+				if strings.HasSuffix(file, "_test.go") == tests && (acts || made.varies || made.local || uses.reads) {
+					of.tells = append(of.tells, turnTeller{name: names[0].Name, acts: acts, named: everyName(value)})
 				}
 			}
 		}
 	}
-	return acting > 1
+	return of
+}
+
+// everyName returns every name that a node holds.
+func everyName(n ast.Node) map[string]bool {
+	names := map[string]bool{}
+	ast.Inspect(n, func(n ast.Node) bool {
+		if name, ok := n.(*ast.Ident); ok {
+			names[name.Name] = true
+		}
+		return true
+	})
+	return names
 }
 
 // interfacesIn answers whether an interface type of the package in dir has

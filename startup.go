@@ -148,6 +148,8 @@ type startState struct {
 	// atHand are the test binaries whose packages outside the workspace were
 	// asked for all at once (outsideAtHand).
 	atHand map[string]bool
+	// turns are what inTurn reads of a package, by "<old><tests> <directory>".
+	turns map[string]*startTurns
 	// refused says why the setting of a registry whose entries act on call
 	// does not hold, by "<package> <variable>" (refusedOnCall). By directory,
 	// entries are what a package linked anew registers (entriesOf), files the Go
@@ -163,7 +165,7 @@ func newStartState() *startState {
 		facts: map[string]*startFacts{}, counted: map[string][]countedFile{}, g0: map[string][]countedFile{},
 		closures: map[string]closureJudgement{}, deps: map[string]depWalk{}, kept: map[string]string{},
 		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{}, failing: map[string]map[string]string{}, moved: map[string]string{}, modules: map[string]string{},
-		former: map[string]*startFacts{}, steady: map[string]steadyFiles{}, surely: map[string]startWalk{}, places: map[string]startPlace{}, versions: map[string][]countedVersion{}, atHand: map[string]bool{},
+		former: map[string]*startFacts{}, steady: map[string]steadyFiles{}, surely: map[string]startWalk{}, places: map[string]startPlace{}, versions: map[string][]countedVersion{}, atHand: map[string]bool{}, turns: map[string]*startTurns{},
 		refused: map[string]string{}, entries: map[string]entries{}, files: map[string][]parsedFile{}, code: map[string]*entryCode{},
 	}
 }
@@ -197,6 +199,12 @@ type startFacts struct {
 	// set when an initialiser that is no such reason may still fail.
 	acts  string
 	fails bool
+	// moves says why it may matter that the package starts earlier or later than it
+	// did (movers), "" where nothing can tell: it is acts, but that an initialiser
+	// may call a function of the workspace, which every test of the binary executed
+	// before too, where neither that nor another call reads what another package may
+	// have changed by then.
+	moves string
 }
 
 // placeless reports whether the package surely has no place in the order the
@@ -1092,7 +1100,7 @@ func (s *selection) startFacts(dir string) *startFacts {
 	if outsidePath(dir) {
 		facts.imports, _ = s.in.Source.(OutsideSource).Outside(dir[1:])
 	}
-	facts.why, facts.acts, facts.fails = s.startWork(dir, files, parsed, false)
+	facts.why, facts.acts, facts.moves, facts.fails = s.startWork(dir, files, parsed, false)
 	s.start.facts[dir] = facts
 	if facts.why != "" {
 		facts.why, facts.probe = s.besideListed(dir, files, parsed)
@@ -1144,25 +1152,25 @@ func (s *selection) besideListed(dir string, files []string, parsed map[string]*
 	for _, tree := range parsed {
 		scope := newInitScope(tree.Imports, &known, nilConversions{isStruct: known.structTypes(), bare: true})
 		for _, value := range valued(tree) {
-			if impure, fails := pureInit(value, scope); impure == "" {
+			if all, _ := judgeInit(value, scope); all.why == "" {
 				// The files are parsed for startFacts alone, which reads them
 				// no more: without its value the variable is no work.
 				value.Values = nil
-				probe = probe || fails
+				probe = probe || all.fails
 			}
 		}
 	}
-	why, _, _ = s.startWork(dir, files, parsed, false)
+	why, _, _, _ = s.startWork(dir, files, parsed, false)
 	return why, probe
 }
 
 // startWork says why the package in dir of the tree under test, or of the one
 // before the change where old is set, its Go files as parsed (a file that does
 // not parse is missing), may do something when a process starts, or why that
-// cannot be told; "" when it does nothing. acts and fails are as startFacts
+// cannot be told; "" when it does nothing. acts, moves and fails are as startFacts
 // has them.
-func (s *selection) startWork(dir string, files []string, parsed map[string]*ast.File, old bool) (why, acts string, fails bool) {
-	unknown := func(why string) (string, string, bool) { return why, why, false }
+func (s *selection) startWork(dir string, files []string, parsed map[string]*ast.File, old bool) (why, acts, moves string, fails bool) {
+	unknown := func(why string) (string, string, string, bool) { return why, why, why, false }
 	if s.in.Config.GeneratedDir(dir) {
 		// The plan's tree holds no generated code (Generated.Dirs of the
 		// config), and generated code registers what it declares when a
@@ -1188,33 +1196,36 @@ func (s *selection) startWork(dir string, files []string, parsed map[string]*ast
 	for _, file := range files {
 		tree, ok := parsed[file]
 		if !ok {
-			return cmp.Or(why, file+" does not parse"), file + " does not parse", false
+			unread := file + " does not parse"
+			return cmp.Or(why, unread), cmp.Or(acts, unread), cmp.Or(moves, unread), false
 		}
-		first, does, may := fileStartWork(file, tree, known)
-		why, fails = cmp.Or(why, first), fails || may
-		if does != "" {
-			return why, does, false
+		first, does, moved, may := fileStartWork(file, tree, known)
+		why, acts, moves, fails = cmp.Or(why, first), cmp.Or(acts, does), cmp.Or(moves, moved), fails || may
+		if acts != "" && moves != "" {
+			return why, acts, moves, false
 		}
 	}
-	return why, "", fails
+	return why, acts, moves, fails && acts == ""
 }
 
 // fileStartWork says what one file of a package does when a process
 // starts: an init function, cgo, a link directive, or an initialiser that
 // can run code or fail; "" for nothing. acts is the same, but that an
-// initialiser counts only where it is not pure by what known says, and
-// fails is set when a pure one may still fail.
-func fileStartWork(file string, parsed *ast.File, known *typeResolver) (why, acts string, fails bool) {
+// initialiser counts only where it is not pure by what known says, moves is what
+// startFacts.moves says of the file, and fails is set when a pure one may still
+// fail. The package makes its variables in the order that it does wherever it
+// starts.
+func fileStartWork(file string, parsed *ast.File, known *typeResolver) (why, acts, moves string, fails bool) {
 	for _, decl := range parsed.Decls {
 		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "init" {
 			why = file + " has an init function"
-			return why, why, false
+			return why, why, why, false
 		}
 	}
 	for _, spec := range parsed.Imports {
 		if spec.Path.Value == `"C"` {
 			why = file + " uses cgo"
-			return why, why, false
+			return why, why, why, false
 		}
 	}
 	for _, group := range parsed.Comments {
@@ -1222,32 +1233,51 @@ func fileStartWork(file string, parsed *ast.File, known *typeResolver) (why, act
 			for _, directive := range []string{"//go:linkname", "//go:cgo_"} {
 				if strings.HasPrefix(comment.Text, directive) && !(outsidePath(file) && quietLink(parsed, comment.Text)) {
 					why = file + " has a " + strings.Fields(comment.Text)[0] + " directive"
-					return why, why, false
+					return why, why, why, false
 				}
 			}
 		}
 	}
 	scope := newInitScope(parsed.Imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
-	for _, decl := range parsed.Decls {
-		d, ok := decl.(*ast.GenDecl)
-		if !ok || d.Tok != token.VAR {
+	calls := *known
+	calls.uncalled, calls.apart = false, true
+	apart := scope
+	apart.types = &calls
+	for _, value := range valued(parsed) {
+		if inertStrict(value, scope) {
 			continue
 		}
-		for _, spec := range d.Specs {
-			value, ok := spec.(*ast.ValueSpec)
-			if !ok || inertStrict(value, scope) {
-				continue
-			}
-			initialiser := "the initialiser of " + value.Names[0].Name + " in " + file
-			why = cmp.Or(why, initialiser+" can run code or fail at start")
-			impure, may := pureInit(value, scope)
-			if impure != "" {
-				return why, initialiser + " is not pure: " + impure, false
-			}
-			fails = fails || may
+		initialiser := "the initialiser of " + value.Names[0].Name + " in " + file
+		why = cmp.Or(why, initialiser+" can run code or fail at start")
+		all, _ := judgeInit(value, scope)
+		if all.why != "" {
+			acts = cmp.Or(acts, initialiser+" is not pure: "+all.why)
+			all, _ = judgeInit(value, apart)
+		} else {
+			fails = fails || all.fails
+		}
+		moves = cmp.Or(moves, movesInit(initialiser, all))
+		if acts != "" && moves != "" {
+			return why, acts, moves, false
 		}
 	}
-	return why, "", fails
+	return why, acts, moves, fails && acts == ""
+}
+
+// movesInit says why it may matter when an initialiser runs, by what the judgement
+// says of it; "" where nothing can tell.
+func movesInit(initialiser string, all judged) string {
+	read := all.other
+	if all.local {
+		read = cmp.Or(read, "time.Local")
+	}
+	switch {
+	case all.why != "":
+		return initialiser + " is not pure: " + all.why
+	case read != "":
+		return initialiser + " makes its value of " + read + ", which another package may have changed by then"
+	}
+	return ""
 }
 
 // orderKept reports whether a new import of the workspace package in dir

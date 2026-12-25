@@ -4,64 +4,75 @@
 package testimpact
 
 import (
+	"cmp"
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // A pure initialiser. The initialiser of a package-level variable runs in
 // every process that links its package, before any test, so that one that
 // changed reaches every test of every such binary where it may act beyond
 // the value it makes: register itself somewhere, write another variable,
-// start something. One that is pure can do none of that. It is built only
+// start something. One that is pure can do none of that. It writes nothing but
+// memory that it makes itself, and runs no code but what the judgement has read
+// or knows: run earlier, later or in another order it makes an equal value of
+// equal ones, and nothing else can tell that it ran. It is built only
 // from literals, names (a constant, a variable or a function: reading one
 // acts on nothing), the names of an imported package, the operators that
-// cannot fail (and any operator between two constants, which the compiler
-// evaluates), function literals (made, never called), composite literals
-// of such values whose keys cannot fail to hash, the address of one,
+// cannot fail (and any other whose right operand is a constant), function
+// literals (made, never called), methods of a type by its name, composite
+// literals of such values whose keys cannot fail to hash, the address of one,
 // conversions that cannot fail (a nil pointer of a declared type among
-// them), calls of pureCalls with constant arguments and of onceCalls with
-// a function literal or a function of the workspace by its name, the names
-// of a type that pureTypeReads reads, and calls of a function of the
-// workspace that returns such a value (below). No function value but the one
-// that one of onceCalls holds, no method, no value of a variable but
-// time.UTC reaches a call of the standard library it makes, and a function
-// of the workspace it calls does nothing with its arguments but make the
-// value it returns of them, so it can register nothing and change no state
-// that a test reads elsewhere: what changed is the variable's value alone,
-// which the tests read that executed a function that names it (the rule of
-// changed declarations). A call of pureCalls may still panic (a pattern
-// that does not compile), alike in every test of a binary, since its
-// arguments are constants, and so may a function of the workspace whose
-// result makes such a call: the cheapest test of each binary that links the
-// package sees it (pickCheapest). A pure initialiser without such a call
-// cannot fail at all: a blank assertion, var _ I = (*T)(nil), is checked by
-// the compiler alone and picks no test.
+// them), and calls: of the plain calculations of the standard library
+// (purestd.go) and of the language (builtin), of onceCalls with
+// a function literal or a function of the workspace by its name, for the names
+// of a type that pureTypeReads reads or of a function (functionName), and of a
+// function of the workspace that does nothing but make such a value (below). So it
+// can register nothing and change no state that a test reads elsewhere: what
+// changed is the variable's value alone, which the tests read that executed a
+// function that names it (the rule of changed declarations).
+//
+// A call may still panic: a pattern that does not compile, a count below zero.
+// It is pure only where what it is given hangs on no variable (judged.varies). It
+// then panics in every process of a binary or in none, and the cheapest test of
+// each binary that links the package sees it (pickCheapest). What a variable
+// holds is whatever the initialisers and init functions that ran before made of
+// it, and one process of the binary may find another value there than the next. So
+// may two others of an operator that can fail, a division or the comparison of
+// two interfaces. A pure initialiser with nothing of that kind cannot fail at all:
+// a blank assertion, var _ I = (*T)(nil), is checked by the compiler alone and
+// picks no test.
 //
 // A function of the workspace is one that a package of the workspace
 // declares once, in files that all parse: the initialiser's own package,
 // whose functions it calls by their bare names, or a package its file
 // imports, whose functions it calls through the import. It is no method,
-// not generic, has one result without a name and no parameter whose type is
-// written as a function type, and its body is one return statement of one
-// expression (workspaceCall). Its last parameter may be variadic, where the
-// call passes its arguments one by one: they make a new slice, or a nil one
-// where there are none, which can neither fail nor act. A call that passes
-// a slice with "..." is not pure. Any other call of such a function is pure
-// where its arguments are and that expression is, judged by the rules above
-// in the scope of the function's own file, each parameter a pure value that
-// is no constant: errors.New(msg) there is not pure, for msg is no
-// constant. The expression reads no name but a parameter, a constant, the
-// predeclared nil and the function that one of onceCalls holds, never a
-// variable or another function's value: what a variable holds when the call
-// runs is whatever its package's initialisers and init functions made of
-// it, which the text does not show, and the value the call returns could
-// share it with that package. A call of a function the judgement is already
-// within (a recursive one) is not pure, and neither is one more than
-// pureDepth calls deep.
+// not generic, has one result without a name, and its body declares names, each
+// made once by a := or a var or const declaration, and returns one expression
+// (plainBody): it assigns to nothing, branches nowhere and loops over nothing. A
+// call of such a function is pure where its arguments are and what the body
+// evaluates is, judged by the rules above in the scope of the function's own file,
+// each name that it declares for itself one that holds what it was given: the
+// compiler of a pattern that the function is handed may fail where the call
+// hands it a constant, and is not pure where it hands it a variable. A call of a
+// parameter runs what nobody has read, and is not pure. A function the
+// judgement is already within (a recursive one) is not pure, and neither is one
+// more than pureDepth calls deep.
+//
+// Go makes the variables of a package in the order of their declaration, but each
+// after those that its initialiser names, by itself or by the functions that it
+// names. Another initialiser in the place of one may so have two others run the
+// other way round, where one of these waits for it by a function that it names, and
+// one may then act before the other has, or read a variable before the other has
+// written it. In a package where that may be (inTurn), no initialiser is pure that
+// makes its value of a variable of the package or hands on a function of it
+// (startUse).
 //
 // The judgement is pureInit's, made of both versions of the variable, each
 // with the functions of the workspace of its own tree: an old initialiser
@@ -69,15 +80,13 @@ import (
 // so it keeps the rule of every binary that links the package. So does
 // anything the judgement cannot tell: a call of anything else, a selector
 // on a value, an index, a slice, a type assertion, a dereference, a
-// receive, an operator that can fail between operands that are not
-// constants, a key that may fail to hash, a conversion to a type the
-// source of the package does not show to be one a conversion to cannot
-// fail (an array type, a type declared as a pointer or named after another,
-// a package outside the workspace), a function of the workspace of any
-// other shape; and every name of a package whose files do not parse. A
-// variable whose initialiser did not change but names a declaration that did
-// (FindUses) is judged in the tree under test alone: a function of the
-// workspace it calls whose body changed is a changed function, which reaches
+// receive, a key that may fail to hash, an append to a slice that others may hold,
+// a conversion to a type the source of the package does not show to be one a
+// conversion to cannot fail (an array type, a type declared as a pointer), a
+// function of the workspace of any other shape; and every name of a package whose
+// files do not parse. A variable whose initialiser did not change but names a
+// declaration that did (FindUses) is judged in the tree under test alone: a function
+// of the workspace it calls whose body changed is a changed function, which reaches
 // every test whose record holds it.
 //
 // Every test of a binary whose initialiser calls a function of the
@@ -120,59 +129,6 @@ import (
 // from answers for that variable, and a changed read may reach more tests
 // than those that read it (protoinit.go).
 
-// pureCalls are the functions of the standard library, by import path and
-// name, that a pure initialiser may call with constant arguments, each with
-// what says whether a call with these arguments may panic. Each reads its
-// arguments and nothing else, returns a new value, writes no package-level
-// state, takes no function and calls no method of a value: regexp.MustCompile
-// and MustCompilePOSIX panic on a pattern that does not compile;
-// strings.NewReplacer, which copies its arguments, on an odd number of them;
-// strings.Repeat on a count below zero and on a text too long. errors.New and
-// strconv.Itoa do not fail, nor does time.Date in UTC (pureValues), nor
-// godebug.New, which the standard library alone can call (outside.go).
-var pureCalls = map[string]map[string]func(args []ast.Expr) (panics bool){
-	"errors":           {"New": neverFails},
-	"internal/godebug": {"New": neverFails},
-	"regexp":           {"MustCompile": mayFail, "MustCompilePOSIX": mayFail},
-	"strconv":          {"Itoa": neverFails},
-	"strings":          {"NewReplacer": oddArgs, "Repeat": longRepeat},
-	"time":             {"Date": neverFails},
-}
-
-func mayFail([]ast.Expr) bool      { return true }
-func neverFails([]ast.Expr) bool   { return false }
-func oddArgs(args []ast.Expr) bool { return len(args)%2 != 0 }
-
-// longRepeat reports whether the text and the count of a strings.Repeat may
-// be more than it can make: only two small literals show that they are not.
-func longRepeat(args []ast.Expr) bool {
-	if len(args) != 2 {
-		return true
-	}
-	text, isText := args[0].(*ast.BasicLit)
-	count, isCount := args[1].(*ast.BasicLit)
-	if !isText || !isCount || len(text.Value) > 1<<10 {
-		return true
-	}
-	_, err := strconv.ParseUint(count.Value, 0, 16)
-	return err != nil
-}
-
-// pureValues are the names of the standard library, by import path, that a
-// call of pureCalls may take where it takes a constant. The months are
-// constants, of a package whose source the judgement does not read. time.UTC
-// is a variable that nothing sets anew, and its location has no zone to look
-// up, so that time.Date makes its value of the other arguments alone. No
-// other location is listed: time.Local reads the environment and the files
-// of the system the test runs on, and what a variable or a call holds the
-// text does not show.
-var pureValues = map[string]map[string]bool{
-	"time": {
-		"UTC": true, "January": true, "February": true, "March": true, "April": true, "May": true, "June": true, "July": true,
-		"August": true, "September": true, "October": true, "November": true, "December": true,
-	},
-}
-
 // onceCalls are the functions of the standard library's package sync that
 // return a function which runs another at its first call. Given a function
 // literal, or a function of the workspace by its name (runsLater), a pure
@@ -182,9 +138,8 @@ var pureValues = map[string]map[string]bool{
 // at start, a method's value reads what it is a method of, and what a variable
 // holds the text does not show. Nor is a call of the variable: that runs the
 // function, at start where another initialiser makes it. A declared function counts
-// only where no two variables of the package act at start: Go makes a variable after
-// those that its initialiser names, by itself or by the functions that it names, so
-// another function may have the two act the other way round (inTurn).
+// only where another in its place has no two variables of the package act the other
+// way round (inTurn).
 var onceCalls = map[string]bool{"OnceFunc": true, "OnceValue": true, "OnceValues": true}
 
 // pureTypeReads are the methods of the reflect.Type that the standard
@@ -281,7 +236,8 @@ var descriptorConstants = map[string]bool{"Name": true, "FullName": true, "Field
 // pureDepth is how many calls of functions of the workspace deep, one
 // within the result of another, the judgement follows; a call deeper is
 // not known. A read of a descriptor follows as many variables, one whose
-// initialiser reads another.
+// initialiser reads another, and so does what the kind of a value stands on
+// (kindOf).
 const pureDepth = 8
 
 // pureFunc is a function of the workspace that a pure initialiser may call
@@ -294,9 +250,9 @@ type pureFunc struct {
 	key   string
 }
 
-// pureVar is a variable of the workspace whose value a read of a
-// descriptor may stand on (descriptorRead): its declaration, the scope of
-// its file, and its package's directory and its name, by which the
+// pureVar is a variable of the workspace, or a constant, whose value or kind
+// the judgement may stand on (descriptorRead, kindOf): its declaration, the
+// scope of its file, and its package's directory and its name, by which the
 // judgement knows it follows it already.
 type pureVar struct {
 	packageVar
@@ -304,150 +260,456 @@ type pureVar struct {
 	key   string
 }
 
+// judged is what the judgement says of an expression, and of what a name holds.
+type judged struct {
+	// why says what keeps the expression from being pure, "" where nothing does;
+	// the rest then says nothing.
+	why string
+	// fails is set where it may panic: in every process of a binary or in none.
+	fails bool
+	// varies is set where its value hangs on what a variable holds as it runs, own
+	// where it names something of the package whose initialiser is judged that Go
+	// orders the variables by: a variable, a function or a function literal.
+	varies, own bool
+	// local is set where it hangs on time.Local, and other is the variable of
+	// another package that a function it calls reads, "" for none.
+	local bool
+	other string
+}
+
+// and is what the judgement says of two expressions that are both evaluated.
+func (j judged) and(k judged) judged {
+	switch {
+	case j.why != "":
+		return j
+	case k.why != "":
+		return k
+	}
+	return judged{fails: j.fails || k.fails, varies: j.varies || k.varies, own: j.own || k.own, local: j.local || k.local, other: cmp.Or(j.other, k.other)}
+}
+
+// held is what a parameter, or a variable or a constant that a function declares
+// for itself, holds in a call of the function that is judged (workspaceCall).
+type held struct {
+	judged
+	kind            string
+	constant, fresh bool
+}
+
+// startUse is what an initialiser does with variables and functions but hand them
+// on as they are.
+type startUse struct {
+	// named says how it counts on something of its own package that Go orders the
+	// variables by, "" where it does not: another initialiser in its place may then
+	// have two others run the other way round (inTurn).
+	named string
+	// reads is set where it makes its value of what a variable holds as it runs: it
+	// can tell whether another has written that before it.
+	reads bool
+}
+
+// computes notes that the initialiser makes its value of j.
+func (sc initScope) computes(j judged) judged {
+	if sc.uses != nil && j.why == "" {
+		sc.uses.reads = sc.uses.reads || j.varies || j.local
+		if j.own {
+			sc.uses.named = cmp.Or(sc.uses.named, "it makes its value of what its own package holds")
+		}
+	}
+	return j
+}
+
+// handsOn notes that the initialiser counts on a function of its own package that
+// runs later.
+func (sc initScope) handsOn() {
+	if sc.uses != nil {
+		sc.uses.named = cmp.Or(sc.uses.named, "it hands on a function that runs later")
+	}
+}
+
 // pureInit judges the initialisers of a variable specification: why is ""
 // when they are pure, else what keeps one from being so; fails is set when
 // a pure one may still panic when the process starts.
 func pureInit(spec *ast.ValueSpec, scope initScope) (why string, fails bool) {
-	named := false
-	scope.named = &named
+	all, uses := judgeInit(spec, scope)
+	if all.why == "" && uses.named != "" && scope.types.inTurn != nil {
+		var names []string
+		for _, name := range spec.Names {
+			names = append(names, name.Name)
+		}
+		if scope.types.inTurn(names) {
+			return uses.named + ", and what that names may decide which variable of the package acts first", false
+		}
+	}
+	return all.why, all.fails
+}
+
+// judgeInit is pureInit but for the order in which the package makes its variables,
+// which stays as it is where the initialiser does.
+func judgeInit(spec *ast.ValueSpec, scope initScope) (judged, startUse) {
+	uses := startUse{}
+	scope.uses = &uses
+	if scope.types != nil {
+		scope.home = scope.types.dir
+	}
+	all := judged{}
 	for _, value := range spec.Values {
-		w, f := scope.pure(value, nil)
-		if w != "" && scope.types != nil && scope.types.declares != nil && scope.types.declares("") {
-			// declaredIn's empty name: a file of the package does not
-			// parse, and may declare any name.
-			return "a file of its package does not parse, so what its names are cannot be told", false
-		}
-		if w != "" {
-			return w, false
-		}
-		fails = fails || f
+		all = all.and(scope.pure(value, nil))
 	}
-	if named && scope.types.inTurn() {
-		return "it hands on a function that runs later, and what that names may decide which variable of the package acts first", false
+	if all.why != "" && scope.types != nil && scope.types.declares != nil && scope.types.declares("") {
+		// declaredIn's empty name: a file of the package does not
+		// parse, and may declare any name.
+		all = judged{why: "a file of its package does not parse, so what its names are cannot be told"}
 	}
-	return "", fails
+	return all, uses
 }
 
 // pure is pureInit for one expression. elided is the type a composite
 // literal without one takes from the literal around it; nil where there is
 // none.
-func (sc initScope) pure(e ast.Expr, elided ast.Expr) (why string, fails bool) {
+func (sc initScope) pure(e ast.Expr, elided ast.Expr) judged {
 	switch x := e.(type) {
-	case *ast.BasicLit, *ast.FuncLit:
-		return "", false
+	case *ast.BasicLit:
+		return judged{}
+	case *ast.FuncLit:
+		if len(sc.calls) > 0 {
+			sc.handsOn()
+		}
+		return judged{own: true}
 	case *ast.Ident:
-		return sc.pureName(x), false
+		return sc.pureName(x)
 	case *ast.SelectorExpr:
 		if name, ok := x.X.(*ast.Ident); ok && sc.packageName(name.Name) {
-			return sc.pureName(x), false
+			return sc.pureName(x)
 		}
-		return "it selects " + types.ExprString(x) + " on a value", false
+		if sc.methodOfType(x) {
+			sc.handsOn()
+			return judged{own: true}
+		}
+		return judged{why: "it selects " + types.ExprString(x) + " on a value"}
 	case *ast.ParenExpr:
 		return sc.pure(x.X, nil)
 	case *ast.UnaryExpr:
 		if x.Op == token.ARROW {
-			return "it receives from a channel", false
+			return judged{why: "it receives from a channel"}
 		}
 		if inertUnary[x.Op] {
 			return sc.pure(x.X, nil)
 		}
 	case *ast.BinaryExpr:
-		if inertBinary[x.Op] {
-			why, fails := sc.pure(x.X, nil)
-			if why != "" {
-				return why, false
-			}
-			why, more := sc.pure(x.Y, nil)
-			return why, why == "" && (fails || more)
-		}
-		if sc.constant(x.X) && sc.constant(x.Y) {
-			return "", false
-		}
+		return sc.pureOperator(x)
 	case *ast.CompositeLit:
 		return sc.pureLiteral(x, elided)
 	case *ast.CallExpr:
 		return sc.pureCall(x)
 	}
-	return "it evaluates " + types.ExprString(e) + ", which may fail or act at run time", false
+	return judged{why: "it evaluates " + types.ExprString(e) + ", which may fail or act at run time"}
+}
+
+// pureOperator judges a binary operator. A division, a remainder, a shift and a
+// comparison can fail for what an operand holds: a divisor that is zero, a shift
+// by less than zero, two values of an interface type that cannot be compared.
+// None does where the right one is a constant, for the compiler refuses such a
+// divisor and such a shift, and a constant can be compared with anything. Two
+// others fail in every process or in none where neither hangs on a variable.
+func (sc initScope) pureOperator(x *ast.BinaryExpr) judged {
+	both := sc.pure(x.X, nil).and(sc.pure(x.Y, nil))
+	if both.why != "" || inertBinary[x.Op] {
+		return both
+	}
+	switch {
+	case sc.constant(x.Y) || sc.isNil(x.Y):
+	case both.varies || both.local:
+		return judged{why: "it evaluates " + types.ExprString(x) + ", which may fail or act at run time"}
+	default:
+		both.fails = true
+	}
+	return sc.computes(both)
 }
 
 // pureLiteral: a composite literal is pure when its elements are, and each
-// key cannot fail to hash (inertKey).
-func (sc initScope) pureLiteral(lit *ast.CompositeLit, elided ast.Expr) (why string, fails bool) {
+// key cannot fail to hash (pureKey). The key of a field is no value: a literal
+// with one key that is no name of the package, of the language or of a dot import
+// is one of a struct, whatever its type is called.
+func (sc initScope) pureLiteral(lit *ast.CompositeLit, elided ast.Expr) judged {
 	typ := lit.Type
 	if typ == nil {
 		typ = elided
 	}
 	keys, elem := sc.literalKeys(typ)
+	if keys == keysUnknown && slices.ContainsFunc(lit.Elts, func(element ast.Expr) bool {
+		pair, ok := element.(*ast.KeyValueExpr)
+		return ok && sc.namesField(pair.Key)
+	}) {
+		keys = keysFields
+	}
+	all := judged{}
 	for _, element := range lit.Elts {
 		value := element
 		if pair, ok := element.(*ast.KeyValueExpr); ok {
-			if !sc.inertKey(pair.Key, keys) {
-				return "a key of its literal, " + types.ExprString(pair.Key) + ", may fail to hash", false
+			if all = all.and(sc.pureKey(pair.Key, keys)); all.why != "" {
+				return all
 			}
 			value = pair.Value
 		}
-		why, more := sc.pure(value, elem)
-		if why != "" {
-			return why, false
+		if all = all.and(sc.pure(value, elem)); all.why != "" {
+			return all
 		}
-		fails = fails || more
 	}
-	return "", fails
+	return all
 }
 
-// pureName judges a name that is read, bare or through an import's name:
-// outside a function of the workspace, reading any name acts on nothing.
-// Within one (workspaceCall), only a parameter, a constant and the
-// predeclared nil are read.
-func (sc initScope) pureName(e ast.Expr) string {
-	if len(sc.calls) == 0 {
-		return ""
-	}
-	if name, ok := e.(*ast.Ident); ok && (sc.params[name.Name] || name.Name == "nil" && !sc.types.declares("nil")) {
-		return ""
-	}
-	if sc.constant(e) {
-		return ""
-	}
-	return "it reads " + types.ExprString(e) + ", which is not known to be a parameter or a constant"
+// namesField reports whether a key of a composite literal can only be the name of
+// a field: in a file that compiles, a name that nothing in its scope declares.
+func (sc initScope) namesField(key ast.Expr) bool {
+	name, ok := key.(*ast.Ident)
+	return ok && sc.packageName(name.Name) && !slices.ContainsFunc(sc.imports, func(spec *ast.ImportSpec) bool { return spec.Name != nil && spec.Name.Name == name.Name })
 }
 
-// pureCall: a conversion that cannot fail of a pure value, a call of
-// pureCalls with constant arguments, one of onceCalls with a function that is
-// there without a call (runsLater), a read of pureTypeReads, or a call of a
-// function of the workspace (workspaceFunc, workspaceCall).
-func (sc initScope) pureCall(call *ast.CallExpr) (why string, fails bool) {
+// pureKey judges a key of a composite literal, read as keys says (literalKeys):
+// one that inertKey allows, a constant, or a pure value of a kind that always
+// hashes.
+func (sc initScope) pureKey(key ast.Expr, keys int) judged {
+	if sc.inertKey(key, keys) || sc.constant(key) {
+		return judged{}
+	}
+	j := sc.pure(key, nil)
+	if j.why == "" && keys != keysBasic && sc.kindOf(key) == "" && !sc.outerConstant(key) {
+		return judged{why: "a key of its literal, " + types.ExprString(key) + ", may fail to hash"}
+	}
+	return j
+}
+
+// pureName judges a name that is read, bare or through an import's name: reading
+// any acts on nothing. What a variable holds then is what the initialisers and the
+// init functions that have run made of it, and a name that is not known to be
+// anything else counts as one. Within a function of the workspace it counts as
+// read there, for the value the function makes of it (computes).
+func (sc initScope) pureName(e ast.Expr) judged {
+	name, bare := e.(*ast.Ident)
+	if bare {
+		if of, ok := sc.params[name.Name]; ok {
+			return of.judged
+		}
+		if sc.types != nil && types.Universe.Lookup(name.Name) != nil && !sc.types.declares(name.Name) {
+			return judged{}
+		}
+	}
+	if pkg, fn := sc.imported(e); pkg != "" {
+		if _, known := plainFuncs[sc.stdImport(pkg)][fn]; known {
+			return judged{}
+		}
+	}
+	if sc.constant(e) || sc.plainName(e) != "" || sc.types != nil && sc.types.apart && sc.outerFixed(e) {
+		return judged{}
+	}
+	inner := len(sc.calls) > 0
+	home := bare && (!inner || sc.types.dir == sc.home)
+	if _, isFunc := sc.workspaceFunc(e); isFunc {
+		if inner && home {
+			sc.handsOn()
+		}
+		return judged{own: home}
+	}
+	j := judged{varies: true, own: home}
+	if inner {
+		if !home {
+			j.other = types.ExprString(e)
+			if bare {
+				j.other = path.Base(sc.types.dir) + "." + j.other
+			}
+		}
+		return sc.computes(j)
+	}
+	return j
+}
+
+// pureCall judges a call: a conversion that cannot fail, a plain calculation of the
+// standard library (plainFuncs, plainMethods) or of the language (builtin), one of
+// onceCalls with a function that is there without a call (runsLater), a name that a
+// type or a function has (typeRead, functionName), a read of a descriptor, or a
+// call of a function of the workspace (workspaceCall).
+func (sc initScope) pureCall(call *ast.CallExpr) judged {
 	if sc.conversions.runsNothing(call) || sc.nilPointer(call) {
-		return "", false
+		return judged{}
 	}
-	if len(call.Args) == 1 && !call.Ellipsis.IsValid() && sc.convertible(call.Fun) {
+	one := len(call.Args) == 1 && !call.Ellipsis.IsValid()
+	if one && sc.convertible(call.Fun) {
 		return sc.pure(call.Args[0], nil)
 	}
 	if sc.typeRead(call) {
-		return "", false
+		return judged{}
 	}
 	if _, _, fails, ok := sc.descriptorRead(call, nil); ok {
-		return "", fails
+		return judged{fails: fails, varies: true, own: true}
 	}
-	name := types.ExprString(call.Fun)
+	if sc.functionName(call) {
+		sc.handsOn()
+		return judged{own: true}
+	}
+	if j, ok := sc.builtin(call); ok {
+		return j
+	}
 	if pkg, fn := sc.imported(call.Fun); pkg != "" {
-		if panics, known := pureCalls[sc.stdImport(pkg)][fn]; known {
-			for _, arg := range call.Args {
-				if !sc.constant(arg) && !sc.pureValue(arg) {
-					return "it calls " + name + " with " + types.ExprString(arg) + ", which is no constant", false
-				}
-			}
-			return "", panics(call.Args)
+		of := sc.stdImport(pkg)
+		if plain, known := plainFuncs[of][fn]; known {
+			return sc.plain(call, nil, plain)
 		}
-		if len(call.Args) == 1 && onceCalls[fn] && sc.stdImport(pkg) == "sync" && sc.runsLater(call.Args[0]) {
-			return "", false
+		if one && onceCalls[fn] && of == "sync" && sc.runsLater(call.Args[0]) {
+			return judged{own: true}
 		}
+	}
+	if on, plain, ok := sc.plainMethod(call.Fun); ok {
+		return sc.plain(call, on, plain)
 	}
 	if fn, ok := sc.workspaceFunc(call.Fun); ok && !sc.types.uncalled {
-		return sc.workspaceCall(call, name, fn)
+		return sc.workspaceCall(call, fn)
 	}
-	return "it calls " + name + ", which is not known to act on its arguments alone", false
+	if one && sc.outerConvertible(call.Fun) {
+		return sc.pure(call.Args[0], nil)
+	}
+	return judged{why: "it calls " + types.ExprString(call.Fun) + ", which is not known to act on its arguments alone"}
+}
+
+// plain judges a call of a plain calculation of the standard library, on what a
+// method of it is called on, nil for a function. It is pure where all it is given
+// is. One that may panic for what it is given takes nothing that hangs on a
+// variable, which another process of the binary may find with another value.
+func (sc initScope) plain(call *ast.CallExpr, on ast.Expr, plain plainCall) judged {
+	name := types.ExprString(call.Fun)
+	refused := func(arg ast.Expr, why string) judged {
+		return judged{why: "it calls " + name + " with " + types.ExprString(arg) + ", " + why}
+	}
+	all, given := judged{}, call.Args
+	if on != nil {
+		given = append([]ast.Expr{on}, given...)
+	}
+	panics := sc.panics(plain.panics, call)
+	for _, arg := range given {
+		j := sc.pure(arg, nil)
+		switch {
+		case j.why != "":
+			return j
+		case panics && (j.varies || j.local):
+			return refused(arg, "which is no constant")
+		}
+		all = all.and(j)
+	}
+	if plain.zone > 0 && (len(call.Args) != plain.zone || !sc.zone(call.Args[plain.zone-1])) {
+		return refused(given[len(given)-1], "which is no zone that the text shows")
+	}
+	if plain.shown {
+		if call.Ellipsis.IsValid() {
+			return refused(call.Args[len(call.Args)-1], "and what these are the text does not show")
+		}
+		for _, arg := range call.Args {
+			if !sc.prints(arg) {
+				return refused(arg, "which may run code of its own to print")
+			}
+		}
+	}
+	all.fails = all.fails || panics
+	all.local = plain.local || all.local && plain.gives != kindZoned
+	return sc.computes(all)
+}
+
+// builtin judges a call of a function of the language: len, cap, min, max and those
+// of complex numbers make their value of their arguments; new and make give new
+// memory; append may write behind the slice it is given, and so takes one that
+// nobody else holds (fresh). ok is false for any other call, and for one of a name
+// that the package or the function declares anew.
+func (sc initScope) builtin(call *ast.CallExpr) (j judged, ok bool) {
+	name, bare := call.Fun.(*ast.Ident)
+	if !bare || sc.types == nil || sc.isLocal(name.Name) || sc.types.declares(name.Name) || len(call.Args) == 0 {
+		return judged{}, false
+	}
+	if _, is := types.Universe.Lookup(name.Name).(*types.Builtin); !is {
+		return judged{}, false
+	}
+	given, fails := call.Args, false
+	switch name.Name {
+	case "cap", "complex", "imag", "len", "max", "min", "real":
+	case "append":
+		if !sc.fresh(call.Args[0]) {
+			return judged{why: "it calls append with " + types.ExprString(call.Args[0]) + ", and may write behind it, where others may look"}, true
+		}
+	case "new":
+		if isTypeText(call.Args[0]) || sc.typeName(call.Args[0]) || sc.typeKind(call.Args[0]) != "" {
+			return judged{}, true
+		}
+	case "make":
+		given = call.Args[1:]
+		for _, size := range given {
+			if j := sc.pure(size, nil); j.why == "" && !sc.fits(size) {
+				if j.varies || j.local {
+					return judged{why: "it calls make with " + types.ExprString(size) + ", which is no constant"}, true
+				}
+				fails = true
+			}
+		}
+	default:
+		return judged{}, false
+	}
+	all := judged{fails: fails}
+	for _, arg := range given {
+		all = all.and(sc.pure(arg, nil))
+	}
+	return sc.computes(all), true
+}
+
+// fits reports whether make surely has room for a size: a small number that is
+// written out, or the length of something that is there.
+func (sc initScope) fits(size ast.Expr) bool {
+	if _, small := smallNumber(size); small {
+		return true
+	}
+	call, ok := ast.Unparen(size).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	name, ok := call.Fun.(*ast.Ident)
+	return ok && (name.Name == "len" || name.Name == "cap") && !sc.isLocal(name.Name) && !sc.types.declares(name.Name)
+}
+
+// isTypeText reports whether an expression is a type by what it is written as.
+func isTypeText(e ast.Expr) bool {
+	switch ast.Unparen(e).(type) {
+	case *ast.ArrayType, *ast.ChanType, *ast.FuncType, *ast.InterfaceType, *ast.MapType, *ast.StructType:
+		return true
+	}
+	return false
+}
+
+// fresh reports whether what an expression makes a slice of is in no other hands,
+// so that append may write behind it: nil, a slice that the expression makes
+// itself, one that a function declared for itself so, and what append and the
+// calls that plainCall.fresh marks return.
+func (sc initScope) fresh(e ast.Expr) bool {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return sc.isNil(x) || sc.params[x.Name].fresh
+	case *ast.CompositeLit:
+		return true
+	case *ast.CallExpr:
+		if pkg, fn := sc.imported(x.Fun); pkg != "" {
+			return plainFuncs[sc.stdImport(pkg)][fn].fresh
+		}
+		if name, ok := x.Fun.(*ast.Ident); ok && len(x.Args) > 0 && sc.types != nil && !sc.isLocal(name.Name) && !sc.types.declares(name.Name) {
+			switch name.Name {
+			case "make":
+				return true
+			case "append":
+				return sc.fresh(x.Args[0])
+			}
+		}
+		// A conversion hands on the slice that it is given, but it copies a text.
+		if len(x.Args) != 1 || !sc.convertible(x.Fun) {
+			return false
+		}
+		kind := sc.kindOf(x.Args[0])
+		return sc.fresh(x.Args[0]) || kind == "string" || kind == kindUntyped
+	}
+	return false
 }
 
 // runsLater reports whether an argument of one of onceCalls is a function that is
@@ -456,8 +718,8 @@ func (sc initScope) runsLater(arg ast.Expr) bool {
 	arg = ast.Unparen(arg)
 	_, literal := arg.(*ast.FuncLit)
 	_, named := sc.workspaceFunc(arg)
-	if named && sc.named != nil {
-		*sc.named = true
+	if named {
+		sc.handsOn()
 	}
 	return literal || named
 }
@@ -480,7 +742,7 @@ func (sc initScope) workspaceFunc(e ast.Expr) (fn pureFunc, ok bool) {
 	if sc.types == nil {
 		return fn, false
 	}
-	if name, bare := e.(*ast.Ident); bare && !sc.params[name.Name] && sc.types.funcs != nil {
+	if name, bare := e.(*ast.Ident); bare && !sc.isLocal(name.Name) && sc.types.funcs != nil {
 		return sc.types.funcs(name.Name)
 	}
 	if pkg, name := sc.imported(e); pkg != "" && sc.importOf(pkg) != "" && sc.types.importedFuncs != nil {
@@ -489,93 +751,215 @@ func (sc initScope) workspaceFunc(e ast.Expr) (fn pureFunc, ok bool) {
 	return fn, false
 }
 
-// workspaceCall judges a call of a function of the workspace, which call
-// names name. Its arguments are judged where the call stands, and the
-// expression it returns in the scope of its own file, with its parameters
-// for names that hold pure values, no constants: what the expression does
-// with them, the function does with the arguments. A function of another
-// shape (returned), a call of another number of arguments or with a slice
-// for the variadic ones (...), a function the judgement is within already
-// and one more than pureDepth calls deep are not pure, and none is for a
+// workspaceCall judges a call of a function of the workspace. Its arguments are
+// judged where the call stands, and what the function does in the scope of its own
+// file, each parameter a name for what the call hands it: what the function does
+// with that, the call does with the arguments. A function of another shape
+// (plainBody), a call that does not fit it, a function the judgement is within
+// already and one more than pureDepth calls deep are not pure, and none is for a
 // plan that carries tests (Input.Carries).
-func (sc initScope) workspaceCall(call *ast.CallExpr, name string, fn pureFunc) (why string, fails bool) {
+func (sc initScope) workspaceCall(call *ast.CallExpr, fn pureFunc) judged {
+	name := types.ExprString(call.Fun)
 	if sc.types.carries {
-		return "it calls " + name + ", which every test of the binary executes from now on: a record carried to the next map would not say so", false
+		return judged{why: "it calls " + name + ", which every test of the binary executes from now on: a record carried to the next map would not say so"}
 	}
-	result, params, variadic, ok := returned(fn.decl)
-	fits := len(call.Args) == len(params) || variadic && len(call.Args) >= len(params)-1
-	if !ok || call.Ellipsis.IsValid() || !fits || len(sc.calls) >= pureDepth {
-		return "it calls " + name + ", which is not known to act on its arguments alone", false
+	body, ok := readPlainBody(fn.decl)
+	one := len(body.params) - 1
+	fits := len(call.Args) == len(body.params) || body.variadic && !call.Ellipsis.IsValid() && len(call.Args) >= one
+	if !ok || !fits || call.Ellipsis.IsValid() && !body.variadic || len(sc.calls) >= pureDepth {
+		return judged{why: "it calls " + name + ", which is not known to act on its arguments alone"}
 	}
 	if slices.Contains(sc.calls, fn.key) {
-		return "it calls " + name + ", which is recursive", false
+		return judged{why: "it calls " + name + ", which is recursive"}
 	}
-	for _, arg := range call.Args {
-		why, more := sc.pure(arg, nil)
-		if why != "" {
-			return why, false
+	all, within := judged{}, fn.scope
+	within.params = map[string]held{}
+	for i, param := range body.params {
+		rest := body.variadic && i == one
+		var given []ast.Expr
+		switch {
+		case !rest || call.Ellipsis.IsValid():
+			given = call.Args[i : i+1]
+		default:
+			given = call.Args[one:]
 		}
-		fails = fails || more
+		of := held{fresh: rest && !call.Ellipsis.IsValid()}
+		for _, arg := range given {
+			of.judged = of.and(sc.pure(arg, nil))
+		}
+		if of.why != "" {
+			return of.judged
+		}
+		if !rest {
+			of.kind = fn.scope.typeKind(param.typ)
+			if of.kind == "time.Time" && sc.kindOf(given[0]) == kindZoned {
+				of.kind = kindZoned
+			}
+		}
+		if _, isFunc := ast.Unparen(param.typ).(*ast.FuncType); isFunc && of.own {
+			sc.handsOn()
+		}
+		all = all.and(of.judged)
+		of.fails = false
+		within.params[param.name] = of
 	}
-	within := fn.scope
-	within.params = map[string]bool{}
-	for _, param := range params {
-		within.params[param] = true
+	within.calls, within.home, within.uses = append(slices.Clip(sc.calls), fn.key), sc.home, sc.uses
+	made := within.body(body)
+	if made.why != "" {
+		return judged{why: "it calls " + name + ", whose result is not pure: " + made.why}
 	}
-	within.calls = append(slices.Clip(sc.calls), fn.key)
-	within.named = sc.named
-	why, more := within.pure(result, nil)
-	if why != "" {
-		return "it calls " + name + ", whose result is not pure: " + why, false
-	}
-	return "", fails || more
+	return all.and(made)
 }
 
-// returned returns the one expression a function of the workspace returns
-// and the names of its parameters, one for each ("_" for one without a
-// name); variadic is set when the last takes any number of arguments. ok is
-// false for a method, a generic function, one whose body is anything but a
-// return statement of one expression, one without exactly one result or
-// with a named one, and one with a parameter, a variadic one too, whose type
-// is written as a function type.
-func returned(fn *ast.FuncDecl) (result ast.Expr, params []string, variadic, ok bool) {
-	t := fn.Type
-	if fn.Recv != nil || t.TypeParams != nil || fn.Body == nil || len(fn.Body.List) != 1 {
-		return nil, nil, false, false
+// body judges what a function of the workspace does, in the scope of a call of it:
+// what it declares for itself, one name after the other, and what it returns.
+func (sc initScope) body(of plainBody) judged {
+	all := judged{}
+	for _, let := range of.lets {
+		var values []held
+		for _, value := range let.values {
+			j := sc.pure(value, nil)
+			if j.why != "" {
+				return j
+			}
+			all = all.and(j)
+			j.fails = false
+			values = append(values, held{judged: j, kind: sc.kindOf(value), fresh: sc.fresh(value), constant: let.constant})
+		}
+		for i, name := range let.names {
+			of := held{}
+			switch {
+			case len(values) == len(let.names):
+				of = values[i]
+			case len(values) > 0:
+				of = held{judged: values[0].judged}
+			}
+			if let.typ != nil {
+				of.kind = sc.typeKind(let.typ)
+			}
+			sc.params[name] = of
+		}
 	}
-	ret, isReturn := fn.Body.List[0].(*ast.ReturnStmt)
-	if !isReturn || len(ret.Results) != 1 || t.Results == nil || len(t.Results.List) != 1 || len(t.Results.List[0].Names) != 0 {
-		return nil, nil, false, false
+	return all.and(sc.pure(of.result, nil))
+}
+
+// plainBody is a function of the workspace of the shape that a call of it is
+// judged by: names that it declares for itself, each once made as it is, and one
+// return statement of one expression.
+type plainBody struct {
+	params   []plainParam
+	variadic bool
+	lets     []plainLet
+	result   ast.Expr
+}
+
+// plainParam is a parameter: "_" for one without a name.
+type plainParam struct {
+	name string
+	typ  ast.Expr
+}
+
+// plainLet is a declaration within a function: of variables, or of constants. typ
+// is nil where it writes none, and values are none where the variables hold the
+// zero value of it.
+type plainLet struct {
+	names    []string
+	typ      ast.Expr
+	values   []ast.Expr
+	constant bool
+}
+
+// readPlainBody reads a function of the workspace so; ok is false for one of
+// another shape: a method, a generic function, one without exactly one result or
+// with a named one, and one that does anything but declare names, and return, such
+// as to assign to one, to branch or to loop.
+func readPlainBody(fn *ast.FuncDecl) (body plainBody, ok bool) {
+	t := fn.Type
+	if fn.Recv != nil || t.TypeParams != nil || fn.Body == nil || len(fn.Body.List) == 0 || t.Results == nil || len(t.Results.List) != 1 || len(t.Results.List[0].Names) != 0 {
+		return plainBody{}, false
 	}
 	for _, field := range t.Params.List {
 		typ := field.Type
 		if rest, ok := typ.(*ast.Ellipsis); ok {
-			typ, variadic = rest.Elt, true
-		}
-		if _, isFunc := ast.Unparen(typ).(*ast.FuncType); isFunc {
-			return nil, nil, false, false
+			typ, body.variadic = rest.Elt, true
 		}
 		if len(field.Names) == 0 {
-			params = append(params, "_")
+			body.params = append(body.params, plainParam{"_", typ})
 		}
 		for _, param := range field.Names {
-			params = append(params, param.Name)
+			body.params = append(body.params, plainParam{param.Name, typ})
 		}
 	}
-	return ret.Results[0], params, variadic, true
+	last := len(fn.Body.List) - 1
+	for _, stmt := range fn.Body.List[:last] {
+		lets, ok := readLets(stmt)
+		if !ok {
+			return plainBody{}, false
+		}
+		body.lets = append(body.lets, lets...)
+	}
+	ret, ok := fn.Body.List[last].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return plainBody{}, false
+	}
+	body.result = ret.Results[0]
+	return body, true
 }
 
-// typeRead reports whether call is reflect.TypeFor[T]() followed by a
+// readLets reads a statement that declares names; ok is false for any other. A
+// name that a := gives another value counts as one declared anew. Constants that
+// repeat the values above them are not read.
+func readLets(stmt ast.Stmt) (lets []plainLet, ok bool) {
+	switch s := stmt.(type) {
+	case *ast.AssignStmt:
+		if s.Tok != token.DEFINE {
+			return nil, false
+		}
+		let := plainLet{values: s.Rhs}
+		for _, lhs := range s.Lhs {
+			name, isName := lhs.(*ast.Ident)
+			if !isName {
+				return nil, false
+			}
+			let.names = append(let.names, name.Name)
+		}
+		return []plainLet{let}, true
+	case *ast.DeclStmt:
+		d, isGen := s.Decl.(*ast.GenDecl)
+		if !isGen || d.Tok != token.VAR && d.Tok != token.CONST {
+			return nil, false
+		}
+		for _, spec := range d.Specs {
+			value := spec.(*ast.ValueSpec)
+			if d.Tok == token.CONST && len(value.Values) != len(value.Names) {
+				return nil, false
+			}
+			let := plainLet{typ: value.Type, values: value.Values, constant: d.Tok == token.CONST}
+			for _, name := range value.Names {
+				let.names = append(let.names, name.Name)
+			}
+			lets = append(lets, let)
+		}
+		return lets, true
+	}
+	return nil, false
+}
+
+// typeRead reports whether call is reflect.TypeFor[T](), alone or followed by a
 // method of pureTypeReads, reflect being the standard library's package
 // that the file imports. The compiler takes nothing but a type for T, and
 // a type runs no code.
 func (sc initScope) typeRead(call *ast.CallExpr) bool {
-	method, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	if !ok || len(call.Args) != 0 || !pureTypeReads[method.Sel.Name] {
-		return false
+	typeFor := call
+	if method, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		if len(call.Args) != 0 || !pureTypeReads[method.Sel.Name] {
+			return false
+		}
+		if typeFor, ok = ast.Unparen(method.X).(*ast.CallExpr); !ok {
+			return false
+		}
 	}
-	typeFor, ok := ast.Unparen(method.X).(*ast.CallExpr)
-	if !ok || len(typeFor.Args) != 0 {
+	if len(typeFor.Args) != 0 {
 		return false
 	}
 	index, ok := typeFor.Fun.(*ast.IndexExpr)
@@ -605,7 +989,7 @@ func (sc initScope) descriptorRead(e ast.Expr, seen []string) (kind string, mayB
 	}
 	switch x := ast.Unparen(e).(type) {
 	case *ast.Ident:
-		if sc.params[x.Name] || sc.types.vars == nil {
+		if sc.isLocal(x.Name) || sc.types.vars == nil {
 			break
 		}
 		if v, declared := sc.types.vars(x.Name); declared {
@@ -732,6 +1116,76 @@ func (sc initScope) protoreflectName(name string) bool {
 	return false
 }
 
+// functionName reports whether call is runtime.FuncForPC(reflect.ValueOf(f).Pointer()).Name(),
+// f a function that a package declares or a method of a type: the name that the
+// linker gave it, for which it is not run.
+func (sc initScope) functionName(call *ast.CallExpr) bool {
+	of := ast.Expr(call)
+	for _, step := range []struct{ pkg, name string }{{"", "Name"}, {"runtime", "FuncForPC"}, {"", "Pointer"}, {"reflect", "ValueOf"}} {
+		x, ok := ast.Unparen(of).(*ast.CallExpr)
+		if !ok || x.Ellipsis.IsValid() {
+			return false
+		}
+		fun, ok := x.Fun.(*ast.SelectorExpr)
+		if !ok || fun.Sel.Name != step.name {
+			return false
+		}
+		if step.pkg == "" {
+			of = fun.X
+			if len(x.Args) != 0 {
+				return false
+			}
+			continue
+		}
+		if pkg, _ := sc.imported(fun); pkg == "" || sc.stdImport(pkg) != step.pkg || len(x.Args) != 1 {
+			return false
+		}
+		of = x.Args[0]
+	}
+	if method, ok := ast.Unparen(of).(*ast.SelectorExpr); ok && sc.methodOfType(method) {
+		return true
+	}
+	_, declared := sc.workspaceFunc(ast.Unparen(of))
+	return declared
+}
+
+// methodOfType reports whether e selects a method on a type, T.M or (*T).M, and so
+// is a function that is there without a call: T is one that the package, or a
+// workspace package that the file imports, declares.
+func (sc initScope) methodOfType(e *ast.SelectorExpr) bool {
+	typ := ast.Unparen(e.X)
+	if star, ok := typ.(*ast.StarExpr); ok {
+		typ = star.X
+	}
+	return sc.typeName(typ)
+}
+
+// typeName reports whether e names a type that the package, or a workspace package
+// that the file imports, declares.
+func (sc initScope) typeName(e ast.Expr) bool {
+	if sc.types == nil {
+		return false
+	}
+	if name, ok := e.(*ast.Ident); ok {
+		return !sc.isLocal(name.Name) && sc.types.typeNames != nil && sc.types.typeNames(name.Name)
+	}
+	pkg, name := sc.imported(e)
+	return pkg != "" && sc.importOf(pkg) != "" && sc.types.importedTypeNames != nil && sc.types.importedTypeNames(sc.importOf(pkg), name)
+}
+
+// isLocal reports whether a name is one that the function of the workspace declares
+// that is judged, a parameter or another.
+func (sc initScope) isLocal(name string) bool {
+	_, ok := sc.params[name]
+	return ok
+}
+
+// isNil reports whether e is the predeclared nil.
+func (sc initScope) isNil(e ast.Expr) bool {
+	name, ok := ast.Unparen(e).(*ast.Ident)
+	return ok && name.Name == "nil" && sc.types != nil && !sc.isLocal("nil") && !sc.types.declares("nil")
+}
+
 // nilPointer reports whether call converts the predeclared nil to a
 // pointer to a type that the package, or a workspace package the file
 // imports, declares (any type, an alias among them): a nil pointer of any
@@ -739,51 +1193,30 @@ func (sc initScope) protoreflectName(name string) bool {
 // one where the package declares no nil of its own; and a name that is a
 // type there, *T can be no dereference of a function's pointer.
 func (sc initScope) nilPointer(call *ast.CallExpr) bool {
-	if len(call.Args) != 1 || call.Ellipsis.IsValid() || sc.types == nil || sc.types.declares("nil") || sc.params["nil"] {
+	if len(call.Args) != 1 || call.Ellipsis.IsValid() || !sc.isNil(call.Args[0]) {
 		return false
 	}
-	if arg, ok := call.Args[0].(*ast.Ident); !ok || arg.Name != "nil" {
-		return false
-	}
-	fun := call.Fun
-	for paren, ok := fun.(*ast.ParenExpr); ok; paren, ok = fun.(*ast.ParenExpr) {
-		fun = paren.X
-	}
-	star, ok := fun.(*ast.StarExpr)
-	if !ok {
-		return false
-	}
-	switch t := star.X.(type) {
-	case *ast.Ident:
-		return !sc.params[t.Name] && sc.types.typeNames != nil && sc.types.typeNames(t.Name)
-	case *ast.SelectorExpr:
-		q, ok := t.X.(*ast.Ident)
-		if !ok || !sc.packageName(q.Name) || sc.types.importedTypeNames == nil {
-			return false
-		}
-		importPath := sc.importOf(q.Name)
-		return importPath != "" && sc.types.importedTypeNames(importPath, t.Sel.Name)
-	}
-	return false
+	star, ok := ast.Unparen(call.Fun).(*ast.StarExpr)
+	return ok && sc.typeName(star.X)
 }
 
-// pureValue reports whether an argument of a call of pureCalls is a name of
-// pureValues, read through the file's import of its package.
-func (sc initScope) pureValue(arg ast.Expr) bool {
-	name, ok := ast.Unparen(arg).(*ast.SelectorExpr)
-	if !ok {
-		return false
+// plainName returns the kind of a name of plainNames, read through the file's
+// import of its package; "" for any other expression.
+func (sc initScope) plainName(e ast.Expr) string {
+	pkg, name := sc.imported(e)
+	if pkg == "" {
+		return ""
 	}
-	q, ok := name.X.(*ast.Ident)
-	return ok && sc.packageName(q.Name) && pureValues[sc.stdImport(q.Name)][name.Sel.Name]
+	return plainNames[sc.stdImport(pkg)][name]
 }
 
-// stdImport returns the path of the standard library package of pureCalls,
-// sync or reflect, that the file imports under a name; "" for any other name.
+// stdImport returns the path of the standard library's package that the file
+// imports under a name, of those that the judgement knows something of; "" for any
+// other name.
 func (sc initScope) stdImport(name string) string {
 	for _, spec := range sc.imports {
 		importPath, err := strconv.Unquote(spec.Path.Value)
-		if err != nil || pureCalls[importPath] == nil && importPath != "sync" && importPath != "reflect" {
+		if err != nil || plainFuncs[importPath] == nil && importPath != "sync" && importPath != "reflect" && importPath != "runtime" {
 			continue
 		}
 		if spec.Name != nil && spec.Name.Name == name || spec.Name == nil && path.Base(importPath) == name {
@@ -791,6 +1224,194 @@ func (sc initScope) stdImport(name string) string {
 		}
 	}
 	return ""
+}
+
+// plainMethod returns, for the method that a call names on a value, what it is
+// called on and what plainMethods says of it by the kind of that.
+func (sc initScope) plainMethod(fun ast.Expr) (on ast.Expr, plain plainCall, ok bool) {
+	method, ok := fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil, plainCall{}, false
+	}
+	if name, bare := method.X.(*ast.Ident); bare && sc.packageName(name.Name) {
+		return nil, plainCall{}, false
+	}
+	plain, ok = plainMethods[sc.kindOf(method.X)][method.Sel.Name]
+	return method.X, plain, ok
+}
+
+// zone reports whether e is a zone that the text shows: UTC, or one that
+// time.FixedZone makes there.
+func (sc initScope) zone(e ast.Expr) bool { return sc.kindOf(e) == kindZone }
+
+// prints reports whether printing e runs no code but the standard library's: it is
+// of a predeclared type that is no interface, or of a kind whose methods are plain.
+func (sc initScope) prints(e ast.Expr) bool {
+	kind := sc.kindOf(e)
+	_, plain := plainMethods[kind]["String"]
+	return kind == kindUntyped || basicKeys[kind] || plain
+}
+
+// kindOf returns the type of an expression as far as its text shows it: a
+// predeclared type that is no interface, by its name; one that plainMethods lists,
+// by the import path of its package and its name; or one of the kinds beside those
+// (kindUntyped, kindZoned and the others). "" for any other, a type that the
+// workspace declares among them, whose methods are its own.
+func (sc initScope) kindOf(e ast.Expr) string { return sc.kind(e, 0) }
+
+// kind is kindOf, deep declarations away from the expression that is asked for.
+func (sc initScope) kind(e ast.Expr, deep int) string {
+	if sc.types == nil || deep > pureDepth {
+		return ""
+	}
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		return kindUntyped
+	case *ast.ParenExpr:
+		return sc.kind(x.X, deep)
+	case *ast.Ident:
+		return sc.nameKind(x, deep)
+	case *ast.SelectorExpr:
+		if pkg, _ := sc.imported(x); pkg != "" {
+			return sc.nameKind(x, deep)
+		}
+	case *ast.UnaryExpr:
+		if x.Op != token.AND && x.Op != token.ARROW {
+			return sc.kind(x.X, deep)
+		}
+	case *ast.BinaryExpr:
+		switch x.Op {
+		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+			return kindUntyped
+		case token.SHL, token.SHR:
+			return sc.kind(x.X, deep)
+		}
+		return oneKind(sc.kind(x.X, deep), sc.kind(x.Y, deep))
+	case *ast.CompositeLit:
+		if x.Type == nil {
+			return ""
+		}
+		kind := sc.typeKind(x.Type)
+		if kind == "time.Time" {
+			// The zero time, in UTC: no other package can name its fields.
+			return kindZoned
+		}
+		return kind
+	case *ast.CallExpr:
+		return sc.callKind(x, deep)
+	}
+	return ""
+}
+
+// oneKind is the kind that an operator makes of two: a constant without a type takes
+// that of the other operand.
+func oneKind(left, right string) string {
+	switch {
+	case left == kindUntyped:
+		return right
+	case right == kindUntyped || right == left:
+		return left
+	}
+	return ""
+}
+
+// callKind is kind for a call.
+func (sc initScope) callKind(call *ast.CallExpr, deep int) string {
+	if kind := sc.typeKind(call.Fun); kind != "" {
+		return kind
+	}
+	if name, ok := call.Fun.(*ast.Ident); ok && !sc.isLocal(name.Name) && !sc.types.declares(name.Name) && len(call.Args) > 0 {
+		switch name.Name {
+		case "len", "cap":
+			return "int"
+		case "min", "max":
+			kind := kindUntyped
+			for _, arg := range call.Args {
+				kind = oneKind(kind, sc.kind(arg, deep))
+			}
+			return kind
+		}
+	}
+	if pkg, fn := sc.imported(call.Fun); pkg != "" {
+		if plain, known := plainFuncs[sc.stdImport(pkg)][fn]; known {
+			return plain.gives
+		}
+	} else if method, ok := call.Fun.(*ast.SelectorExpr); ok {
+		return plainMethods[sc.kind(method.X, deep)][method.Sel.Name].gives
+	}
+	if fn, ok := sc.workspaceFunc(call.Fun); ok && fn.decl.Type.Results != nil && fn.decl.Type.Results.NumFields() == 1 {
+		return fn.scope.typeKind(fn.decl.Type.Results.List[0].Type)
+	}
+	return ""
+}
+
+// nameKind is kind for a name, bare or through an import's name. Of a variable of a
+// package it is what its type says: what it holds, a time in a zone of its own or a
+// pointer that is not nil, another value may have replaced.
+func (sc initScope) nameKind(e ast.Expr, deep int) string {
+	var find func(string) (pureVar, bool, bool)
+	name, bare := e.(*ast.Ident)
+	if bare {
+		if of, ok := sc.params[name.Name]; ok {
+			return of.kind
+		}
+		if (name.Name == "true" || name.Name == "false" || name.Name == "iota" || name.Name == "nil") && !sc.types.declares(name.Name) {
+			return kindUntyped
+		}
+		find = sc.types.valueOf
+	} else {
+		if kind := sc.plainName(e); kind != "" {
+			return kind
+		}
+		pkg, imported := sc.imported(e)
+		importPath := sc.importOf(pkg)
+		if importPath == "" || sc.types.importedValueOf == nil {
+			return ""
+		}
+		name, find = &ast.Ident{Name: imported}, func(name string) (pureVar, bool, bool) { return sc.types.importedValueOf(importPath, name) }
+	}
+	if find == nil {
+		return ""
+	}
+	of, constant, ok := find(name.Name)
+	if !ok {
+		return ""
+	}
+	kind := ""
+	switch {
+	case of.spec.Type != nil:
+		kind = of.scope.typeKind(of.spec.Type)
+	case len(of.spec.Values) == len(of.spec.Names):
+		kind = of.scope.kind(of.spec.Values[of.index], deep+1)
+	}
+	if constant || kind != kindZoned && !strings.HasPrefix(kind, "*") {
+		return kind
+	}
+	if kind == kindZoned {
+		return "time.Time"
+	}
+	return ""
+}
+
+// typeKind is the kind of a value of the type that t writes, "" where kindOf has
+// none for it.
+func (sc initScope) typeKind(t ast.Expr) string {
+	t = ast.Unparen(t)
+	if name, ok := t.(*ast.Ident); ok {
+		if sc.types != nil && basicKeys[name.Name] && !sc.isLocal(name.Name) && !sc.types.declares(name.Name) {
+			return name.Name
+		}
+		return ""
+	}
+	pkg, name := sc.imported(t)
+	if pkg == "" {
+		return ""
+	}
+	kind := sc.stdImport(pkg) + "." + name
+	if plainMethods[kind] == nil {
+		return ""
+	}
+	return kind
 }
 
 // convertible reports whether fun is a type a conversion to cannot fail,
@@ -811,7 +1432,7 @@ func (sc initScope) convertible(fun ast.Expr) bool {
 	case *ast.MapType, *ast.ChanType, *ast.FuncType, *ast.InterfaceType:
 		return true
 	case *ast.Ident:
-		if sc.types == nil || sc.params[t.Name] {
+		if sc.types == nil || sc.isLocal(t.Name) {
 			return false
 		}
 		if _, isType := types.Universe.Lookup(t.Name).(*types.TypeName); isType && !sc.types.declares(t.Name) {
@@ -819,6 +1440,9 @@ func (sc initScope) convertible(fun ast.Expr) bool {
 		}
 		return sc.types.convertible != nil && sc.types.convertible(t.Name)
 	case *ast.SelectorExpr:
+		if sc.typeKind(t) != "" {
+			return true
+		}
 		q, ok := t.X.(*ast.Ident)
 		if !ok || !sc.packageName(q.Name) || sc.types.importedConvertible == nil {
 			return false
@@ -831,14 +1455,17 @@ func (sc initScope) convertible(fun ast.Expr) bool {
 
 // constant reports whether an expression is a constant: a literal, true or
 // false, a constant of the package or of a workspace package the file
-// imports (pureDecls), or an operator on constants. A parameter is none,
-// whatever name it hides.
+// imports (pureDecls), one of plainNames, one that the function declares that is
+// judged, or an operator on constants. A parameter is none, whatever name it hides.
 func (sc initScope) constant(e ast.Expr) bool {
 	switch x := e.(type) {
 	case *ast.BasicLit:
 		return true
 	case *ast.Ident:
-		if sc.types == nil || sc.params[x.Name] {
+		if of, ok := sc.params[x.Name]; ok {
+			return of.constant
+		}
+		if sc.types == nil {
 			return false
 		}
 		if (x.Name == "true" || x.Name == "false") && !sc.types.declares(x.Name) {
@@ -847,11 +1474,14 @@ func (sc initScope) constant(e ast.Expr) bool {
 		return sc.types.constants != nil && sc.types.constants(x.Name)
 	case *ast.SelectorExpr:
 		q, ok := x.X.(*ast.Ident)
-		if !ok || !sc.packageName(q.Name) || sc.types.importedConstants == nil {
+		if !ok || !sc.packageName(q.Name) {
 			return false
 		}
+		if kind := sc.plainName(x); kind != "" {
+			return !strings.HasPrefix(kind, "*")
+		}
 		importPath := sc.importOf(q.Name)
-		return importPath != "" && sc.types.importedConstants(importPath, x.Sel.Name)
+		return importPath != "" && sc.types.importedConstants != nil && sc.types.importedConstants(importPath, x.Sel.Name)
 	case *ast.ParenExpr:
 		return sc.constant(x.X)
 	case *ast.UnaryExpr:
@@ -860,6 +1490,51 @@ func (sc initScope) constant(e ast.Expr) bool {
 		return sc.constant(x.X) && sc.constant(x.Y)
 	}
 	return false
+}
+
+// outer returns what the package outside the workspace declares that the file
+// imports under the name pkg, and the name that e has in it: read from the source
+// the tests are built from (OutsideSource), which may take the go command. So it is
+// asked last, where nothing else tells what e is.
+func (sc initScope) outer(e ast.Expr) (decls pureDecls, name string) {
+	pkg, name := sc.imported(e)
+	if pkg == "" || sc.types.outer == nil {
+		return pureDecls{}, ""
+	}
+	for _, spec := range sc.imports {
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil || spec.Name != nil && spec.Name.Name != pkg || spec.Name == nil && !strings.Contains(importPath, pkg) {
+			continue
+		}
+		if _, inWorkspace := sc.types.dirOf(importPath); inWorkspace {
+			continue
+		}
+		if clause, decls, ok := sc.types.outer(importPath); ok && (spec.Name != nil || clause == pkg) {
+			return decls, name
+		}
+	}
+	return pureDecls{}, ""
+}
+
+// outerConstant reports whether e names a constant of a package outside the
+// workspace, and outerConvertible whether it names a type of one that a conversion
+// to cannot fail (convertible).
+func (sc initScope) outerConstant(e ast.Expr) bool {
+	decls, name := sc.outer(e)
+	return decls.constants[name]
+}
+
+func (sc initScope) outerConvertible(fun ast.Expr) bool {
+	decls, name := sc.outer(fun)
+	return decls.convertible[name]
+}
+
+// outerFixed reports whether e names anything but a variable of a package outside
+// the workspace.
+func (sc initScope) outerFixed(e ast.Expr) bool {
+	decls, name := sc.outer(e)
+	_, function := decls.funcs[name]
+	return function || decls.constants[name] || decls.typeNames[name]
 }
 
 // pureDecls are what a pure initialiser asks of the names one package
@@ -872,10 +1547,19 @@ type pureDecls struct {
 	// declares as a type of any kind.
 	constants, convertible, typeNames map[string]bool
 	// funcs are the functions, no methods, of the names one file of the
-	// package declares and no other file declares at all; vars the
-	// variables so.
-	funcs map[string]packageFunc
-	vars  map[string]packageVar
+	// package declares and no other file declares at all; vars and consts the
+	// variables and the constants so, and renamed the types, not generic, that are
+	// declared by the name of another that is not predeclared.
+	funcs        map[string]packageFunc
+	vars, consts map[string]packageVar
+	renamed      map[string]packageType
+}
+
+// packageType is a type of a package as pureNames reads it: the name of another
+// that declares it, and the imports of the file that does.
+type packageType struct {
+	typ     ast.Expr
+	imports []*ast.ImportSpec
 }
 
 // packageFunc is a function of a package as pureNames reads it: its
@@ -885,8 +1569,8 @@ type packageFunc struct {
 	imports []*ast.ImportSpec
 }
 
-// packageVar is a variable of a package as pureNames reads it: the
-// specification that declares it, its place among the names of that, the
+// packageVar is a variable or a constant of a package as pureNames reads it: the
+// specification that gives it its value, its place among the names of that, the
 // imports of the file that declares it, and whether a function of that file
 // assigns it (assigned).
 type packageVar struct {
@@ -926,16 +1610,16 @@ func assigned(file *ast.File) map[string]bool {
 // or interface type literal, or as a predeclared type that the package does
 // not declare anew. A name some file declares as anything else
 // (another build of the package may) is neither, and a file that does not
-// parse leaves the package with none. It reads the functions and the
-// variables of the package too, of the names only one of its files
-// declares: one of a name two files declare (two builds of the package) is
-// none.
+// parse leaves the package with none. It reads the functions, the variables and
+// the constants of the package too, and its types that have another's name, of the
+// names only one of its files declares: one of a name two files declare (two
+// builds of the package) is none.
 func pureNames(files [][]byte, syntax *syntaxes) pureDecls {
 	constants, convertible, other := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	typeNames, values := map[string]bool{}, map[string]bool{}
 	declared := map[string]bool{}
 	funcs, times := map[string]packageFunc{}, map[string]int{}
-	vars := map[string]packageVar{}
+	vars, consts, others := map[string]packageVar{}, map[string]packageVar{}, map[string]packageType{}
 	// renamed are the types declared as a predeclared type's name, judged
 	// once every name of the package is known.
 	renamed := map[string][]string{}
@@ -962,13 +1646,19 @@ func pureNames(files [][]byte, syntax *syntaxes) pureDecls {
 			if !ok {
 				continue
 			}
+			// A constant without a value repeats the one above it.
+			var governing *ast.ValueSpec
 			for _, spec := range d.Specs {
 				switch s := spec.(type) {
 				case *ast.ValueSpec:
+					if governing == nil || s.Type != nil || len(s.Values) > 0 {
+						governing = s
+					}
 					for i, name := range s.Names {
 						values[name.Name] = true
 						if d.Tok == token.CONST {
 							constants[name.Name] = true
+							consts[name.Name] = packageVar{spec: governing, index: i, imports: file.Imports}
 						} else {
 							other[name.Name] = true
 							vars[name.Name] = packageVar{spec: s, index: i, imports: file.Imports, assigned: set[name.Name]}
@@ -988,11 +1678,16 @@ func pureNames(files [][]byte, syntax *syntaxes) pureDecls {
 					case *ast.Ident:
 						convertible[name] = true
 						renamed[name] = append(renamed[name], t.Name)
+						others[name] = packageType{typ: t, imports: file.Imports}
+					case *ast.SelectorExpr:
+						other[name] = true
+						others[name] = packageType{typ: t, imports: file.Imports}
 					default:
 						other[name] = true
 					}
 					if s.TypeParams != nil {
 						other[name] = true
+						times[name]++
 					}
 				}
 			}
@@ -1017,16 +1712,11 @@ func pureNames(files [][]byte, syntax *syntaxes) pureDecls {
 	for name := range values {
 		delete(typeNames, name)
 	}
-	for name := range funcs {
-		// packageNames counts no init function, which no code can call.
-		if times[name] != 1 {
-			delete(funcs, name)
-		}
-	}
-	for name := range vars {
-		if times[name] != 1 {
-			delete(vars, name)
-		}
-	}
-	return pureDecls{constants: constants, convertible: convertible, typeNames: typeNames, funcs: funcs, vars: vars}
+	// packageNames counts no init function, which no code can call.
+	twice := func(name string) bool { return times[name] != 1 }
+	maps.DeleteFunc(funcs, func(name string, _ packageFunc) bool { return twice(name) })
+	maps.DeleteFunc(vars, func(name string, _ packageVar) bool { return twice(name) })
+	maps.DeleteFunc(consts, func(name string, _ packageVar) bool { return twice(name) })
+	maps.DeleteFunc(others, func(name string, _ packageType) bool { return twice(name) })
+	return pureDecls{constants: constants, convertible: convertible, typeNames: typeNames, funcs: funcs, vars: vars, consts: consts, renamed: others}
 }

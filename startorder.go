@@ -605,7 +605,7 @@ func (s *selection) factsBefore(dir string) *startFacts {
 	facts := &startFacts{imports: sortedKeys(imports), held: len(files) > 0, readable: len(files) > 0 && len(parsed) == len(files)}
 
 	facts.bare = facts.readable && len(imports) == 0 && !values
-	facts.why, facts.acts, facts.fails = s.startWork(dir, files, parsed, true)
+	facts.why, facts.acts, facts.moves, facts.fails = s.startWork(dir, files, parsed, true)
 	s.start.former[key] = facts
 	return facts
 }
