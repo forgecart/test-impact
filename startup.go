@@ -60,7 +60,8 @@ import (
 // more, but the test file's package now starts after it: the order is kept
 // where it did before (testWaits). So it is for an import that went, of a
 // package that stays in the binary, where the test file's package still
-// waits for it (testLeft).
+// waits for it (testLeft). Where the order can be worked out, neither matters but
+// for two packages that act at start and change places (inOrder, schedule.go).
 //
 // An import of a package that a binary links already, one that goes from a
 // file that is no test file, and a package that gets something to run at start
@@ -148,6 +149,16 @@ type startState struct {
 	// atHand are the test binaries whose packages outside the workspace were
 	// asked for all at once (outsideAtHand).
 	atHand map[string]bool
+	// builds are the ways in which the tests may be built (testBuilds). starters
+	// are the packages of the test binaries as their order asks for them
+	// (starterOf), laid the names a package declares, by "<tree> <directory>"
+	// (laidIn), acting what a package does at start (actsAtStart), and orders what
+	// the order of a binary tells, by "<tree> <binary's package>" (inOrder).
+	builds   []testBuild
+	starters map[starterKey]*starter
+	laid     map[string]*laidNames
+	acting   map[starterKey]startAct
+	orders   map[string]startsTold
 	// refused says why the setting of a registry whose entries act on call
 	// does not hold, by "<package> <variable>" (refusedOnCall). By directory,
 	// entries are what a package linked anew registers (entriesOf), files the Go
@@ -164,6 +175,7 @@ func newStartState() *startState {
 		closures: map[string]closureJudgement{}, deps: map[string]depWalk{}, kept: map[string]string{},
 		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{}, failing: map[string]map[string]string{}, moved: map[string]string{}, modules: map[string]string{},
 		former: map[string]*startFacts{}, steady: map[string]steadyFiles{}, surely: map[string]startWalk{}, places: map[string]startPlace{}, versions: map[string][]countedVersion{}, atHand: map[string]bool{},
+		starters: map[starterKey]*starter{}, laid: map[string]*laidNames{}, acting: map[starterKey]startAct{}, orders: map[string]startsTold{},
 		refused: map[string]string{}, entries: map[string]entries{}, files: map[string][]parsedFile{}, code: map[string]*entryCode{},
 	}
 }
@@ -342,7 +354,7 @@ func (s *selection) newImport(file, imported string) bool {
 		order := "(" + imported + " starts before " + keeper + " in the linker's order, " + dir + " waits for " + keeper + ", and " + keeper + " waits for every import of " + imported + ")"
 		switch keeper {
 		case "":
-			order = "that matters (what starts later for it only makes values of its own then)"
+			order = "that matters (what acts at start does so in the order it did)"
 		case dir:
 			order = "(" + imported + " starts before " + dir + " in the linker's order, and " + dir + " waits for every import of " + imported + ")"
 		case inner:
@@ -582,7 +594,8 @@ func (s *selection) linkedAnew(links func(importPath string) bool, imported stri
 // at start is judged by startFacts.acts: a pure initialiser registers nothing
 // and changes no state another package reads (pure.go), so that only a test
 // that names the import can see what it made. Where one of them is outside the
-// workspace, the order is judged by what starts later (movers).
+// workspace, the order is judged by what starts later (movers). None of this
+// matters where those that act at start do so in the order they did (inOrder).
 func (s *selection) testImport(dir, importPath string, external bool) closureJudgement {
 	if importPath == "unsafe" || s.testWalk(dir, external, true)[importPath] {
 		return closureJudgement{}
@@ -593,7 +606,7 @@ func (s *selection) testImport(dir, importPath string, external bool) closureJud
 		if !s.importerIn(dir, external, true) || unknown == "" && s.testWaits(dir, external)[importPath] {
 			return closureJudgement{}
 		}
-		return closureJudgement{linked: true, why: moved + importer + " is not known to have waited for it"}
+		return closureJudgement{linked: true, why: s.inOrder(dir, later, func() string { return moved + importer + " is not known to have waited for it" })}
 	}
 	if unknown != "" {
 		return closureJudgement{why: unknown}
@@ -602,11 +615,11 @@ func (s *selection) testImport(dir, importPath string, external bool) closureJud
 	switch {
 	case judged.why != "":
 	case !slices.ContainsFunc(judged.members, outsidePath):
-		judged.why = s.testOrder(dir, external, judged.members)
+		judged.why = s.inOrder(dir, later, func() string { return s.testOrder(dir, external, judged.members) })
 	case !external:
-		judged.why = s.movers(dir, false, later, dir)
+		judged.why = s.inOrder(dir, later, func() string { return s.movers(dir, false, later, dir) })
 	case s.importerIn(dir, true, true):
-		judged.why = s.movers(dir, true, later)
+		judged.why = s.inOrder(dir, later, func() string { return s.movers(dir, true, later) })
 	}
 	if judged.why == "" {
 		judged.why = s.modulesTold(dir, judged.members)
@@ -729,13 +742,14 @@ const moved = "the packages may start in another order: "
 // binary still links: the file's package then starts as soon as what it
 // still waits for has. "" where it still waits for that one in the tree
 // under test, and where the file was the last of its package, which the
-// binary no longer holds and no other package waited for.
+// binary no longer holds and no other package waited for, or where those that act
+// at start do so in the order they did (inOrder).
 func (s *selection) testLeft(dir, importPath string, external bool) string {
 	importer, _ := s.testImporter(dir, external)
 	if !s.importerIn(dir, external, false) || importPath == "unsafe" || s.testWalk(dir, external, false)[importPath] {
 		return ""
 	}
-	return moved + importer + " is not known to wait for it any more"
+	return s.inOrder(dir, earlier, func() string { return moved + importer + " is not known to wait for it any more" })
 }
 
 // testImporter returns the package of a test file of dir, as a reason names

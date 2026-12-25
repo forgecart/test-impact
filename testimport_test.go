@@ -198,7 +198,7 @@ func TestATestFilesNewImportThatRunsNothingAtStartReachesTheTestsThatNameItAlone
 			var want []string
 			if c.anew != "" {
 				want = []string{"e2e/shop/shop_test.go imports " + kit + ", which no file of its package did: what that links anew (" + c.anew + ") only makes values when the test binary starts " +
-					"(no init function, no initialiser that is not pure or calls a function of the workspace, no link directive, no cgo, no file but Go), and no package starts in another order: no test of e2e/shop is picked for it"}
+					"(no init function, no initialiser that is not pure or calls a function of the workspace, no link directive, no cgo, no file but Go), and no package starts in another order that matters: no test of e2e/shop is picked for it"}
 			}
 			if notes := importNotes(plan); !slices.Equal(notes, want) {
 				t.Errorf("notes = %q, want %q", notes, want)
@@ -1246,24 +1246,29 @@ func TestAQuietImportOfATestFileLeavesTheLinkersScheduleAsItWas(t *testing.T) {
 		// linked says that the binary links the package without the import,
 		// and gone that the file loses the import instead of gaining it.
 		linked, gone bool
+		// whole says that the source shows what lies outside the workspace too.
+		whole bool
 		// quiet is the least share, in percent, of the imports that change
 		// no schedule and that the plan lets pass.
 		quiet int
 	}{
-		{"of a package new to the binary came", false, false, 33},
-		{"of a package the binary links came", true, false, 33},
-		{"of a package the binary links went", true, true, 20},
+		{"of a package new to the binary came", false, false, false, 33},
+		{"of a package the binary links came", true, false, false, 33},
+		{"of a package the binary links went", true, true, false, 20},
+		{"of a package new to the binary came, by a source that shows all", false, false, true, 90},
+		{"of a package the binary links came, by a source that shows all", true, false, true, 90},
+		{"of a package the binary links went, by a source that shows all", true, true, true, 45},
 	} {
 		t.Run("an import "+what.name, func(t *testing.T) {
 			t.Parallel()
-			quietImports(t, what.linked, what.gone, what.quiet)
+			quietImports(t, what.linked, what.gone, what.whole, what.quiet)
 		})
 	}
 }
 
 // quietImports holds the plan against the linker's schedule for imports of
 // one kind (TestAQuietImportOfATestFileLeavesTheLinkersScheduleAsItWas).
-func quietImports(t *testing.T, ofLinked, gone bool, share int) {
+func quietImports(t *testing.T, ofLinked, gone, whole bool, share int) {
 	const shop, outside, enough = mp + "e2e/shop", mp + "e2e/shop_test", 150
 	moved, kept, quiet := 0, 0, 0
 	for seed := uint64(0); moved < enough || kept < enough; seed++ {
@@ -1406,6 +1411,14 @@ func quietImports(t *testing.T, ofLinked, gone bool, share int) {
 		links := g.links("main")
 		delete(links, "main")
 		in := shopInput(t, slices.Sorted(maps.Keys(links)), old, updated)
+		if whole {
+			for p := range g.imports {
+				if !strings.HasPrefix(p, mp) && p != "main" {
+					old["/"+p+"/p.go"], updated["/"+p+"/p.go"] = g.file("p", p), g.file("p", p)
+				}
+			}
+			in.Source = beyond{source{old: old, updated: updated}}
+		}
 		in.Map.SetLinked(map[string][]string{"e2e/shop": slices.Sorted(maps.Keys(links)), "e2e/bare": slices.Sorted(maps.Keys(g.links("testing", "testing/internal/testdeps", "os")))})
 		got, reasons, plan := shopPicks(t, in)
 		switch {

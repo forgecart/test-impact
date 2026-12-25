@@ -29,7 +29,9 @@ import (
 // have started, so packages that wait for none of these are ordered among
 // themselves as they were. Where the importer, and all that waits for it, only
 // make values of their own when they start, and read none that another package
-// may have changed by then, nothing can tell when they did (movers).
+// may have changed by then, nothing can tell when they did (movers). Nor can
+// anything where those that act start in the order they did (inOrder,
+// schedule.go), which is asked first.
 
 // OutsideSource is a Source that also reads packages outside the workspace.
 // Without one, every first import of such a package counts as one that may do
@@ -173,7 +175,7 @@ func (s *selection) firstOutside(importer, binary string, members []string) stri
 	if !ok {
 		if _, why = s.testLinks(binary, false); why == "" {
 			if why = s.lostEdge(importer); why == "" {
-				why = s.movers(binary, false, later, importer, binary)
+				why = s.inOrder(binary, later, func() string { return s.movers(binary, false, later, importer, binary) })
 			}
 		}
 		s.start.moved[key] = why
