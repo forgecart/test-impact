@@ -524,10 +524,26 @@ func (s *selection) opensNow(file string) map[int]string {
 	return s.comesNow(file, func(o *openers) *openUnits { return o.opens(s, file) })
 }
 
-// startsNow returns the same of code of another binary, which a test may start now
-// and which no record shows. What a library from outside the workspace starts is not
-// seen.
-func (s *selection) startsNow() map[int]string { return s.comesNow("", (*openers).starts) }
+// startsNow says the same of the test at place at and of code of another binary, which
+// it may start now and which its record does not show: "" at once, with nothing read of
+// what landed, where no text of its own binary starts any. What code starts that the
+// tree lacks, or a library from outside the workspace, is not seen.
+func (s *selection) startsNow(at int) string {
+	src, dir := s.in.Source, s.in.Map.Tests[at].Package
+	holds := func(kind, dir string, files func(dir string) []string) bool {
+		return once(s, kind+" that start code of another binary", Change{Path: dir}, func() bool {
+			return slices.ContainsFunc(files(dir), func(file string) bool { return startText.Match(src.New(file)) })
+		})
+	}
+	if !holds("test files", dir, src.TestFiles) && !slices.ContainsFunc(s.mayLink(dir), func(p string) bool { return holds("files", p, src.GoFiles) }) {
+		return ""
+	}
+	return s.comesNow("", (*openers).starts)[at]
+}
+
+// startText is found in every file whose code starts code of another binary
+// (startsBinary). Most that import syscall name its errors and signals alone.
+var startText = regexp.MustCompile(`"os/exec"|"plugin"|StartProcess|ForkExec|syscall\.Exec\b|[\w.][ \t]+"syscall"`)
 
 // starts returns the declarations that start code of another binary.
 func (o *openers) starts() *openUnits {

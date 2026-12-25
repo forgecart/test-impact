@@ -643,7 +643,7 @@ A key that a landing changed in a file that the change edits too is the landing'
 So does one that the level `sometimes=function` leaves out, where a key came or went or a landing changed the file: an older record does not say what its test executes in every run by now.
 Where a change adds keys to a keyed file and takes none away, such a test that executed a reader runs only where one of its processes may hold code that names a changed key, that uses a function of `every`, or that does not parse: its test binary, or a program that it or the holder of its package started when it was recorded.
 So the tests whose binary holds code that names the key stay picked, whether they come to that code or not.
-A test runs too where its code may start another program now (`exec.Command`, say), or cannot be read: what that program holds no record says.
+A test runs too where its code may start another program now (`exec.Command`, say): what that program holds no record says.
 
 That code is looked for by name, in every package that the binary linked when the map was recorded or that the tree under test has it or the program import, in any build; of the test files of the test's own package, only what the test comes to by name counts.
 A method counts wherever its name stands after a dot, but for a field of a parameter or a receiver.
@@ -651,7 +651,7 @@ A package of which the tree lacks generated code stands for the use of each func
 
 Where names do not tell, every such test runs, as for a key that went: the tree under test has no such function of `every`, or it is an `init` function; or a recorded test came to one and executed nothing that names it.
 
-A test with an older record is missed where a landing has it read the file by its name, have a library from outside the workspace start a program that sees the key, or come to
+A test with an older record is missed where a landing has it read the file by its name, start a program that sees the key by a library from outside the workspace or by generated code that the tree lacks, or come to
 
 - code that sees every key and that `every` does not list;
 - a function of `every` without its name (by reflection, in a template, or as a method that a library or generated code calls), where no recorded test did.

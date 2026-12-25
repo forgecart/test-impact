@@ -356,7 +356,13 @@ func TestWhatLandedIsReadOnlyForAChangeThatAsksForIt(t *testing.T) {
 			name: "a keyed file, of which a key went", change: map[string]string{data: earlyAlone},
 			asks: older + data + ", which it read and of which a key came or went",
 		},
-		{name: "a keyed file, of which a key came that no code of the binary may see", change: map[string]string{data: edit(t, text[data], "{\n", "{\n  \"app.new\": \"New.\",\n")}},
+		{
+			name: "a keyed file, of which a key came that no code of the binary may see", change: map[string]string{data: edit(t, text[data], "{\n", "{\n  \"app.new\": \"New.\",\n")},
+			// The binary holds all that TestOld executed: it started no program.
+			edit: func(m *testimpact.Map) {
+				m.SetLinked(map[string][]string{"e2e/a": {mp + "e2e/a", mp + "libs/p", mp + "libs/queue", mp + "libs/text"}})
+			},
+		},
 		{
 			name: "a data file that a test file embeds", change: map[string]string{"e2e/a/data.txt": "two\n"},
 			asks: older + "e2e/a/data.txt" + opened, asksAtCame: older + "e2e/a/data.txt" + opened,

@@ -279,17 +279,10 @@ func TestAKeyThatCameAsksEveryPackageThatTheBinaryMayHold(t *testing.T) {
 		// Code generated before the tests are built is in no tree.
 		{name: "a generated one that the map does not know", landed: map[string]string{"libs/app/more.go": importing(gen)}, want: both, reason: holds + lacks(gen)},
 		{name: "a generated one that linked the package of the function", stood: map[string]string{"libs/app/more.go": importing(gen)}, packages: map[string]testimpact.Package{gen: {Imports: []string{"libs/mid"}}, "libs/mid": {Imports: []string{"libs/text"}}}, want: both, reason: holds + lacks(gen)},
-		{name: "a generated one that linked nothing", stood: map[string]string{"libs/app/more.go": importing(gen)}, packages: map[string]testimpact.Package{gen: {}}, want: both, reason: cameRead + "what its code can come to now is not known: the tree under test holds no Go file of the package " + gen},
+		{name: "a generated one that linked nothing", stood: map[string]string{"libs/app/more.go": importing(gen)}, packages: map[string]testimpact.Package{gen: {}}},
 		{name: "one with a generated file beside the others", held: []string{"libs/app/made.go#Made"}, want: both, reason: holds + lacks("libs/app")},
 		{name: "one that lost a file to a landing", stood: map[string]string{"libs/app/more.go": "package app\n\nfunc More() {}\n"}, landed: map[string]string{"libs/app/more.go": ""}, held: []string{"libs/app/more.go#More"}},
 		{name: "one that a generated one imported", stood: map[string]string{list: lists, "libs/app/more.go": importing(gen), "libs/mid/mid.go": strings.Replace(importing("libs/list"), "app", "mid", 1)}, packages: map[string]testimpact.Package{gen: {Imports: []string{"libs/mid"}}, "libs/mid": {}}, want: both, reason: holds + list + " List"},
-	})
-	t.Run("one generated from proto files that linked nothing", func(t *testing.T) {
-		t.Parallel()
-		c := cameCase{stood: map[string]string{"libs/app/more.go": importing(gen)}, packages: map[string]testimpact.Package{gen: {}}}
-		in := c.input(t)
-		in.Config.Generated.Dirs, in.Config.Generated.Proto.Root = []string{"gen"}, "proto"
-		c.check(t, in)
 	})
 	t.Run("one that the binary linked when it was recorded", func(t *testing.T) {
 		t.Parallel()
@@ -343,16 +336,19 @@ func TestAKeyThatCameAsksThePrograms(t *testing.T) {
 	const main = "package main\n\nimport \"example.com/repo/libs/list\"\n\nfunc main() { list.List() }\n"
 	const process = cameRead + "its test binary or the program libs/cmd may hold "
 	// starts is web.go as the landing leaves it, with a function Run that starts a
-	// program and that the code given calls.
-	starts := func(code string) string {
-		return strings.Replace(cameShow, "import ", "import \"os/exec\"\n\nimport ", 1) + "\nfunc Run() { exec.Command(\"list\").Run() }\n" + code
+	// program by what it calls of the package imported, and with the code given.
+	starts := func(imported, calls, code string) string {
+		return strings.Replace(cameShow, "import ", "import "+imported+"\n\nimport ", 1) + "\nfunc Run() { " + calls + " }\n" + code
 	}
+	const command, calls, runs = `"os/exec"`, `exec.Command("list").Run()`, "its code can come to libs/web/web.go Run, which starts code of another binary "
+	const comes = "package web\n\nfunc TestShow(t *testing.T) { Show(); Run() }\n\nfunc TestPlain(t *testing.T) { Show() }\n"
 	show := []string{"TestShow"}
-	for _, c := range []struct {
+	type programCase struct {
 		cameCase
 		// ran is what TestShow executed beside Load and Show.
 		ran []string
-	}{
+	}
+	cases := []programCase{
 		{cameCase{name: "one whose code names the key", stood: map[string]string{program: main, list: "package list\n\nfunc List() string { return \"new\" }\n"}, held: []string{program + "#main", list + "#List"}, want: show, reason: process + list + " List, which names \"new\""}, []string{program + "#main"}},
 		{cameCase{name: "one whose code sees every key", stood: map[string]string{program: main, list: "package list\n\nimport \"" + cameText + "\"\n\nfunc List() int { return len(text.Keys()) }\n"}, held: []string{program + "#main", list + "#List"}, want: show, reason: process + list + " List, which uses libs/text/text.go Keys" + cameEvery}, []string{program + "#main"}},
 		{cameCase{name: "one whose code does neither", stood: map[string]string{program: main, list: "package list\n\nfunc List() {}\n"}, held: []string{program + "#main", list + "#List"}}, []string{program + "#main"}},
@@ -362,10 +358,16 @@ func TestAKeyThatCameAsksThePrograms(t *testing.T) {
 		// binary does not hold: the names tell who else may.
 		{cameCase{name: "one that saw every key", stood: map[string]string{program: strings.Replace(main, "libs/list", "libs/text", 1) + "\nfunc list() { text.Keys() }\n"}, held: []string{program + "#main", program + "#list"}, want: show, reason: "executed libs/text/text.go Keys" + cameEvery}, []string{program + "#main", program + "#list", "libs/text/text.go#Keys"}},
 
-		{cameCase{name: "one that it may start since a landing", landed: map[string]string{"libs/web/web.go": starts(""), web: "package web\n\nfunc TestShow(t *testing.T) { Show(); Run() }\n\nfunc TestPlain(t *testing.T) { Show() }\n"}, want: show, reason: cameRead + "its code can come to libs/web/web.go Run, which starts code of another binary (os/exec.Command)"}, nil},
-		{cameCase{name: "one that no test comes to start", landed: map[string]string{"libs/web/web.go": starts("\nfunc Again() { Run() }\n")}}, nil},
-		{cameCase{name: "one that the binary may start before each test", landed: map[string]string{"libs/web/web.go": starts("\nfunc init() { Run() }\n")}, want: both, reason: cameRead + "every run of its binary starts with libs/web/web.go Run, which starts code of another binary (os/exec.Command)"}, nil},
+		{cameCase{name: "one that no test comes to start", landed: map[string]string{"libs/web/web.go": starts(command, calls, "\nfunc Again() { Run() }\n")}}, nil},
+		{cameCase{name: "one that the binary may start before each test", landed: map[string]string{"libs/web/web.go": starts(command, calls, "\nfunc init() { Run() }\n")}, want: both, reason: cameRead + "every run of its binary starts with libs/web/web.go Run, which starts code of another binary (os/exec.Command)"}, nil},
+	}
+	for _, way := range [][3]string{
+		{command, calls, "os/exec.Command"}, {`run "os/exec"`, `run.CommandContext(nil, "list").Run()`, "os/exec.CommandContext"}, {`"os"`, `os.StartProcess("list", nil, nil)`, "os.StartProcess"},
+		{`"syscall"`, `syscall.Exec("list", nil, nil)`, "syscall.Exec"}, {`sys "syscall"`, `sys.ForkExec("list", nil, nil)`, "syscall.ForkExec"}, {`"plugin"`, `plugin.Open("list")`, "plugin.Open"},
 	} {
+		cases = append(cases, programCase{cameCase{name: "one that it may start since a landing by " + way[2], landed: map[string]string{"libs/web/web.go": starts(way[0], way[1], ""), web: comes}, want: show, reason: cameRead + runs + "(" + way[2] + ")"}, nil})
+	}
+	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			in := c.input(t)

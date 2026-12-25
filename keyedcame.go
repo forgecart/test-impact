@@ -28,8 +28,9 @@ import (
 // A test that breaks in one of these ways is left out. A landing has it come to a
 // function of Every that runs without its name, and no recorded test did (unnamed),
 // or to one that sees every key and that Every does not list, as one that makes the
-// names of keys at run time. Or it reads the file by its name, or has a library from
-// outside the workspace start a program, and its record does not say so.
+// names of keys at run time. Or it reads the file by its name, or starts a program by
+// a library from outside the workspace or by code that the tree lacks, and its record
+// does not say so.
 
 // newKeySeen says how the test at place at may see a key that came to the file of
 // r, which of names, "" for no way: through code that one of its processes may hold
@@ -60,7 +61,7 @@ func (s *selection) newKeySeen(of string, r *keyReach, at int) string {
 	if slices.Contains(s.programs()[at], "") {
 		return "a program that it started when it was recorded may hold any code"
 	}
-	return s.startsNow()[at]
+	return s.startsNow(at)
 }
 
 // unnamed says why names do not show which code comes to a function of Every, ""

@@ -81,11 +81,6 @@ const appGo = "package app\n\ntype Code string\n\nconst (\n\tprefix = \"app.\"\n
 	"var table = map[string]Code{\"late\": CodeLate}\n\n" +
 	"func Late() Code { return CodeLate }\n\nfunc Table() Code { return table[\"late\"] }\n\nfunc Early() string { return \"app.early\" }\n"
 
-// appTest is a test file of libs/app that declares the tests of keyedMap that read the
-// file, and whose names show how TestKeys comes to Keys.
-const appTest = "package app\n\nimport \"example.com/repo/libs/text\"\n\nfunc TestLate(t *testing.T) { Late() }\n\nfunc TestTable(t *testing.T) { Table() }\n\nfunc TestShown(t *testing.T) {}\n\n" +
-	"func TestKeys(t *testing.T) { text.Keys() }\n\nfunc TestEarly(t *testing.T) { Early() }\n"
-
 // keyedConfig lists libs/text/data/ as keyed, with Keys reading every key.
 func keyedConfig(t *testing.T) *testimpact.Config {
 	t.Helper()
@@ -1674,7 +1669,7 @@ func TestAKeyThatLandedInAFileOfTheChangeIsNoneOfTheChange(t *testing.T) {
 	// Keys. No code names "app.free".
 	tree := keyedTree(appGo)
 	tree["libs/web/web_test.go"] = "package web\n\nfunc TestNamed(t *testing.T) {}\n"
-	tree["libs/app/app_test.go"] = appTest
+	tree["libs/app/app_test.go"] = "package app\n\nimport \"example.com/repo/libs/text\"\n\nfunc TestLate(t *testing.T) { Late() }\n\nfunc TestKeys(t *testing.T) { text.Keys() }\n"
 	texts := func(early, late, free, more string) map[string]string {
 		return map[string]string{data: fmt.Sprintf("{\"app.early\": %q, \"app.late\": %q, \"app.free\": %q%s}\n", early, late, free, more)}
 	}
@@ -1743,7 +1738,7 @@ func TestTheLevelOfWhatRunsSometimesTrustsNoOlderRecordForAKey(t *testing.T) {
 	const data, app, load, late = "libs/text/data/app.json", "libs/app/app.go", "libs/text/text.go#Load", "libs/app/app.go#Late"
 	tree := keyedTree(appGo)
 	tree["libs/web/web_test.go"] = "package web\n\nfunc TestNamed(t *testing.T) {}\n"
-	tree["libs/app/app_test.go"] = appTest
+	tree["libs/app/app_test.go"] = "package app\n\nimport \"example.com/repo/libs/text\"\n\nfunc TestLate(t *testing.T) { Late() }\n\nfunc TestKeys(t *testing.T) { text.Keys() }\n"
 	texts := func(early, late string) map[string]string {
 		return map[string]string{data: fmt.Sprintf("{\"app.early\": %q, \"app.late\": %q}\n", early, late)}
 	}
@@ -2017,7 +2012,7 @@ func TestAKeyedFileThatLandedIsJudgedByTheKeysOfTheChange(t *testing.T) {
 	// TestKeys comes to Keys.
 	tree := keyedTree(edit(t, appGo, "\"app.early\"", "\"web.json\""))
 	tree["libs/web/web_test.go"] = "package web\n\nfunc TestNamed(t *testing.T) {}\n"
-	tree["libs/app/app_test.go"] = appTest
+	tree["libs/app/app_test.go"] = "package app\n\nimport \"example.com/repo/libs/text\"\n\nfunc TestLate(t *testing.T) { Late() }\n\nfunc TestKeys(t *testing.T) { text.Keys() }\n"
 	// The binary of each test linked all that the test executed: none started a program.
 	m, linked := keyedMap(nil), []string{mp + "libs/app", mp + "libs/text", mp + "libs/web"}
 	m.SetLinked(map[string][]string{"libs/app": linked, "libs/web": linked})

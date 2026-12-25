@@ -1176,7 +1176,7 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 						return "touches " + c.Path + ", " + landed.why
 					}
 				}
-				if now := s.startsNow()[at]; now != "" {
+				if now := s.startsNow(at); now != "" {
 					return "touches " + c.Path + ", " + asks[0].why + ", and " + now
 				}
 				return ""
