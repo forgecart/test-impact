@@ -375,11 +375,15 @@ func (s *selection) readsGenerated(of *protoChange) bool {
 
 // unserved reports whether a type written by hand that serves one of the services
 // of a changed proto file, or stands in for it, may lack a method of its interface
-// by now: a service went, or its rpcs have other names, requests or responses.
+// by now: a service went, or its rpcs have other names, requests or responses, or
+// the file has a service and does not say what became of it.
 func (s *selection) unserved(of *protoChange) bool {
 	of = s.asDeclared(of)
 	if of.whole != "" {
-		return true
+		return slices.ContainsFunc(append(s.former(of.file), s.in.Source.New(of.file)), func(src []byte) bool {
+			f, ok := protofile.Parse(src)
+			return src != nil && !ok || slices.ContainsFunc(f.Declared(), func(d protofile.Declared) bool { return d.Kind == "service" })
+		})
 	}
 	versions := of.files[of.file]
 	return slices.ContainsFunc(versions[1:], func(was protofile.File) bool { return protofile.Unserved(was, versions[0]) })

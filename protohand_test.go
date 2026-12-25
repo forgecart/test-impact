@@ -339,6 +339,7 @@ func TestATestThatOpenedWhatIsGeneratedRunsForAChangedProtoFile(t *testing.T) {
 func TestAnRPCThatCameRunsATestOfEachBinaryThatLinksItsService(t *testing.T) {
 	t.Parallel()
 	const connect = deskGen + "/deskv1connect"
+	served := deskProto[:strings.Index(deskProto, "// OrderService")] + deskProto[strings.Index(deskProto, "message PlaceRequest"):]
 	linking := func(packages map[string]testimpact.Package, linked ...string) testimpact.Package {
 		if _, ok := packages[connect]; !ok {
 			linked = slices.DeleteFunc(linked, func(dir string) bool { return dir == connect })
@@ -347,6 +348,7 @@ func TestAnRPCThatCameRunsATestOfEachBinaryThatLinksItsService(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name, desk string
+		more       map[string]string
 		// executed is what the test of e2e/b did too, and unknown is set where the
 		// map has no package of connect's.
 		executed string
@@ -365,6 +367,7 @@ func TestAnRPCThatCameRunsATestOfEachBinaryThatLinksItsService(t *testing.T) {
 		{name: "a message came", desk: deskEdit("message Rest {}", "message Rest {}\n\nmessage Parcel {}")},
 		{name: "a service came", desk: deskProto + "\nservice StockService {\n  rpc Count(CancelRequest) returns (CancelResponse);\n}\n"},
 		{name: "a comment changed", desk: deskEdit("// Place places one.", "// Place.")},
+		{name: "the options of a file without a service changed", more: map[string]string{deskFile: served}, desk: edited(served, "option go_package", "option deprecated = true;\noption go_package")},
 	} {
 		got, reasons, _ := deskCase{desk: c.desk, change: func(in *testimpact.Input) {
 			packages := in.Map.Packages
@@ -383,7 +386,7 @@ func TestAnRPCThatCameRunsATestOfEachBinaryThatLinksItsService(t *testing.T) {
 			in.Map = testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
 				passedTest("e2e/a", "TestApart", 1, []string{seeFile + "#See"}), serves, passedTest("e2e/b", "TestSlow", 50, nil), passedTest("e2e/c", "TestHolds", 5, nil),
 			}, packages)
-		}}.plan(t)
+		}, more: c.more}.plan(t)
 		want := c.want
 		if len(want) > 0 {
 			want = append([]string{"TestApart"}, want...)
