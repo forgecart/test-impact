@@ -5,6 +5,7 @@ package testimpact_test
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -890,6 +891,9 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 			case c.how != "":
 				want = append(want, "e2e/a TestLists")
 			}
+			if c.how != "" && !c.all && waysToOrders.MatchString(c.list+c.beside) {
+				want = append(want, "e2e/c TestApart")
+			}
 			if want = slices.Sorted(slices.Values(want)); !slices.Equal(got, want) {
 				t.Errorf("picked %q, want %q (reasons %q, notes %q)", got, want, reasons, notes)
 			}
@@ -899,6 +903,11 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		})
 	}
 }
+
+// waysToOrders says that code finds what the file of the orders declares without
+// a descriptor given to it. A test that executed such code, and nothing
+// generated from the file, is asked too (protohand_test.go).
+var waysToOrders = regexp.MustCompile(`(Range|Num)(Files|FilesByPackage|Messages|Enums)\(|File_orders_v1_orders_proto|OrderService_ServiceDesc|orders\.v1\.OrderService\b|"orders\.proto"`)
 
 // A test file can meet what the proto file gained too, and no recording says
 // which test executed what of it.
@@ -924,7 +933,7 @@ func TestATestFileThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{name: "the test lists", test: file("", "d.Methods()"), want: own, how: "TestOther of e2e/a/a_test.go lists what a descriptor or a type holds (Methods)"},
 		{
 			name: "the test hands on what its file keeps",
-			test: file("import \"example.com/other/docs\"\n\nvar orders = service.ParentFile()\n\n", "docs.Write(orders)"), want: own, how: "TestOther of e2e/a/a_test.go hands a descriptor to example.com/other/docs",
+			test: file("import \"example.com/other/docs\"\n\nvar orders = method.Parent()\n\n", "docs.Write(orders)"), want: own, how: "TestOther of e2e/a/a_test.go hands a descriptor to example.com/other/docs",
 		},
 		{name: "the test calls what lists", test: file(lists, "count(d)"), want: own, how: "it references count of e2e/a/a_test.go lists"},
 		{name: "the test calls what calls it", test: file(lists+"func twice(d service) int { return 2 * count(d) }\n\n", "twice(d)"), want: own, how: "it references count of e2e/a/a_test.go lists"},

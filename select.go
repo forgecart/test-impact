@@ -569,6 +569,10 @@ type selection struct {
 	// names as values (valuesIn), nil for one whose file does not parse.
 	builders map[string]*builderReach
 	values   map[string]map[string]bool
+	// keeps is set where names are followed to who has what they stand for at
+	// hand (atHand): a variable that is set to it keeps it, and does no more as
+	// the process starts.
+	keeps bool
 	// protoReads are the changed proto files as they were read, for what is
 	// asked of all of them (meetProtos, compileProtos), and protoLeft, by the
 	// file, the tests that were asked whether they can meet what changed in one,
@@ -2260,7 +2264,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 					reached = vars() || reached
 				}
 			}
-			if uses.Live {
+			if uses.Live && !s.keeps {
 				live := func() bool {
 					return s.pickLive(user, "its binary links the package "+user+", and the initialiser of a variable of "+file+" uses "+what+", changed in "+b.origin, uses.Impure, uses.Probe, uses.FromProto, protos)
 				}
