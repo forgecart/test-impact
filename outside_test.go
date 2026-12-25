@@ -133,7 +133,7 @@ func TestAFirstImportOfAnOutsidePackageIsJudgedByItsSource(t *testing.T) {
 			if c.why != "" && reason != outsideReason+": "+c.why {
 				t.Errorf("reason %q, want %q", reason, outsideReason+": "+c.why)
 			}
-			if note := "libs/i/a.go imports example.org/fresh for the first time: what that links anew does nothing when a process starts (no init function, no initialiser that can act or fail, no link directive, no cgo, no file but Go), and no package starts in another order that matters (what starts later for it only makes values of its own then): no test is picked for it in 2 of the 2 binaries that link libs/i"; c.want == nil && !slices.Equal(plan.Notes, []string{note}) {
+			if note := "libs/i/a.go imports example.org/fresh for the first time: what that links anew does nothing when a process starts (no init function, no initialiser that can act or fail, no link directive, no cgo, no file but Go), and no package starts in another order that matters (what acts at start does so in the order it did): no test is picked for it in 2 of the 2 binaries that link libs/i"; c.want == nil && !slices.Equal(plan.Notes, []string{note}) {
 				t.Errorf("notes = %q, want %q", plan.Notes, note)
 			}
 		})
@@ -196,7 +196,9 @@ func TestAFirstImportOfAnOutsidePackagePicksWhereWhatStartsLaterCanTell(t *testi
 			if in.Since = c.since; c.waits != "" {
 				in.Map.Packages[c.waits] = testimpact.Package{Imports: []string{"libs/i"}}
 			}
-			linked := slices.Concat([]string{mp + "libs/user", mp + "libs/dot"}, startupLinked, c.linked)
+			// The tree does not hold libs/held, so that the order cannot be told: what
+			// starts later is asked for what it does.
+			linked := slices.Concat([]string{mp + "libs/user", mp + "libs/dot", mp + "libs/held"}, startupLinked, c.linked)
 			in.Map.SetLinked(map[string][]string{"e2e/a": linked, "e2e/b": linked})
 			got, reason, plan := planOutside(t, in)
 			if c.why == "" {
@@ -292,6 +294,8 @@ func TestATestFilesFirstImportOfAnOutsidePackageIsJudgedByItsSource(t *testing.T
 		return edit(t, gaining(t, shopTest, strconv.Quote(brings)), "func TestFive(t *testing.T) {}", "func TestFive(t *testing.T) { _ = "+path.Base(brings)+".Fresh }")
 	}
 	const why = "e2e/shop starts later, and e2e/shop/shop.go has an init function"
+	// The tree does not hold this one, so that the order cannot be told.
+	untold := []string{mp + "libs/held"}
 	cases := []struct {
 		name string
 		// brings is the package that the test file imports, example.org/fresh
@@ -308,11 +312,12 @@ func TestATestFilesFirstImportOfAnOutsidePackageIsJudgedByItsSource(t *testing.T
 		{name: "it does nothing, and nor does the package", files: quiet, want: []string{"TestFive"}},
 		{name: "it is go/build, whose start may fail", brings: "go/build", files: map[string]string{"/go/build/build.go": "package build\n\nconst Fresh = 1\n\nvar Default = defaultContext()\n\nfunc defaultContext() int { return 1 }\n"}, want: []string{"TestFive", "TestFour"}},
 		{name: "it has an init function", files: map[string]string{"/example.org/fresh/fresh.go": "package fresh\n\nconst Fresh = 1\n\nfunc init() {}\n"}, want: everyShopTest, why: "/example.org/fresh/fresh.go has an init function"},
-		{name: "the package has an init function", shop: acting, files: quiet, want: everyShopTest, why: why},
+		{name: "the package has an init function", shop: acting, files: quiet, linked: untold, want: everyShopTest, why: why},
+		{name: "the package has an init function, and starts in its place, for what it waits for has none", shop: acting, files: quiet, want: []string{"TestFive"}},
 		{name: "the package has an init function and the file is of the external test package", shop: acting, test: external, files: quiet, want: []string{"TestFive"}},
 		{name: "the binary links a package of another module whose source is not at hand", test: external, files: quiet, linked: []string{"example.org/sdk"}, want: everyShopTest, why: "whether a package of another module reads which modules the binary is built from cannot be told"},
 		{name: "a test file of the package itself has an init function, and the import is of the external test package", test: external, files: map[string]string{"/example.org/fresh/fresh.go": quiet["/example.org/fresh/fresh.go"], "e2e/shop/own_test.go": "package shop\n\nfunc init() { println() }\n"}, want: []string{"TestFive"}},
-		{name: "an initialiser of the external test package reads a variable of another package", test: external, files: map[string]string{"/example.org/fresh/fresh.go": quiet["/example.org/fresh/fresh.go"], "libs/store/mode.go": "package store\n\nvar Mode = 1\n", "e2e/shop/own_test.go": "package shop_test\n\nimport \"example.com/repo/libs/store\"\n\nvar mode = store.Mode\n"}, want: everyShopTest, why: "e2e/shop/own_test.go starts later, and an initialiser of it reads store.Mode, which another package may have changed by then"},
+		{name: "an initialiser of the external test package reads a variable of another package", test: external, linked: untold, files: map[string]string{"/example.org/fresh/fresh.go": quiet["/example.org/fresh/fresh.go"], "libs/store/mode.go": "package store\n\nvar Mode = 1\n", "e2e/shop/own_test.go": "package shop_test\n\nimport \"example.com/repo/libs/store\"\n\nvar mode = store.Mode\n"}, want: everyShopTest, why: "e2e/shop/own_test.go starts later, and an initialiser of it reads store.Mode, which another package may have changed by then"},
 		{name: "the package reads which modules the binary is built from", shop: "package shop\n\nimport \"example.com/repo/libs/store\"\n\ntype Store struct{}\n\nfunc (s *Store) Name() string { return store.Name }\n\nfunc modules() any { return debug.ReadBuildInfo }\n", test: external, files: quiet, want: everyShopTest, why: "e2e/shop/shop.go may read which modules the binary is built from"},
 	}
 	for _, c := range cases {

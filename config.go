@@ -178,6 +178,12 @@ type Variant struct {
 	// Env are the names of the environment variables the variant's pass
 	// sets: their values are the environment's, never the config's.
 	Env []string
+	// MetBy are the keys of the functions by which a test meets what the
+	// variant changes, and Why says why none meets it otherwise: a plan of the
+	// variant's pass made from the change's base leaves out the tests that come
+	// to none of them (metby.go). nil for a variant whose plans leave out none.
+	MetBy []string
+	Why   string
 }
 
 // Variant returns the variant of the name.

@@ -59,7 +59,8 @@
 // folds the passes of a test into one record (testimpact.Merge). plan
 // -variant counts the tests of the variant's build and refuses a map that
 // holds no recording of it; run -variant runs such a plan's picks with the
-// variant's tags.
+// variant's tags. Made with -base, such a plan leaves out the tests that
+// come to none of the functions of the variant's metBy, and says which.
 //
 // -shard k/n records what is dealt to shard k of n: the tests are dealt by
 // what they took when they were recorded before, a package heavier than a
@@ -475,6 +476,9 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		in.Blocks = *base != ""
 		in.Carries = *base == "" && !*every && due == ""
 		in.RunsRest = *leaveRest
+		// Only the gate's question of a variant's pass leaves tests out by its
+		// metBy: a recording keeps each test's record of every pass.
+		in.MetBy = *base != "" && *variant != "" && !*every && !*leaveRest && due == ""
 	}
 	if m != nil && !unasked {
 		in.BuildList = selectorBuildList(g, src, w, in.Changes)
@@ -1329,7 +1333,7 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: %d of %d listed functions no longer marked as executed only sometimes\n", m.Module, dropped, len(keys))
 	}
 	if *recordedFile != "" {
-		done := recordedTests{Commit: fresh.Commit, Rest: rest}
+		done := recordedTests{Commit: fresh.Commit, FailedIn: failedIn(shards), Rest: rest}
 		seed := func(id, failure string) {
 			if failure == "" {
 				return
@@ -1435,6 +1439,10 @@ type recordedTests struct {
 	Commit   string   `json:"commit"`
 	Recorded []string `json:"recorded"`
 	Failed   []string `json:"failed,omitempty"`
+	// FailedIn says of the failed tests that failed in the recordings of variants'
+	// passes and not in that of the plain pass which variants these are, by
+	// "<package> <name>" (failedIn).
+	FailedIn map[string][]string `json:"failedIn,omitempty"`
 	// SeedFailures are how the failed tests that failed in Seed failed
 	// there (testimpact.SeedFailure), by "<package> <name>".
 	SeedFailures map[string]string `json:"seedFailures,omitempty"`
@@ -1635,7 +1643,7 @@ func backstop(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	}
 	// A test that would be a MISS runs again: one that failed only when
 	// recorded is no MISS (recordedonly.go).
-	only, stays, err := confirmMisses(ctx, w, cfg, *root, *configFile, p.Module, done.Commit, missed, plain, *confirm, *confirmWithin, stdout)
+	only, stays, err := confirmMisses(ctx, w, cfg, *root, *configFile, p.Module, done.Commit, missed, plain, done.passesOf, *confirm, *confirmWithin, stdout)
 	if err != nil {
 		return err
 	}

@@ -76,6 +76,18 @@ A job may die or never start. Its tests have not run, and nothing says that they
 - `levels` counts the run as one of every test. One thing differs: whether a narrower level would have missed a test is read off a new record, and a test that ran plainly has none.
   So a landing is an exposure of a rule only when every test that the rule's next level leaves out was recorded in this run. That is the usual case: a recording picks at the widest levels.
 
+### A test that `metBy` left out
+
+A [variant](config.md#variants) may name the functions by which a test meets it ([`metBy`](config.md#metby-the-tests-that-never-meet-the-variant)). The gate's plan of its pass then holds fewer tests than the plain one, and the run after the merge is the net under that too.
+
+- Keep the gate's plan of each pass in its selection artifact, each in a file of its own that ends in `.plan.json`, such as `<slug>.plan.json` and `<slug>.proxy.plan.json`, and its verdict beside it in one that ends in `.verdict.json`. Each says which pass it is of, and `selections` keeps them apart.
+- A test that failed in a variant's pass alone is held against the plan of that pass. One that failed in the plain pass too, and one of a gate that kept no such plan, is held against the plain plan.
+- `backstop` names the key as the rule that left the test out. It stays a `MISS`.
+- `attribute` runs the test again in that pass, and gives it the class `met-by`. That needs the variant's variables in the job. Without them the class is `unknown`, and the reason still says that the key left the test out.
+- `levels` moves no level for it, and `tell` says it in the issue.
+
+Then look whether a function is missing in `metBy`, or whether the change led the test to one for the first time.
+
 ## Who is told
 
 A test that fails here fails after its change has landed: no pull request is red for it. `testimpact tell` files an issue of the repository for it.
@@ -84,7 +96,7 @@ Run it only when a job before it failed or was cut. It takes a run that names no
 
 | the class `attribute` gave | label | while the issue is open, each further failure |
 |---|---|---|
-| `landed-red`, `narrowing-miss`, `rule-gap`: a change broke it for good | `priority:p0` | is a comment |
+| `landed-red`, `met-by`, `narrowing-miss`, `rule-gap`: a change broke it for good | `priority:p0` | is a comment |
 | `inherited`, `unknown`, or none | `priority:p1` | is a comment, and raises it to `priority:p0` |
 | `flake`, `recorder-only`: it passes when it runs again | `priority:p2` | is a comment, and raises it to `priority:p1` |
 | a module without a verdict, or a red run that names no test | `priority:p2` | is a comment, and raises it by one |

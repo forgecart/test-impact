@@ -319,6 +319,11 @@ type Plan struct {
 	// widest levels would have picked (OnLevels); nil otherwise, and in
 	// mode off.
 	Levels *PlanLevels `json:"levels,omitempty"`
+	// MetBy says, for a plan of a variant's pass made from the change's base,
+	// which tests it leaves out though the change reaches them, for they meet
+	// nothing that the variant changes (metby.go); nil for any other plan. None
+	// of them is among Picks.
+	MetBy *MetByLeft `json:"metBy,omitempty"`
 	// read is what the selection read, for the plans of the same map and
 	// trees at other levels (judgeLevels).
 	read *reading
@@ -424,6 +429,15 @@ type Input struct {
 	// Seed's stand-in is chosen, and the records old are judged, as at the
 	// widest levels (withhold); stale=came may still leave them out.
 	Levels Levels
+	// MetBy is set for the plan of a variant's pass (Config.ForVariant) that is
+	// made from the change's base: the tests that meet none of the functions of
+	// the variant's metBy are left out of it (metby.go). Not for the plan of a
+	// recording, which keeps each test's record of every pass.
+	MetBy bool
+	// unmet are, for a plan at a narrower level, the tests that the plan at the
+	// widest levels leaves out by MetBy, each "<package> <name>"; nil where the
+	// plan is to work them out.
+	unmet map[string]bool
 	// Proven is another run of the change, an earlier commit's or one to
 	// come, and the files it answers for; nil for none. A recording has none.
 	Proven *Proven
@@ -606,6 +620,17 @@ type selection struct {
 	// landings answered for and that a rule of stale would have picked.
 	older        func() *selection
 	staleDropped map[int]bool
+	// wholly is older with what landed in the files too that decide how every
+	// test runs (forEveryTest).
+	wholly func() *selection
+	// origins are, for each pick, the changed files its reasons come from, ""
+	// for one that comes from no one file, and origin is the file that is judged
+	// now. standsFor are the tests that a rule may have picked for others too, as
+	// the cheapest of some. The first and the last are nil where the plan leaves
+	// out no test by metBy (metby.go).
+	origins   map[int]map[string]bool
+	origin    string
+	standsFor map[int]bool
 	// withholding is set while what a rule's widest level picks runs
 	// where a narrower level leaves it out (withhold).
 	withholding bool
@@ -854,8 +879,8 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 	}
 	plan.read = read
 	s := read.selection(in)
-	if in.Levels.at(RuleCommon, levelCover) {
-		s.common = &commonPicks{uses: map[int][]commonUse{}, stays: map[int]bool{}}
+	if v, _ := cfg.Variant(cfg.variant); in.MetBy && len(v.MetBy) > 0 {
+		s.origins, s.standsFor = map[int]map[string]bool{}, map[int]bool{}
 	}
 	for at, t := range in.Map.Tests {
 		if !s.held[at] {
@@ -885,10 +910,14 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 			}
 		}
 	}
+	if in.Levels.at(RuleCommon, levelCover) {
+		s.common = s.newCommonPicks()
+	}
 
 	changes := append([]Change(nil), in.Changes...)
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
 	for _, c := range changes {
+		s.origin = c.Path
 		if tool, ok := cfg.toolOf(c.Path); ok {
 			if !s.pickFuncs(s.ix.packageFuncs(tool.Package), func(string) string {
 				return fmt.Sprintf("executed the package %s, and %s changed: %s", tool.Package, c.Path, tool.Why)
@@ -936,11 +965,14 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 			plan.Unreached = append(plan.Unreached, c.Path)
 		}
 	}
+	s.origin = ""
 	s.meetProtos(&plan)
 	// A version that moved beside a proto file runs every test (below).
 	s.compileProtos(&plan)
 	if in.BuildList != nil && in.BuildList.Problem == "" {
+		s.origin = moduleOrigin
 		s.moved()
+		s.origin = ""
 		for _, mod := range in.BuildList.Moved {
 			if slices.Contains(in.BuildList.Selector, mod.Path) {
 				plan.Full = append(plan.Full, "the version of "+mod.Path+" moved, and the selector itself is built with "+mod.Path+": it cannot judge a change to what it is made of")
@@ -961,11 +993,18 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 	plan.Notes = append(plan.Notes, s.notes...)
 
 	s.older = func() *selection { return &selection{} }
+	s.wholly = s.older
 	if len(in.Since) > 0 && !s.read.undone {
 		// As the change's own rules leave the files that a landing changed
 		// too: a rule that asks may read one more of them first (addedHere).
 		landings := maps.Clone(s.landings)
 		s.older = sync.OnceValue(func() *selection { return s.readSince(changes, landings) })
+		s.wholly = sync.OnceValue(func() *selection {
+			if !slices.ContainsFunc(in.Since, func(c Change) bool { return s.forEveryTest(c.Path) }) {
+				return s.older()
+			}
+			return s.selectSince(changes, landings, true)
+		})
 		s.stale(changes, &plan)
 	}
 	// Seed's stand-in is chosen once every other rule has picked: one a
@@ -984,7 +1023,14 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 		in.Carries, in.read = false, nil
 		return selectReached(in)
 	}
+	var unmet map[int]bool
+	if !full {
+		unmet = s.leaveUnmet(&plan)
+	}
 	for at, p := range s.picks {
+		if unmet[at] {
+			continue
+		}
 		t := in.Map.Tests[at]
 		p.Package, p.Name, p.Millis = t.Package, t.Name, t.Millis
 		plan.Picks = append(plan.Picks, *p)
@@ -1297,8 +1343,9 @@ func (s *selection) cameSince() map[string]bool {
 
 // selectSince makes the selection of the stale pass: what the files since
 // the map's commit reach, by the rules of a change. It is the same at every
-// level of the plan (readSince).
-func (s *selection) selectSince(changes []Change, landings map[string]*landing) *selection {
+// level of the plan (readSince). With every set it asks the files too that decide
+// how every test runs, as it does where the change takes something back (wholly).
+func (s *selection) selectSince(changes []Change, landings map[string]*landing, every bool) *selection {
 	touched := map[string]bool{}
 	for _, c := range changes {
 		touched[c.Path] = true
@@ -1310,10 +1357,11 @@ func (s *selection) selectSince(changes []Change, landings map[string]*landing) 
 	// by levels.
 	old.in.Blocks = false
 	old.in.Levels = Levels{}
+	old.in.MetBy = false
 	since := s.stillLanded()
 	sort.Slice(since, func(i, j int) bool { return since[i].Path < since[j].Path })
 	var scratch Plan
-	back := slices.ContainsFunc(changes, s.takesBack)
+	back := every || slices.ContainsFunc(changes, s.takesBack)
 	for _, c := range since {
 		if touched[c.Path] && landings[c.Path] == nil && s.takenBack(c.Path) == "" && (!s.twice[c.Path] || s.keyedEntry(c.Path) == nil) {
 			// The change's own file, judged from the map's commit already,
@@ -1461,11 +1509,12 @@ func (s *selection) pickAs(at int, reason string, use *commonUse) bool {
 	if s.withholding {
 		return false
 	}
-	if s.common != nil && use == nil {
-		s.common.stays[at] = true
-	}
+	s.noteOrigin(at)
 	if s.reasons[at] == nil {
 		s.reasons[at] = map[string]bool{}
+	}
+	if s.common != nil && use == nil {
+		s.common.stays[at] = true
 	}
 	if s.reasons[at][reason] {
 		return true
@@ -2845,6 +2894,10 @@ func (p Plan) Print(w io.Writer) {
 		p.printLevels(line)
 		return
 	case ModeEmpty:
+		if p.MetBy != nil && p.MetBy.LeftOut > 0 {
+			line("testimpact: %s: no test of %d runs: metBy leaves out each that the change reaches", p.Module, p.Tests)
+			break
+		}
 		line("testimpact: %s: no test runs: the change reaches none of %d", p.Module, p.Tests)
 	case ModePicked:
 		line("testimpact: %s: %d of %d tests run (%.0f s of %.0f s as recorded, each test in a process of its own)",
@@ -2862,6 +2915,7 @@ func (p Plan) Print(w io.Writer) {
 		}
 		line("    %s: %s%s", pick.Name, pick.Reason, more)
 	}
+	p.printMetBy(line)
 	for _, note := range p.Notes {
 		line("testimpact: %s", note)
 	}

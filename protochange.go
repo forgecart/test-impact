@@ -651,13 +651,12 @@ func (s *selection) compileProtos(plan *Plan) {
 		// The one of all comes last, for each of the others is one.
 		for _, name := range slices.Backward(slices.Sorted(maps.Keys(shows))) {
 			tests := shows[name]
-			if slices.ContainsFunc(tests, s.runs) {
-				continue
-			}
 			if slices.ContainsFunc(tests, func(at int) bool { return s.picks[at] != nil }) {
-				// Common code alone picks them: whether one runs, the sample
-				// decides (sampleCommon).
-				s.common.shows = append(s.common.shows, showing{tests: tests, why: why[name]})
+				if s.common != nil {
+					// Common code alone may pick them: that one runs, the sample
+					// sees to (sampleCommon).
+					s.common.shows = append(s.common.shows, showing{tests: tests, why: why[name]})
+				}
 				continue
 			}
 			if widest := slices.DeleteFunc(slices.Clone(tests), func(at int) bool { return !s.codeReached[at] }); len(widest) > 0 {

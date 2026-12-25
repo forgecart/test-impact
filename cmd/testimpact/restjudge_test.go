@@ -310,7 +310,7 @@ func TestAttributeRunsAPlainFailureAgainTheWayItFailed(t *testing.T) {
 			name:   "a variant this job has no environment for",
 			how:    plainFailure{Variant: "proxy"},
 			change: func(*attributionRun) {},
-			want:   attributed{Class: testimpact.ClassUnknown, Suspects: []string{first, head}},
+			want:   attributed{Class: testimpact.ClassUnknown, Variant: "proxy", Suspects: []string{first, head}},
 			why:    "it failed in the pass of the variant proxy, which does not run here",
 		},
 		{

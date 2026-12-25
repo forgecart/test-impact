@@ -103,21 +103,25 @@ At `common=cover` a sample answers for the others.
 **What is common.** A function, or a block where the map holds blocks, that at least [`trust.common.share`](config.md#trust) percent of the tests of the module's map executed (20 by default), and at least 100 of them.
 The rule takes the reasons that name such code as executed: a changed function or block, a function that uses a changed declaration, a function of a package-level variable, a query, code generated from a proto file.
 It takes them only for a file outside the planned module: a helper of the tests themselves is judged as before.
-Every other reason stays, and a test that has one runs: a changed test file, a file that it opened, the database, a registry, an `init` function (`startup`), a function that a test executes only sometimes (`sometimes`), a new test, one that failed when it was recorded.
+Every other reason stays, and a test that has one runs: a changed test file, a file that it opened, the database, a registry, an `init` function (`startup`), a new test, one that failed when it was recorded.
+A reason that names a function which a test executes only sometimes is taken as any other. What `sometimes` adds to it stays: at `package`, every test that executed the package of that function runs. At `function` there is no such reason, and the sample decides. So `common` narrows little of such code until `sometimes` is at `function`, and in a program with loops in the background that is most of the common code.
 
 **What stands behind a file.** The functions that some test executed, and fewer than that share: those of the file itself, of the packages that it imports, and of the packages that these import, by the tree under test and without its test files.
+Of a package of generated code ([`generated.dirs`](config.md#generated)) that the tree holds no file of, the map says what it imports.
 
 **The sample.** Of the tests that this rule alone would pick, the plan keeps as many as it takes for every function behind the files that one of them executed to be executed by one that it keeps.
 It takes the test that adds the most such functions for its recorded time, then the next, and among equals the first by package and name.
 A test that runs for another reason stands for none of them, since its own code or its record may have changed.
+In the pass of a variant, neither does one that [`metBy`](config.md#metby-the-tests-that-never-meet-the-variant) leaves out: it does not run there.
+A test may miss a function in the next run that it executes only sometimes. Where a reason names such a function, the sample holds at least ten tests that this reason picks, or all there are: after the cover, it takes the cheapest of them.
 
 Two hundred tests start a shop by `boot.Start`, which calls `orders.New()` and `refunds.New(50)`, and the change makes that `refunds.New(100)`.
 Three of the tests cancel an order, two make a refund, and one of these takes it back.
 `Cancel`, `Refund` and `Undo` stand behind `boot.go`, and two tests run: the one that makes a refund and takes it back, and the cheapest of the three that cancel an order.
 
-**In doubt** a file is judged as at `every`: where nothing stands behind it, or nothing that a test picked for it executed; and where its imports, or those of a package that it imports, cannot be read, as where the tree does not hold that package.
+**In doubt** a file is judged as at `every`: where nothing stands behind it, or nothing that a test picked for it executed; and where its imports, or those of a package that it imports, cannot be read, as where the tree does not hold that package. For generated code that is so only where the map does not hold it either.
 
-**What the plan says.** The reason of a test of the sample names the common code, how many tests executed it, and one function that the test stands for with the number of the others. A note for each file says how many tests executed what changed in it, how many functions stand behind it and how many tests the sample keeps, or why the file is in doubt.
+**What the plan says.** The reason of a test of the sample names the common code, how many tests executed it, and one function that the test stands for with the number of the others, or the function executed only sometimes that it was added for. A note for each file says how many tests executed what changed in it, how many functions stand behind it and how many tests the sample keeps, or why the file is in doubt.
 
 **What it misses.** A mistake in common code that shows in some of the tests of a function, and not in the one that stands for them.
 The recording of every test after the landing finds the failure, `attribute` calls it a `narrowing-miss`, and `common` goes back to `every`.
@@ -145,7 +149,7 @@ Times are the new map's `recordedAt`, never the clock.
   A rule gap moves the rules the landing's plan was judged narrower at by `ruleGap` (`none`, `step` or `reset`).
 - Any step of a level starts its window empty.
 
-### The seven classes
+### The eight classes
 
 `testimpact attribute` gives each failed test of a recording of every test one class, checked in this order.
 `levels -attribution <file>` then moves the shared level by it.
@@ -156,6 +160,7 @@ Times are the new map's `recordedAt`, never the clock.
 | `recorder-only` | those fail, and `go test -run` passes | nothing |
 | `inherited` | the map before holds it as failed or skipped | nothing |
 | `landed-red` | the landing's gate ran it, and it failed there | nothing |
+| `met-by` | it failed in the pass of a [variant](config.md#variants) alone, and the landing's gate plan of that pass left it out by [`metBy`](config.md#metby-the-tests-that-never-meet-the-variant) | nothing |
 | `narrowing-miss` | the landing's gate plan left it out by its levels (`levels.dropped`) | widens the rules that left it out, by `onMiss` |
 | `rule-gap` | even the widest levels left it out | moves the rules the plan was judged narrower at, by `ruleGap` |
 | `unknown` | no landing can be found, the runs pass `-budget`, the gate run cannot be read, or the gate ran it and it passed | nothing; and a landing it may be of is no exposure |

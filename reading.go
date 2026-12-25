@@ -77,7 +77,7 @@ type reading struct {
 	// (behindOf), and imports what the Go files of each package import
 	// (importsIn).
 	behind  map[string]*behind
-	imports map[string]packageImports
+	imports map[string]workspaceImports
 	// syntax keeps the Go files parsed last, and keySyntax those that were
 	// read for the keys of a keyed file.
 	syntax    *syntaxes
@@ -118,7 +118,7 @@ func newReading(in Input) *reading {
 		grew:     map[string]kept[bool]{},
 		nameUses: map[string]*nameUses{}, dbReaches: map[string]*dbReach{}, oldUses: map[string]map[int]string{}, counted: map[string]Input{},
 		openers: map[string]*openers{}, oldOpens: map[string]map[int]string{},
-		behind: map[string]*behind{}, imports: map[string]packageImports{},
+		behind: map[string]*behind{}, imports: map[string]workspaceImports{},
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {
@@ -358,7 +358,7 @@ func (s *selection) readSince(changes []Change, landings map[string]*landing) *s
 	if r := s.read.since; r != nil && maps.Equal(r.reached, s.codeReached) && maps.Equal(r.landed, landed) {
 		return r.old
 	}
-	r := &sinceRead{old: s.selectSince(changes, landings), reached: maps.Clone(s.codeReached), landed: landed}
+	r := &sinceRead{old: s.selectSince(changes, landings, false), reached: maps.Clone(s.codeReached), landed: landed}
 	// Its picks, and what they say, are all that is asked of it from now on.
 	r.old.spread, r.old.reasons = nil, nil
 	s.read.since = r

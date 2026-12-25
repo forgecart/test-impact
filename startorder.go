@@ -43,7 +43,9 @@ import (
 // all that J waits for has started, and the first of the others that had not
 // would be ready and be taken before J.
 //
-// Where that does not show it, the order still matters only where what moves can
+// Where that does not show it, the order itself is worked out for both trees, and
+// matters only where two packages that act at start changed places in it (inOrder,
+// schedule.go). Where it cannot be told, it matters only where what moves can
 // tell: the importer and all that waits for it (movers).
 
 // later and earlier are when a package starts for a change (movers).
@@ -214,21 +216,23 @@ func (s *selection) judgeEdge(binary, importer, imported, when string) string {
 
 // tells says why it may matter that the package importer of the test binary of
 // the package binary, and all that waits for it, start later or earlier than
-// they did, "" where it does not (movers); or, where external is set, the
+// they did, "" where it does not (inOrder, movers); or, where external is set, the
 // external test package of binary.
 func (s *selection) tells(binary, importer string, external bool, when string) string {
 	return s.toldOnce("tells", []string{binary, importer, strconv.FormatBool(external), when}, func() string {
-		if linked, listed := s.ix.linked[binary]; listed {
-			// The list may hold more than the binary links, what a pass with other
-			// tags does: that does no harm here.
-			if unknown := s.landedImports(binary, linked, nil); unknown != "" {
-				return moved + unknown
+		return s.inOrder(binary, when, func() string {
+			if linked, listed := s.ix.linked[binary]; listed {
+				// The list may hold more than the binary links, what a pass with other
+				// tags does: that does no harm here.
+				if unknown := s.landedImports(binary, linked, nil); unknown != "" {
+					return moved + unknown
+				}
 			}
-		}
-		if external {
-			return s.movers(binary, true, when)
-		}
-		return s.movers(binary, false, when, importer, binary)
+			if external {
+				return s.movers(binary, true, when)
+			}
+			return s.movers(binary, false, when, importer, binary)
+		})
 	})
 }
 

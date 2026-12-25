@@ -64,9 +64,10 @@ type recordedOnly struct {
 // most of them, within budget), in the clone at root, which must be at the
 // recording's commit. It returns the tests that failed only when recorded,
 // and a line for each other test that says why it stays a MISS. A test that
+// failed in the pass of a variant alone (passes) runs again in it, and one that
 // failed plainly (plain says how) stays one in any case: its run again says
 // more of it (confirmPlain). It fails only for a command stopped mid-run.
-func confirmMisses(ctx context.Context, w world, cfg *testimpact.Config, root, configFile, module, commit string, ids []string, plain map[string]plainFailure, most int, budget time.Duration, stdout io.Writer) (map[string]recordedOnly, []string, error) {
+func confirmMisses(ctx context.Context, w world, cfg *testimpact.Config, root, configFile, module, commit string, ids []string, plain map[string]plainFailure, passes func(id string) []string, most int, budget time.Duration, stdout io.Writer) (map[string]recordedOnly, []string, error) {
 	if len(ids) == 0 {
 		return nil, nil, nil
 	}
@@ -105,7 +106,7 @@ func confirmMisses(ctx context.Context, w world, cfg *testimpact.Config, root, c
 	// The budget also ends a run that is under way.
 	runCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	a := &attributor{ctx: runCtx, w: w, cfg: cfg, says: "backstop", root: abs, module: module, commit: commit, budget: budget, start: w.clock.Now(), stdout: stdout, worktrees: map[string]string{}}
+	a := &attributor{ctx: runCtx, w: w, cfg: cfg, says: "backstop", root: abs, module: module, commit: commit, budget: budget, start: w.clock.Now(), stdout: stdout, worktrees: map[string]string{}, passes: passes}
 	if configFile != "" {
 		if a.configFile, err = filepath.Abs(configFile); err != nil {
 			return nil, nil, fail.Wrap(err, codeRead, "find the config "+configFile)
@@ -154,11 +155,15 @@ func confirmMisses(ctx context.Context, w world, cfg *testimpact.Config, root, c
 // recorder. It returns, for a test that failed only when recorded, what
 // says so; for any other, why it stays a MISS.
 func (a *attributor) confirm(f testimpact.Failure) (string, recordedOnly, error) {
+	cfg, why := a.passOf(f)
+	if why != "" {
+		return why, recordedOnly{}, nil
+	}
 	for run := 1; run <= confirmPlainRuns; run++ {
 		if a.spent() {
 			return fmt.Sprintf("past the budget of %s, before it ran under go test -run", a.budget), recordedOnly{}, nil
 		}
-		ended, err := a.goTest(a.root, a.commit, f)
+		ended, err := a.goTestOf(cfg, a.root, a.commit, f)
 		if err != nil {
 			return "", recordedOnly{}, err
 		}
@@ -173,7 +178,7 @@ func (a *attributor) confirm(f testimpact.Failure) (string, recordedOnly, error)
 	if a.spent() {
 		return fmt.Sprintf("it passed under go test -run %d times, and the budget of %s ended before it ran again under the recorder", confirmPlainRuns, a.budget), recordedOnly{}, nil
 	}
-	ended, err := a.underRecorder(f)
+	ended, err := a.underRecorder(cfg, f)
 	if err != nil {
 		return "", recordedOnly{}, err
 	}

@@ -31,21 +31,31 @@ import (
 // variable, a query, code generated from a proto file (byExecution). A test
 // that any other reason picks runs, and so does one that such a reason picks
 // for code that is not common. An init function is what the rule startup
-// judges, and a function that a test executes only sometimes what the rule
-// sometimes does: the reasons that name one stay.
+// judges: the reasons that name one stay. A reason that names a function which
+// a test executes only sometimes is taken as any other. What the rule sometimes
+// adds to it stays: at sometimes=package every test runs that executed the
+// package of the function.
 //
 // Behind a file stand the functions that some test executed, and fewer than
 // that share: those of the file, of the packages it imports, and of the
 // packages these import, by the tree under test without its test files
 // (behindOf). One step of imports would be too few: the wiring of a program
 // imports the packages that it puts together, and what these do for a few
-// tests alone often stands one import further.
+// tests alone often stands one import further. Of a package of generated code
+// that the tree does not hold (Config.GeneratedDir), the map says what it
+// imports.
 //
 // Of the tests that this rule alone would pick the sample keeps what it takes
 // for every function behind the files that one of them executed to be executed
 // by one that it keeps (sampleCommon). A test that runs for another reason
 // stands for none of them: its own code may have changed, or its record may be
-// old, and what it executed then says little of what it executes now.
+// old, and what it executed then says little of what it executes now. In the
+// pass of a variant one that metBy leaves out stands for none either, for it does
+// not run (leaveUnmet).
+//
+// A test may miss a function in the next run that it executes only sometimes.
+// Where a reason names such a function the sample holds at least seldomLeast
+// tests that a reason picks for it, or all there are (addForSeldom).
 //
 // In doubt a file is judged as at common=every: where nothing stands behind
 // it, or nothing that a test picked for it executed, and where its imports, or
@@ -55,6 +65,11 @@ import (
 // commonLeast is how many tests have to execute a function or a block, at
 // least, for it to be common: a smaller module runs its tests soon enough.
 const commonLeast = 100
+
+// seldomLeast is how many tests of the sample have to have executed a function
+// that a test executes only sometimes, at least: one alone may miss it in the
+// next run.
+const seldomLeast = 10
 
 // commonPicks is what a selection at common=cover keeps of its picks until
 // every other rule has picked (sampleCommon).
@@ -70,6 +85,17 @@ type commonPicks struct {
 	// shows are the tests of which one has to run whatever the sample keeps
 	// (compileProtos).
 	shows []showing
+}
+
+// newCommonPicks begins what the rule common keeps of the picks. A test that is
+// picked by now, before the change is judged, runs for what its record says of
+// itself.
+func (s *selection) newCommonPicks() *commonPicks {
+	begun := &commonPicks{uses: map[int][]commonUse{}, stays: map[int]bool{}}
+	for at := range s.picks {
+		begun.stays[at] = true
+	}
+	return begun
 }
 
 // commonUse is the common code that a reason names: the function, by its
@@ -122,12 +148,11 @@ func (s *selection) commonUseOf(f int) *commonUse {
 }
 
 // mayBeCommon reports whether the rule common judges a function at all: one of
-// a file outside the planned module that is no init function and that no test
-// executes only sometimes.
+// a file outside the planned module that is no init function.
 func (s *selection) mayBeCommon(f int) bool {
 	file, fn := splitKey(s.in.Map.Funcs[f])
 	module := s.in.Map.Module
-	return fn != "init" && !s.ix.sometimes[f] && module != "" && module != "." && !strings.HasPrefix(file, module+"/")
+	return fn != "init" && module != "" && module != "." && !strings.HasPrefix(file, module+"/")
 }
 
 // commonBlocks returns, for each set of blocks that tests executed of the
@@ -190,10 +215,10 @@ type behind struct {
 	doubt string
 }
 
-// packageImports are the workspace's packages that the Go files of a package
+// workspaceImports are the workspace's packages that the Go files of a package
 // import, test files left out, by directory; problem says why they cannot be
 // read.
-type packageImports struct {
+type workspaceImports struct {
 	dirs    []string
 	problem string
 }
@@ -239,29 +264,41 @@ func (s *selection) behindOf(file string) *behind {
 
 // importsIn returns the workspace's packages that the package in dir imports
 // in the tree under test, read once for a plan.
-func (s *selection) importsIn(dir string) packageImports {
-	if read, ok := s.read.imports[dir]; ok {
-		return read
+func (s *selection) importsIn(dir string) workspaceImports {
+	read, ok := s.read.imports[dir]
+	if !ok {
+		read = s.readImports(dir)
+		s.read.imports[dir] = read
 	}
-	var read packageImports
+	return read
+}
+
+// readImports is importsIn, read anew. The tree under test does not hold the
+// packages of generated code that a build makes (Config.GeneratedDir): what one of
+// these imports the map says, by the recording's build of it.
+func (s *selection) readImports(dir string) workspaceImports {
 	files := s.in.Source.GoFiles(dir)
 	if len(files) == 0 {
-		read.problem = "the tree holds no Go file of that package"
+		if !s.in.Config.GeneratedDir(dir) {
+			return workspaceImports{problem: "the tree holds no Go file of that package"}
+		}
+		pkg, held := s.in.Map.Packages[dir]
+		if !held {
+			return workspaceImports{problem: "neither the tree nor the map holds that package of generated code"}
+		}
+		return workspaceImports{dirs: pkg.Imports}
 	}
 	set := map[string]bool{}
 	for _, file := range files {
 		imported, ok := s.fileImports(file)
 		if !ok {
-			read.problem = "the imports of " + file + " cannot be read"
-			break
+			return workspaceImports{problem: "the imports of " + file + " cannot be read"}
 		}
 		for _, next := range imported {
 			set[next] = true
 		}
 	}
-	read.dirs = sortedKeys(set)
-	s.read.imports[dir] = read
-	return read
+	return workspaceImports{dirs: sortedKeys(set)}
 }
 
 // fileImports returns the directories of the workspace's packages that a Go
@@ -303,14 +340,24 @@ func (s *selection) sampleCommon(plan *Plan) {
 	if s.common == nil || len(s.common.uses) == 0 {
 		return
 	}
+	// What metBy leaves out of a variant's pass does so at every level: such a
+	// test stays among the picks, for that rule to leave out and to count, and is
+	// none that the sample may choose. Nor does it show here that code compiles.
+	unmet := s.leaveUnmet(&Plan{})
+	maps.DeleteFunc(s.common.uses, func(at int, _ []commonUse) bool { return unmet[at] })
 	files := s.commonFiles()
 	alone := s.pickedByCommonAlone(files)
 	stands := s.standFor(alone, files)
+	seldom := s.addForSeldom(alone, stands)
+	sampled := func(at int) bool {
+		_, added := seldom[at]
+		return added || len(stands[at]) > 0
+	}
 	for _, show := range s.common.shows {
-		if slices.ContainsFunc(show.tests, func(at int) bool { return s.runs(at) || len(stands[at]) > 0 }) {
+		picked := slices.DeleteFunc(slices.Clone(show.tests), func(at int) bool { return s.picks[at] == nil || unmet[at] })
+		if slices.ContainsFunc(picked, func(at int) bool { return s.runs(at) || sampled(at) }) {
 			continue
 		}
-		picked := slices.DeleteFunc(slices.Clone(show.tests), func(at int) bool { return s.picks[at] == nil })
 		if at := s.cheapest(picked); at >= 0 {
 			s.pick(at, show.why)
 		}
@@ -319,18 +366,26 @@ func (s *selection) sampleCommon(plan *Plan) {
 	for _, at := range alone {
 		switch {
 		case s.common.stays[at]:
-		case len(stands[at]) == 0:
+		case sampled(at):
+			what := s.standsForWhat(stands[at])
+			if len(stands[at]) == 0 {
+				what = fmt.Sprintf("this one is of the sample for %s, which a test executes in one run and not in another", show(s.in.Map.Funcs[seldom[at]]))
+			}
+			s.sayInSample(at, what)
+			plan.sampled[s.in.Map.Tests[at].ID()] = true
+		default:
 			delete(s.picks, at)
 			delete(s.reasons, at)
-		default:
-			s.sayStandsFor(at, stands[at])
-			plan.sampled[s.in.Map.Tests[at].ID()] = true
 		}
 	}
 	s.dropUnusedTexts()
+	apart := ""
+	if len(unmet) > 0 {
+		apart = " (beside those that metBy leaves out of this pass)"
+	}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		f := files[name]
-		said := fmt.Sprintf("%s: %d of the %d tests of the map executed what changed in it or uses what did, which is common code", name, len(f.tests), len(s.in.Map.Tests))
+		said := fmt.Sprintf("%s: %d of the %d tests of the map%s executed what changed in it or uses what did, which is common code", name, len(f.tests), len(s.in.Map.Tests), apart)
 		if f.doubt != "" {
 			plan.Notes = append(plan.Notes, said+": each of them runs, as at common=every: "+f.doubt)
 			continue
@@ -445,14 +500,42 @@ func (s *selection) standFor(alone []int, files map[string]*commonFile) map[int]
 	return stands
 }
 
-// sayStandsFor ends the first reason of a test of the sample with how many
-// tests executed the common code that it names, and with the functions that the
-// test stands for.
-func (s *selection) sayStandsFor(at int, funcs []int) {
-	use, pick := s.common.uses[at][0], s.picks[at]
-	what := "it"
-	if use.block {
-		what = "that block"
+// addForSeldom adds to the sample what it lacks for the functions that a test
+// executes only sometimes: of the tests alone that a reason picks for such a
+// function, seldomLeast have to be in the sample, or all where these are fewer.
+// It takes the cheapest that are not, and among equals the first. stands is the
+// sample by now (standFor). It returns, for each test that it adds, the function
+// it is added for.
+func (s *selection) addForSeldom(alone []int, stands map[int][]int) map[int]int {
+	named := map[int][]int{}
+	for _, at := range alone {
+		for _, use := range s.common.uses[at] {
+			if tests := named[use.at]; s.ix.sometimes[use.at] && (len(tests) == 0 || tests[len(tests)-1] != at) {
+				named[use.at] = append(tests, at)
+			}
+		}
+	}
+	added := map[int]int{}
+	for _, f := range slices.Sorted(maps.Keys(named)) {
+		tests := named[f]
+		others := slices.DeleteFunc(slices.Clone(tests), func(at int) bool {
+			_, has := added[at]
+			return has || len(stands[at]) > 0
+		})
+		slices.SortStableFunc(others, func(a, b int) int { return cmp.Compare(s.in.Map.Tests[a].Millis, s.in.Map.Tests[b].Millis) })
+		lacks := seldomLeast - (len(tests) - len(others))
+		for _, at := range others[:min(max(lacks, 0), len(others))] {
+			added[at] = f
+		}
+	}
+	return added
+}
+
+// standsForWhat words the functions that a test of the sample stands for; ""
+// for none.
+func (s *selection) standsForWhat(funcs []int) string {
+	if len(funcs) == 0 {
+		return ""
 	}
 	others := ""
 	switch n := len(funcs) - 1; {
@@ -461,7 +544,18 @@ func (s *selection) sayStandsFor(at int, funcs []int) {
 	case n > 1:
 		others = fmt.Sprintf(" and %d other functions", n)
 	}
-	pick.Reason += fmt.Sprintf(": %d tests executed %s, and this one stands for %s%s behind such code%s", use.runners, what, show(s.in.Map.Funcs[funcs[0]]), others, levelTag(RuleCommon, levelCover))
+	return "this one stands for " + show(s.in.Map.Funcs[funcs[0]]) + others + " behind such code"
+}
+
+// sayInSample ends the first reason of a test of the sample with how many tests
+// executed the common code that it names, and with what the test is there for.
+func (s *selection) sayInSample(at int, what string) {
+	use, pick := s.common.uses[at][0], s.picks[at]
+	executed := "it"
+	if use.block {
+		executed = "that block"
+	}
+	pick.Reason += fmt.Sprintf(": %d tests executed %s, and %s%s", use.runners, executed, what, levelTag(RuleCommon, levelCover))
 	pick.All[0] = s.intern(pick.Reason)
 }
 

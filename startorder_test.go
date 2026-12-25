@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -80,6 +81,12 @@ func importPathsOf(text string) []string {
 // tree, the standard library as the toolchain has it.
 func linkedBy(src toolchain, tree map[string]string, dir string) []string {
 	linked, std := map[string]bool{mp + dir: true}, map[string]bool{"testing": true, "testing/internal/testdeps": true}
+	// The external test package of dir has its files there too.
+	for file, text := range tree {
+		if dirOf(file) == dir && strings.HasPrefix(text, "package "+path.Base(dir)+"_test\n") {
+			linked[mp+dir+"_test"] = true
+		}
+	}
 	for queue := []string{dir}; len(queue) > 0; queue = queue[1:] {
 		for file, text := range tree {
 			if dirOf(file) != queue[0] || strings.HasSuffix(file, "_test.go") && queue[0] != dir || strings.HasSuffix(file, "_windows.go") {
@@ -167,8 +174,9 @@ func TestAChangeOfWhatABinaryStartsAndInWhichOrderPicksItsTests(t *testing.T) {
 	const (
 		a       = "its binary links the package libs/a, "
 		order   = ": the packages may start in another order: "
-		later   = "libs/a starts later, and libs/a/a.go has an init function"
-		earlier = "libs/a starts earlier, and libs/a/a.go has an init function"
+		both    = " than libs/b now, and libs/a/a.go has an init function, and libs/b/b.go has an init function"
+		later   = "libs/a starts later" + both
+		earlier = "libs/a starts earlier" + both
 		filled  = "package names\n\nconst Zero = 0\n\nvar Names = map[string]int{\"zero\": 0}\n"
 		place   = "its binary links the package libs/names, which may get a place in the order the packages start in, or lose it, by the value of a variable in libs/names/n.go" + order
 	)
@@ -195,7 +203,7 @@ func TestAChangeOfWhatABinaryStartsAndInWhichOrderPicksItsTests(t *testing.T) {
 		{name: "a package of constants alone gets a map", old: gains(mp + "libs/names"), updated: files{"libs/names/n.go": filled}, was: "a b", is: "b a", why: place + later},
 		{name: "that map goes again", old: mergeFiles([]files{gains(mp + "libs/names"), {"libs/names/n.go": filled}}), updated: files{"libs/names/n.go": notingTree()["libs/names/n.go"]}, was: "b a", is: "a b", why: place + earlier},
 		{name: "an import of a package of constants alone that gets a map with it", old: files{"e2e/a/names_test.go": "package a\n\nimport _ \"example.com/repo/libs/names\"\n"}, updated: mergeFiles([]files{gains(mp + "libs/names"), {"libs/names/n.go": filled}}), was: "a b", is: "b a", why: a + "which imports " + mp + "libs/names, a package that the binary links already, for the first time in libs/a/a.go" + order + later},
-		{name: "a constant becomes a variable that a kept value reads", old: mergeFiles([]files{gains(mp + "libs/names"), {"libs/names/n.go": "package names\n\nconst Zero = 0\n\nvar List = []int{Zero}\n"}}), updated: files{"libs/names/n.go": "package names\n\nvar Zero = 0\n\nvar List = []int{Zero}\n"}, was: "a b", why: place + later},
+		{name: "a constant becomes a variable that a kept value reads", old: mergeFiles([]files{gains(mp + "libs/names"), {"libs/names/n.go": "package names\n\nconst Zero = 0\n\nvar List = []int{Zero}\n"}}), updated: files{"libs/names/n.go": "package names\n\nvar Zero = 0\n\nvar List = []int{Zero}\n"}, was: "a b", why: place + "libs/a starts later, and libs/a/a.go has an init function"},
 		{name: "the last import of a package goes", old: mergeFiles([]files{alone, gains(mp + "libs/b")}), updated: gains(), was: "b a", is: "a", why: a + "whose file libs/a/a.go no longer imports " + mp + "libs/b: " + mp + "libs/b may be gone from the binary, with what it did at start: libs/b/b.go has an init function"},
 		{name: "a file of a blank import alone loses it", old: mergeFiles([]files{alone, {"libs/a/reg.go": "package a\n\nimport _ \"example.com/repo/libs/b\"\n"}}), updated: files{"libs/a/reg.go": "package a\n"}, was: "b a", is: "a", why: a + "whose file libs/a/reg.go no longer imports " + mp + "libs/b: " + mp + "libs/b may be gone from the binary, with what it did at start: libs/b/b.go has an init function"},
 		{name: "a file of a blank import alone goes", old: mergeFiles([]files{alone, {"libs/a/reg.go": "package a\n\nimport _ \"example.com/repo/libs/b\"\n"}}), updated: files{"libs/a/reg.go": ""}, was: "b a", is: "a", why: a + "whose file libs/a/reg.go no longer imports " + mp + "libs/b: " + mp + "libs/b may be gone from the binary, with what it did at start: libs/b/b.go has an init function"},
@@ -251,7 +259,7 @@ func TestAChangeOfWhatABinaryStartsAndInWhichOrderPicksItsTests(t *testing.T) {
 // come and go at once, a plan that picks no test leaves every package that acts
 // at start in it, and all of them in their order. The plan is held against the
 // linker's own schedule (linkGraph), over binaries made at random: of those whose
-// schedule the change alters it lets none pass, and of the others a good part.
+// schedule the change alters it lets none pass, and of the others nine in ten.
 func TestAQuietChangeOfImportsAndValuesLeavesTheLinkersScheduleAsItWas(t *testing.T) {
 	t.Parallel()
 	const enough = 150
@@ -299,8 +307,8 @@ func TestAQuietChangeOfImportsAndValuesLeavesTheLinkersScheduleAsItWas(t *testin
 			quiet++
 		}
 	}
-	if quiet*100 < kept*60 {
-		t.Errorf("the plan lets %d of %d changes pass that alter no schedule, want 60 percent", quiet, kept)
+	if quiet*100 < kept*90 {
+		t.Errorf("the plan lets %d of %d changes pass that alter no schedule, want 90 percent", quiet, kept)
 	}
 	t.Logf("the plan lets %d of %d changes pass that alter no schedule", quiet, kept)
 }
@@ -483,7 +491,7 @@ func TestAnImportThatLandedMovesThePackagesOfTheChangeThatTakesItBackAlone(t *te
 	const (
 		reason = "its binary links the package libs/a, "
 		order  = ": the packages may start in another order: libs/a starts "
-		acts   = ", and libs/a/a.go has an init function"
+		acts   = " than libs/b now, and libs/a/a.go has an init function, and libs/b/b.go has an init function"
 	)
 	without := "package a\n\nfunc One() int { return 1 }\n"
 	with := "package a\n\nimport _ \"example.com/repo/libs/b\"\n\nfunc One() int { return 1 }\n"
@@ -539,7 +547,7 @@ func TestAnImportBetweenLinkedPackagesIsJudgedByWhatTheMapSays(t *testing.T) {
 		why             string
 	}{
 		{name: "nothing that waits for the importer acts", user: user},
-		{name: "a package that waits for it acts", user: user + "\nfunc init() { println() }\n", why: "libs/user starts later, and libs/user/u.go has an init function"},
+		{name: "a package that waits for both acts, after both in any case", user: user + "\nfunc init() { println() }\n"},
 		{name: "nothing acts, by a map without lists", user: user, unlisted: true},
 		{name: "a package that waits for it acts, by a map without lists", user: user + "\nfunc init() { println() }\n", unlisted: true, why: "libs/user starts later, and libs/user/u.go has an init function"},
 		{name: "a landing brought a package", user: user, lands: true, why: "the map does not say what the test binary of e2e/a links since a landing after the map's commit changed the import of " + mp + "libs/apart in libs/user/more.go"},

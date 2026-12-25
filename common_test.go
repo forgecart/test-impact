@@ -22,6 +22,9 @@ import (
 // the change made of the tree.
 type shop struct {
 	tree, updated map[string]string
+	// built are the files of generated code that the recording built, and that
+	// neither tree holds.
+	built map[string]string
 	// executed are the functions of each test beside those that all of them
 	// execute (every), read what it opened, and millis its time where it is not
 	// 100 ms.
@@ -122,15 +125,17 @@ func (s *shop) input(t *testing.T) testimpact.Input {
 		updated["e2e/shop/shop_test.go"] = strings.Replace(tests.String(), updated["e2e/shop/shop_test.go"], "t.Log(-1)", 1)
 	}
 	packages := map[string]testimpact.Package{}
-	for file, src := range old {
-		pkg := packages[path.Dir(file)]
-		for line := range strings.Lines(src) {
-			if at := strings.Index(line, "\""+mp); at >= 0 {
-				imported := line[at+1+len(mp):]
-				pkg.Imports = append(pkg.Imports, imported[:strings.IndexByte(imported, '"')])
+	for _, files := range []map[string]string{old, s.built} {
+		for file, src := range files {
+			pkg := packages[path.Dir(file)]
+			for line := range strings.Lines(src) {
+				if at := strings.Index(line, "\""+mp); at >= 0 {
+					imported := line[at+1+len(mp):]
+					pkg.Imports = append(pkg.Imports, imported[:strings.IndexByte(imported, '"')])
+				}
 			}
+			packages[path.Dir(file)] = pkg
 		}
-		packages[path.Dir(file)] = pkg
 	}
 	packages["e2e/shop"] = testimpact.Package{Imports: slices.DeleteFunc(slices.Sorted(maps.Keys(packages)), func(dir string) bool { return dir == "e2e/shop" })}
 	var changes []testimpact.Change
@@ -141,8 +146,10 @@ func (s *shop) input(t *testing.T) testimpact.Input {
 			changes = append(changes, testimpact.Change{Path: file, Status: 'M'})
 		}
 	}
+	cfg := fixtureConfig(t)
+	cfg.Generated.Dirs = []string{"gen"}
 	return testimpact.Input{
-		Config: fixtureConfig(t), Map: testimpact.Build("c0", "e2e", nil, recorded, packages), Tests: map[string][]string{"e2e/shop": names},
+		Config: cfg, Map: testimpact.Build("c0", "e2e", nil, recorded, packages), Tests: map[string][]string{"e2e/shop": names},
 		Source: source{old: old, updated: updated}, Changes: changes, Blocks: true,
 	}
 }
@@ -187,6 +194,10 @@ var ladderOfCommon = map[testimpact.RuleID][]string{testimpact.RuleCommon: {"eve
 func TestCommonAtCoverPicksTheTestsThatCoverWhatStandsBehindIt(t *testing.T) {
 	t.Parallel()
 	larger := func(t *testing.T, s *shop) { t.Helper(); s.change(t, shopBoot, "refunds.New(50)", "refunds.New(100)") }
+	// importsMoney has the start import generated code that no tree holds.
+	importsMoney := func(s *shop) {
+		s.tree[shopBoot] = strings.Replace(s.tree[shopBoot], "import (\n", "import (\n\t_ \"example.com/repo/libs/gen/money\"\n", 1)
+	}
 	some := func(funcs []string, tests ...int) func(s *shop) {
 		return func(s *shop) {
 			for _, at := range tests {
@@ -262,6 +273,45 @@ func TestCommonAtCoverPicksTheTestsThatCoverWhatStandsBehindIt(t *testing.T) {
 			name: "an import of a package that the tree does not hold",
 			change: func(t *testing.T, s *shop) {
 				s.tree[shopBoot] = strings.Replace(s.tree[shopBoot], "import (\n", "import (\n\t_ \"example.com/repo/libs/gone\"\n", 1)
+				larger(t, s)
+			},
+			want: upTo(200),
+		},
+		{
+			name: "an import of generated code that the map holds and the tree does not",
+			change: func(t *testing.T, s *shop) {
+				importsMoney(s)
+				s.built = map[string]string{"libs/gen/money/money.go": "package money\n"}
+				larger(t, s)
+			},
+			want: []int{1, 4},
+		},
+		{
+			name: "a function of that generated code",
+			change: func(t *testing.T, s *shop) {
+				importsMoney(s)
+				s.built = map[string]string{"libs/gen/money/money.go": "package money\n"}
+				some([]string{"libs/gen/money/money.go#Money.GetUnits"}, 80, 81)(s)
+				larger(t, s)
+			},
+			want: []int{1, 4, 80},
+		},
+		{
+			name: "a function of a package that the generated code imports",
+			change: func(t *testing.T, s *shop) {
+				importsMoney(s)
+				s.built = map[string]string{"libs/gen/money/money.go": "package money\n\nimport _ \"example.com/repo/libs/bank\"\n"}
+				s.tree["libs/bank/bank.go"] = "package bank\n\nfunc Transfer() int { return 1 }\n"
+				some([]string{"libs/bank/bank.go#Transfer"}, 60, 61, 62)(s)
+				s.millis[61] = 40
+				larger(t, s)
+			},
+			want: []int{1, 4, 61},
+		},
+		{
+			name: "an import of generated code that neither the map nor the tree holds",
+			change: func(t *testing.T, s *shop) {
+				importsMoney(s)
 				larger(t, s)
 			},
 			want: upTo(200),
@@ -399,19 +449,120 @@ func TestCommonLeavesAnInitFunctionToStartup(t *testing.T) {
 	}
 }
 
-// A function that a test executes only sometimes is the rule sometimes' own: a
-// reason that names one stays, at each level of that rule.
-func TestCommonLeavesAFunctionExecutedSometimes(t *testing.T) {
+// A function that a test executes only sometimes is common as any other. One test
+// may miss it in the next run, so at sometimes=function at least ten of the sample
+// executed it, those that it lacks the cheapest. At sometimes=package every test
+// that executed its package runs, as without the rule.
+func TestTheSampleHoldsTenTestsOfAFunctionExecutedSometimes(t *testing.T) {
 	t.Parallel()
+	for _, c := range []struct {
+		name string
+		shop func(s *shop)
+		want []int
+	}{
+		{name: "the cover, and the cheapest of the others", want: upTo(10)},
+		{
+			name: "a cheap test comes before the first by name",
+			shop: func(s *shop) { s.millis[150] = 5 },
+			want: append(upTo(9), 150),
+		},
+		{
+			name: "a cover of more than ten is enough",
+			shop: func(s *shop) {
+				for at := 20; at < 32; at++ {
+					s.executed[at] = []string{fmt.Sprintf("%s#List%d", shopOrders, at)}
+				}
+			},
+			want: slices.Concat([]int{1, 4}, upTo(32)[20:]),
+		},
+		{
+			name: "a test that did not execute it does not count",
+			shop: func(s *shop) {
+				// Serve is common too, and 198 and 199 executed it alone: they
+				// are the cheapest, and Start was in neither.
+				s.tree["libs/serve/serve.go"] = "package serve\n\nfunc Serve() int { return 1 }\n\nfunc Slow() int { return 1 }\n"
+				s.updated = maps.Clone(s.tree)
+				s.updated["libs/serve/serve.go"] = strings.Replace(s.tree["libs/serve/serve.go"], "Serve() int { return 1", "Serve() int { return 2", 1)
+				starts := s.every
+				s.every = []string{"libs/serve/serve.go#Serve"}
+				for at := range 198 {
+					s.executed[at] = append(slices.Clone(s.executed[at]), starts...)
+				}
+				s.executed[199] = []string{"libs/serve/serve.go#Slow"}
+				s.millis[198], s.millis[199] = 1, 1
+			},
+			want: append(upTo(10), 199),
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newShop()
+			if c.shop != nil {
+				c.shop(s)
+			}
+			s.change(t, shopBoot, "refunds.New(50)", "refunds.New(100)")
+			in := s.input(t)
+			in.Map.Sometimes = []int{slices.Index(in.Map.Funcs, shopBoot+"#Start")}
+			in.Levels = testimpact.Levels{Sometimes: "function", Common: "cover"}
+			if got := numbers(t, selectPlan(t, in)); !slices.Equal(got, c.want) {
+				t.Errorf("at sometimes=function the plan picks %v, want %v", got, c.want)
+			}
+		})
+	}
 	s := newShop()
+	// Close, of the package of Start, is all of the shop that test 199 executed.
+	starts := s.every
+	s.every = nil
+	for at := range 199 {
+		s.executed[at] = append(slices.Clone(s.executed[at]), starts...)
+	}
+	s.executed[199] = []string{"libs/boot/close.go#Close"}
+	s.tree["libs/boot/close.go"] = "package boot\n\nfunc Close() int { return 1 }\n"
 	s.change(t, shopBoot, "refunds.New(50)", "refunds.New(100)")
 	in := s.input(t)
 	in.Map.Sometimes = []int{slices.Index(in.Map.Funcs, shopBoot+"#Start")}
-	for _, sometimes := range []string{"", "function"} {
-		in.Levels = testimpact.Levels{Sometimes: sometimes, Common: "cover"}
-		if got := numbers(t, selectPlan(t, in)); len(got) != 200 {
-			t.Errorf("at sometimes=%q the plan picks %v, want every test that executed Start", sometimes, got)
-		}
+	if got, without := numbers(t, atCover(t, in)), numbers(t, selectPlan(t, in)); len(got) != 200 || !slices.Equal(got, without) {
+		t.Errorf("at sometimes=package the plan picks %v, want each test that executed the package, as without the rule: %v", got, without)
+	}
+}
+
+// In the pass of a variant a test that metBy leaves out stands for no other: the
+// sample is one of the tests that the pass runs, and no level left the others out.
+func TestTheSampleOfAVariantsPassIsOfTheTestsItRuns(t *testing.T) {
+	t.Parallel()
+	const clock = "libs/clock/clock.go"
+	s := newShop()
+	// All read the clock, and 2 and the cheapest of all, 50, ask for its zone.
+	s.tree[clock] = "package clock\n\nfunc Now() int { return 1 }\n\nfunc Zone() int { return 1 }\n"
+	s.every = append(s.every, clock+"#Now")
+	s.executed[2], s.executed[50] = append(slices.Clone(s.executed[2]), clock+"#Zone"), []string{clock + "#Zone"}
+	s.millis[50] = 1
+	s.change(t, clock, "Now() int { return 1", "Now() int { return 2")
+	in := withTrust(s.input(t), ladderOfCommon)
+	if got, want := numbers(t, atCover(t, in)), []int{50}; !slices.Equal(got, want) {
+		t.Fatalf("the plan of the plain pass picks %v, want %v", got, want)
+	}
+	cfg := *in.Config
+	cfg.Variants = []testimpact.Variant{{Name: "proxy", Env: []string{"SHOP_TEST_PROXY_URL"}, MetBy: []string{shopOrders + "#Cancel"}, Why: "an order is cancelled through the proxy"}}
+	pass, _ := cfg.ForVariant("proxy")
+	in.Config, in.MetBy, in.Map.Variants = pass, true, []string{"proxy"}
+	if got, want := numbers(t, selectPlan(t, in)), []int{0, 1, 2}; !slices.Equal(got, want) {
+		t.Fatalf("at the widest level the pass runs %v, want %v, which cancel an order", got, want)
+	}
+	plan := atCover(t, in)
+	if got, want := numbers(t, plan), []int{2}; !slices.Equal(got, want) {
+		t.Errorf("at common=cover the pass runs %v, want %v, which asks for the zone and is met by the variant", got, want)
+	}
+	if plan.MetBy == nil || plan.MetBy.LeftOut != 197 {
+		t.Errorf("metBy says %+v, want the 197 tests that cancel no order", plan.MetBy)
+	}
+	note := "libs/clock/clock.go: 3 of the 200 tests of the map (beside those that metBy leaves out of this pass) executed what changed in it or uses what did, which is common code: 1 functions stand behind it that fewer tests execute, and of the 3 tests that run for common code alone the sample keeps 1 [level common=cover]"
+	if !slices.Contains(plan.Notes, note) {
+		t.Errorf("the notes are %q, want %q among them", plan.Notes, note)
+	}
+	_, levels := shadowOf(t, in, "common=cover", "")
+	if want := map[string][]string{"common": {shopID(0), shopID(1)}}; levels.Picked != 1 || !reflect.DeepEqual(levels.Dropped, want) {
+		t.Errorf("the levels pick %d and leave out %v, want 1 and %v", levels.Picked, levels.Dropped, want)
 	}
 }
 
@@ -462,6 +613,25 @@ func TestCommonSaysWhomASampleStandsFor(t *testing.T) {
 	}
 	if got := tagged(plan); len(got) != 0 {
 		t.Errorf("a file in doubt gives the reasons %q, want none of a level", got)
+	}
+
+	s = newShop()
+	s.tree[shopBoot] = strings.Replace(s.tree[shopBoot], "import (\n", "import (\n\t_ \"example.com/repo/libs/gen/money\"\n", 1)
+	s.change(t, shopBoot, "refunds.New(50)", "refunds.New(100)")
+	plan = atCover(t, s.input(t))
+	note = "each of them runs, as at common=every: it imports libs/gen/money, and neither the tree nor the map holds that package of generated code"
+	if !slices.ContainsFunc(plan.Notes, func(said string) bool { return strings.HasSuffix(said, note) }) {
+		t.Errorf("the notes are %q, want one that ends with %q", plan.Notes, note)
+	}
+
+	s = newShop()
+	s.change(t, shopBoot, "refunds.New(50)", "refunds.New(100)")
+	in := s.input(t)
+	in.Map.Sometimes = []int{slices.Index(in.Map.Funcs, shopBoot+"#Start")}
+	in.Levels = testimpact.Levels{Sometimes: "function", Common: "cover"}
+	reasons := reasonsByTest(selectPlan(t, in))
+	if got, want := reasons[shopID(9)], []string{startsShop + ": 200 tests executed it, and this one is of the sample for libs/boot/boot.go Start, which a test executes in one run and not in another [level common=cover]"}; !slices.Equal(got, want) {
+		t.Errorf("a test that the sample takes beside the cover runs for %q, want %q", got, want)
 	}
 }
 
