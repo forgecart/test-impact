@@ -40,9 +40,10 @@ func TestATypeThatServesByHandRunsATestOfItsBinaryForANewRPC(t *testing.T) {
 		name, desk string
 		// was is the proto file at the map's commit, deskProto where it is "".
 		was string
-		// test is the test file of the package e2e/b, and code its other file,
-		// which that of e2e/c is linked with too.
-		test, code string
+		// test is the test file of the package e2e/b, ext one of its external test
+		// package, and code a file of libs/fake, which the binaries of e2e/b, e2e/c
+		// and e2e/d link.
+		test, ext, code string
 		// alone is all of the test file, where it is set.
 		alone string
 		// executed is what the test of e2e/b did, and unknown is set where the map
@@ -59,6 +60,7 @@ func TestATypeThatServesByHandRunsATestOfItsBinaryForANewRPC(t *testing.T) {
 		{name: "the file cannot be read", desk: deskProto + "?\n", test: calls("fake", place, cancel), want: binary},
 		{name: "nor could it", was: deskProto + "?\n", desk: tracked, want: []string{"e2e/b TestServes", "e2e/c TestHolds"}},
 		{name: "it has one, and embeds what may have the other", desk: tracked, test: "type fake struct{ base }\n\n" + calls("fake", place), want: binary},
+		{name: "one of its name in the external test package has the new method", desk: tracked, test: calls("fake", place, cancel), ext: calls("fake", track), want: binary},
 		{name: "it is an interface", desk: tracked, test: "type desk interface {\n\tPlace(context.Context, *deskv1.PlaceRequest) (*deskv1.PlaceResponse, error)\n\tCancel(context.Context, *deskv1.CancelRequest) (*deskv1.CancelResponse, error)\n}\n", want: binary},
 		{name: "it takes a stream as gRPC has it", was: streams(""), desk: streams("\n  rpc Track(CancelRequest) returns (CancelResponse);"), test: "func (fake) Place(stream deskv1.OrderService_PlaceServer) error { return nil }\n\n" + calls("fake", cancel), want: binary},
 		{
@@ -66,7 +68,7 @@ func TestATypeThatServesByHandRunsATestOfItsBinaryForANewRPC(t *testing.T) {
 			was:  served + "service StockService {\n  rpc Count(google.protobuf.Empty) returns (stock.v1.Box);\n}\n", desk: served + "service StockService {\n  rpc Count(google.protobuf.Empty) returns (stock.v1.Box);\n  rpc Order(google.protobuf.Empty) returns (stock.v1.Box);\n}\n",
 			alone: "package b\n\nimport stockv1 \"example.com/repo/gen/stock/v1\"\n\nfunc (fake) Count(ctx context.Context, r *emptypb.Empty) (*stockv1.Box, error) { return nil, nil }\n", want: binary,
 		},
-		{name: "it stands in code that two binaries link", desk: tracked, code: calls("fake", place, cancel), want: []string{"e2e/b TestServes", "e2e/c TestHolds"}},
+		{name: "it stands in code that three binaries link, one of them without the interface", desk: tracked, code: calls("fake", place, cancel), want: []string{"e2e/b TestServes", "e2e/c TestHolds"}},
 		{name: "a service without an rpc has one now, and any type had what it asked for", was: deskProto + none, desk: deskProto + one, want: []string{"e2e/b TestServes", "e2e/c TestHolds"}},
 
 		{name: "no type has the methods", desk: tracked},
@@ -76,7 +78,7 @@ func TestATypeThatServesByHandRunsATestOfItsBinaryForANewRPC(t *testing.T) {
 		{name: "the change wrote the method", desk: tracked, test: calls("fake", place, cancel, track)},
 		{name: "it embeds the type that answers every rpc", desk: tracked, test: "type fake struct{ deskv1connect.UnimplementedOrderServiceHandler }\n\n" + calls("fake", place, cancel)},
 		{name: "it embeds the interface", desk: tracked, test: "type fake struct{ deskv1connect.OrderServiceClient }\n\n" + calls("fake", place, cancel)},
-		{name: "two types have one each, one of them in the external test package", desk: tracked, test: "type fake struct{ base }\n\n" + strings.ReplaceAll(calls("fake", place), "deskv1.Place", "deskv1.Shelf"), code: calls("other", cancel)},
+		{name: "an rpc has another option, and a type has one method and embeds what has the other", desk: deskEdit("option deprecated = true;", "option deprecated = false;"), test: "type fake struct{ base }\n\n" + calls("fake", place)},
 		{name: "an rpc went, whose method does no harm", desk: deskEdit("  // Place places one.\n  rpc Place(PlaceRequest) returns (PlaceResponse);\n", ""), test: calls("fake", place, cancel)},
 		{name: "the service went", desk: served, test: calls("fake", place, cancel)},
 		{name: "another service came", desk: deskProto + one, test: calls("fake", place, cancel)},
@@ -86,14 +88,13 @@ func TestATypeThatServesByHandRunsATestOfItsBinaryForANewRPC(t *testing.T) {
 		{name: "a file without a service changed as a whole", was: served, desk: edited(served, "option go_package", "option deprecated = true;\noption go_package"), test: calls("fake", place, cancel)},
 
 		// The interface stands in the package of connect's generator, or, with
-		// gRPC's, in that of the messages.
-		{name: "the binary links the messages alone", desk: tracked, code: calls("fake", place, cancel), executed: "e2e/b/b.go#Fake", want: []string{"e2e/b TestServes", "e2e/c TestHolds"}},
+		// gRPC's, in that of the messages, which the binary of e2e/d links.
 		{name: "gRPC's code stands beside the messages", desk: tracked, code: calls("fake", place, cancel), executed: deskGen + "/desk_grpc.pb.go#RegisterOrderServiceServer", want: []string{"e2e/b TestServes", "e2e/c TestHolds", "e2e/d TestFar"}},
 		{name: "no package of connect's is known", desk: tracked, code: calls("fake", place, cancel), unknown: true, want: []string{"e2e/b TestServes", "e2e/c TestHolds", "e2e/d TestFar"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			more := map[string]string{"e2e/b/b_test.go": handler + c.test, "e2e/b/b.go": handler + c.code}
+			more := map[string]string{"e2e/b/b_test.go": handler + c.test, "e2e/b/ext_test.go": strings.Replace(handler, "package b", "package b_test", 1) + c.ext, "libs/fake/fake.go": strings.Replace(handler, "package b", "package fake", 1) + c.code}
 			if c.was != "" {
 				more[deskFile] = c.was
 			}
@@ -106,18 +107,18 @@ func TestATypeThatServesByHandRunsATestOfItsBinaryForANewRPC(t *testing.T) {
 				if c.executed != "" {
 					serves = passedTest("e2e/b", "TestServes", 5, []string{c.executed})
 				}
-				// The binary of e2e/d links the messages, and not the interfaces.
+				served, messages := testimpact.Package{Imports: []string{"libs/fake", deskGen, connect}}, testimpact.Package{Imports: []string{"libs/fake", deskGen}}
 				packages := map[string]testimpact.Package{
-					"e2e/a": {Imports: []string{"libs/see"}}, "libs/see": {}, "e2e/b": {Imports: []string{deskGen, connect}}, "e2e/c": {Imports: []string{"e2e/b", deskGen, connect}},
-					"e2e/d": {Imports: []string{"e2e/b/shared", deskGen}}, "e2e/b/shared": {}, deskGen: {}, connect: {Imports: []string{deskGen}},
+					"e2e/a": {Imports: []string{"libs/see"}}, "libs/see": {}, "e2e/b": served, "e2e/c": served, "e2e/d": messages, "libs/fake": {Imports: []string{deskGen}}, deskGen: {}, connect: {Imports: []string{deskGen}},
 				}
 				if c.unknown {
 					delete(packages, connect)
-					packages["e2e/b"], packages["e2e/c"] = testimpact.Package{Imports: []string{deskGen}}, testimpact.Package{Imports: []string{"e2e/b", deskGen}}
+					packages["e2e/b"], packages["e2e/c"] = messages, messages
 				}
-				if c.unknown || strings.Contains(c.executed, "_grpc") {
-					packages["e2e/d"] = testimpact.Package{Imports: []string{"e2e/b", deskGen}}
-				}
+				// That of e2e/c links the package of e2e/b, and none of its test files.
+				holds := packages["e2e/c"]
+				holds.Imports = append([]string{"e2e/b"}, holds.Imports...)
+				packages["e2e/c"] = holds
 				in.Map = testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
 					passedTest("e2e/a", "TestApart", 1, []string{seeFile + "#See"}), serves, passedTest("e2e/b", "TestSlow", 50, nil),
 					passedTest("e2e/c", "TestHolds", 5, nil), passedTest("e2e/d", "TestFar", 5, nil),
