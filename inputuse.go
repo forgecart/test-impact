@@ -122,9 +122,10 @@ var (
 // write out. reads is set where it calls a method that may read a folder that is
 // open, folder where it may open one, opens where it may open a file by its name,
 // sizes where it may ask how large one is, and moves where it may change the folder
-// that the tests run in.
+// that the tests run in. starts is a function by which it starts code of another binary.
 type opening struct {
 	texts                              []string
+	starts                             string
 	lists, walks                       map[string][]string
 	reads, folder, opens, sizes, moves bool
 }
@@ -222,6 +223,9 @@ func (o *openers) read(f *codeFile, u *codeUnit, node ast.Node) {
 // first argument.
 func (at *opening) calls(from, name, folder string) {
 	key := from + "." + name
+	if startsBinary(from, name) {
+		at.starts = first(at.starts, key)
+	}
 	if !takesFolder[key] {
 		folder = ""
 	}
@@ -517,6 +521,28 @@ func (r *openReach) way(comes string, units *openUnits, to func(by []*codeUnit) 
 // changed file now, asked once for the plan: "" for a test whose code can come to
 // nothing that may.
 func (s *selection) opensNow(file string) map[int]string {
+	return s.comesNow(file, func(o *openers) *openUnits { return o.opens(s, file) })
+}
+
+// startsNow returns the same of code of another binary, which a test may start now
+// and which no record shows. What a library from outside the workspace starts is not
+// seen.
+func (s *selection) startsNow() map[int]string { return s.comesNow("", (*openers).starts) }
+
+// starts returns the declarations that start code of another binary.
+func (o *openers) starts() *openUnits {
+	f := &openUnits{may: map[*codeUnit]string{}, mayMoved: map[*codeUnit]string{}}
+	for u, at := range o.units {
+		if at.starts != "" {
+			f.may[u] = "starts code of another binary (" + at.starts + ")"
+		}
+	}
+	return f
+}
+
+// comesNow returns, for each test that opensNow asks about, why its code may come to
+// one of units now, which open the file, "" for none.
+func (s *selection) comesNow(file string, units func(o *openers) *openUnits) map[int]string {
 	if out, ok := s.read.oldOpens[file]; ok {
 		return out
 	}
@@ -553,7 +579,7 @@ func (s *selection) opensNow(file string) map[int]string {
 	if o.problem != "" {
 		return all(notKnown + o.problem)
 	}
-	units, reaches := o.opens(s, file), map[string]*openReach{}
+	ways, reaches := units(o), map[string]*openReach{}
 	may := func(at int) string {
 		dir, name := s.in.Map.Tests[at].Package, s.in.Map.Tests[at].Name
 		if why := o.ix.unreadIn(dir); why != "" {
@@ -564,9 +590,9 @@ func (s *selection) opensNow(file string) map[int]string {
 			return notKnown + "no test file of " + dir + " declares " + name
 		}
 		if reaches[dir] == nil {
-			reaches[dir] = o.reach(dir, units)
+			reaches[dir] = o.reach(dir, ways)
 		}
-		return reaches[dir].why(roots, units)
+		return reaches[dir].why(roots, ways)
 	}
 	for _, at := range opened {
 		if may(at) == "" {

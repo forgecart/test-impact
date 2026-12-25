@@ -106,8 +106,9 @@ type keyReach struct {
 	// reach (keysSince).
 	moved, landed bool
 	left          map[int]bool
-	// added says that all the change does to the file is to add keys (onlyAdds).
-	added bool
+	// keeps says that the change takes no key away from what its base has in the
+	// file; false where no source reads the base.
+	keeps bool
 	// entry is the config's entry of the file, and names finds what names a
 	// changed key in the tree under test.
 	entry *KeyedEmbed
@@ -207,7 +208,8 @@ func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyRe
 	for at, t := range s.in.Map.Tests {
 		byPackage[t.Package] = append(byPackage[t.Package], at)
 	}
-	r.added = s.onlyAdds(before, after)
+	_, based := s.in.Source.(BaseSource)
+	r.keeps = based && len(went) == 0
 	r.mark(byPackage[dir], "is a test of "+dir+", which holds the files to its rules")
 	now.testFiles(byPackage, r)
 	// A function of Every is asked where no key changed too: one that
@@ -451,7 +453,7 @@ func (s *selection) keysSince(file string) map[int]string {
 		if old := s.landedReach(of, r); old != nil {
 			left = slices.DeleteFunc(left, func(at int) bool { return old.tests[at] == "" && old.spread[at] == "" })
 		}
-		if r.added || r.landed && !r.moved {
+		if r.keeps {
 			blind := once(s, "unnamed "+of, Change{Path: file}, func() string { return s.unnamed(r.entry) })
 			if blind == "" {
 				for _, at := range left {
