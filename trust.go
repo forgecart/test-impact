@@ -89,17 +89,21 @@ func (t Trust) ScopeKey(module string) string {
 // CarryLevels returns the level file f carried on to the map of mapCommit
 // of module, as a recording that is no evidence leaves it: the same levels
 // under every key, and every rule at its widest under the scope's key
-// where f holds none there. A nil f holds none.
+// where f holds none there. A nil f holds none. A rule that the config does
+// not judge (Trust.Rules) stands under no key.
 func (t Trust) CarryLevels(f *LevelFile, module, mapCommit string) *LevelFile {
 	next := &LevelFile{Format: LevelFormat, Module: module, MapCommit: mapCommit, Levels: map[string]map[RuleID]RuleState{}}
 	if f != nil {
 		for key, rules := range f.Levels {
 			next.Levels[key] = maps.Clone(rules)
+			if !t.judges(RuleCommon) {
+				delete(next.Levels[key], RuleCommon)
+			}
 		}
 	}
 	if key := t.ScopeKey(module); next.Levels[key] == nil {
 		widest := map[RuleID]RuleState{}
-		for _, ladder := range ladders {
+		for _, ladder := range t.Rules() {
 			widest[ladder.Rule] = RuleState{Level: ladder.Levels[0]}
 		}
 		next.Levels[key] = widest
@@ -121,8 +125,9 @@ func (t Trust) NextLevels(f *LevelFile, module, mapCommit string, ev LevelEviden
 
 // MoveShared works out the shared level of each rule under one scope key
 // after a full run, from the state before and the run's evidence, at the
-// time at (the new map's RecordedAt). It returns the state of every rule
-// and, for each in the order of Rules, what moved it or held it.
+// time at (the new map's RecordedAt). It returns the state of every rule that
+// the config judges (Trust.Rules) and, for each in that order, what moved it or
+// held it.
 //
 //   - A level narrower than the config's floor is first put back to the
 //     floor.
@@ -145,7 +150,7 @@ func (t Trust) NextLevels(f *LevelFile, module, mapCommit string, ev LevelEviden
 // exposures: they are of its next level, and a floor lowered later may
 // narrow by them.
 func (t Trust) MoveShared(before map[RuleID]RuleState, ev LevelEvidence, at time.Time) (map[RuleID]RuleState, []LevelMove) {
-	return t.moveShared(ladders, before, ev, at)
+	return t.moveShared(t.Rules(), before, ev, at)
 }
 
 // moveShared is MoveShared on the ladders given, widest level first: those
@@ -329,15 +334,40 @@ func NewReachJudge(before, after *Map) *ReachJudge {
 // has none there), and fewer than fewRunners tests of the map after
 // execute that function. Sorted.
 func (r *ReachJudge) Misses(changed, dropped []string, fewRunners int) []string {
+	return r.misses(changed, dropped, func(place int) bool { return r.runners[place] < fewRunners })
+}
+
+// CommonMisses is Misses for the tests that the rule common left out of a plan
+// that picks the tests picked, each "<package> <name>". Common code often
+// brings a function to tests that did not execute it before, and the sample is
+// there to stand for them: a function that a test of picked executes in the map
+// after makes no reach miss.
+func (r *ReachJudge) CommonMisses(changed, dropped, picked []string, fewRunners int) []string {
+	return r.misses(changed, dropped, func(place int) bool {
+		return r.runners[place] < fewRunners && !slices.ContainsFunc(picked, func(id string) bool {
+			at, ok := r.afterTests[id]
+			return ok && executes(r.after, at, place)
+		})
+	})
+}
+
+// misses is Misses, where counts says of which functions, by their place in the
+// map after, a test can be a reach miss.
+func (r *ReachJudge) misses(changed, dropped []string, counts func(place int) bool) []string {
+	asked := map[string]int{}
+	for _, key := range changed {
+		if place, found := r.afterFuncs[key]; found && counts(place) {
+			asked[key] = place
+		}
+	}
 	var misses []string
 	for _, id := range dropped {
 		at, ok := r.afterTests[id]
 		if !ok {
 			continue
 		}
-		for _, key := range changed {
-			place, found := r.afterFuncs[key]
-			if !found || r.runners[place] >= fewRunners || !executes(r.after, at, place) {
+		for key, place := range asked {
+			if !executes(r.after, at, place) {
 				continue
 			}
 			if was, ok := r.beforeTests[id]; ok {

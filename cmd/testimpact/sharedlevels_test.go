@@ -181,10 +181,11 @@ func newFullRun(t *testing.T, trust string) *fullRun {
 	return r
 }
 
-// widestLevels is every rule at its widest, by rule.
+// widestLevels is every rule that a config judges without naming it at its
+// widest, by rule.
 func widestLevels() map[testimpact.RuleID]string {
 	out := map[testimpact.RuleID]string{}
-	for _, l := range testimpact.Rules() {
+	for _, l := range (testimpact.Trust{}).Rules() {
 		out[l.Rule] = l.Levels[0]
 	}
 	return out
@@ -485,7 +486,7 @@ func TestALevelFileBeforeThisVersionCannotUseStartsAtTheWidest(t *testing.T) {
 	ofTheMap := `{"format": 1, "module": "e2e", "mapCommit": "` + firstCommit + `", "levels": {"e2e": {"sometimes": {"level": "function"}}}}`
 	for _, c := range []struct{ name, text, why string }{
 		{"a rule it does not know", strings.Replace(ofTheMap, `"sometimes"`, `"flaky"`, 1),
-			`the level file %s names the rule "flaky" under "e2e": the rules are sometimes, stale, registration, startup, declUses` + "\n"},
+			`the level file %s names the rule "flaky" under "e2e": the rules are sometimes, stale, registration, startup, declUses, common` + "\n"},
 		{"a level it does not know", strings.Replace(ofTheMap, `"function"`, `"block"`, 1),
 			`the level file %s gives sometimes under "e2e" the level "block": its levels are package, function` + "\n"},
 		{"not JSON", `{"format": 1, "module": "e2e",`, "read the level file %s: "},

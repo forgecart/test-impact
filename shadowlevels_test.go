@@ -50,10 +50,11 @@ func shadowOf(t *testing.T, in testimpact.Input, shared, problem string) (testim
 	return plan, pl
 }
 
-// widestByRule is every rule at its widest, by rule.
+// widestByRule is every rule that a config judges without naming it at its
+// widest, by rule.
 func widestByRule() map[testimpact.RuleID]string {
 	out := map[testimpact.RuleID]string{}
-	for _, l := range testimpact.Rules() {
+	for _, l := range (testimpact.Trust{}).Rules() {
 		out[l.Rule] = l.Levels[0]
 	}
 	return out
@@ -92,10 +93,10 @@ func TestShadowWithoutALevelFileJudgesEveryRulesNextLevel(t *testing.T) {
 			if pl.Picked != len(plan.Picks) || pl.PickedMillis != plan.PickedMillis || len(pl.Dropped) != 0 {
 				t.Errorf("picked %d (%d ms), dropped %v; want the plan's %d (%d ms) and nothing dropped", pl.Picked, pl.PickedMillis, pl.Dropped, len(plan.Picks), plan.PickedMillis)
 			}
-			if len(pl.Next) != len(testimpact.Rules()) {
+			if len(pl.Next) != len(in.Config.Trust.Rules()) {
 				t.Errorf("next %+v, want every rule", pl.Next)
 			}
-			for _, l := range testimpact.Rules() {
+			for _, l := range in.Config.Trust.Rules() {
 				next, ok := pl.Next[l.Rule]
 				if !ok || next.Level != l.Levels[1] || !next.BeyondFloor {
 					t.Errorf("next %s: %+v, want %s beyond the floor", l.Rule, next, l.Levels[1])
@@ -148,7 +149,7 @@ func TestShadowAtALevelNamesWhatItLeavesOutByItsRule(t *testing.T) {
 		t.Errorf("shared %v, effective %v; want sometimes=function in both", pl.Shared, pl.Effective)
 	}
 	// sometimes is at the end of its ladder: no next level of it.
-	if _, ok := pl.Next[testimpact.RuleSometimes]; ok || len(pl.Next) != len(testimpact.Rules())-1 {
+	if _, ok := pl.Next[testimpact.RuleSometimes]; ok || len(pl.Next) != len(in.Config.Trust.Rules())-1 {
 		t.Errorf("next %+v, want every rule but sometimes", pl.Next)
 	}
 }

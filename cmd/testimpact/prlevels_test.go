@@ -268,7 +268,7 @@ func ownOf(t *testing.T, own *ownFile) string {
 	for rule, level := range own.Levels["e2e"] {
 		l = l.With(rule, level)
 	}
-	if len(own.Levels["e2e"]) != len(testimpact.Rules()) {
+	if len(own.Levels["e2e"]) != len((testimpact.Trust{}).Rules()) {
 		t.Errorf("the own file names %d rules under e2e, want every rule: %v", len(own.Levels["e2e"]), own.Levels)
 	}
 	return levelText(l)
@@ -572,7 +572,7 @@ func TestPrLevelsTakesItsInputs(t *testing.T) {
 		{"no limit", "", sharedAtFloor, []string{"-requests", "0"}, entry.CodeUsage, ""},
 		{"a shared file that is not JSON", "", "not json", nil, "", "e2e.levels.json is set aside: testimpact.levels: read the level file "},
 		{"a shared file of a rule this version does not know", "", strings.Replace(sharedAtFloor, `"stale"`, `"flaky"`, 1), nil, "",
-			`e2e.levels.json names the rule "flaky" under "e2e": the rules are sometimes, stale, registration, startup, declUses: no own level file is written`},
+			`e2e.levels.json names the rule "flaky" under "e2e": the rules are sometimes, stale, registration, startup, declUses, common: no own level file is written`},
 		{"a shared file of a level this version does not know", "", strings.Replace(sharedAtFloor, `"came"`, `"block"`, 1), nil, "",
 			`e2e.levels.json gives stale under "e2e" the level "block": its levels are db+came, came: no own level file is written`},
 		{"no shared file", "", "", nil, "", "the shared level file "},
@@ -662,7 +662,7 @@ func TestPlanWithOwnJudgesEachRuleAtTheWiderOfSharedAndOwn(t *testing.T) {
 	if !reflect.DeepEqual(l.Shared, wantShared) || !reflect.DeepEqual(l.Own, own) || !reflect.DeepEqual(l.Effective, want) {
 		t.Errorf("shared %v, own %v, effective %v; want shared %v, own %v, effective %v", l.Shared, l.Own, l.Effective, wantShared, own, want)
 	}
-	for _, ladder := range testimpact.Rules() {
+	for _, ladder := range (testimpact.Trust{}).Rules() {
 		if got := testimpact.Wider(testimpact.Levels{}.With(ladder.Rule, l.Shared[ladder.Rule]), testimpact.Levels{}.With(ladder.Rule, l.Own[ladder.Rule])).Of(ladder.Rule); l.Effective[ladder.Rule] != got {
 			t.Errorf("%s: effective %s, want the wider of %s and %s, %s", ladder.Rule, l.Effective[ladder.Rule], l.Shared[ladder.Rule], l.Own[ladder.Rule], got)
 		}

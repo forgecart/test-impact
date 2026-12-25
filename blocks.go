@@ -186,6 +186,17 @@ func (m *Map) seen(t Test, i int) string {
 	return m.Blocks[t.Executed[i]].Seen[t.Seen[i]]
 }
 
+// seenAt returns which of the sets of blocks of the function at place f of Funcs
+// (FuncBlocks.Seen) is the one of the test at place test; -1 where the map does
+// not say.
+func (m *Map) seenAt(test, f int) int {
+	t := m.Tests[test]
+	if i, ok := slices.BinarySearch(t.Executed, f); ok && i < len(t.Seen) {
+		return t.Seen[i]
+	}
+	return -1
+}
+
 // layouts returns the layout of every function the map holds blocks of, by
 // the function's key.
 func (m *Map) layouts() map[string]Layout {
@@ -954,20 +965,17 @@ func (s *selection) pickBlocks(c Change, change GoChange, fn string) (picked, ju
 			touchedBlocks++
 		}
 	}
+	// A test whose blocks the map does not say is judged by the function, as
+	// where the map holds no blocks.
+	common, whole := s.commonBlocks(at, hit), s.commonUseOf(at)
 	for _, test := range s.ix.byFunc[at] {
-		t := s.in.Map.Tests[test]
-		set := -1
-		if len(t.Seen) > 0 {
-			if i := sort.SearchInts(t.Executed, at); i < len(t.Executed) && t.Executed[i] == at {
-				set = t.Seen[i]
-			}
-		}
+		set := s.in.Map.seenAt(test, at)
 		reached := false
 		switch {
 		case set < 0:
-			reached = s.pick(test, "executed "+c.Path+" "+fn+", which changed, and the map does not say which of its blocks the test executed")
+			reached = s.pickAs(test, "executed "+c.Path+" "+fn+", which changed, and the map does not say which of its blocks the test executed", whole)
 		case meet[set]:
-			reached = s.pick(test, "executed "+c.Path+" "+fn+", which changed in a block the test executed")
+			reached = s.pickAs(test, "executed "+c.Path+" "+fn+", which changed in a block the test executed", common[set])
 		}
 		if reached {
 			count++

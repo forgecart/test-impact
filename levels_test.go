@@ -121,7 +121,7 @@ func TestEverySelectionOfTheTestsGoesThroughSelectPlan(t *testing.T) {
 
 // widestByName is every rule at its widest, each level written out in its
 // field (With would keep it as the empty one).
-var widestByName = testimpact.Levels{Sometimes: "package", Stale: "db+came", Registration: "readers+probe", Startup: "every-linker", DeclUses: "transitive"}
+var widestByName = testimpact.Levels{Sometimes: "package", Stale: "db+came", Registration: "readers+probe", Startup: "every-linker", DeclUses: "transitive", Common: "every"}
 
 // pickedIDs are the tests a plan picks, "<package> <name>": for a plan of
 // every test, those it would have picked otherwise (Plan.Instead).
@@ -179,8 +179,9 @@ func TestParseLevelsReadsWhatStringWrites(t *testing.T) {
 		{"sometimes=function,stale=came", "sometimes=function,stale=came", testimpact.Levels{Sometimes: "function", Stale: "came"}},
 		{"stale=came,sometimes=function", "sometimes=function,stale=came", testimpact.Levels{Sometimes: "function", Stale: "came"}},
 		{"registration=readers,startup=probe,declUses=direct", "registration=readers,startup=probe,declUses=direct", testimpact.Levels{Registration: "readers", Startup: "probe", DeclUses: "direct"}},
+		{"common=cover,startup=probe", "startup=probe,common=cover", testimpact.Levels{Startup: "probe", Common: "cover"}},
 		// Every rule named at its widest is Levels{}.
-		{"sometimes=package,stale=db+came,registration=readers+probe,startup=every-linker,declUses=transitive", "", testimpact.Levels{}},
+		{"sometimes=package,stale=db+came,registration=readers+probe,startup=every-linker,declUses=transitive,common=every", "", testimpact.Levels{}},
 		{"sometimes=package,stale=came", "stale=came", testimpact.Levels{Stale: "came"}},
 	} {
 		got, err := testimpact.ParseLevels(c.text)

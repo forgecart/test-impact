@@ -157,8 +157,10 @@ func (s *selection) protoFile(c Change, plan *Plan) (reached, judged bool) {
 		return s.textReaders(of, every), judged
 	}
 	if of.whole != "" {
-		reached = s.pickFuncs(every, func(key string) string {
-			return "executed " + show(key) + ", generated from " + c.Path + ", which changed"
+		reached = s.byExecution(func() bool {
+			return s.pickFuncs(every, func(key string) string {
+				return "executed " + show(key) + ", generated from " + c.Path + ", which changed"
+			})
 		})
 		return s.descriptorReaders(of) || reached, judged
 	}
@@ -168,7 +170,9 @@ func (s *selection) protoFile(c Change, plan *Plan) (reached, judged bool) {
 		if of.funcs[at] != c.Path {
 			from = of.funcs[at] + ", which holds what changed in " + c.Path + " (" + what + ")"
 		}
-		reached = s.pickFuncs([]int{at}, func(string) string { return "executed " + show(key) + ", generated from " + from }) || reached
+		reached = s.byExecution(func() bool {
+			return s.pickFuncs([]int{at}, func(string) string { return "executed " + show(key) + ", generated from " + from })
+		}) || reached
 		if !s.ix.sometimes[at] {
 			continue
 		}
@@ -648,6 +652,11 @@ func (s *selection) compileProtos(plan *Plan) {
 		for _, name := range slices.Backward(slices.Sorted(maps.Keys(shows))) {
 			tests := shows[name]
 			if slices.ContainsFunc(tests, func(at int) bool { return s.picks[at] != nil }) {
+				if s.common != nil {
+					// Common code alone may pick them: that one runs, the sample
+					// sees to (sampleCommon).
+					s.common.shows = append(s.common.shows, showing{tests: tests, why: why[name]})
+				}
 				continue
 			}
 			if widest := slices.DeleteFunc(slices.Clone(tests), func(at int) bool { return !s.codeReached[at] }); len(widest) > 0 {

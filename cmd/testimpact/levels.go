@@ -317,16 +317,18 @@ func evidence(ctx context.Context, w world, root string, cfg *testimpact.Config,
 		levels := selection.Levels
 		// judged are the levels the landing is judged by: its gate plan's,
 		// or those of its plan made again from the map before.
-		judged, again := levels, false
+		// picks are what the plan of them picks: in shadow the widest levels'
+		// picks, in on those of the levels it was judged at.
+		judged, again, picks := levels, false, selection.Picks
 		landing := testimpact.LevelLanding{Commit: l.Commit, Effective: levels.Effective, Exposed: map[testimpact.RuleID][]string{}}
 		exposed := leavesOut(levels)
 		if exposed && selection.MapCommit != before.Commit {
-			replanned, why := replan(ctx, w, root, *cfg, module, before, l.Commit, levels.Effective)
+			replanned, replannedPicks, why := replan(ctx, w, root, *cfg, module, before, l.Commit, levels.Effective)
 			if why != "" {
 				exposed = false
 				notes = append(notes, fmt.Sprintf("%s (%s) is no exposure: its plan was made from the map of %s, not from the map before the recording, %s, and it cannot be planned again from that map: %s", l.name(), short(l.Commit), short(selection.MapCommit), short(before.Commit), why))
 			} else {
-				judged, again = replanned, true
+				judged, again, picks = replanned, true, replannedPicks
 				landing.Effective = replanned.Effective
 				exposed = leavesOut(replanned)
 				notes = append(notes, fmt.Sprintf("%s (%s) is judged by its plan made again from the map before the recording, %s: its gate's plan was made from the map of %s", l.name(), short(l.Commit), short(before.Commit), short(selection.MapCommit)))
@@ -357,7 +359,12 @@ func evidence(ctx context.Context, w world, root string, cfg *testimpact.Config,
 				notes = append(notes, fmt.Sprintf("%s (%s) is no exposure of %s: %d tests its next level leaves out ran plainly (%s first), and only a recording shows whether the landing reaches them", l.name(), short(l.Commit), rule, len(unseen), unseen[0]))
 				continue
 			}
-			misses := judge.Misses(changed, next.Dropped, fewRunners)
+			var misses []string
+			if rule == testimpact.RuleCommon {
+				misses = judge.CommonMisses(changed, next.Dropped, picksAtNext(picks, judged, next), fewRunners)
+			} else {
+				misses = judge.Misses(changed, next.Dropped, fewRunners)
+			}
 			if again {
 				// The gate never ran the plan made again: a failed test
 				// its next level leaves out is a miss of that level.
@@ -413,6 +420,23 @@ func leavesOut(levels *gateLevels) bool {
 	return false
 }
 
+// picksAtNext returns the tests that a plan with the levels given picks at a
+// rule's next level: its picks without those that the levels it was judged at
+// leave out, which the picks of a plan in shadow still hold, and without those
+// that the next level leaves out.
+func picksAtNext(picks []string, judged *gateLevels, next testimpact.NextLevel) []string {
+	out := map[string]bool{}
+	for _, ids := range judged.Dropped {
+		for _, id := range ids {
+			out[id] = true
+		}
+	}
+	for _, id := range next.Dropped {
+		out[id] = true
+	}
+	return slices.DeleteFunc(slices.Clone(picks), func(id string) bool { return out[id] })
+}
+
 // failedOf returns the failed tests among the tests of dropped, under any
 // key. Sorted.
 func failedOf(dropped map[string][]string, failed map[string]bool) []string {
@@ -435,28 +459,28 @@ func failedOf(dropped map[string][]string, failed map[string]bool) []string {
 // commit, at the levels the gate's plan was judged at (the config's floors
 // clamp them, as they clamped the gate's), and in shadow, so that each
 // rule's next level says what it would leave out. It returns the plan's
-// levels block, or why it cannot be made: the map before is not of a
+// levels block and what the plan picks, or why it cannot be made: the map before is not of a
 // commit the landing's first parent descends from (it came after the
 // landing, whose change its records may hold already), or the clone cannot
 // answer for the landing's trees. The config is the recording's: a config
 // changed by the landing runs every test, and leaves no next level to judge.
-func replan(ctx context.Context, w world, root string, cfg testimpact.Config, module string, before *testimpact.Map, commit string, effective map[testimpact.RuleID]string) (*gateLevels, string) {
+func replan(ctx context.Context, w world, root string, cfg testimpact.Config, module string, before *testimpact.Map, commit string, effective map[testimpact.RuleID]string) (*gateLevels, []string, string) {
 	g := &git{ctx: ctx, root: root, programs: w.programs}
 	base := commit + "^"
 	if !g.isAncestor(before.Commit, base) {
-		return nil, "the landing's first parent does not descend from the map's commit in this clone"
+		return nil, nil, "the landing's first parent does not descend from the map's commit in this clone"
 	}
 	src := &trees{git: g, root: root, base: before.Commit, head: commit, changeBase: base, cfg: &cfg}
 	if err := config.Resolve(&cfg, src.New); err != nil {
-		return nil, "the landing's workspace cannot be read: " + err.Error()
+		return nil, nil, "the landing's workspace cannot be read: " + err.Error()
 	}
 	in := testimpact.Input{Module: module, Config: &cfg, Map: before, Source: src, Blocks: true}
 	var err error
 	if in.Tests, err = src.tests(module); err != nil {
-		return nil, "the landing's tests cannot be listed: " + err.Error()
+		return nil, nil, "the landing's tests cannot be listed: " + err.Error()
 	}
 	if in.Changes, in.Since, err = g.judged(before.Commit, base, commit); err != nil {
-		return nil, "the landing's change cannot be read: " + err.Error()
+		return nil, nil, "the landing's change cannot be read: " + err.Error()
 	}
 	src.since = in.Since
 	in.BuildList = selectorBuildList(g, src, w, in.Changes)
@@ -464,11 +488,12 @@ func replan(ctx context.Context, w world, root string, cfg testimpact.Config, mo
 	for rule, level := range effective {
 		shared = shared.With(rule, level)
 	}
-	levels, _ := testimpact.ShadowLevels(in, testimpact.Select(in), shared, "", nil)
+	widest := testimpact.Select(in)
+	levels, _ := testimpact.ShadowLevels(in, widest, shared, "", nil)
 	if g.failed != nil {
-		return nil, "git gave no answer about a file of the landing: " + g.failed.Error()
+		return nil, nil, "git gave no answer about a file of the landing: " + g.failed.Error()
 	}
-	return &gateLevels{Effective: levels.Effective, Dropped: levels.Dropped, CombinedBy: levels.CombinedBy, Next: levels.Next}, ""
+	return &gateLevels{Effective: levels.Effective, Dropped: levels.Dropped, CombinedBy: levels.CombinedBy, Next: levels.Next}, selectionOf(0, widest).Picks, ""
 }
 
 // attributedEvidence returns, by rule, the failed tests attribute found to

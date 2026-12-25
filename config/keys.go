@@ -230,9 +230,14 @@ type trustKeys struct {
 	Mode    text            `yaml:"mode"`
 	Scope   text            `yaml:"scope"`
 	Ladders map[text][]text `yaml:"ladders"`
+	Common  trustCommonKeys `yaml:"common"`
 	Shared  trustSharedKeys `yaml:"shared"`
 	PR      trustPRKeys     `yaml:"pr"`
 	Checks  trustChecksKeys `yaml:"checks"`
+}
+
+type trustCommonKeys struct {
+	Share *int `yaml:"share"`
 }
 
 type trustSharedKeys struct {

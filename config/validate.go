@@ -811,6 +811,10 @@ func (v *validator) trust(t *trustKeys, cfg *testimpact.Config) {
 			trust.Ladders[rule] = v.ladder(key, t.Ladders[name], known)
 		}
 	}
+	trust.Common.Share = v.count("trust.common.share", t.Common.Share, 1, trust.Common.Share)
+	if trust.Common.Share > 100 {
+		v.refuse("trust.common.share", "is %d: it is a share of the tests in percent, at most 100", trust.Common.Share)
+	}
 	s := t.Shared
 	n := s.Narrow
 	trust.Shared.Narrow.Window = v.count("trust.shared.narrow.window", n.Window, 1, trust.Shared.Narrow.Window)

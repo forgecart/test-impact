@@ -485,8 +485,11 @@ type Trust struct {
 	// Ladders are the levels each rule may take, widest first, by rule: the
 	// first is the widest of the rule's ladder (Rules), and the last is the
 	// floor, below which no level narrows it. One level locks the rule at
-	// its widest; a rule Ladders leaves out is locked so.
+	// its widest; a rule Ladders leaves out is locked so, and RuleCommon is
+	// then not judged at all (Rules).
 	Ladders map[RuleID][]string
+	// Common says which code the rule common takes for common.
+	Common CommonTrust
 	// Shared is what moves the level that every pull request shares: only
 	// recordings of every test after a landing (full runs).
 	Shared SharedTrust
@@ -495,6 +498,13 @@ type Trust struct {
 	// Checks are what a failed test of a gate run is checked by before it
 	// counts as the pull request's own.
 	Checks TrustChecks
+}
+
+// CommonTrust says which code the rule common takes for common.
+type CommonTrust struct {
+	// Share is how many of the map's tests have to execute a function for it to
+	// be common, in percent, 1 to 100; 0 stands for NeutralCommonShare.
+	Share int
 }
 
 // SharedTrust is what moves the shared level of a rule.
@@ -624,7 +634,32 @@ const (
 	NeutralCooldown = 7 * 24 * time.Hour
 	// NeutralRerun is how often a failed pick runs again.
 	NeutralRerun = 1
+	// NeutralCommonShare is how many of the map's tests execute common code, in
+	// percent.
+	NeutralCommonShare = 20
 )
+
+// Rules returns the rules that the config judges, as the package's Rules does:
+// every rule but RuleCommon, and that one too where Ladders names it. A version
+// that does not know a rule sets a level file aside that names it, so a
+// repository names RuleCommon once each of its branches has a version that
+// knows it.
+func (t Trust) Rules() []Ladder {
+	return slices.DeleteFunc(Rules(), func(l Ladder) bool { return !t.judges(l.Rule) })
+}
+
+// judges reports whether the config judges a rule (Rules).
+func (t Trust) judges(rule RuleID) bool {
+	return rule != RuleCommon || len(t.Ladders[rule]) > 0
+}
+
+// commonShare is Common.Share, or the neutral value where it says none.
+func (t Trust) commonShare() int {
+	if t.Common.Share == 0 {
+		return NeutralCommonShare
+	}
+	return t.Common.Share
+}
 
 // Ladder returns the levels a rule may take, widest first: those of
 // Ladders, or the rule locked at its widest where Ladders leaves it out;

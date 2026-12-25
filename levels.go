@@ -62,6 +62,13 @@ const (
 	// names it: at its widest it follows the declarations that name it in
 	// turn, to the end.
 	RuleDeclUses RuleID = "declUses"
+	// RuleCommon is a change of code that a large part of the tests execute,
+	// of which most of them learn the same: at its widest it reaches each of
+	// them (common.go). A version that does not know a rule sets a level file
+	// aside that names it, and this one came later than the others: it is
+	// judged, and stands in a level file, only where the config's
+	// trust.ladders names it (Trust.Rules).
+	RuleCommon RuleID = "common"
 )
 
 // Ladder is a rule's levels, widest first.
@@ -80,11 +87,12 @@ var ladders = []Ladder{
 	{Rule: RuleRegistration, Levels: []string{"readers+probe", levelReaders, levelOnCall}},
 	{Rule: RuleStartup, Levels: []string{"every-linker", levelProbe}},
 	{Rule: RuleDeclUses, Levels: []string{"transitive", levelDirect}},
+	{Rule: RuleCommon, Levels: []string{"every", levelCover}},
 }
 
 // Rules returns every rule that has levels, each with the ladder of every
 // level this version knows, widest first, in the order a level set is
-// written in (Levels.String).
+// written in (Levels.String). Trust.Rules are those that a config judges.
 func Rules() []Ladder {
 	out := make([]Ladder, len(ladders))
 	for i, l := range ladders {
@@ -121,6 +129,9 @@ const (
 	// and is followed no further (usersOf). What it would reach further is
 	// still walked, withheld, so the level saves no selection time.
 	levelDirect = "direct"
+	// levelCover: of the tests that nothing but common code picks, those run
+	// that together execute what stands behind it (sampleCommon).
+	levelCover = "cover"
 )
 
 // LadderOf returns the ladder of every level this version knows of a rule,
@@ -147,7 +158,7 @@ func ladderOf(rule RuleID) []string {
 // no level of its rule's ladder is read as the widest too; ParseLevels
 // refuses one.
 type Levels struct {
-	Sometimes, Stale, Registration, Startup, DeclUses string
+	Sometimes, Stale, Registration, Startup, DeclUses, Common string
 }
 
 // field returns the place of a rule's level in l; nil for a rule this
@@ -164,6 +175,8 @@ func (l *Levels) field(rule RuleID) *string {
 		return &l.Startup
 	case RuleDeclUses:
 		return &l.DeclUses
+	case RuleCommon:
+		return &l.Common
 	}
 	return nil
 }
@@ -375,7 +388,8 @@ type PlanLevels struct {
 	// Shared are the levels of the file, Own the pull request's own level
 	// (plan -own; nil without it), and Effective those the plan is judged
 	// at: the wider of Shared and Own, rule by rule (Wider), with no rule
-	// narrower than its floor. Each names every rule.
+	// narrower than its floor. Each names every rule that the config judges
+	// (Trust.Rules).
 	Shared    map[RuleID]string `json:"shared"`
 	Own       map[RuleID]string `json:"own,omitempty"`
 	Effective map[RuleID]string `json:"effective"`
@@ -395,8 +409,9 @@ type PlanLevels struct {
 	// Dropped are the tests, each "<package> <name>", that the plan at the
 	// widest levels picks and the effective levels do not, by the rule
 	// that owns each: the one rule that, put back to its widest alone,
-	// picks the test again. A test that no rule picks again so, or more
-	// than one does, goes under Combined. Sorted.
+	// picks the test again, and not merely for the sample of the rule common.
+	// A test that no rule picks again so, or more than one does, goes under
+	// Combined. Sorted.
 	Dropped map[string][]string `json:"dropped,omitempty"`
 	// CombinedBy are, for each test under Combined, the rules that left it
 	// out together: those that each pick it again put back alone, or,
@@ -536,10 +551,10 @@ func judgeLevels(in Input, widest Plan, shared Levels, own *OwnLevels, problem s
 		judged = Wider(shared, own.Levels)
 	}
 	effective := trust.Clamp(judged)
-	levels = &PlanLevels{Mode: trust.Mode, Scope: trust.Scope, From: from, Shared: shared.byRule(), Effective: effective.byRule(), Problem: problem}
+	levels = &PlanLevels{Mode: trust.Mode, Scope: trust.Scope, From: from, Shared: trust.byRule(shared), Effective: trust.byRule(effective), Problem: problem}
 	if own != nil {
 		ownFrom := own.From
-		levels.Own, levels.OwnFrom = own.Levels.byRule(), &ownFrom
+		levels.Own, levels.OwnFrom = trust.byRule(own.Levels), &ownFrom
 	}
 	if levels.Mode == "" {
 		levels.Mode = TrustOff
@@ -577,9 +592,12 @@ func judgeLevels(in Input, widest Plan, shared Levels, own *OwnLevels, problem s
 			if effective.Of(ladder.Rule) == ladder.Levels[0] {
 				continue
 			}
-			back := pickSet(at(effective.With(ladder.Rule, ladder.Levels[0])))
+			wider := at(effective.With(ladder.Rule, ladder.Levels[0]))
+			back := pickSet(wider)
 			for _, id := range dropped {
-				if back[id] {
+				// Where the wider rule picks a test of common's sample, the
+				// sample may take another test for it: common left that one out.
+				if back[id] && !wider.sampled[id] {
 					owners[id] = append(owners[id], ladder.Rule)
 				}
 			}
@@ -605,7 +623,7 @@ func judgeLevels(in Input, widest Plan, shared Levels, own *OwnLevels, problem s
 			levels.CombinedBy[id] = by
 		}
 	}
-	for _, ladder := range ladders {
+	for _, ladder := range trust.Rules() {
 		place := slices.Index(ladder.Levels, effective.Of(ladder.Rule))
 		if place+1 >= len(ladder.Levels) {
 			continue
@@ -620,6 +638,15 @@ func judgeLevels(in Input, widest Plan, shared Levels, own *OwnLevels, problem s
 		levels.Next[ladder.Rule] = n
 	}
 	return levels, plan, selections
+}
+
+// byRule returns the level that l gives each rule the config judges, by rule.
+func (t Trust) byRule(l Levels) map[RuleID]string {
+	out := map[RuleID]string{}
+	for _, ladder := range t.Rules() {
+		out[ladder.Rule] = l.Of(ladder.Rule)
+	}
+	return out
 }
 
 // byRule returns the level of every rule, by rule.

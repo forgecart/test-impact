@@ -192,7 +192,7 @@ func TestPlanInShadowWithoutALevelFileJudgesEveryNextLevel(t *testing.T) {
 	if l == nil || l.Problem != "no level file was given (-levels)" || l.From != nil {
 		t.Fatalf("levels %+v, want the problem that no file was given", l)
 	}
-	for _, ladder := range testimpact.Rules() {
+	for _, ladder := range (testimpact.Trust{}).Rules() {
 		if l.Effective[ladder.Rule] != ladder.Levels[0] {
 			t.Errorf("effective %s = %q, want %q", ladder.Rule, l.Effective[ladder.Rule], ladder.Levels[0])
 		}
@@ -249,7 +249,7 @@ func TestPlanInShadowTakesOnlyALevelFileOfItsMapCommit(t *testing.T) {
 	for _, bad := range []struct{ text, why string }{
 		{"not json", "read the level file %s: "},
 		{strings.Replace(atFunction, `"function"`, `"block"`, 1), `the level file %s gives sometimes under "e2e" the level "block": its levels are package, function`},
-		{strings.Replace(atFunction, `"sometimes"`, `"flaky"`, 1), `the level file %s names the rule "flaky" under "e2e": the rules are sometimes, stale, registration, startup, declUses`},
+		{strings.Replace(atFunction, `"sometimes"`, `"flaky"`, 1), `the level file %s names the rule "flaky" under "e2e": the rules are sometimes, stale, registration, startup, declUses, common`},
 	} {
 		t.Run(bad.text, func(t *testing.T) {
 			t.Parallel()

@@ -56,16 +56,18 @@ func Neutral() testimpact.Config {
 
 // neutralTrust is the trust section of a config that says nothing of it,
 // or leaves its keys out: mode off, levels per module, every rule locked at
-// its widest, and the neutral values of what moves a level.
+// its widest, but for the rule common, which is judged only where it is named
+// (testimpact.Trust.Rules), and the neutral values of what moves a level.
 func neutralTrust() testimpact.Trust {
 	ladders := map[testimpact.RuleID][]string{}
-	for _, l := range testimpact.Rules() {
+	for _, l := range (testimpact.Trust{}).Rules() {
 		ladders[l.Rule] = l.Levels[:1:1]
 	}
 	return testimpact.Trust{
 		Mode:    testimpact.TrustOff,
 		Scope:   testimpact.ScopeModule,
 		Ladders: ladders,
+		Common:  testimpact.CommonTrust{Share: testimpact.NeutralCommonShare},
 		Shared: testimpact.SharedTrust{
 			Narrow: testimpact.Narrow{
 				Window: testimpact.NeutralWindow, MaxReachMisses: testimpact.NeutralMaxReachMisses, FewRunners: testimpact.NeutralFewRunners,

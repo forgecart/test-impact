@@ -73,6 +73,11 @@ type reading struct {
 	// selection asked.
 	since *sinceRead
 	came  map[string]bool
+	// behind is what stands behind each file that the rule common asked about
+	// (behindOf), and imports what the Go files of each package import
+	// (importsIn).
+	behind  map[string]*behind
+	imports map[string]workspaceImports
 	// syntax keeps the Go files parsed last, and keySyntax those that were
 	// read for the keys of a keyed file.
 	syntax    *syntaxes
@@ -113,6 +118,7 @@ func newReading(in Input) *reading {
 		grew:     map[string]kept[bool]{},
 		nameUses: map[string]*nameUses{}, dbReaches: map[string]*dbReach{}, oldUses: map[string]map[int]string{}, counted: map[string]Input{},
 		openers: map[string]*openers{}, oldOpens: map[string]map[int]string{},
+		behind: map[string]*behind{}, imports: map[string]workspaceImports{},
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {
