@@ -158,6 +158,7 @@ The go command works them out from the machine's module cache, without the netwo
 Where that lacks a module, as it may lack one that the change adds, the go command is asked once more with the job's own `GOPROXY`, for two minutes at most.
 It is asked in a directory of its own that holds the module files alone, so your clone stays as it is.
 Where that fails too, the plan's reason has what the go command said both times.
+It is not asked once more where the `go.mod` of a module of the workspace names a branch, or a part of a version such as `v1.2`, in place of a version: the proxy would say what that is today, and not what it was when the map was recorded.
 A `go.mod` under one of your own `fullRun` paths always runs every test, unless the rule's `except` leaves it out, or the rule is marked `once` and an earlier or a later run is enough.
 
 Your rules are read after the built-in ones, in the order you list them.

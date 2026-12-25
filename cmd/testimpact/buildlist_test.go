@@ -250,6 +250,18 @@ func TestPlanJudgesModuleFilesByTheResolvedBuildList(t *testing.T) {
 			"its binary links the module example.com/driver, and its version went from v1.1.0 to v1.3.0",
 		},
 		{
+			// The go command would say what the branch is today, for both trees.
+			"such a module, beside one that the workspace requires by a branch",
+			func(c *clone) string {
+				branch := modOfN + "\nrequire example.com/extra trunk\n"
+				c.blobs[firstCommit+":libs/n/go.mod"] = branch
+				c.write("libs/n/go.mod", branch)
+				c.write("libs/m/go.mod", modOfM+"\nrequire example.com/unfetched v0.1.0\n")
+				return "M\x00libs/m/go.mod\x00"
+			},
+			testimpact.ModeFull, nil, "libs/m/go.mod changed: the versions of the tree under test could not be resolved without the network (go: module lookup disabled by GOPROXY=off), and the job's own GOPROXY is not asked: libs/n/go.mod does not parse, or names in place of a version what may be another by now, such as a branch",
+		},
+		{
 			"a machine that has fetched nothing yet",
 			func(c *clone) string {
 				unfetched := modOfN + "\nrequire example.com/unfetched v0.1.0\n"
@@ -752,6 +764,40 @@ func TestAModuleThatTheMachineLacksComesThroughTheJobsProxy(t *testing.T) {
 				t.Errorf("without the .info file: %v (%s), want %v", got, why, want)
 			}
 		})
+	}
+}
+
+// In the go.mod of a workspace's module the go command takes a branch, or a part
+// of a version, and asks the proxy what it is today. So the proxy is not asked
+// for such a tree: a test may link what it was when the map was recorded.
+func TestTheProxyIsNotAskedWhatABranchIsToday(t *testing.T) {
+	t.Parallel()
+	const dep = "module example.com/dep\n\ngo 1.24\n"
+	proxy, _ := fileProxy(t, map[string]string{"example.com/dep@v1.0.0": dep, "example.com/dep@v1.1.0": dep})
+	served := filepath.Join(filepath.FromSlash(strings.TrimPrefix(proxy, "file://")), "example.com", "dep", "@v")
+	for name, text := range map[string]string{"trunk.info": `{"Version":"v1.1.0","Time":"2026-01-01T00:00:00Z"}`, "list": "v1.0.0\nv1.1.0\n"} {
+		if err := os.WriteFile(filepath.Join(served, name), []byte(text), 0o600); err != nil {
+			t.Fatalf("write the proxy: %v", err)
+		}
+	}
+	started := &system{}
+	defer started.close()
+	job := cacheHolePrograms{system: started, env: []string{"GOSUMDB=off", "GOMODCACHE=" + t.TempDir(), "GOPROXY=" + proxy}}
+	for name, line := range map[string]string{
+		"a branch":              "require example.com/dep trunk\n",
+		"a part of a version":   "require example.com/dep v1\n",
+		"a branch in a replace": "require example.com/dep v1.0.0\n\nreplace example.com/dep => example.com/dep trunk\n",
+	} {
+		files := map[string][]byte{
+			"go.work":  []byte("go 1.24\n\nuse ./a\n"),
+			"a/go.mod": []byte("module example.com/a\n\ngo 1.24\n\n" + line),
+		}
+		if got, err := listModules(t.Context(), job, files, online); err != nil || !strings.HasSuffix(got["example.com/dep"].version, "v1.1.0") {
+			t.Errorf("%s: with the proxy the go command answers %v (%v), want what it is today: else there is nothing to refuse", name, got, err)
+		}
+		if got, why := resolveFiles(t.Context(), job, files, time.Minute); got != nil || !strings.Contains(why, ", and the job's own GOPROXY is not asked: a/go.mod ") {
+			t.Errorf("%s: resolved %v (%s), want no versions, and the proxy not asked", name, got, why)
+		}
 	}
 }
 

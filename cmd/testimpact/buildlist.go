@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 
 	"github.com/forgecart/test-impact"
 	"github.com/forgecart/test-impact/internal/fail"
@@ -330,12 +331,21 @@ func goInModules(ctx context.Context, programs programs, files map[string][]byte
 // fetch, within limit. The go.mod files that this fetches lie in the module
 // cache then, where the job's builds look for them, and the sums it notes go
 // into the directory of the question (goInModules), not into the tree.
+//
+// Not so where the go.mod of a module of the workspace names a branch, or the
+// like, in place of a version (moves). The proxy says which version that is
+// today, for either tree, and nothing says which it was when the map was
+// recorded.
 func resolveFiles(ctx context.Context, programs programs, files map[string][]byte, limit time.Duration) (modules map[string]resolved, why string) {
 	modules, err := listModules(ctx, programs, files, offline)
 	if err == nil {
 		return modules, ""
 	}
-	why = "without the network (" + printed(err) + "), nor with the job's own GOPROXY ("
+	why = "without the network (" + printed(err) + ")"
+	if file := moves(files); file != "" {
+		return nil, why + ", and the job's own GOPROXY is not asked: " + file + " does not parse, or names in place of a version what may be another by now, such as a branch"
+	}
+	why += ", nor with the job's own GOPROXY ("
 	asked, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	modules, err = listModules(asked, programs, files, online)
@@ -346,6 +356,29 @@ func resolveFiles(ctx context.Context, programs programs, files map[string][]byt
 		return nil, why + "no answer within " + limit.String() + ")"
 	}
 	return nil, why + printed(err) + ")"
+}
+
+// moves returns the go.mod of a module of the workspace that may name a version
+// by something that moves, such as a branch or v1.2, "" where none does. The go
+// command takes that there and in no other module file, not in go.work either.
+func moves(files map[string][]byte) string {
+	work, err := modfile.ParseWork("go.work", files["go.work"], nil)
+	if err != nil {
+		return "go.work"
+	}
+	asItStands := func(_, version string) (string, error) {
+		if module.CanonicalVersion(version) != version {
+			return "", fail.New(codeRead, version+" is no whole version")
+		}
+		return version, nil
+	}
+	for _, use := range work.Use {
+		file := path.Join(filepath.ToSlash(use.Path), "go.mod")
+		if _, err := modfile.Parse(file, files[file], asItStands); err != nil {
+			return file
+		}
+	}
+	return ""
 }
 
 // printed is what the go command printed as it failed, on one line. It prints
