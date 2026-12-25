@@ -210,3 +210,57 @@ func TestAKeyThatCamePicksEveryOlderRecordWhereATemplateReadsTheKeys(t *testing.
 	w.holds("a key came", map[string]string{"libs/text/data/app.json": withKey}, w.results(), recorded, landed,
 		[]string{"libs/shop TestSell"}, []string{"libs/page TestList", "libs/page TestSize", "libs/shop TestSell", "libs/text TestRules"})
 }
+
+// The code that asks for a new key may lie in the library that holds the file, in a
+// second library or in a program, each of a module of its own. A test with an older
+// record runs where one of its processes may hold that code: its test binary, or a
+// program that it may start now, of which its record knows nothing.
+func TestAKeyThatCamePicksTheOlderRecordsWhoseProcessesMayAskForIt(t *testing.T) {
+	t.Parallel()
+	const textPkg, words, program = fixturePrefix + "libs/text", fixturePrefix + "more/words", fixturePrefix + "apps/"
+	const kept, more = "text.Text(\"kept.f\")", "text.Text(\"more.f\")"
+	// asks is a function that answers something else once the file has the new key.
+	const asks = "func Word() string {\n\tif text.Has(\"beta.f\") {\n\t\treturn \"beta\"\n\t}\n\treturn " + kept + "\n}\n"
+	const asking = "func main() { os.Stdout.WriteString(Word()) }\n\n" + asks
+	returns := func(fn, call string) string { return "func " + fn + "() string { return " + call + " }\n" }
+	wants := func(test, call string) string {
+		return "func " + test + "(t *testing.T) {\n\tif got := " + call + "; got != \"F\" {\n\t\tt.Fatalf(\"got %q\", got)\n\t}\n}\n"
+	}
+	files := textFiles()
+	maps.Copy(files, map[string]string{
+		"go.work":     "go 1.27\n\nuse (\n\t./apps\n\t./libs\n\t./more\n)\n",
+		"apps/go.mod": "module " + fixturePrefix + "apps\n\ngo 1.27\n",
+		"more/go.mod": "module " + fixturePrefix + "more\n\ngo 1.27\n",
+		// This program asks for the key before the file has it.
+		"apps/early/main.go":     goFile("main", asking, "os", textPkg),
+		"more/words/words.go":    goFile("words", returns("Word", kept), textPkg),
+		"libs/till/till.go":      goFile("till", returns("Sell", kept), textPkg),
+		"libs/till/till_test.go": goFile("till", wants("TestSell", "Sell()"), "testing"),
+		"libs/desk/desk.go":      goFile("desk", returns("Title", kept)+"\n"+returns("Show", kept), textPkg),
+		"libs/desk/desk_test.go": goFile("desk", wants("TestTitle", "Title()")+"\n"+wants("TestShow", "Show()"), "testing"),
+	})
+	w := newRealWorkspace(t, files)
+	first, recorded := w.git("rev-parse", "HEAD"), w.record()
+	// starts is desk.go whose Show starts a program, and whose Title is another too.
+	starts := func(name string) string {
+		return goFile("desk", returns("Title", more)+"\nfunc Show() string {\n\tout, err := exec.Command(\"go\", \"run\", \""+program+name+"\").Output()\n\tif err != nil {\n\t\treturn err.Error()\n\t}\n\treturn string(out)\n}\n", "os/exec", textPkg)
+	}
+	sells := func(call string, imports ...string) string { return goFile("till", returns("Sell", call), imports...) }
+	const rules, sell, show = "libs/text TestRules", "libs/till TestSell", "libs/desk TestShow"
+	for _, c := range []struct {
+		name          string
+		landed        map[string]string
+		breaks, picks []string
+	}{
+		{"a program that no test starts", map[string]string{"apps/late/main.go": goFile("main", asking, "os", textPkg), "libs/till/till.go": sells(more, textPkg)}, nil, []string{rules}},
+		{"the package of the file", map[string]string{"libs/text/word.go": goFile("text", strings.ReplaceAll(asks, "text.", "")), "libs/till/till.go": sells("text.Word()", textPkg)}, []string{sell}, []string{show, "libs/desk TestTitle", rules, sell}},
+		{"a package that the code of a test imports since", map[string]string{"more/words/words.go": goFile("words", asks, textPkg), "libs/till/till.go": sells("words.Word()", words)}, []string{sell}, []string{rules, sell}},
+		{"a package that a test file alone imports since", map[string]string{"more/words/words.go": goFile("words", asks, textPkg), "libs/till/till_test.go": goFile("till", wants("TestSell", "words.Word()"), "testing", words)}, []string{sell}, []string{rules, sell}},
+		{"a program that landed, and that a test starts since", map[string]string{"apps/late/main.go": goFile("main", asking, "os", textPkg), "libs/desk/desk.go": starts("late")}, []string{show}, []string{show, rules}},
+		{"a program that stood, and that a test starts since", map[string]string{"libs/desk/desk.go": starts("early")}, []string{show}, []string{show, rules}},
+	} {
+		w.git("reset", "-q", "--hard", first)
+		landed := w.commit(c.landed)
+		w.holds("the key is asked for by "+c.name, map[string]string{"libs/text/data/app.json": withKey}, w.results(), recorded, landed, c.breaks, c.picks)
+	}
+}

@@ -52,10 +52,10 @@ import (
 //   - the tests of a package whose test files name the key, the same way;
 //   - where code that came after the map's commit names the key, a package
 //     or a function that a landing brought, the tests whose record is older
-//     than the code they run (namedSince) and that may run that code (mayRun);
-//     where a key came or went, or a landing changed the file too, the tests
-//     with an older record that executed a reader and may ask for it
-//     (keysSince).
+//     than the code they run (namedSince) and that may run that code (mayRun)
+//     or start another program now (startsNow); where a key came or went, or a
+//     landing changed the file too, the tests with an older record that
+//     executed a reader and may ask for it (keysSince).
 //
 // What named a key that went may have gone with it: the functions and the
 // test files are read for it at the map's commit too.
@@ -472,8 +472,8 @@ func (s *selection) namedSince(file string, came map[string]bool) []landedAsk {
 // for it all the same where their record is older than the code they run, each with
 // the reason. What a test asks for is read off the functions it executed: such a
 // test may ask for the key through a function that stood already, and that its record
-// does not hold (stale). Where the change only adds keys to the file, and names tell
-// which code may see one (unnamed), that code is looked for (newKeySeen).
+// does not hold (stale). Where the change takes no key away from the file, and names
+// tell which code may see one (unnamed), that code is looked for (newKeySeen).
 //
 // So it is for a value that the change edits in a file that a landing changed too
 // (keyReach.landed), of the tests that the landing's keys reach: one may take another

@@ -16,18 +16,20 @@ import (
 // A key that came to a keyed file, and the tests with a record older than their
 // code (keysSince). Code sees a key that the file did not have in two ways alone:
 // through a function that sees every key (KeyedEmbed.Every), and by its name. So
-// where all that a change does to the file is to add keys, such a test runs only
-// where its binary may hold code that uses such a function, or that names a key
-// that came (newKeySeen). So is a value that it edits, where the way of the test may
-// have changed with another key of the file (keysSince). That is read by name off the tree under test, every file
-// of every build, and errs wide. Of the test files of the test's own package only
-// what the test comes to by name counts (testReaders).
+// where a change takes no key away from the file, such a test runs only where one of
+// its processes, its test binary or a program that it started when it was recorded,
+// may hold code that uses such a function, or that names a key that the change adds
+// or edits (newKeySeen). That is read by name off the tree under test, every file of
+// every build, and errs wide. Of the test files of the test's own package only what
+// the test comes to by name counts (testReaders). What a program holds that the test
+// starts since a landing nothing says: where its code may start one now, it runs
+// (startsNow).
 //
 // A test that breaks in one of these ways is left out. A landing has it come to a
 // function of Every that runs without its name, and no recorded test did (unnamed),
 // or to one that sees every key and that Every does not list, as one that makes the
-// names of keys at run time. Or it reads the file by its name, or starts another
-// program that sees the key, and its record does not say so.
+// names of keys at run time. Or it reads the file by its name, or has a library from
+// outside the workspace start a program, and its record does not say so.
 
 // newKeySeen says how the test at place at may see a key that came to the file of
 // r, which of names, "" for no way: through code that one of its processes may hold

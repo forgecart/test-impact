@@ -1167,7 +1167,8 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 			}
 		}
 		// So may such a package, or a function that landed since, ask for a
-		// changed key of a keyed file, in a test that may run its code.
+		// changed key of a keyed file, in a test that may run its code: as far
+		// as is known, for nothing says what a program holds that it starts since.
 		if asks := once(s, "asked for since", c, func() []landedAsk { return s.namedSince(c.Path, came) }); len(asks) > 0 {
 			pickOlder(c.Path, func(at int) string {
 				for _, landed := range asks {
@@ -1175,7 +1176,6 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 						return "touches " + c.Path + ", " + landed.why
 					}
 				}
-				// What such a program holds nothing says.
 				if now := s.startsNow()[at]; now != "" {
 					return "touches " + c.Path + ", " + asks[0].why + ", and " + now
 				}
