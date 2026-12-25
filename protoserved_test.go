@@ -30,6 +30,7 @@ func TestATypeThatServesByHandRunsATestOfItsBinaryForANewRPC(t *testing.T) {
 	t.Parallel()
 	const connect, handler = deskGen + "/deskv1connect", "package b\n\nimport deskv1 \"example.com/repo/gen/desk/v1\"\n\n"
 	const place, cancel, track = "Place Place", "Cancel Cancel", "Track Cancel"
+	const answers = "type fake struct{ deskv1connect.UnimplementedOrderServiceHandler }\n\n"
 	binary := []string{"e2e/b TestServes"}
 	served := deskProto[:strings.Index(deskProto, "// OrderService")] + deskProto[strings.Index(deskProto, "message PlaceRequest"):]
 	const none, one = "service StockService {}\n", "service StockService {\n  rpc Count(CancelRequest) returns (CancelResponse);\n}\n"
@@ -55,6 +56,9 @@ func TestATypeThatServesByHandRunsATestOfItsBinaryForANewRPC(t *testing.T) {
 		{name: "it has each method that there was", desk: tracked, test: calls("fake", place, cancel), want: binary},
 		{name: "its pointer has", desk: tracked, test: calls("f *fake", place, cancel), want: binary},
 		{name: "an rpc takes another message", desk: deskEdit("rpc Place(PlaceRequest)", "rpc Place(CancelRequest)"), test: calls("fake", place, cancel), want: binary},
+		{name: "an rpc streams what it takes", desk: deskEdit("rpc Place(PlaceRequest)", "rpc Place(stream PlaceRequest)"), test: calls("fake", place, cancel), want: binary},
+		{name: "its own method hides the one of what answers every rpc, which takes another message", desk: deskEdit("rpc Place(PlaceRequest)", "rpc Place(CancelRequest)"), test: answers + calls("fake", place), want: binary},
+		{name: "it hides that of an rpc that streams what it takes", desk: deskEdit("rpc Place(PlaceRequest)", "rpc Place(stream PlaceRequest)"), test: answers + calls("fake", place), want: binary},
 		{name: "one returns another", desk: deskEdit("returns (PlaceResponse)", "returns (CancelResponse)"), test: calls("fake", place, cancel), want: binary},
 		{name: "one has another name", desk: deskEdit("rpc Place(", "rpc Order("), test: calls("fake", place, cancel), want: binary},
 		{name: "the file cannot be read", desk: deskProto + "?\n", test: calls("fake", place, cancel), want: binary},
@@ -76,7 +80,9 @@ func TestATypeThatServesByHandRunsATestOfItsBinaryForANewRPC(t *testing.T) {
 		{name: "it is an interface with one alone", desk: tracked, test: "type desk interface {\n\tPlace(context.Context, *deskv1.PlaceRequest) (*deskv1.PlaceResponse, error)\n}\n"},
 		{name: "its methods take something else", desk: tracked, test: "func (store) Place(ctx context.Context, sku string) error { return nil }\n\nfunc (store) Cancel(ctx context.Context, id string) error { return nil }\n"},
 		{name: "the change wrote the method", desk: tracked, test: calls("fake", place, cancel, track)},
-		{name: "it embeds the type that answers every rpc", desk: tracked, test: "type fake struct{ deskv1connect.UnimplementedOrderServiceHandler }\n\n" + calls("fake", place, cancel)},
+		{name: "it embeds the type that answers every rpc", desk: tracked, test: answers + calls("fake", place, cancel)},
+		{name: "it embeds that, and hides an rpc that is as it was", desk: deskEdit("rpc Place(PlaceRequest)", "rpc Place(CancelRequest)"), test: answers + calls("fake", cancel)},
+		{name: "it embeds that, and another rpc streams what it takes", desk: deskEdit("rpc Place(PlaceRequest)", "rpc Place(stream PlaceRequest)"), test: answers + calls("fake", cancel)},
 		{name: "it embeds the interface", desk: tracked, test: "type fake struct{ deskv1connect.OrderServiceClient }\n\n" + calls("fake", place, cancel)},
 		{name: "an rpc has another option, and a type has one method and embeds what has the other", desk: deskEdit("option deprecated = true;", "option deprecated = false;"), test: "type fake struct{ base }\n\n" + calls("fake", place)},
 		{name: "an rpc went, whose method does no harm", desk: deskEdit("  // Place places one.\n  rpc Place(PlaceRequest) returns (PlaceResponse);\n", ""), test: calls("fake", place, cancel)},

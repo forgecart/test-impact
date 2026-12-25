@@ -26,7 +26,8 @@ import (
 // such a type has a method for each rpc that was there, so it is found by these: it
 // is a type of the workspace that had them all, by itself or with what it embeds,
 // and lacks one by now. One that embeds a type or an interface generated for the
-// service has every method from that.
+// service has every method from that, but for an rpc that it has a method of its own
+// for: that one hides the other, and has the messages that the rpc had.
 //
 // The binaries that hold such a type are those that link its package, and that of
 // its package for one of a test file. A test of each shows whether it is built
@@ -89,7 +90,14 @@ func (s *selection) readServers(of *protoChange) handServers {
 			for service, calls := range had {
 				lacks := func(call protofile.Call) bool { return !t.serves(service, call) }
 				served := !slices.ContainsFunc(calls, lacks) || t.embeds && slices.ContainsFunc(calls, func(call protofile.Call) bool { return !lacks(call) })
-				if served && !t.generated[service] && (!readable || slices.ContainsFunc(now[service], lacks)) {
+				wants := func(call protofile.Call) bool {
+					_, own := t.methods[goTypeName([]string{call.Name})]
+					// That the method has another form where the rpc streams its
+					// messages by now, or did, does not show in their names.
+					streams := func(was protofile.Call) bool { return was.Name == call.Name && was.Streams != call.Streams }
+					return lacks(call) && !t.generated[service] || own && (lacks(call) || slices.ContainsFunc(calls, streams))
+				}
+				if served && (!readable || slices.ContainsFunc(now[service], wants)) {
 					servers[dir] = append(servers[dir], t)
 					break
 				}

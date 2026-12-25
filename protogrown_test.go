@@ -17,7 +17,7 @@ import (
 // listsNoMethods says of the fixture that no library which its binary links lists
 // the methods of a type.
 func listsNoMethods(in *testimpact.Input) {
-	in.Map.Methods = &testimpact.Methods{}
+	in.Map.Methods = &testimpact.Methods{Version: testimpact.MethodsVersion}
 	linked := []string{"fmt", "reflect", "text/template"}
 	for _, dir := range []string{deskGen, deskGen + "/deskv1connect", "gen/billing/v1", "libs/names", "libs/see"} {
 		linked = append(linked, "example.com/repo/"+dir)
@@ -41,6 +41,8 @@ func TestATestThatAsksForTheInterfaceOfAServiceSeesANewRPC(t *testing.T) {
 		{"it asks for twirp's", tracked, seeing("_, ok := to.(deskv1.OrderService); count(ok)"), "asks for OrderService"},
 		{"it asks for drpc's", tracked, seeing("_, ok := to.(deskv1.DRPCOrderServiceServer); count(ok)"), "asks for DRPCOrderServiceServer"},
 		{"an rpc takes another message", deskEdit("rpc Place(PlaceRequest)", "rpc Place(CancelRequest)"), seeing("_, ok := to.(deskv1connect.OrderServiceHandler); count(ok)"), handler},
+		{"an rpc streams what it takes", deskEdit("rpc Place(PlaceRequest)", "rpc Place(stream PlaceRequest)"), seeing("_, ok := to.(deskv1connect.OrderServiceHandler); count(ok)"), handler},
+		{"the file cannot be read", deskProto + "?\n", seeing("_, ok := to.(deskv1connect.ReturnServiceHandler); count(ok)"), "asks for ReturnServiceHandler"},
 
 		{"it asks for that of another service", tracked, seeing("_, ok := to.(deskv1connect.ReturnServiceHandler); count(ok)"), ""},
 		{"a message changed", shelf, seeing("_, ok := to.(deskv1connect.OrderServiceHandler); count(ok)"), ""},
@@ -80,6 +82,55 @@ func TestATestThatListsTheMethodsOfAServerSeesANewRPC(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			why := deskCase{desk: c.desk, more: map[string]string{seeFile: c.see}, change: listsNoMethods}.apart(t)
+			if (why != "") != (c.how != "") || !strings.Contains(why, c.how) {
+				t.Errorf("picked for %q, want %q", why, c.how)
+			}
+		})
+	}
+}
+
+// So is one that has the method for something that asks for it by its name. An
+// interface can have it that way only where the messages of the rpc were there.
+func TestATestThatMayAskForTheMethodOfANewRPCSeesIt(t *testing.T) {
+	t.Parallel()
+	const server = "type server struct{ deskv1connect.UnimplementedOrderServiceHandler }"
+	const tracks = "type tracks interface {\n\tTrack(context.Context, *connect.Request[deskv1.CancelRequest]) (*connect.Response[deskv1.CancelResponse], error)\n}"
+	parcel := deskEdit("  // Place places one.\n", "  rpc Track(TrackRequest) returns (CancelResponse);\n", "message Rest {}", "message Rest {}\n\nmessage TrackRequest {}")
+	serves, asks := seeing("serve(server{})", server), seeing("_, ok := any(server{}).(tracks); count(ok)", server, tracks)
+	reader := testimpact.MethodsVersion
+	for _, c := range []struct {
+		name, desk, see string
+		// was is the proto file at the map's commit, deskProto where it is "",
+		// methods what the map says of the code outside the workspace, and landed
+		// what changed since the map.
+		was     string
+		methods *testimpact.Methods
+		landed  map[string]fileEdit
+		how     string
+	}{
+		{name: "an interface has it", desk: tracked, see: asks, methods: &testimpact.Methods{Version: reader}, how: seeFile + " asks for a method of that name"},
+		{name: "it is looked up", desk: parcel, see: seeing(`count(reflect.ValueOf(server{}).MethodByName("Track").IsValid())`, server), methods: &testimpact.Methods{Version: reader}, how: seeFile + " looks a method of that name up"},
+		{name: "a library may ask", desk: tracked, see: serves, methods: &testimpact.Methods{Version: reader, Names: []string{"Track"}}, how: "code outside the repository may ask for a method of that name"},
+		{name: "nobody knows what the libraries ask for", desk: parcel, see: serves, how: "the map does not say"},
+		{name: "another reader read them", desk: parcel, see: serves, methods: &testimpact.Methods{Version: reader + 1}, how: "the map does not say"},
+		{name: "others may be linked since", desk: parcel, see: serves, methods: &testimpact.Methods{Version: reader}, landed: map[string]fileEdit{"go.mod": {"module example.com/repo\n", "module example.com/repo\n\ngo 1.30\n"}}, how: "go.mod changed since the map's commit"},
+		{name: "the file could not be read, and has a service without an rpc", was: deskProto + "?\n", desk: deskProto + "service StockService {}\n", see: seeing("count(reflect.TypeOf(server{}).NumMethod())", "type server struct{ deskv1connect.UnimplementedStockServiceHandler }"), methods: &testimpact.Methods{Version: reader}, how: "another method for each rpc that did"},
+
+		{name: "the interface has a message of its own for it", desk: parcel, see: asks, methods: &testimpact.Methods{Version: reader}},
+		{name: "a library that may ask knows no message that came", desk: parcel, see: serves, methods: &testimpact.Methods{Version: reader, Names: []string{"Track"}}},
+		{name: "another method is looked up", desk: tracked, see: seeing(`count(reflect.ValueOf(server{}).MethodByName("Place").IsValid())`, server), methods: &testimpact.Methods{Version: reader}},
+		{name: "nobody knows, and it has none of the types", desk: tracked, see: seeing("count(name)")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			more := map[string]string{seeFile: c.see}
+			if c.was != "" {
+				more[deskFile] = c.was
+			}
+			why := deskCase{desk: c.desk, more: more, landed: c.landed, change: func(in *testimpact.Input) {
+				listsNoMethods(in)
+				in.Map.Methods = c.methods
+			}}.apart(t)
 			if (why != "") != (c.how != "") || !strings.Contains(why, c.how) {
 				t.Errorf("picked for %q, want %q", why, c.how)
 			}

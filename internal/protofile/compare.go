@@ -129,8 +129,11 @@ func (f File) Undeclared() File {
 }
 
 // Call is an rpc: its name, and the names of its request and its response without
-// what they are declared in.
-type Call struct{ Name, Request, Response string }
+// what they are declared in. Streams says of each of the two whether it is a stream.
+type Call struct {
+	Name, Request, Response string
+	Streams                 [2]bool
+}
 
 // Calls returns the rpcs of each service that the file declares.
 func (f File) Calls() map[string][]Call {
@@ -141,7 +144,10 @@ func (f File) Calls() map[string][]Call {
 			out[service] = []Call{}
 		case "rpc":
 			request, response := d.ends()
-			out[service] = append(out[service], Call{Name: d.Path[1], Request: lastName(request), Response: lastName(response)})
+			out[service] = append(out[service], Call{
+				Name: d.Path[1], Request: lastName(request), Response: lastName(response),
+				Streams: [2]bool{slices.Contains(request, "stream"), slices.Contains(response, "stream")},
+			})
 		}
 	}
 	return out

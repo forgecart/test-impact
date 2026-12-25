@@ -4,7 +4,9 @@
 package testimpact
 
 import (
+	"cmp"
 	"go/ast"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -26,30 +28,59 @@ import (
 //     more (inHand.asks).
 //   - It lists the methods of a type that embeds the one that answers. For that
 //     type the method came as one does that is written there, and the tests see it
-//     that would see such a one (listsRPCs, usersWhoList). That an interface of the
-//     workspace has a method of the rpc's name is no reason: it has it with a
-//     request of its own, or with one that came with the rpc and that no code
-//     names yet.
+//     that would see such a one (listsRPCs, usersWhoList).
+//   - It asks a value for a method of that name, by an interface written by hand or
+//     by reflection. An interface can have that very method only where the rpc takes
+//     and returns messages that were there: one that came with it no code names yet.
+//     So the name counts for such an rpc alone, beside one that is looked up as a
+//     text (askedByName).
 //
 // A binary that such a type keeps from being built is found apart (protoserved.go).
 
+// grownCall is an rpc that came, went, or takes or returns something else, by its
+// method. known is set where each of its messages may have been there before, in the
+// file or in another one.
+type grownCall struct {
+	method string
+	known  bool
+}
+
 // regrown returns the services of a changed proto file that have other rpcs than
 // they had, by their names in Go, each with those that came, went, or take or
-// return something else; with all of them where that cannot be told.
-func (s *selection) regrown(of *protoChange) map[string][]string {
-	is, readable := protofile.File{}, true
-	if src := s.judged(of.file); src != nil {
-		is, readable = protofile.Parse(src)
+// return something else; every service with all of them where a version of the file
+// cannot be read.
+func (s *selection) regrown(of *protoChange) map[string][]grownCall {
+	var versions []protofile.File
+	came, readable := map[string]bool{}, true
+	for at, src := range slices.Concat([][]byte{s.judged(of.file)}, s.former(of.file)) {
+		f, ok := protofile.Parse(src)
+		versions, readable = append(versions, f), readable && (ok || src == nil)
+		for _, d := range f.Declared() {
+			came[d.Path[len(d.Path)-1]] = at == 0
+		}
 	}
-	now, out := is.Calls(), map[string][]string{}
-	for _, src := range s.former(of.file) {
-		was, _ := protofile.Parse(src)
-		for service, calls := range was.Calls() {
-			for _, call := range slices.Concat(calls, now[service]) {
-				if !readable || !slices.Contains(calls, call) || !slices.Contains(now[service], call) {
-					name := goTypeName([]string{service})
-					out[name] = append(out[name], goTypeName([]string{call.Name}))
-				}
+	out := map[string][]grownCall{}
+	add := func(service string, calls []protofile.Call) {
+		if len(calls) == 0 && readable {
+			return
+		}
+		service = goTypeName([]string{service})
+		of := out[service]
+		for _, call := range calls {
+			of = append(of, grownCall{goTypeName([]string{call.Name}), !readable || !came[call.Request] && !came[call.Response]})
+		}
+		out[service] = of
+	}
+	now := versions[0].Calls()
+	for at, f := range versions {
+		for service, calls := range f.Calls() {
+			switch {
+			case !readable:
+				add(service, calls)
+			case at > 0:
+				add(service, slices.DeleteFunc(slices.Concat(calls, now[service]), func(call protofile.Call) bool {
+					return slices.Contains(calls, call) && slices.Contains(now[service], call)
+				}))
 			}
 		}
 	}
@@ -58,26 +89,44 @@ func (s *selection) regrown(of *protoChange) map[string][]string {
 
 // listsRPCs picks the tests that may see the methods of the types generated for
 // the services of a changed proto file, or of one that embeds them, where those
-// are others by now.
+// are others by now: every one that uses such a type where something that was there
+// asks for one of the methods by its name.
 func (s *selection) listsRPCs(of *protoChange) (reached bool) {
 	var types, methods []string
-	for service, rpcs := range s.regrown(of) {
+	why, grown := "", s.regrown(of)
+	for _, service := range slices.Sorted(maps.Keys(grown)) {
 		for _, kind := range serviceTypes {
 			types = append(types, service+kind, "Unimplemented"+service+kind)
 		}
-		methods = append(methods, rpcs...)
+		for _, call := range grown[service] {
+			methods, why = append(methods, call.method), cmp.Or(why, s.askedByName(call))
+		}
 	}
 	if len(types) == 0 {
 		return false
 	}
-	slices.Sort(types)
-	slices.Sort(methods)
-	methods = slices.Compact(methods)
-	// Beside the messages, or where connect's generator puts them.
-	for dir, pkg := range map[string]string{of.dir: of.pkg, path.Join(of.dir, of.pkg+"connect"): of.pkg + "connect"} {
-		reached = s.usersWhoList(dir, pkg, types, methods, of.file+" (another method for each rpc that did, for a test that may list the methods of a type or render a template that names one)") || reached
+	origin := of.file + " (another method for each rpc that did, for a test that may list the methods of a type or render a template that names one)"
+	// They stand beside the messages, or where connect's generator puts them.
+	for _, at := range [][2]string{{of.dir, of.pkg}, {path.Join(of.dir, of.pkg+"connect"), of.pkg + "connect"}} {
+		if why != "" {
+			reached = s.users(at[0], at[1], types, nil, origin+": "+why) || reached
+		} else {
+			reached = s.usersWhoList(at[0], at[1], types, methods, origin) || reached
+		}
 	}
 	return reached
+}
+
+// askedByName says what may ask for the method of an rpc by its name, "" where
+// nothing does.
+func (s *selection) askedByName(call grownCall) string {
+	if call.known {
+		return cmp.Or(s.askedOutside().names[folded(call.method)], s.askedFor(call.method))
+	}
+	if file := s.lookedUp()[call.method]; file != "" {
+		return file + " looks a method of that name up"
+	}
+	return ""
 }
 
 // asks says how an expression asks a value, or a type, for a generated interface

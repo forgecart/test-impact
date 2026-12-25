@@ -880,24 +880,10 @@ func (s *selection) readGain(dir, receiver, method string, pointer bool) string 
 	if _, why := s.standingFiles(); why != "" {
 		return why
 	}
-	const asks = " asks for a method of that name, by an interface type or by reflection"
-	selects := false
-	for _, w := range s.writersOf(method) {
-		selects = selects || w.how&asMember != 0
-		if w.how&asHead == 0 {
-			continue
-		}
-		read, ok := w.asks()
-		if !ok {
-			return w.path + " does not parse"
-		}
-		if read.names[method] {
-			return w.path + asks
-		}
+	if why := s.askedFor(method); why != "" {
+		return why
 	}
-	if file := s.lookedUp()[method]; file != "" {
-		return file + asks
-	}
+	selects := slices.ContainsFunc(s.writersOf(method), func(w writer) bool { return w.how&asMember != 0 })
 	g := s.gainerOf(dir, receiver)
 	if g.why != "" {
 		return g.why
@@ -1334,8 +1320,15 @@ func (s *selection) gained(dir, pkg string, methods []string, origin string) boo
 
 // usersWhoList picks those of the users of some types of the package in dir that
 // may see methods of the given names on them though nothing asks for one of that
-// name (methodReaders).
+// name (methodReaders): all of the users where nobody can tell which may.
 func (s *selection) usersWhoList(dir, pkg string, types, methods []string, origin string) (reached bool) {
+	why := s.askedOutside().why
+	if why == "" {
+		_, why = s.standingFiles()
+	}
+	if why != "" {
+		return s.users(dir, pkg, types, nil, origin+": "+why)
+	}
 	if readers := s.methodReaders(methods); readers != nil {
 		spread, notes := s.spread, s.notes
 		s.spread, s.within = map[string]bool{}, readers
@@ -1497,6 +1490,28 @@ func (s *selection) listers() map[int]bool {
 		}
 	}
 	return tests
+}
+
+// askedFor says which file of the workspace may ask for a method of that name,
+// "" where none does.
+func (s *selection) askedFor(method string) string {
+	const asks = " asks for a method of that name, by an interface type or by reflection"
+	for _, w := range s.writersOf(method) {
+		if w.how&asHead == 0 {
+			continue
+		}
+		read, ok := w.asks()
+		if !ok {
+			return w.path + " does not parse"
+		}
+		if read.names[method] {
+			return w.path + asks
+		}
+	}
+	if file := s.lookedUp()[method]; file != "" {
+		return file + asks
+	}
+	return ""
 }
 
 // lookedUp returns the methods that a file of the workspace may ask a value
