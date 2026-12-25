@@ -2136,6 +2136,16 @@ func (g *git) isAncestor(old, rev string) bool {
 	return err == nil
 }
 
+// mergeBase returns the best common ancestor of the commits a and b. An
+// error is a pair without one, or git not answering.
+func (g *git) mergeBase(a, b string) (string, error) {
+	out, err := g.output("merge-base", a, b)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 // changes lists the files that differ between base and head, or between
 // base and the working tree with its untracked files when head is empty.
 // git is asked for the names as they are (-z): a name with a tab, a quote
@@ -3812,7 +3822,7 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	mode := flags.String("mode", "shadow", "the mode the jobs run in (the CI's mode: on or shadow)")
 	root := flags.String("root", ".", "workspace root")
 	configFile := configFlag(flags)
-	base := flags.String("base", "", "with -head: judge the job of each Go module's project by the change from this commit")
+	base := flags.String("base", "", "with -head: judge the job of each Go module's project by the change from this commit, or from its merge base with head when head does not hold it")
 	head := flags.String("head", "", "the commit under test, checked out in the working tree")
 	maps := flags.String("maps", "", "the directory of the modules' maps, for what a module was built with when recorded and how much of that the repository held")
 	candidates := flags.Bool("candidates", false, "print the directories of the Go modules whose job the change may leave out, one a line, and nothing else: the modules a plan is worth making for")
@@ -3893,8 +3903,11 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 				if err := config.Resolve(cfg, (&trees{git: g, root: *root, head: *head, cfg: cfg}).New); err != nil && g.failed == nil {
 					return err
 				}
-				reached = newReach(cfg, g, *root, *base, *head, *maps, dirs)
-				other := provenBy(g, cfg, *proven, *trunk, *base, *head)
+				reached = newReach(cfg, g, *root, *base, *head, *maps, dirs, stderr)
+				// What an earlier commit answers for is asked of the change
+				// that is judged: a head on an older trunk than that commit
+				// lacks what the commit was tested with.
+				other := provenBy(g, cfg, *proven, cmp.Or(*trunk, *base), reached.src.base, *head)
 				if *later {
 					other = laterBy(*base)
 				}
