@@ -211,22 +211,8 @@ type unlistedSource struct{ source }
 
 func (unlistedSource) List() ([]string, bool) { return nil, false }
 
-// plan plans the case; the plan picks tests. One that runs only to show whether a
-// type written by hand still serves a service of the changed proto file is left
-// out: protohand_test.go asks for it.
+// plan plans the case; the plan picks tests.
 func (c protoCase) plan(t *testing.T) (picked []string, reasons map[string]string, notes []string) {
-	t.Helper()
-	plan := c.whole(t)
-	plan.Picks = slices.DeleteFunc(plan.Picks, func(pick testimpact.Pick) bool { return strings.Contains(pick.Reason, handWritten) })
-	picked, reasons = picksOf(t, plan)
-	return picked, reasons, plan.Notes
-}
-
-// handWritten is what the reason of such a pick says.
-const handWritten = "a type written by hand that serves a service of "
-
-// whole plans the case, with every test it picks.
-func (c protoCase) whole(t *testing.T) testimpact.Plan {
 	t.Helper()
 	cfg := fixtureConfig(t)
 	cfg.Generated.Proto.Root = protoRoot
@@ -282,7 +268,9 @@ func (c protoCase) whole(t *testing.T) testimpact.Plan {
 	if c.unlisted {
 		in.Source = unlistedSource{source{old: old, updated: updated}}
 	}
-	return selectPlan(t, in)
+	plan := selectPlan(t, in)
+	picked, reasons = picksOf(t, plan)
+	return picked, reasons, plan.Notes
 }
 
 func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {

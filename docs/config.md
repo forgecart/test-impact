@@ -748,8 +748,8 @@ Generated code and what it is generated from.
 - the tests that name the variable the generated code declares for the file's descriptor, directly or through a helper of their test files;
 - of the other tests that executed code generated from the file, or from another `.proto` file that the change touches (the package its `go_package` names, the registration every process runs left out), and of the others of a package with such a helper, those that can meet what changed without executing its code;
 - of the tests that executed none of the code generated from the file, those that have what it declares at hand and can meet by that what changed, and those that opened what is generated from it (both below);
-- one test more where code may not compile and none runs that would show it: one that links the generated code; one of each package of which a test executed code of the file, where something of the file went or is another, or a service has other rpcs; and one of each binary that links the interfaces of its services, where the rpcs of one changed: a type written by hand that serves the service, or stands in for it in a test, lacks a method then.
-  That package is the one connect's generator writes (`<name>connect`), where the map has it, and the one `go_package` names, where the map does not or shows other generated code there, such as gRPC's.
+- one test more where code may not compile and none runs that would show it: one that links the generated code; one of each package of which a test executed code of the file, where something of the file went or is another, or a service has other rpcs; and one of each binary that holds a type written by hand which served one of its services, or stood in for it in a test, and lacks a method since an rpc came, or takes or returns another message.
+  Such a type is told by its methods: it has one for each rpc that the service had, by itself or with what it embeds, and does not embed a type or an interface that was generated for the service.
 
 A test can meet what changed without executing its code where it executed a function, or its test files hold one, that
 

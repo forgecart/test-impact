@@ -619,8 +619,7 @@ func (s *selection) packagesThatRan(funcs []int) map[string]bool {
 // runs of each package of which some executed code generated from the file. A
 // type written by hand that serves a service with other rpcs, or stands in for
 // it, may stand in a binary none of whose tests executed such code: there one runs
-// of each that links the package of the service's interfaces, whatever else
-// changed in the file (unserved). A narrower level takes a test that the widest
+// of each that holds such a type, whatever else changed in the file (unserved). A narrower level takes a test that the widest
 // one picks, where it picks any.
 func (s *selection) compileProtos(plan *Plan) {
 	for _, c := range s.protoReads {
@@ -641,14 +640,9 @@ func (s *selection) compileProtos(plan *Plan) {
 		} else if len(ran) > 0 {
 			shows[""], why[""] = s.ix.linkers[c.of.dir], "it is built with the code generated from "+c.of.file+", which changed, and no other test that is runs"
 		}
-		if s.unserved(c.of) {
-			for _, dir := range s.interfacesOf(c.of) {
-				for _, at := range s.ix.linkers[dir] {
-					name := s.in.Map.Tests[at].Package
-					shows[name] = append(shows[name], at)
-					why[name] = cmp.Or(why[name], "its binary links the package "+dir+", and a type written by hand that serves a service of "+c.of.file+", whose rpcs changed, or stands in for it may not compile, and no other test of the binary runs")
-				}
-			}
+		unserved, reasons := s.unserved(c.of)
+		for name, tests := range unserved {
+			shows[name], why[name] = append(shows[name], tests...), cmp.Or(why[name], reasons[name])
 		}
 		// The one of all comes last, for each of the others is one.
 		for _, name := range slices.Backward(slices.Sorted(maps.Keys(shows))) {

@@ -353,31 +353,15 @@ func TestADamagedFileIsComparedToo(t *testing.T) {
 	}
 }
 
-func TestWhoServesAServiceHasToBeWrittenAnewWhereItsCallsChanged(t *testing.T) {
+func TestTheRPCsOfAServiceAreNamedWithWhatTheyTakeAndReturn(t *testing.T) {
 	t.Parallel()
-	const place, cancel = "rpc Place(PlaceRequest) returns (PlaceResponse);", "rpc Cancel(CancelRequest) returns (CancelResponse) { option idempotency_level = IDEMPOTENT; }"
-	for _, c := range []struct {
-		name, updated string
-		want          bool
-	}{
-		{"nothing", ordersFile, false},
-		{"an rpc came", replaced(t, place, place+" rpc Track(CancelRequest) returns (CancelResponse);"), true},
-		{"one went", replaced(t, place, ""), true},
-		{"one has another name", replaced(t, "rpc Place(", "rpc Put("), true},
-		{"one takes another message", replaced(t, "Cancel(CancelRequest)", "Cancel(PlaceRequest)"), true},
-		{"one returns another", replaced(t, "returns (CancelResponse)", "returns (PlaceResponse)"), true},
-		{"one returns many", replaced(t, "returns (CancelResponse)", "returns (stream CancelResponse)"), true},
-		{"the service has another name", replaced(t, "service Orders {", "service Desk {"), true},
-		{"the service went", replaced(t, "service Orders {\n  option deprecated = false;\n  "+place+"\n  "+cancel+"\n}\n", ""), true},
-		{"the rpcs changed places", replaced(t, place+"\n  "+cancel, cancel+"\n  "+place), false},
-		{"an rpc has another option", replaced(t, "IDEMPOTENT", "NO_SIDE_EFFECTS"), false},
-		{"the service has another option", replaced(t, "deprecated = false", "deprecated = true"), false},
-		{"another service came", ordersFile + "service Returns { rpc Return(CancelRequest) returns (CancelResponse); }\n", false},
-		{"a message changed", replaced(t, "string id = 1;", "string key = 1;"), false},
-	} {
-		if got := protofile.Unserved(parse(t, ordersFile), parse(t, c.updated)); got != c.want {
-			t.Errorf("%s: %v, want %v", c.name, got, c.want)
-		}
+	f := parse(t, "syntax = \"proto3\";\npackage desk.v1;\nservice Desk {\n  option deprecated = true;\n  rpc Place(PlaceRequest) returns (.desk.v1.PlaceResponse);\n  rpc Watch(stream Order.Line) returns (stream google.protobuf.Empty) { option deprecated = true; }\n}\nservice Shelf {}\nmessage Order { message Line {} }\n")
+	want := map[string][]protofile.Call{
+		"Desk":  {{Name: "Place", Request: "PlaceRequest", Response: "PlaceResponse"}, {Name: "Watch", Request: "Line", Response: "Empty"}},
+		"Shelf": {},
+	}
+	if got := f.Calls(); !maps.EqualFunc(got, want, slices.Equal[[]protofile.Call]) {
+		t.Errorf("the rpcs are %v, want %v", got, want)
 	}
 }
 

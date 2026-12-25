@@ -35,9 +35,7 @@ import (
 //     runs the go command on a package that imports the generated code. Its record
 //     says of which directory of generated code it opened a file (readsGenerated).
 //   - In a type written by hand that serves one of the file's services or stands in
-//     for it. Where a service has other rpcs the type may lack a method of the
-//     generated interface, and no test of the binary is built. Any of them shows it
-//     (compileProtos).
+//     for it, and lacks a method since an rpc came (protoserved.go).
 //
 // Two ways are not seen. A library outside the workspace may read the registry of
 // its own accord, as a server's reflection service does. And code may look a
@@ -371,38 +369,4 @@ func (s *selection) readsGenerated(of *protoChange) bool {
 		}
 	}
 	return reached
-}
-
-// unserved reports whether a type written by hand that serves one of the services
-// of a changed proto file, or stands in for it, may lack a method of its interface
-// by now: a service went, or its rpcs have other names, requests or responses, or
-// the file has a service and does not say what became of it.
-func (s *selection) unserved(of *protoChange) bool {
-	of = s.asDeclared(of)
-	if of.whole != "" {
-		return slices.ContainsFunc(append(s.former(of.file), s.in.Source.New(of.file)), func(src []byte) bool {
-			f, ok := protofile.Parse(src)
-			return src != nil && !ok || slices.ContainsFunc(f.Declared(), func(d protofile.Declared) bool { return d.Kind == "service" })
-		})
-	}
-	versions := of.files[of.file]
-	return slices.ContainsFunc(versions[1:], func(was protofile.File) bool { return protofile.Unserved(was, versions[0]) })
-}
-
-// interfacesOf returns the packages that hold the generated interfaces of the
-// services of a proto file: the one that connect's generator writes under the
-// package of the messages, where the map has it, and that package itself, where the
-// map does not or shows code of another generator in it, such as gRPC's.
-func (s *selection) interfacesOf(of *protoChange) []string {
-	under := path.Join(of.dir, of.pkg+"connect")
-	if _, ok := s.in.Map.Packages[under]; !ok {
-		return []string{of.dir}
-	}
-	if slices.ContainsFunc(s.ix.byDir[of.dir], func(at int) bool {
-		file, _ := splitKey(s.in.Map.Funcs[at])
-		return !s.protoSources().generates(file)
-	}) {
-		return []string{of.dir, under}
-	}
-	return []string{under}
 }

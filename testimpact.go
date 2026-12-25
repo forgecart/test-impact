@@ -179,9 +179,8 @@
 //   - it executed, or its test files hold, code that has what a changed .proto
 //     file declares at hand, by the registry of descriptors or by the file's, and
 //     asks for what changed; or it opened a file that may be generated from it;
-//     or it is the cheapest test of a binary that a type written by hand, which
-//     serves a service with other rpcs now, may keep from being built
-//     (protohand.go);
+//     or it is the cheapest test of a binary with a type written by hand that
+//     serves a service and lacks the method of a new rpc (protohand.go);
 //   - it executed a function that names a type which gained an exported
 //     method, as after any change of the type, where code that was there may
 //     see the method: an interface type or a lookup by reflection has its

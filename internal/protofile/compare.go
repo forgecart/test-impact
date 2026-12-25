@@ -128,30 +128,34 @@ func (f File) Undeclared() File {
 	return f
 }
 
-// Unserved reports whether the updated version of a file has other rpcs in a
-// service that the old one declares, by their names, requests and responses, or no
-// such service: what serves it, or stands in for it, has to be written anew.
-func Unserved(old, updated File) bool {
-	calls := func(f File) map[string][]string {
-		out := map[string][]string{}
-		for _, d := range f.Declared() {
-			switch service := d.Path[0]; d.Kind {
-			case "service":
-				out[service] = []string{"service"}
-			case "rpc":
-				out[service] = append(out[service], strings.Join(d.Statement.Tokens, " "))
-				slices.Sort(out[service])
-			}
-		}
-		return out
-	}
-	is := calls(updated)
-	for service, had := range calls(old) {
-		if !slices.Equal(had, is[service]) {
-			return true
+// Call is an rpc: its name, and the names of its request and its response without
+// what they are declared in.
+type Call struct{ Name, Request, Response string }
+
+// Calls returns the rpcs of each service that the file declares.
+func (f File) Calls() map[string][]Call {
+	out := map[string][]Call{}
+	for _, d := range f.Declared() {
+		switch service := d.Path[0]; d.Kind {
+		case "service":
+			out[service] = []Call{}
+		case "rpc":
+			request, response := d.ends()
+			out[service] = append(out[service], Call{Name: d.Path[1], Request: lastName(request), Response: lastName(response)})
 		}
 	}
-	return false
+	return out
+}
+
+// lastName returns the last word of the type among the words of an rpc's end:
+// "( stream desk.v1.Order.Line )".
+func lastName(words []string) string {
+	for _, word := range slices.Backward(words) {
+		if name := word[strings.LastIndexByte(word, '.')+1:]; name != "" && wordByte(name[0]) {
+			return name
+		}
+	}
+	return ""
 }
 
 // Same reports whether nothing differs but comments, spacing, and which of a

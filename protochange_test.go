@@ -721,7 +721,6 @@ func TestOneTestShowsWhatOnlyTheCompilerTells(t *testing.T) {
 	went := deskEdit("  string name = 1;\n", "")
 	speedier := deskEdit("SPEED_UNSPECIFIED = 0;", "SPEED_UNSPECIFIED = 0;\n  SPEED_FAST = 1;")
 	const built, used = "it is built with the code generated from " + deskFile + ", which changed, and no other test that is runs", "its package may use what " + deskFile + ", which changed, declares no more or in another way, and no other test of it runs"
-	const served = "its binary links the package " + deskGen + "/deskv1connect, and a type written by hand that serves a service of " + deskFile + ", whose rpcs changed, or stands in for it may not compile, and no other test of the binary runs"
 	for _, c := range []struct {
 		name, desk      string
 		sometimes, none bool
@@ -733,7 +732,7 @@ func TestOneTestShowsWhatOnlyTheCompilerTells(t *testing.T) {
 		{name: "a field that came, whose code one did", desk: came, want: map[string]string{"e2e/b TestShelf": ""}},
 		{name: "a value that is another", desk: deskEdit("SPEED_UNSPECIFIED = 0;", "SPEED_NONE = 0;"), want: map[string]string{"TestQuick": used, "e2e/b TestRest": used, "e2e/c TestRest": used}},
 		{name: "a field that went, whose code one executed", desk: went, want: map[string]string{"TestQuick": used, "e2e/b TestShelf": "", "e2e/c TestRest": used}},
-		{name: "an rpc that came", desk: deskEdit("  // Place places one.\n", "  rpc Track(CancelRequest) returns (CancelResponse);\n"), want: map[string]string{"TestQuick": used, "e2e/b TestRest": used, "e2e/c TestRest": used, "e2e/d TestNone": served}},
+		{name: "an rpc that came", desk: deskEdit("  // Place places one.\n", "  rpc Track(CancelRequest) returns (CancelResponse);\n"), want: map[string]string{"TestQuick": used, "e2e/b TestRest": used, "e2e/c TestRest": used}},
 		{name: "an rpc's option", desk: deskEdit("option deprecated = true;", "option deprecated = false;"), want: map[string]string{"TestQuick": built}},
 		{name: "a value that is another, of a file whose code none executed", desk: deskEdit("SPEED_UNSPECIFIED = 0;", "SPEED_NONE = 0;"), none: true},
 		{name: "one that came to such a file", desk: speedier, none: true},
