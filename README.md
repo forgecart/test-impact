@@ -406,6 +406,7 @@ Notes:
 
   A method with a common name (`Name`, `Close`, `String`) stays a change of the type nearly everywhere, for some library asks for one.
   And a test whose binary links a library that lists the methods of a type, as `testify/suite`, `gomock` and `go-cmp` do, counts as one that may see any.
+  So does one that executed code of the repository which calls a `Method` or a `Methods` in the way reflect's are called, or, in a file that imports `reflect`, takes one as a value, unless the file shows that it is another: the `Method` of an `*http.Request`, say, or a function of a package that the file imports.
 - A package's first import of one that its test binaries link already has the package start later, after another's `init` that it came before. A test that tells the order of the two is not picked for it.
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.
 - A pass with other build tags or environment variables is seen only where the config declares it as a variant.
