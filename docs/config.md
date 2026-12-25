@@ -651,9 +651,10 @@ A package of which the tree lacks generated code stands for the use of each func
 
 Where names do not tell, every such test runs, as for a key that went: the tree under test has no such function of `every`, or it is an `init` function; or a recorded test came to one and executed nothing that names it.
 
-A test with an older record is missed where a landing has it read the file by its name, start a program that sees the key by a library from outside the workspace or by generated code that the tree lacks, or come to
+A test with an older record is missed where a landing has it read the file by its name, or come to
 
 - code that sees every key and that `every` does not list;
+- a program that sees the key and that no code of its own binary starts: a library from outside the workspace does, generated code that the tree lacks, or a program that the test started before;
 - a function of `every` without its name (by reflection, in a template, or as a method that a library or generated code calls), where no recorded test did.
 
 ### `build`

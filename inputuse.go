@@ -526,8 +526,9 @@ func (s *selection) opensNow(file string) map[int]string {
 
 // startsNow says the same of the test at place at and of code of another binary, which
 // it may start now and which its record does not show: "" at once, with nothing read of
-// what landed, where no text of its own binary starts any. What code starts that the
-// tree lacks, or a library from outside the workspace, is not seen.
+// what landed, where no text of its own binary starts any. What a library from outside
+// the workspace starts, code that the tree lacks, or a program that the test started
+// before, is not seen.
 func (s *selection) startsNow(at int) string {
 	src, dir := s.in.Source, s.in.Map.Tests[at].Package
 	holds := func(kind, dir string, files func(dir string) []string) bool {
