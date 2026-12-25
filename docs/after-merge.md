@@ -54,6 +54,7 @@ A job may die or never start. Its tests have not run, and nothing says that they
 |---|---|
 | a job gave no file, or was stopped before a test ran | `merge` and `backstop` name the tests as *not judged*, with the reason. The map says that not every test ran. The next run counts the landings from the last run in which every test did. `levels` takes the run for no evidence |
 | no job at all gave a file | `merge` fails and writes no map: the map before stays the newest |
+| every test was to be recorded, and one of the jobs gave no file | the same, and the next run records every test again. In a map without the tests of that job, each of them would be new to every plan, which picks new tests |
 | a package does not build, or `go vet` refuses it | each of its tests failed. The other packages run |
 | a test ends the process: a panic, `os.Exit`, the time limit | the test failed, also where another one failed before it started. Those that had not run yet run again without it |
 | a test fails, and the process ends while others run beside it | that test failed. Nothing says which of them ended the process, so the others run again without it, and that run counts |

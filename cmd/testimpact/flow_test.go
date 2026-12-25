@@ -1459,6 +1459,89 @@ func TestMergeOfEveryTestWithoutAShardWritesNoMap(t *testing.T) {
 	}
 }
 
+// A recording of every test of which a shard is lost writes no map either: each
+// test of that shard would be one the map does not hold, which every plan
+// selects, and the next recording of every test would be put off. It is lost
+// where the plan says that the plain pass has more shards than there are: a
+// variant's shards stand for none of these, and where no plan says how many
+// there are, none is known to be missing.
+func TestMergeOfEveryTestWithAShardLostWritesNoMap(t *testing.T) {
+	t.Parallel()
+	const two, some = `"mode": "full", "shards": [0, 1]`, `"mode": "picked", "picks": [{"Package": "e2e/a", "Name": "TestF"}, {"Package": "e2e/a", "Name": "TestG"}], "shards": [0, 1]`
+	shardOf := func(variant string, tests ...string) *testimpact.Map {
+		var recorded []testimpact.Recorded
+		for _, name := range tests {
+			recorded = append(recorded, testimpact.Recorded{Test: testimpact.Test{Package: "e2e/a", Name: name, Passed: true}, Funcs: []string{"libs/p/p.go#F"}})
+		}
+		m := testimpact.Build(secondCommit, "e2e", nil, recorded, map[string]testimpact.Package{"e2e/a": {Imports: []string{"libs/p"}}, "libs/p": {}})
+		m.Variant = variant
+		return m
+	}
+	first, second, none := shardOf("", "TestF"), shardOf("", "TestG"), shardOf("")
+	proxied, more := shardOf("proxy", "TestF"), shardOf("proxy", "TestG")
+	for _, c := range []struct {
+		name string
+		// plan is what the plan says beside its module; "" for no plan.
+		plan   string
+		shards []*testimpact.Map
+		// lost is what merge says when it writes no map; else held are the
+		// tests the map holds.
+		lost string
+		held []string
+	}{
+		{name: "both shards are there", plan: two, shards: []*testimpact.Map{first, second}, held: []string{"TestF", "TestG"}},
+		{name: "one of them holds no test", plan: two, shards: []*testimpact.Map{first, none}, held: []string{"TestF"}},
+		{name: "one is lost", plan: two, shards: []*testimpact.Map{first}, lost: "of the 2 shards of a recording of every test only 1 are there"},
+		{name: "one is lost, and a variant's is there", plan: two, shards: []*testimpact.Map{first, proxied}, lost: "of the 2 shards of a recording of every test only 1 are there"},
+		{name: "only a variant's are there", plan: two, shards: []*testimpact.Map{proxied, more}, lost: "of the 2 shards of a recording of every test only 0 are there"},
+		{name: "a variant's is there beside both", plan: two, shards: []*testimpact.Map{first, second, proxied}, held: []string{"TestF", "TestG"}},
+		{name: "one of a recording of what a landing reaches is lost", plan: some, shards: []*testimpact.Map{first}, held: []string{"TestF"}},
+		{name: "the plan does not say how many there are", plan: `"mode": "full"`, shards: []*testimpact.Map{first}, held: []string{"TestF"}},
+		{name: "there is no plan", shards: []*testimpact.Map{first}, held: []string{"TestF"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, before := twoTests(t)
+			out := filepath.Join(t.TempDir(), "map.json.gz")
+			args := []string{"merge", "-root", r.root, "-previous", r.writeMap("before", before), "-out", out}
+			if c.plan != "" {
+				plan := filepath.Join(t.TempDir(), "plan.json")
+				if err := os.WriteFile(plan, []byte(`{"module": "e2e", `+c.plan+`}`), 0o600); err != nil {
+					t.Fatalf("write the plan: %v", err)
+				}
+				args = append(args, "-plan", plan)
+			}
+			for i, shard := range c.shards {
+				args = append(args, r.writeMap(strconv.Itoa(i), shard))
+			}
+			err := r.do(io.Discard, args...)
+			if c.lost != "" {
+				if !fail.Has(err, codeRead) || !strings.Contains(err.Error(), c.lost+": no map is written, and the map before stays the newest") {
+					t.Errorf("merge: %v, want %s for %q", err, codeRead, c.lost)
+				}
+				if _, err := os.Stat(out); err == nil {
+					t.Error("merge wrote a map")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("merge: %v", err)
+			}
+			m, problem := readMap(out)
+			if m == nil {
+				t.Fatalf("read the map: %s", problem)
+			}
+			var held []string
+			for _, test := range m.Tests {
+				held = append(held, test.Name)
+			}
+			if !slices.Equal(held, c.held) {
+				t.Errorf("the map holds %q, want %q", held, c.held)
+			}
+		})
+	}
+}
+
 // Tests that are no Go tests: each ran against a Go program whose coverage
 // profile says what it executed. The map made of them answers a plan like
 // any other, with the tests named to it.

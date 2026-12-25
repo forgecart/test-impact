@@ -389,8 +389,8 @@ type Map struct {
 	// RanCommit is the commit every test last ran together on, some of them
 	// recorded and the others plainly (testimpact plan -rest and run -rest):
 	// the landings after it are those a failed test of the next run may be
-	// of. It is older than FullCommit where a shard of that recording was
-	// lost. Empty in a map whose tests never ran plainly: FullCommit then
+	// of. It is older than FullCommit where a test of that recording has no
+	// result. Empty in a map whose tests never ran plainly: FullCommit then
 	// says it.
 	RanCommit string `json:"ranCommit,omitempty"`
 	// RecordedAt says when the recording that wrote the map wrote it (RFC

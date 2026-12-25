@@ -1250,10 +1250,11 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	}
 	fresh := m
 	all := p == nil || picked == nil
-	if all && len(shards) == 0 {
-		// Every shard was lost: nothing says a test passed, and a map
-		// stamped as a recording of every test would put the next one off.
-		return fail.New(codeRead, "no shard of a recording of every test is there: no map is written, and the map before stays the newest")
+	if lost := lostPart(p, shards); all && lost != "" {
+		// Nothing says what the tests of a lost shard did. A map without them
+		// would have every plan select them, and one stamped as a recording of
+		// every test would put the next one off, which records them.
+		return fail.New(codeRead, lost+": no map is written, and the map before stays the newest")
 	}
 	now := w.clock.Now().UTC().Format(time.RFC3339)
 	if all {
@@ -1362,6 +1363,35 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 		m.Tests[i].SeedFailure, m.Tests[i].Output = "", ""
 	}
 	return writeMap(m, *out, stdout)
+}
+
+// lostPart says which part of a recording of every test is not there: all of
+// it, or some of the shards that its plan deals the plain pass over
+// (testimpact.Plan.Shards); "" for none, and where no plan says how many they
+// are. A variant's pass does not count: no plan says over how many shards that
+// is dealt, or whether the module still has one.
+func lostPart(p *recordingPlan, shards []*testimpact.Map) string {
+	if len(shards) == 0 {
+		return "no shard of a recording of every test is there"
+	}
+	if p == nil {
+		return ""
+	}
+	if of, there := len(p.Shards), plainShards(shards); there < of {
+		return fmt.Sprintf("of the %d shards of a recording of every test only %d are there", of, there)
+	}
+	return ""
+}
+
+// plainShards counts the shards' maps of the plain pass.
+func plainShards(shards []*testimpact.Map) int {
+	plain := 0
+	for _, shard := range shards {
+		if shard.Variant == "" {
+			plain++
+		}
+	}
+	return plain
 }
 
 // readForget reads the functions of merge -forget-sometimes: one key a
