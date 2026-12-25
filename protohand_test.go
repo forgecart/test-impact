@@ -275,7 +275,7 @@ func TestATestThatOpenedWhatIsGeneratedRunsForAChangedProtoFile(t *testing.T) {
 	const some, listed, stands, may = "opened a generated file of ", "opened the directory ", ", where code generated from " + deskFile + " stands, which changed", ", where what is generated from " + deskFile + ", which changed, may stand"
 	shelf, parcel := deskEdit("string name = 1;", "string name = 1;\n  string row = 2;"), deskEdit("message Rest {}", "message Rest {}\n\nmessage Parcel {}")
 	comment, broken := deskEdit("// Place places one.", "// Place."), deskProto+"?\n"
-	more := map[string]string{"gen/kept.json": "{}\n", "db/sqlc/orders.yaml": "version: \"2\"\n", "libs/stock/sqlc.yaml": "version: \"2\"\nsql:\n  - engine: postgresql\n    queries: queries\n    schema: schema\n    gen:\n      go: {package: gen, out: gen}\n"}
+	more := map[string]string{"gen/kept.json": "{}\n", "libs/web/web.go": "package web\n", "db/sqlc/orders.yaml": "version: \"2\"\n", "libs/stock/sqlc.yaml": "version: \"2\"\nsql:\n  - engine: postgresql\n    queries: queries\n    schema: schema\n    gen:\n      go: {package: gen, out: gen}\n"}
 	for _, c := range []struct {
 		name, desk, read, embeds string
 		// older is set where the record is one that says nothing of files.
@@ -300,6 +300,7 @@ func TestATestThatOpenedWhatIsGeneratedRunsForAChangedProtoFile(t *testing.T) {
 		{name: "the directory alone, and the proto file cannot be read", desk: broken, read: "gen/", want: listed + "gen/" + stands},
 		{name: "the directory alone, and a comment changed", desk: comment, read: deskGen + "/", older: true},
 		{name: "a directory of no generated code", desk: parcel, read: "libs/web/"},
+		{name: "one that git tracks and that holds the directory", desk: deskEdit("message Rest {}", "message Rest {}\n\nmessage Parcel {}", "gen/desk/v1;", "libs/web/gen/desk/v1;"), read: "libs/web/"},
 
 		{name: "a package embeds one", desk: shelf, embeds: "gen/api.json", want: "executed the package libs/see, which embeds gen/api.json" + stands},
 		{name: "a package embeds one, and a comment changed", desk: comment, embeds: "gen/api.json"},

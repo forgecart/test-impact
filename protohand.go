@@ -347,7 +347,12 @@ func (s *selection) readsGenerated(of *protoChange) bool {
 		if !listed {
 			dir = strings.TrimSuffix(file, "/*")
 		}
-		if dir == file || listed && !lists || inTestdata(file) {
+		if dir == file || inTestdata(file) {
+			continue
+		}
+		// One that git tracks for what else it holds, as that of the module does,
+		// lists nothing that was generated.
+		if listed && (!lists || p.tree[file] && !s.in.Config.GeneratedDir(dir)) {
 			continue
 		}
 		if stands := why(dir); stands != "" {
