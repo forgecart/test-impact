@@ -217,35 +217,50 @@ func TestWhatATestHasAtHandFollowsTheLevels(t *testing.T) {
 	}
 }
 
-// A test reads what was generated from the file by the directory it stands in,
-// which its record holds.
+// A test reads as a file what was generated from the proto file. Its record says of
+// which directory the file was, and, apart from that, which directories it listed.
 func TestATestThatOpenedWhatIsGeneratedRunsForAChangedProtoFile(t *testing.T) {
 	t.Parallel()
-	const opened, stands, may = "opened the directory ", ", where code generated from " + deskFile + " stands, which changed", ", where what is generated from " + deskFile + ", which changed, may stand"
-	shelf := deskEdit("string name = 1;", "string name = 1;\n  string row = 2;")
+	const some, listed, stands, may = "opened a generated file of ", "opened the directory ", ", where code generated from " + deskFile + " stands, which changed", ", where what is generated from " + deskFile + ", which changed, may stand"
+	shelf, parcel := deskEdit("string name = 1;", "string name = 1;\n  string row = 2;"), deskEdit("message Rest {}", "message Rest {}\n\nmessage Parcel {}")
+	comment, broken := deskEdit("// Place places one.", "// Place."), deskProto+"?\n"
+	configs := map[string]string{"db/sqlc/orders.yaml": "version: \"2\"\n", "libs/stock/sqlc.yaml": "version: \"2\"\nsql:\n  - engine: postgresql\n    queries: queries\n    schema: schema\n    gen:\n      go: {package: gen, out: gen}\n"}
 	for _, c := range []struct {
 		name, desk, read, embeds string
-		want                     string
+		// older is set where the record is one that says nothing of files.
+		older bool
+		want  string
 	}{
-		{name: "the directory of its Go code", desk: shelf, read: deskGen + "/", want: opened + deskGen + "/" + stands},
-		{name: "one below it", desk: shelf, read: deskGen + "/deskv1connect/", want: opened + deskGen + "/deskv1connect/" + stands},
-		{name: "one above it", desk: shelf, read: "gen/", want: opened + "gen/" + stands},
-		{name: "one whose name begins as its own does", desk: shelf, read: deskGen + "beta/", want: opened + deskGen + "beta/" + may},
-		{name: "that of another proto file", desk: shelf, read: "gen/stock/v1/"},
-		{name: "one that holds what nobody knows", desk: shelf, read: "libs/web/gen/", want: opened + "libs/web/gen/" + may},
-		{name: "that of typed queries, by the layout", desk: shelf, read: "libs/orders/gen/"},
-		{name: "that of typed queries, by a config", desk: shelf, read: "libs/stock/gen/"},
-		{name: "one that is no directory of generated code", desk: shelf, read: "libs/web/"},
-		{name: "one of a test's own data", desk: shelf, read: "e2e/a/testdata/gen/"},
-		{name: "the directory of its Go code, and a comment changed", desk: deskEdit("// Place places one.", "// Place."), read: deskGen + "/"},
-		{name: "the directory of its Go code, and the file cannot be read", desk: deskProto + "?\n", read: deskGen + "/", want: opened + deskGen + "/" + stands},
-		{name: "a package embeds a file that was generated", desk: shelf, embeds: "gen/api.json", want: "executed the package libs/see, which embeds gen/api.json" + stands},
-		{name: "a package embeds another", desk: shelf, embeds: "libs/see/api.json"},
+		{name: "a file beside its Go code", desk: shelf, read: deskGen + "/*", want: some + deskGen + "/" + stands},
+		{name: "one below that", desk: shelf, read: deskGen + "/deskv1connect/*", want: some + deskGen + "/deskv1connect/" + stands},
+		{name: "one above it", desk: shelf, read: "gen/*", want: some + "gen/" + stands},
+		{name: "one in a directory whose name begins as its own does", desk: shelf, read: deskGen + "beta/*", want: some + deskGen + "beta/" + may},
+		{name: "one of another proto file", desk: shelf, read: "gen/stock/v1/*"},
+		{name: "one in a directory that holds what nobody knows", desk: shelf, read: "libs/web/gen/*", want: some + "libs/web/gen/" + may},
+		{name: "one of typed queries, by the layout", desk: shelf, read: "libs/orders/gen/*"},
+		{name: "one of typed queries, by a config", desk: shelf, read: "libs/stock/gen/*"},
+		{name: "one of a test's own data", desk: shelf, read: "e2e/a/testdata/gen/*"},
+		{name: "one, and a comment changed, which it may hold", desk: comment, read: deskGen + "/*", want: some + deskGen + "/" + stands},
+		{name: "one, and the proto file cannot be read", desk: broken, read: deskGen + "/*", want: some + deskGen + "/" + stands},
+
+		{name: "the directory alone, and a field came", desk: shelf, read: deskGen + "/"},
+		{name: "the directory alone, and a field came: it may have opened a file", desk: shelf, read: deskGen + "/", older: true, want: listed + deskGen + "/" + stands},
+		{name: "the directory alone, and a message came, which may have a file of its own", desk: parcel, read: "gen/", want: listed + "gen/" + stands},
+		{name: "the directory alone, and the proto file cannot be read", desk: broken, read: "gen/", want: listed + "gen/" + stands},
+		{name: "the directory alone, and a comment changed", desk: comment, read: deskGen + "/", older: true},
+		{name: "a directory that git tracks", desk: parcel, read: "libs/web/"},
+
+		{name: "a package embeds one", desk: shelf, embeds: "gen/api.json", want: "executed the package libs/see, which embeds gen/api.json" + stands},
+		{name: "a package embeds one, and a comment changed", desk: comment, embeds: "gen/api.json"},
+		{name: "a package embeds a file that is tracked", desk: shelf, embeds: seeFile},
+		{name: "a package embeds one that is of no generator", desk: shelf, embeds: "libs/see/api.json"},
 	} {
-		configs := map[string]string{"db/sqlc/orders.yaml": "version: \"2\"\n", "libs/stock/sqlc.yaml": "version: \"2\"\nsql:\n  - engine: postgresql\n    queries: queries\n    schema: schema\n    gen:\n      go: {package: gen, out: gen}\n"}
 		why := deskCase{desk: c.desk, more: configs, change: func(in *testimpact.Input) {
 			in.Config.Generated.Dirs = []string{"gen"}
 			in.Config.Generated.Sqlc = &testimpact.Sqlc{ConfigFiles: []string{"**/sqlc.yaml"}, Configs: "db/sqlc", ConfigOut: "libs/{name}/gen"}
+			if in.Map.CoverVersion = testimpact.CoverVersion; c.older {
+				in.Map.CoverVersion = 2
+			}
 			at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestApart" })
 			if c.read != "" {
 				in.Map.Tests[at].Read = []string{c.read}
@@ -260,9 +275,9 @@ func TestATestThatOpenedWhatIsGeneratedRunsForAChangedProtoFile(t *testing.T) {
 			t.Errorf("%s: picked for %q, want %q", c.name, why, c.want)
 		}
 	}
-	queries := protoCase{opened: "gen/queries/", made: []string{"gen"}, changed: map[string]fileEdit{ordersFile: {ordersProto, withRPC}}}
+	queries := protoCase{opened: "gen/queries/*", made: []string{"gen"}, changed: map[string]fileEdit{ordersFile: {ordersProto, withRPC}}}
 	if _, reasons, _ := queries.plan(t); reasons["e2e/a TestOther"] != "" {
-		t.Errorf("that of typed queries, by what the map holds: picked for %q", reasons["e2e/a TestOther"])
+		t.Errorf("one of typed queries, by what the map holds: picked for %q", reasons["e2e/a TestOther"])
 	}
 }
 

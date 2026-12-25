@@ -12,9 +12,9 @@ import (
 	"testing"
 )
 
-// A file of generated code that is opened is seen as its directory: git does not
-// track the file, and no plan knows it by name.
-func TestWhatIsOpenedOfGeneratedCodeIsSeenAsItsDirectory(t *testing.T) {
+// A file of generated code that is opened is seen as one of its directory: git does
+// not track the file, and no plan knows it by name.
+func TestWhatIsOpenedOfGeneratedCodeIsSeenAsAFileOfItsDirectory(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	tracked := []string{"libs/desk/desk.go", "libs/kept/gen/kept.go"}
@@ -34,7 +34,7 @@ func TestWhatIsOpenedOfGeneratedCodeIsSeenAsItsDirectory(t *testing.T) {
 		generated []string
 		want      []string
 	}{
-		"generated code stands in gen": {[]string{"gen"}, []string{"libs/desk/desk.go", "libs/kept/gen/kept.go", "gen/desk/v1/", "libs/desk/gen/", "libs/kept/gen/", "libs/kept/gen/sub/"}},
+		"generated code stands in gen": {[]string{"gen"}, []string{"libs/desk/desk.go", "libs/kept/gen/kept.go", "gen/desk/v1/*", "libs/desk/gen/*", "libs/kept/gen/*", "libs/kept/gen/sub/*"}},
 		"no directory is named":        {nil, tracked},
 	} {
 		watch, err := newWatcher(root, tracked, c.generated)

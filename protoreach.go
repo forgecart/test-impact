@@ -176,62 +176,70 @@ var kindsOf = map[string]string{"Messages": "message", "Enums": "enum", "Service
 // Those that have a file at hand that is judged as a whole all run, and so do,
 // for any changed one, those that read what is generated from it (readsGenerated).
 func (s *selection) meetProtos(plan *Plan) {
-	if !slices.ContainsFunc(s.protoReads, func(r protoRead) bool { return !r.of.same }) {
-		return
-	}
 	// of says of each file what each test has of it. Every one runs already
-	// that has something of a file which is judged as a whole.
+	// that has something of a file which is judged as a whole, and where comments
+	// alone changed nothing is asked.
 	of := make([]map[int]string, len(s.protoReads))
-	for i, r := range s.protoReads {
-		if r.of.whole == "" {
-			of[i] = s.testsOf(r)
+	if slices.ContainsFunc(s.protoReads, func(r protoRead) bool { return !r.of.same }) {
+		for i, r := range s.protoReads {
+			if r.of.whole == "" {
+				of[i] = s.testsOf(r)
+			}
 		}
 	}
 	for i, r := range s.protoReads {
-		if r.of.same {
-			continue
-		}
-		declared := s.asDeclared(r.of)
-		reached, hand := s.readsGenerated(r.of), s.atHand(declared)
-		if declared.whole != "" {
-			for _, at := range slices.Sorted(maps.Keys(hand.how)) {
-				reached = s.pick(at, hand.how[at]+", which leads to what "+r.of.file+" declares, and that changed") || reached
-			}
-			s.withhold(func() bool {
-				for at := range hand.withheld {
-					s.pick(at, r.of.file+" changed")
-				}
-				return false
-			})
-		} else {
-			left, what := map[int]string{}, declared.what()
-			for at := range hand.withheld {
-				left[at] = r.of.file + " changed: "
-			}
-			for at, how := range hand.how {
-				left[at] = how + ", which leads to what " + r.of.file + " declares, and that changed in " + what + ": "
-			}
-			for j, tests := range of {
-				if r.of.whole != "" {
-					break
-				}
-				for at, has := range tests {
-					switch {
-					case j == i:
-						left[at] = has + ", which changed in " + what + ", and can meet that without executing the code generated for it: "
-						delete(hand.withheld, at)
-					case left[at] == "" || hand.withheld[at]:
-						delete(hand.withheld, at)
-						left[at] = has + ", which changed too, and can meet what changed in " + r.of.file + " (" + what + ") without executing the code generated for it: "
-					}
-				}
-			}
-			reached = s.meetProto(declared, left, hand.withheld) || reached
+		reached := s.readsGenerated(r.of)
+		if !r.of.same {
+			reached = s.meetWithout(i, of) || reached
 		}
 		if reached {
 			plan.Unreached = slices.DeleteFunc(plan.Unreached, func(file string) bool { return file == r.of.file })
 		}
 	}
+}
+
+// meetWithout picks those that can meet what changed in the proto file at place i
+// of protoReads without executing the code generated for it. of says of each file
+// what each test has of it (meetProtos).
+func (s *selection) meetWithout(i int, of []map[int]string) (reached bool) {
+	file, declared := s.protoReads[i].of.file, s.asDeclared(s.protoReads[i].of)
+	hand := s.atHand(declared)
+	if declared.whole != "" {
+		for _, at := range slices.Sorted(maps.Keys(hand.how)) {
+			reached = s.pick(at, hand.how[at]+", which leads to what "+file+" declares, and that changed") || reached
+		}
+		s.withhold(func() bool {
+			for at := range hand.withheld {
+				s.pick(at, file+" changed")
+			}
+			return false
+		})
+		return reached
+	}
+	left, what := map[int]string{}, declared.what()
+	for at := range hand.withheld {
+		left[at] = file + " changed: "
+	}
+	for at, how := range hand.how {
+		left[at] = how + ", which leads to what " + file + " declares, and that changed in " + what + ": "
+	}
+	if s.protoReads[i].of.whole != "" {
+		// What the others have of any file, they run for.
+		of = nil
+	}
+	for j, tests := range of {
+		for at, has := range tests {
+			switch {
+			case j == i:
+				left[at] = has + ", which changed in " + what + ", and can meet that without executing the code generated for it: "
+				delete(hand.withheld, at)
+			case left[at] == "" || hand.withheld[at]:
+				left[at] = has + ", which changed too, and can meet what changed in " + file + " (" + what + ") without executing the code generated for it: "
+				delete(hand.withheld, at)
+			}
+		}
+	}
+	return s.meetProto(declared, left, hand.withheld)
 }
 
 // testsOf returns the tests that executed code generated from a changed proto

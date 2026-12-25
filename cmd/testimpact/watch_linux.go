@@ -82,10 +82,10 @@ func newWatcher(root string, tracked, generated []string) (*watcher, error) {
 // drain reads the kernel's queue to its end, in the order the kernel
 // queued the notices: opened is called for each tracked file and each
 // directory (with a closing slash) that was opened since the last call, and
-// for the directory of each file that was and that a build put beside the
-// generated code; lost when the kernel says it dropped notices. The kernel folds
-// an opening into the one before it when both are of one file and the first is
-// unread.
+// with a "*" in the place of its name for each file that a build put into a
+// directory of generated code; lost when the kernel says it dropped notices. The
+// kernel folds an opening into the one before it when both are of one file and
+// the first is unread.
 func (w *watcher) drain(opened func(file string), lost func()) {
 	buf := make([]byte, 1<<16)
 	for {
@@ -120,7 +120,7 @@ func (w *watcher) drain(opened func(file string), lost func()) {
 			case w.tracked[file]:
 				opened(file)
 			case w.generated[dir]:
-				opened(dir + "/")
+				opened(dir + "/*")
 			}
 		}
 	}

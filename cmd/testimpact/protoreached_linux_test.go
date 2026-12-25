@@ -145,8 +145,9 @@ func (m Message) Text() string {
 
 // A test may meet what a proto file declares and execute none of the code that is
 // generated from it: by the registry, by the variable of the file's descriptor, by
-// a file that a build wrote, or by a type written by hand that serves the file's
-// service. A change of the file breaks these too, and they are picked.
+// a file that a build wrote, by a program that it has the go command build, or by a
+// type written by hand that serves the file's service. A change of the file breaks
+// these too, and they are picked.
 func TestAChangedProtoFilePicksTheTestsThatExecutedNoneOfItsCode(t *testing.T) {
 	t.Parallel()
 	const gen = fixturePrefix + "libs/gen/desk/v1"
@@ -202,10 +203,12 @@ func Page() string {
 	return strings.Join(page, "; ")
 }
 `,
+		"libs/calls/main.go": "package main\n\nimport (\n\t\"fmt\"\n\n\tdeskv1 \"" + gen + "\"\n)\n\nfunc main() { fmt.Println(len(deskv1.File_desk_v1_desk_proto.Methods())) }\n",
 		"libs/site/site_test.go": `package site
 
 import (
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -228,7 +231,22 @@ func TestPublished(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	same(t, string(calls), "Place")
+	same(t, string(calls), "Takes orders. Place")
+}
+
+func TestListed(t *testing.T) {
+	files, err := os.ReadDir("../gen/desk/v1")
+	if err != nil || len(files) != 2 {
+		t.Fatal(files, err)
+	}
+}
+
+func TestProgram(t *testing.T) {
+	calls, err := exec.Command("go", "run", "` + fixturePrefix + `libs/calls").CombinedOutput()
+	if err != nil {
+		t.Fatal(string(calls), err)
+	}
+	same(t, string(calls), "1\n")
 }
 `,
 		"libs/till/till.go": "package till\n\nfunc Sell() int { return 1 }\n",
@@ -263,7 +281,7 @@ func TestSell(t *testing.T) {
 			served += fmt.Sprintf("\t%s(*deskv1.%sRequest) *deskv1.%sResponse\n", rpc, rpc, rpc)
 		}
 		out["libs/gen/desk/v1/deskv1connect/desk.connect.go"] = served + "}\n"
-		out["libs/gen/api.txt"] = strings.Join(rpcs, " ")
+		out["libs/gen/api.txt"] = comment + " " + strings.Join(rpcs, " ")
 		return out
 	}
 	place, placed := deskMessage{"PlaceRequest", []string{"sku 1"}}, deskMessage{"PlaceResponse", []string{"id 1"}}
@@ -274,14 +292,17 @@ func TestSell(t *testing.T) {
 	if before["libs/till TestSell"] != "pass" {
 		t.Fatalf("the tests end as %q before any change", before)
 	}
-	w.holds("a comment", generated("Takes an order.", []string{"Place"}, place, placed), before, recorded, base, nil, nil)
+	w.holds("a comment", generated("Takes an order.", []string{"Place"}, place, placed), before, recorded, base,
+		[]string{"libs/site TestPublished"}, []string{"libs/site TestProgram", "libs/site TestPublished"})
 	w.holds("a field that came", generated("Takes orders.", []string{"Place"}, place, deskMessage{"PlaceResponse", []string{"id 1", "note 2"}}), before, recorded, base,
-		[]string{"libs/site TestPage"}, []string{"libs/site TestPage", "libs/site TestPublished"})
+		[]string{"libs/site TestPage"}, []string{"libs/site TestPage", "libs/site TestProgram", "libs/site TestPublished"})
 	// The tests of libs/till are not built with this one, and none of them fails:
 	// that one of them is picked shows it.
 	came := generated("Takes orders.", []string{"Place", "Cancel"}, place, placed, deskMessage{"CancelRequest", []string{"id 1"}}, deskMessage{"CancelResponse", nil})
 	w.holds("an rpc that came", came, before, recorded, base,
-		[]string{"libs/site TestCalls", "libs/site TestPage", "libs/site TestPublished"}, []string{"libs/site TestCalls", "libs/site TestPage", "libs/site TestPublished", "libs/till TestSell"})
+		[]string{"libs/site TestCalls", "libs/site TestPage", "libs/site TestProgram", "libs/site TestPublished"},
+		// A message came too, for which a generator may write a file.
+		[]string{"libs/site TestCalls", "libs/site TestListed", "libs/site TestPage", "libs/site TestProgram", "libs/site TestPublished", "libs/till TestSell"})
 	if ended := w.results()["libs/till TestSell"]; ended != "" {
 		t.Errorf("beside the code of the rpc that came the test of libs/till ends as %q, want it not built", ended)
 	}

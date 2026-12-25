@@ -730,7 +730,7 @@ Generated code and what it is generated from.
 
 - `dirs`: a package with one of these path elements, such as `gen`, is generated code that the tree under test does not hold.
   `plan` then assumes it may act when a process starts.
-  Generated code must be in place before `record`. The recording watches these directories, where they stand in one that holds a tracked file: a test that opened a file in one, as the go command does for it, is recorded as a reader of the file's directory.
+  Generated code must be in place before `record`. The recording watches these directories, where they stand in one that holds a tracked file: the record of a test that opened a file there, itself or by the go command, says in which (`gen/shop/v1/*`).
 - `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file code is generated from always counts.
   When a module version moves in the same change, such a file makes the plan full: code generated from it may link a module no recording has seen.
 
@@ -770,16 +770,17 @@ A test that executed none of the code generated from the file holds no message o
 - has the full name of what changed in a text (`shop.v1.OrderService`), a call's path only where its rpc changed, or the name of the file;
 - asks a message for the file it stands in (`ParentFile`), where the test executed code generated from one that imports the changed file.
 
-And a test runs that reads as a file what may be generated from the changed one. It did, where it
+And a test runs that read as a file what may be generated from the changed one. By its record it
 
-- opened the directory of its Go code or a file in it, one below that, or one above it, as the go command does to build a program that uses the code, whatever started it;
+- opened a file in the directory of its Go code, in one below that or in one above it, as the go command does to build a program that uses the code, whatever started it;
 - did so in another directory of generated code (`dirs`) that is not known to hold the code of other `.proto` files or of typed queries: a published set of descriptors, say;
+- listed such a directory, where the file is judged as a whole or a message, an enum or a service came or went, for which a generator may write a file of its own; or for any change of what the file declares, where the test was recorded by a version that did not watch the files of these directories;
 - executed a package that embeds a file of such a directory.
 
 All of this is read off the test's record. Where a landing since the map's commit changed the code that the test runs, the test may come to what changed through a function that its record does not hold.
 So where one of these tests has such a record, it runs too, unless the level is `stale=came` ([levels](levels.md)).
 
-A change of comments and spacing picks only the tests that read files: those that opened the `.proto` file, and of those that executed code generated from it the ones that opened a file the tree does not hold, or executed or used what another generator wrote, which may copy a comment into a text.
+A change of comments and spacing picks only the tests that read files: those that opened the `.proto` file, or by their record a file that may be generated from it, and of those that executed code generated from it the ones that opened a file the tree does not hold, or executed or used what another generator wrote, which may copy a comment into a text.
 
 Every test that executed code generated from the file runs, and every test of a package with a helper that names the variable, and the plan's notes say why, where
 

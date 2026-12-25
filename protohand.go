@@ -33,7 +33,7 @@ import (
 //     (ParentFile), for a test that executed code generated from such a file.
 //   - In a file that a build wrote: a test reads a published set of descriptors, or
 //     runs the go command on a package that imports the generated code. Its record
-//     holds the directory of generated code it opened a file of (readsGenerated).
+//     says of which directory of generated code it opened a file (readsGenerated).
 //   - In a type written by hand that serves one of the file's services or stands in
 //     for it. Where a service has other rpcs the type may lack a method of the
 //     generated interface, and no test of the binary is built. Any of them shows it
@@ -307,12 +307,17 @@ func (s *selection) importersOf(file string) map[string]bool {
 
 // readsGenerated picks the tests that read as files what may be generated from a
 // changed proto file: those that opened a file in the directory its Go code goes
-// to, or listed that or one above it, or did so in another directory of generated
-// code (generated.dirs) that is not known to hold the Go code of other proto files
-// or of typed queries, and those that executed a package which embeds a file of
-// such a directory. What a record holds of a file there is its directory.
+// to, or in one below or above it, or in another directory of generated code
+// (generated.dirs) that is not known to hold the Go code of other proto files or
+// of typed queries, and those that executed a package which embeds a file of such
+// a directory. A test that listed one, and opened no file in it, can tell the two
+// versions apart where a file more may be generated, or one less, as a generator
+// does that writes one for each message; and one whose record is older than
+// CoverVersion 3 may have opened any file below. A comment changes the files, for a
+// generator may copy it, and not which there are.
 func (s *selection) readsGenerated(of *protoChange) bool {
 	p, reached := s.protoSources(), false
+	lists := of.whole != "" || of.change.Moved || !of.same && s.in.Map.CoverVersion < CoverVersion
 	// known are the packages of the Go code of proto files and of typed queries.
 	known := append(slices.Collect(maps.Keys(p.clauses)), slices.Collect(maps.Keys(s.queryPackages()))...)
 	for _, entries := range s.typed().entries {
@@ -338,8 +343,11 @@ func (s *selection) readsGenerated(of *protoChange) bool {
 		return ", where what is generated from " + of.file + ", which changed, may stand"
 	}
 	for _, file := range slices.Sorted(maps.Keys(s.ix.readers)) {
-		dir, isDir := strings.CutSuffix(file, "/")
-		if !isDir || p.tree[file] || inTestdata(file) {
+		dir, listed := strings.CutSuffix(file, "/")
+		if !listed {
+			dir = strings.TrimSuffix(file, "/*")
+		}
+		if dir == file || listed && !lists || p.tree[file] || inTestdata(file) {
 			continue
 		}
 		if stands := why(dir); stands != "" {
@@ -350,7 +358,7 @@ func (s *selection) readsGenerated(of *protoChange) bool {
 	}
 	for _, dir := range slices.Sorted(maps.Keys(s.in.Map.Packages)) {
 		for _, file := range s.in.Map.Packages[dir].Embeds {
-			if stands := why(path.Dir(file)); !p.tree[file] && stands != "" {
+			if stands := why(path.Dir(file)); !of.same && !p.tree[file] && stands != "" {
 				reached = s.pickFuncs(s.ix.byDir[dir], func(string) string {
 					return "executed the package " + dir + ", which embeds " + file + stands
 				}) || reached
