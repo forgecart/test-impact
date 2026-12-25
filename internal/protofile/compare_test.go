@@ -414,3 +414,15 @@ func TestAFileIsComparedWithoutItsImportsAndWithoutItsDeclarations(t *testing.T)
 		t.Errorf("a new file is another as a whole: %q", c.Whole)
 	}
 }
+
+func TestTheExtensionsOfAFileAreNamedWithWhatTheyStandIn(t *testing.T) {
+	t.Parallel()
+	f := parse(t, "syntax = \"proto2\";\npackage desk.v1;\nextend Card { optional string scope = 100; repeated group Line = 101 { optional string id = 1; } }\nmessage Shelf { optional string extend = 1; message Row { extend Card { optional Shelf deep_shelf = 102; } } }\nservice Desk { rpc extend(Card) returns (Shelf); }\n")
+	var got []string
+	for _, at := range f.Extensions() {
+		got = append(got, strings.Join(at, "."))
+	}
+	if want := []string{"scope", "Line", "Shelf.Row.deep_shelf"}; !slices.Equal(got, want) {
+		t.Errorf("the extensions are %q, want %q", got, want)
+	}
+}

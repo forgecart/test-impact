@@ -94,7 +94,8 @@ func (s *selection) placesOf(of *protoChange) []*protoSources {
 	for _, name := range registryLists {
 		hand.names[name] = true
 	}
-	for file := range s.importersOf(of.file) {
+	importing := s.importersOf(of.file)
+	for file := range importing {
 		for _, name := range DescriptorVars(file) {
 			hand.names[name] = true
 		}
@@ -108,11 +109,23 @@ func (s *selection) placesOf(of *protoChange) []*protoSources {
 	}
 	for _, src := range append(s.former(of.file), s.in.Source.New(of.file)) {
 		f, _ := protofile.Parse(src)
-		hand.read(f, of.change)
+		hand.read(of.file, f, func(d protofile.Declared) bool {
+			return of.change.Changed[d.Name()] || of.change.RPCs[d.Name()] || of.held[of.file][d.Name()]
+		}, of.change.Members)
+		for _, d := range f.Declared() {
+			if d.Kind == "service" {
+				hand.names[goTypeName(d.Path)+"_ServiceDesc"] = true
+			}
+		}
 	}
-	// A file is registered by its path from one of the directories that the
-	// generator was given.
-	hand.texts = append(hand.texts, path.Base(of.file))
+	// What holds what changed in another file leads to it: a message by a field, a
+	// service by an rpc.
+	for file := range s.protoSources().tree {
+		if file != of.file && (len(of.held[file]) > 0 || hand.every && importing[file]) {
+			f, _ := protofile.Parse(s.in.Source.New(file))
+			hand.read(file, f, func(d protofile.Declared) bool { return of.held[file][d.Name()] }, nil)
+		}
+	}
 	var places []*protoSources
 	for _, ask := range []struct {
 		hand  *inHand
@@ -136,44 +149,60 @@ var registryLists = []string{"RangeFiles", "RangeFilesByPackage", "RangeMessages
 
 // inHand is what code names that has at hand what a proto file declares.
 type inHand struct {
-	// names are what leads to all of it: registryLists and the variables that
-	// generated code has for the file and for its services.
+	// names are the names of Go code that lead to it: registryLists, the variables
+	// that generated code has for the file, for its services and for its
+	// extensions, and the constants with the names of services and rpcs.
 	names map[string]bool
-	// texts are the full names of what changed, by which the registry finds it, and
-	// the file's own, without the directories before it.
+	// texts are the full names of what changed or holds it, by which the registry
+	// finds it, and the files' own, without the directories before them.
 	texts []string
-	// changed are the names of the declarations that changed, of those they stand
-	// in, and of their fields, their values and their rpcs that did; every is set
-	// where all of the file counts as changed.
+	// changed are the names of the declarations that changed or hold one that did,
+	// of those they stand in, and of the fields, the values and the rpcs that did;
+	// every is set where all of the file counts as changed.
 	changed map[string]bool
 	every   bool
 }
 
-// read notes what a version of the file declares.
-func (h *inHand) read(f protofile.File, change protofile.Comparison) {
-	for _, d := range f.Declared() {
-		if d.Kind == "service" {
-			h.names[goTypeName(d.Path)+"_ServiceDesc"] = true
+// read notes what a version of a proto file declares that counts, and which of the
+// members of each differ. Where every is set all that it declares does.
+func (h *inHand) read(file string, f protofile.File, counts func(protofile.Declared) bool, members map[string][]string) {
+	// A file is registered by its path from one of the directories that the
+	// generator was given.
+	h.texts = append(h.texts, path.Base(file))
+	if h.every {
+		h.texts = append(h.texts, f.Registers()...)
+		for _, at := range f.Extensions() {
+			name := goTypeName(at[len(at)-1:])
+			if len(at) > 1 {
+				name = goTypeName(at[:len(at)-1]) + "_" + name
+			}
+			h.names["E_"+name] = true
 		}
-		if !h.every && !change.Changed[d.Name()] && !change.RPCs[d.Name()] {
+	}
+	full := func(path []string) string { return strings.TrimPrefix(f.Package()+"."+strings.Join(path, "."), ".") }
+	for _, d := range f.Declared() {
+		if !h.every && !counts(d) {
 			continue
 		}
-		full := func(path []string) string { return strings.TrimPrefix(f.Package()+"."+strings.Join(path, "."), ".") }
 		for at := range d.Path {
 			h.changed[d.Path[at]] = true
 			if d.Kind != "rpc" || at == 0 {
 				h.texts = append(h.texts, full(d.Path[:at+1]))
 			}
 		}
-		members := change.Members[d.Name()]
-		if h.every {
-			members = d.Members()
-		}
-		for _, member := range members {
+		for _, member := range members[d.Name()] {
 			if h.changed[member] = true; d.Kind == "enum" && len(d.Path) == 1 {
 				// A value has its name beside the enum, not within it.
 				h.texts = append(h.texts, full([]string{member}))
 			}
+		}
+		// The constants that connect's generator has for the names, and gRPC's.
+		switch service := goTypeName(d.Path[:1]); d.Kind {
+		case "service":
+			h.names[service+"Name"] = true
+		case "rpc":
+			rpc := goTypeName(d.Path[1:])
+			h.names[service+"Name"], h.names[service+rpc+"Procedure"], h.names[service+"_"+rpc+"_FullMethodName"] = true, true, true
 		}
 	}
 }

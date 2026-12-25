@@ -29,6 +29,7 @@ func (c deskCase) apart(t *testing.T) string {
 func TestATestThatExecutedNoneOfTheCodeRunsForWhatItHasAtHand(t *testing.T) {
 	t.Parallel()
 	const registry = "protoregistry.GlobalFiles.RangeFiles(func(f protoreflect.FileDescriptor) bool { "
+	order := deskEdit("string sku = 1;", "string sku = 1;\n  string note = 6;")
 	shelf, parcel := deskEdit("string name = 1;", "string name = 1;\n  string row = 2;"), deskEdit("message Rest {}", "message Rest {}\n\nmessage Parcel {}")
 	for _, c := range []struct {
 		name, desk, see string
@@ -56,13 +57,27 @@ func TestATestThatExecutedNoneOfTheCodeRunsForWhatItHasAtHand(t *testing.T) {
 		{"it renders a page of the file", tracked, seeing("to.Execute(nil, deskv1.File_desk_v1_desk_proto)"), "names File_desk_v1_desk_proto"},
 		{"it lists the fields of one message", shelf, seeing(`count(deskv1.File_desk_v1_desk_proto.Messages().ByName("Shelf").Fields())`), "names File_desk_v1_desk_proto"},
 		{"it lists those of another", shelf, seeing(`count(deskv1.File_desk_v1_desk_proto.Messages().ByName("Rest").Fields())`), ""},
-		{"it lists those of a field's message by a file that imports it", deskEdit("string sku = 1;", "string sku = 1;\n  string note = 6;"), strings.Replace(seeing("count(docs.File_billing_v1_billing_proto.Messages().Get(0).Fields().Get(0).Message().Fields())"), `"example.com/other/docs"`, `docs "example.com/repo/gen/billing/v1"`, 1), "names File_billing_v1_billing_proto"},
+		{"it lists those of a field's message by a file that imports it", order, strings.Replace(seeing("count(docs.File_billing_v1_billing_proto.Messages().Get(0).Fields().Get(0).Message().Fields())"), `"example.com/other/docs"`, `docs "example.com/repo/gen/billing/v1"`, 1), "names File_billing_v1_billing_proto"},
 		{"it lists the rpcs that gRPC's description of the service has", tracked, seeing("for _, m := range deskv1.OrderService_ServiceDesc.Methods { count(m.MethodName) }"), "names OrderService_ServiceDesc"},
 		{"it has the service's name of it", tracked, seeing("count(deskv1.OrderService_ServiceDesc.ServiceName)"), ""},
+
+		// What holds the one that changed.
+		{"it lists the fields of the messages that one has", order, seeing(`t, _ := protoregistry.GlobalTypes.FindMessageByName("desk.v1.PlaceRequest"); count(t.Descriptor().Fields().Get(0).Message().Fields())`), "holds the name desk.v1.PlaceRequest in a text"},
+		{"it lists those of one that has none of it", order, seeing(`t, _ := protoregistry.GlobalTypes.FindMessageByName("desk.v1.CancelRequest"); count(t.Descriptor().Fields().Get(0).Message().Fields())`), ""},
+		{"it lists those of one by the file's descriptor", order, seeing(`count(deskv1.File_desk_v1_desk_proto.Messages().ByName("PlaceRequest").Fields().Get(0).Message().Fields())`), "names File_desk_v1_desk_proto"},
+		{"it lists those of one of another file", order, seeing(`t, _ := protoregistry.GlobalTypes.FindMessageByName("billing.v1.Invoice"); count(t.Descriptor().Fields().Get(0).Message().Fields())`), "holds the name billing.v1.Invoice in a text"},
+		{"it finds that file by its path", order, seeing(`f, _ := protoregistry.GlobalFiles.FindFileByPath("billing/v1/billing.proto"); count(f.Messages().Get(0).Fields().Get(0).Message().Fields())`), "holds the name billing.proto in a text"},
+		{"it lists what the rpcs of a service take", order, seeing(`d, _ := protoregistry.GlobalFiles.FindDescriptorByName("desk.v1.OrderService"); count(d.(protoreflect.ServiceDescriptor).Methods().Get(0).Input().Fields())`), "holds the name desk.v1.OrderService in a text"},
 
 		// The path of a call.
 		{"it calls the rpc that came", tracked, seeing(`to.post("/desk.v1.OrderService/Track")`), "holds the name desk.v1.OrderService in a text"},
 		{"it calls one that was there", tracked, seeing(`to.post("/desk.v1.OrderService/Place")`), ""},
+		{"it calls one that takes what changed", deskEdit("Order order = 1;", "Order order = 1;\n  string note = 2;"), seeing(`to.post("/desk.v1.OrderService/Place")`), "holds the name desk.v1.OrderService in a text"},
+		{"it calls another of its service", deskEdit("Order order = 1;", "Order order = 1;\n  string note = 2;"), seeing(`to.post("/desk.v1.OrderService/Cancel")`), ""},
+
+		// The constants of the names.
+		{"it finds the service by connect's constant", tracked, seeing("d, _ := protoregistry.GlobalFiles.FindDescriptorByName(protoreflect.FullName(deskv1connect.OrderServiceName)); count(d.(protoreflect.ServiceDescriptor).Methods())"), "names OrderServiceName"},
+		{"it finds another by its constant", tracked, seeing("d, _ := protoregistry.GlobalFiles.FindDescriptorByName(protoreflect.FullName(deskv1connect.ReturnServiceName)); count(d.(protoreflect.ServiceDescriptor).Methods())"), ""},
 
 		// What stands outside the functions.
 		{"it uses a constant that has the name", tracked, seeing("d, _ := protoregistry.GlobalFiles.FindDescriptorByName(service); count(d.(protoreflect.ServiceDescriptor).Methods())", `const service = "desk.v1.OrderService"`), "which uses service, changed in " + deskFile + " (" + seeFile + " holds the name desk.v1.OrderService in a text)"},
@@ -84,6 +99,23 @@ func TestATestThatExecutedNoneOfTheCodeRunsForWhatItHasAtHand(t *testing.T) {
 				t.Errorf("reason %q says nothing of what changed", why)
 			}
 		})
+	}
+}
+
+// A test that executed code generated from a file which imports the changed one
+// has that at hand by the file its message stands in.
+func TestAMessageLeadsToWhatItsFileImports(t *testing.T) {
+	t.Parallel()
+	c := deskCase{desk: tracked, more: map[string]string{seeFile: seeing("count(message.ParentFile().Imports().Get(0).Services().Get(0).Methods())")}}
+	if why := c.apart(t); why != "" {
+		t.Errorf("one that executed no such code is picked for %q", why)
+	}
+	c.change = func(in *testimpact.Input) {
+		at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestApart" })
+		in.Map.Tests[at].Executed = slices.Sorted(slices.Values(append(in.Map.Tests[at].Executed, slices.Index(in.Map.Funcs, "gen/billing/v1/billing.pb.go#Rate.GetId"))))
+	}
+	if why := c.apart(t); !strings.Contains(why, "names ParentFile") {
+		t.Errorf("one that did is picked for %q", why)
 	}
 }
 
@@ -121,6 +153,9 @@ func TestATestThatHasAFileAtHandThatIsJudgedAsAWhole(t *testing.T) {
 	imported := func(desk string) string {
 		return edited(desk, option, option+"\nimport \"google/protobuf/empty.proto\";")
 	}
+	extended := func(kind string) string {
+		return deskEdit("message Rest {}", "extend google.protobuf.MethodOptions {\n  "+kind+" scope = 50001;\n}\n\nmessage Rest {\n  extend google.protobuf.MethodOptions {\n    string deep_scope = 50002;\n  }\n}")
+	}
 	const beside = "proto/desk/v1/parcel.proto"
 	const parcel = "syntax = \"proto3\";\n\npackage desk.v1;\n\n" + option + "\n\nmessage Parcel {}\n"
 	const whole, told = "leads to what " + deskFile + " declares, and that changed", "leads to what " + deskFile + " declares, and that changed in "
@@ -138,6 +173,9 @@ func TestATestThatHasAFileAtHandThatIsJudgedAsAWhole(t *testing.T) {
 		{"it went", deskCase{more: lists, changed: map[string]fileEdit{deskFile: {deskProto, ""}}}, whole},
 		{"it is new, and one counts the messages", deskCase{more: counts, changed: map[string]fileEdit{beside: {"", parcel}}}, "names NumMessages, which leads to what " + beside + " declares, and that changed in Parcel: "},
 		{"it is new, and one lists the rpcs of another", deskCase{more: lists, changed: map[string]fileEdit{beside: {"", parcel}}}, ""},
+		{"it has another extension, and one reads that", deskCase{desk: extended("string"), more: map[string]string{deskFile: extended("bytes"), seeFile: seeing("count(proto.GetExtension(options, deskv1.E_Scope))")}}, whole},
+		{"it has another extension, and one reads that of a message", deskCase{desk: extended("string"), more: map[string]string{deskFile: extended("bytes"), seeFile: seeing("count(proto.GetExtension(options, deskv1.E_Rest_DeepScope))")}}, whole},
+		{"it has another extension, and one reads that of another file", deskCase{desk: extended("string"), more: map[string]string{deskFile: extended("bytes"), seeFile: seeing("count(proto.GetExtension(options, deskv1.E_Secret))")}}, ""},
 	} {
 		if why := c.apart(t); (why != "") != (c.want != "") || !strings.Contains(why, c.want) {
 			t.Errorf("%s: picked for %q, want %q", c.name, why, c.want)

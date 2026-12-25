@@ -462,6 +462,28 @@ func (s Statement) quoted() string {
 // letters.
 var escapes = strings.NewReplacer(`\a`, " ", `\b`, " ", `\f`, " ", `\n`, " ", `\r`, " ", `\t`, " ", `\v`, " ", `\\`, " ", `\'`, " ", `\"`, " ", `\?`, " ")
 
+// Extensions returns the paths of the extensions that the file declares, each its
+// name after those of the messages it stands in.
+func (f File) Extensions() [][]string { return extended(nil, f.Statements) }
+
+// extended returns those that stand in some statements of the file, or of the
+// message within names.
+func extended(within []string, statements []Statement) [][]string {
+	var out [][]string
+	for _, s := range statements {
+		if kind, name := s.declaresIn("message"); kind == "message" {
+			out = append(out, extended(append(slices.Clip(within), name), s.Body)...)
+		} else if s.extends() {
+			for _, field := range s.Body {
+				if at := slices.Index(field.Tokens, "="); at > 0 {
+					out = append(out, append(slices.Clip(within), field.Tokens[at-1]))
+				}
+			}
+		}
+	}
+	return out
+}
+
 // Extends reports whether an extension of the file has one of the names as a
 // word: what it extends, or the type of a field it adds.
 func (f File) Extends(names map[string]bool) bool {

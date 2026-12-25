@@ -339,9 +339,9 @@ func TestCodeThatCanMeetWhatChangedKeepsItsTests(t *testing.T) {
 }
 
 // waysToDesk says that code finds what the file of the desk declares without a
-// descriptor given to it: a full name does that, and not the path of a call, but
-// for one of the rpc that changed.
-var waysToDesk = regexp.MustCompile(`(Range|Num)(Files|FilesByPackage|Messages|Enums)\(|File_desk_v1_desk_proto|_ServiceDesc|desk\.v1\.\w+[^/\w]|ReturnService/Cancel`)
+// descriptor given to it: a full name does that, and so does the path of a call,
+// but for that of an rpc whose service alone changed.
+var waysToDesk = regexp.MustCompile(`(Range|Num)(Files|FilesByPackage|Messages|Enums)\(|File_desk_v1_desk_proto|_ServiceDesc|desk\.v1\.\w+[^/\w]|(post\(|= )"[^"]*desk\.v1\.\w+/`)
 
 // What stands outside the functions is seen by those that name it, and where
 // it runs as the process starts by every test of the binary.
