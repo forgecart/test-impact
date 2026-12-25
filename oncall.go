@@ -34,9 +34,10 @@ import (
 // (cameTo) then reaches
 //
 //   - the tests that executed an enumerator, and those whose own test code
-//     names the registry's variable, or a reader that they executed and that
-//     hands them what it reads, directly or through others of their package's
-//     test files (pickLookers): they look at the entries themselves;
+//     names the registry's variable, a writer, or a reader that they executed
+//     and that hands them what it reads, directly or through others of their
+//     package's test files (pickLookers): they look at the entries themselves,
+//     or register one that the new one may be named as;
 //   - the cheapest test of each binary that links the package, as before: the
 //     init function may fail there, in every test of the binary alike;
 //   - for each reader the cheapest test of each such binary that executed it
@@ -53,11 +54,12 @@ import (
 // What the entries promise is the config's word, but the selector holds it
 // against the source of the registry's package in the tree under test
 // (refusedOnCall). Each writer only stores what it is handed (storeCode): it
-// calls none of it, starts nothing, writes nothing else, and replaces no
-// entry. And no function of the package comes to the entries that the config
-// does not list as a reader or as an enumerator. A registry whose setting does
-// not hold is judged as one that is not listed: every test whose binary links
-// the package runs, and the reason names the function and what it does.
+// calls none of it, starts nothing, writes nothing else, replaces no entry and
+// leaves none out. And no function of the package comes to the entries that the
+// config does not list as a reader or as an enumerator. A registry whose
+// setting does not hold is judged as one that is not listed: every test whose
+// binary links the package runs, and the reason names the function and what it
+// does.
 //
 // At the same level a package that a file imports for the first time, and
 // that does nothing at start but register into listed registries, is judged by
@@ -177,13 +179,13 @@ func (s *selection) pickReadersOf(r Registry, into, tag string) bool {
 // pickLookers picks the tests that look at the entries of a registry
 // themselves, whatever they call: those that executed an enumerator, and those
 // whose test code names an enumerator that a test file declares, the
-// registry's variable or a reader that hands them what it reads.
+// registry's variable, a reader that hands them what it reads, or a writer.
 func (s *selection) pickLookers(r Registry, into, tag string) bool {
 	reached := false
 	for _, key := range r.Enumerators {
 		file, fn := splitKey(key)
 		if packageTestFile(file) {
-			reached = s.pickNaming(path.Dir(file), lastName(fn), "", s.testsIn(path.Dir(file)), "its test code names "+lastName(fn)+" of "+file+", which goes through the entries of "+r.Var+", "+into+tag) || reached
+			reached = s.pickNaming(path.Dir(file), lastName(fn), "", s.testsIn(path.Dir(file)), true, "its test code names "+lastName(fn)+" of "+file+", which goes through the entries of "+r.Var+", "+into+tag) || reached
 			continue
 		}
 		reached = s.pickKey(key, "executed "+show(key)+", which goes through the entries of "+r.Var+", "+into+tag) || reached
@@ -193,17 +195,34 @@ func (s *selection) pickLookers(r Registry, into, tag string) bool {
 	}
 	// The variable is not exported (refusedOnCall): the test files of its own
 	// package alone can name it.
-	reached = s.pickNaming(r.Package, r.Var, "", s.testsIn(r.Package), looks(r.Var)) || reached
+	reached = s.pickNaming(r.Package, r.Var, "", s.testsIn(r.Package), true, looks(r.Var)) || reached
+	byBinary := func(tests []int) map[string][]int {
+		binaries := map[string][]int{}
+		for _, test := range tests {
+			binary := s.in.Map.Tests[test].Package
+			binaries[binary] = append(binaries[binary], test)
+		}
+		return binaries
+	}
+	// What a test registers itself may have the new one's name. What a test file
+	// registers as the process starts is there for every test of the binary, as
+	// the new one is: that they do not agree one test shows (pickReaderProbes).
+	linkers := byBinary(s.ix.linkers[r.Package])
+	for _, writer := range r.Writers {
+		for _, dir := range slices.Sorted(maps.Keys(linkers)) {
+			from := ""
+			if dir != r.Package {
+				from = s.in.Config.ImportPath(r.Package)
+			}
+			reached = s.pickNaming(dir, writer, from, linkers[dir], false, "its test code names "+writer+", by which it may register an entry of the same name in "+r.Var+", "+into+tag) || reached
+		}
+	}
 	for _, key := range r.Readers {
 		at, held := s.ix.place[key]
 		if !held {
 			continue
 		}
-		executed := map[string][]int{}
-		for _, test := range s.ix.byFunc[at] {
-			binary := s.in.Map.Tests[test].Package
-			executed[binary] = append(executed[binary], test)
-		}
+		executed := byBinary(s.ix.byFunc[at])
 		file, fn := splitKey(key)
 		name, from := lastName(fn), ""
 		if !strings.Contains(fn, ".") {
@@ -214,9 +233,9 @@ func (s *selection) pickLookers(r Registry, into, tag string) bool {
 			case dir == path.Dir(file):
 				// It may leave what it reads in a variable or a field, for the
 				// tests beside it to look at.
-				reached = s.pickNaming(dir, name, "", executed[dir], looks(name)) || reached
+				reached = s.pickNaming(dir, name, "", executed[dir], true, looks(name)) || reached
 			case ast.IsExported(name) && s.handsOut(file, fn):
-				reached = s.pickNaming(dir, name, from, executed[dir], looks(name)) || reached
+				reached = s.pickNaming(dir, name, from, executed[dir], true, looks(name)) || reached
 			}
 		}
 	}
@@ -256,10 +275,10 @@ func lastName(fn string) string { return fn[strings.LastIndexByte(fn, '.')+1:] }
 // pickNaming picks, of the tests of the package in dir at the places given,
 // those whose test code names name, directly or through others of the package's
 // test files (testrefs.go), and all of them where those do not show which: one of
-// them may name it as the test process starts, or by a method that other code
-// may call. from is the import path of the package whose function it is, where
-// that is another and code names it by its import.
-func (s *selection) pickNaming(dir, name, from string, of []int, reason string) bool {
+// them may name it by a method that other code may call or, where starts is set,
+// as the test process starts. from is the import path of the package whose
+// function it is, where that is another and code names it by its import.
+func (s *selection) pickNaming(dir, name, from string, of []int, starts bool, reason string) bool {
 	if len(of) == 0 || !slices.ContainsFunc(s.in.Source.TestFiles(dir), func(file string) bool {
 		src := s.in.Source.New(file)
 		return src == nil || bytes.Contains(src, []byte(name))
@@ -279,7 +298,7 @@ func (s *selection) pickNaming(dir, name, from string, of []int, reason string) 
 		every = refs.lent(reach) != ""
 		for at, d := range refs.decls {
 			if _, ok := reach.next[at]; ok {
-				every = every || d.start
+				every = every || starts && d.start
 				by[d.key] = by[d.key] || d.test
 			}
 		}
@@ -550,7 +569,6 @@ func (s *selection) judgeOnCall(r Registry) string {
 			return "its enumerator " + show(key) + " came since the map's commit, or was moved, and the map does not say which tests execute it"
 		}
 	}
-	files, _ := s.parsedFiles(r.Package)
-	code, why := readStore(r, files)
+	code, why := readStore(r, s.goFilesOf(r.Package))
 	return cmp.Or(why, code.refused())
 }

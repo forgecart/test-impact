@@ -18,7 +18,11 @@ import (
 // the registry's package by its text: what is not known to only store an entry,
 // or to only make a value, does more, and the setting is refused. So a writer
 // it takes is one of a few shapes: it holds a mutex, looks at what is there,
-// ends where a key is taken, and appends the entry or sets it under a key.
+// panics where a key is taken, and appends the entry or sets it under a key.
+//
+// What is there may only have it panic. Where it returned, or did not store,
+// the first of two entries of one name would stay and nothing would fail: the
+// packages' order says which is the first, and that may be the new one.
 
 // storeCode is the package of a registry, but for its test files.
 type storeCode struct {
@@ -40,9 +44,10 @@ type storeCode struct {
 	// known is set.
 	into  map[string]bool
 	known bool
-	// stored and touched keep the answers of stores and touches.
-	stored  map[string]string
-	touched map[string]bool
+	// stored and touched keep the answers of stores and touches, and puts are
+	// the functions that store an entry, themselves or by another.
+	stored        map[string]string
+	touched, puts map[string]bool
 }
 
 // storeFunc is a function of the package with the file that declares it, and
@@ -58,11 +63,11 @@ type storeFunc struct {
 func readStore(r Registry, files []parsedFile) (*storeCode, string) {
 	c := &storeCode{
 		registry: r, names: map[string]token.Token{}, mutexes: map[string]bool{}, funcs: map[string][]storeFunc{},
-		into: map[string]bool{}, stored: map[string]string{}, touched: map[string]bool{},
+		into: map[string]bool{}, stored: map[string]string{}, touched: map[string]bool{}, puts: map[string]bool{},
 	}
 	var shape, value ast.Expr
-	var imports []*ast.ImportSpec
-	pkg, declared := "", 0
+	var of parsedFile
+	declared := 0
 	for _, f := range files {
 		if f.file == nil {
 			return c, f.path + " of its package does not parse"
@@ -75,7 +80,7 @@ func readStore(r Registry, files []parsedFile) (*storeCode, string) {
 				if name.Name != r.Var {
 					continue
 				}
-				pkg, imports, shape = f.file.Name.Name, f.file.Imports, spec.Type
+				of, shape = f, spec.Type
 				declared++
 				if len(spec.Values) == len(spec.Names) {
 					value = spec.Values[at]
@@ -88,7 +93,7 @@ func readStore(r Registry, files []parsedFile) (*storeCode, string) {
 	}
 	structs := map[string][]map[string]bool{}
 	for _, f := range files {
-		if f.file.Name.Name != pkg {
+		if f.file.Name.Name != of.file.Name.Name {
 			// A program that no build of the package takes.
 			continue
 		}
@@ -122,10 +127,13 @@ func readStore(r Registry, files []parsedFile) (*storeCode, string) {
 			}
 		}
 	}
+	if other := c.otherName(storeFunc{file: of}, value); other != "" {
+		return c, "its initialiser names " + other + ", by which code may come to the entries as well"
+	}
 	if shape == nil {
 		shape = c.made(value)
 	}
-	c.fields = structFields(shape, imports)
+	c.fields = structFields(shape, of.file.Imports)
 	if name := typeName(shape); c.names[name] == token.TYPE {
 		c.kind = name
 		if len(structs[name]) == 1 {
@@ -140,6 +148,51 @@ func readStore(r Registry, files []parsedFile) (*storeCode, string) {
 		}
 	}
 	return c, ""
+}
+
+// otherName returns a package-level variable that the initialiser of the
+// registry names, itself or in a function of the package that it calls: what
+// the registry holds may be known by that name too. "" for none.
+func (c *storeCode) otherName(fn storeFunc, value ast.Expr) string {
+	if value == nil {
+		return ""
+	}
+	other := c.namesVariable(fn, value)
+	ast.Inspect(value, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if made, ok := generic(call.Fun).(*ast.Ident); ok {
+				for _, of := range c.funcs[made.Name] {
+					if of.decl.Body != nil {
+						other = cmp.Or(other, c.namesVariable(of, of.decl.Body))
+					}
+				}
+			}
+		}
+		return other == ""
+	})
+	return other
+}
+
+// namesVariable returns the first package-level variable that a node of a
+// function names, "" for none.
+func (c *storeCode) namesVariable(fn storeFunc, node ast.Node) string {
+	first, selected := "", map[*ast.Ident]bool{}
+	ast.Inspect(node, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.SelectorExpr:
+			selected[x.Sel] = true
+		case *ast.KeyValueExpr:
+			if field, ok := x.Key.(*ast.Ident); ok {
+				selected[field] = true
+			}
+		case *ast.Ident:
+			if !selected[x] && c.names[x.Name] == token.VAR && ofPackage(fn, x) {
+				first = x.Name
+			}
+		}
+		return first == ""
+	})
+	return first
 }
 
 // variables returns the specifications of a file's package-level variables.
@@ -306,8 +359,9 @@ func (c *storeCode) touches(name string) bool {
 
 // touching is touches for one declaration: it names the registry as a whole,
 // or a part of it that the writers store into or that is not known, or calls a
-// method that comes there. A method that it names without a call, to hand it
-// on, answers for itself.
+// method that comes there, or a function that returns what it reads there
+// (gives). A method that it names without a call, to hand it on, answers for
+// itself.
 func (c *storeCode) touching(fn storeFunc) bool {
 	if fn.decl.Body == nil {
 		return false
@@ -318,6 +372,8 @@ func (c *storeCode) touching(fn storeFunc) bool {
 		switch x := n.(type) {
 		case *ast.CallExpr:
 			called[ast.Unparen(x.Fun)] = true
+			name, ok := generic(x.Fun).(*ast.Ident)
+			answer = answer || ok && ofPackage(fn, name) && slices.ContainsFunc(c.funcs[name.Name], c.gives)
 		case *ast.SelectorExpr:
 			selected[x.Sel] = true
 			if !c.root(fn, x.X) {
@@ -342,6 +398,17 @@ func (c *storeCode) touching(fn storeFunc) bool {
 	return answer
 }
 
+// gives reports whether a function of the package that is no method may return
+// entries: it is listed as a reader, names the registry and has a result that is
+// no error. The one that calls it comes to them as by a method of the registry.
+// The tests that executed an enumerator are picked whoever calls it.
+func (c *storeCode) gives(fn storeFunc) bool {
+	results := fn.decl.Type.Results
+	return fn.decl.Recv == nil && results != nil && slices.Contains(c.registry.Readers, FuncKey(fn.file.path, fn.decl.Name.Name)) &&
+		fn.decl.Body != nil && c.comes(fn, fn.decl.Body) &&
+		slices.ContainsFunc(results.List, func(result *ast.Field) bool { return types.ExprString(result.Type) != "error" })
+}
+
 // stores says what a function of the package, by its name, does beside storing
 // into the registry (storing), "" for nothing.
 func (c *storeCode) stores(name string) string {
@@ -361,7 +428,7 @@ func (c *storeCode) stores(name string) string {
 // key of a map of it that it looked up and found free, hold a mutex, read what
 // is there, make values, call functions of the package that do no more than
 // that, and end, by a return or a panic. What it saw of the registry stays
-// within it: it returns nothing.
+// within it: it returns nothing, and stores neither that nor, for that, less.
 func (c *storeCode) storing(fn storeFunc) string {
 	if fn.decl.Body == nil {
 		return "has no Go body"
@@ -369,8 +436,11 @@ func (c *storeCode) storing(fn storeFunc) string {
 	if fn.decl.Type.Results != nil && c.comes(fn, fn.decl.Body) {
 		return "returns a value, which may say what " + c.registry.Var + " holds"
 	}
-	w := &storeWalk{code: c, fn: fn, free: map[string]ast.Expr{}, looked: map[string]ast.Expr{}}
-	return w.block(fn.decl.Body.List)
+	w := &storeWalk{code: c, fn: fn, free: map[string]ast.Expr{}, looked: map[string]ast.Expr{}, saw: map[string]bool{}}
+	why := w.block(fn.decl.Body.List)
+	name := funcName(fn.decl)
+	c.puts[name] = c.puts[name] || w.puts
+	return why
 }
 
 // storeWalk is the reading of one function's body (stores).
@@ -381,7 +451,21 @@ type storeWalk struct {
 	// for where they were taken, by their text, "m[key]"; and looked those a
 	// variable says it of, by the variable's name.
 	free, looked map[string]ast.Expr
+	// saw are the variables of the function whose value may depend on what the
+	// registry holds. asked is set within a statement that runs or not by what
+	// it holds, and over within a loop that goes over that. puts is set once the
+	// function stores.
+	saw               map[string]bool
+	asked, over, puts bool
 }
+
+// asks reports whether a value may depend on what the registry holds.
+func (w *storeWalk) asks(e ast.Expr) bool {
+	return e != nil && (w.code.comes(w.fn, e) || names(e, w.saw))
+}
+
+// firstStays says what comes of a writer that does not store by what is there.
+const firstStays = ": of two entries of one name the first stays, and that may be the new one"
 
 // part returns the field of the registry that an expression stands for, ""
 // for the registry itself, and false for anything else.
@@ -426,6 +510,9 @@ func (w *storeWalk) stmt(s ast.Stmt) string {
 		}
 		return "defers a call of " + types.ExprString(x.Call.Fun)
 	case *ast.ReturnStmt:
+		if w.asked {
+			return "returns, and does not fail, by what " + w.code.registry.Var + " holds" + firstStays
+		}
 		return w.values(x.Results...)
 	case *ast.DeclStmt:
 		for _, spec := range x.Decl.(*ast.GenDecl).Specs {
@@ -433,25 +520,45 @@ func (w *storeWalk) stmt(s ast.Stmt) string {
 				if why := w.values(value.Values...); why != "" {
 					return why
 				}
+				w.takes(value.Values, value.Names...)
 			}
 		}
 		return ""
 	case *ast.BranchStmt:
+		if w.asked && !w.over {
+			return "goes on, and does not fail, by what " + w.code.registry.Var + " holds" + firstStays
+		}
 		if x.Tok != token.GOTO {
 			return ""
 		}
 	case *ast.AssignStmt:
 		return w.assign(x)
 	case *ast.IfStmt:
-		if why := cmp.Or(w.stmt(x.Init), w.values(x.Cond), w.block(x.Body.List), w.stmt(x.Else)); why != "" {
+		if why := cmp.Or(w.stmt(x.Init), w.values(x.Cond)); why != "" {
 			return why
 		}
-		if x.Else == nil && ended(x.Body) {
+		asked := w.asked
+		w.asked = asked || w.asks(x.Cond)
+		why := cmp.Or(w.block(x.Body.List), w.stmt(x.Else))
+		w.asked = asked
+		if why != "" {
+			return why
+		}
+		if x.Else == nil && w.panics(x.Body) {
 			w.foundFree(x.Cond)
 		}
 		return ""
 	case *ast.RangeStmt:
-		return cmp.Or(w.ranges(x.X), w.writes(x.Key), w.writes(x.Value), w.block(x.Body.List))
+		if why := w.ranges(x.X); why != "" {
+			return why
+		}
+		asked, over := w.asked, w.over
+		w.over = w.asks(x.X)
+		w.asked = asked || w.over
+		// Twice: what one run of the body sees counts in the next.
+		why := cmp.Or(w.writes(x.Key), w.writes(x.Value), w.block(x.Body.List), w.block(x.Body.List))
+		w.asked, w.over = asked, over
+		return why
 	}
 	return "holds a statement that is not known to do no more"
 }
@@ -475,8 +582,7 @@ func (w *storeWalk) ranges(e ast.Expr) string {
 }
 
 // writes says why an assignment to e may write something else than a variable
-// of the function; nil is none. What was found by the variable's old value is
-// not known by its new one.
+// of the function; nil is none.
 func (w *storeWalk) writes(e ast.Expr) string {
 	if e == nil {
 		return ""
@@ -485,9 +591,34 @@ func (w *storeWalk) writes(e ast.Expr) string {
 	if !ok || name.Name != "_" && ofPackage(w.fn, name) {
 		return "writes " + types.ExprString(e)
 	}
-	of := map[string]bool{name.Name: true}
-	maps.DeleteFunc(w.free, func(_ string, entry ast.Expr) bool { return names(entry, of) })
-	maps.DeleteFunc(w.looked, func(by string, entry ast.Expr) bool { return by == name.Name || names(entry, of) })
+	w.takes(nil, name)
+	return ""
+}
+
+// takes notes that variables of the function take the values given. They may
+// depend on what the registry holds, and what was known by an old value is not
+// known by a new one.
+func (w *storeWalk) takes(values []ast.Expr, vars ...*ast.Ident) {
+	sees := w.asked || slices.ContainsFunc(values, w.asks)
+	for _, name := range vars {
+		w.saw[name.Name] = w.saw[name.Name] || sees
+		of := map[string]bool{name.Name: true}
+		maps.DeleteFunc(w.free, func(_ string, entry ast.Expr) bool { return names(entry, of) })
+		maps.DeleteFunc(w.looked, func(by string, entry ast.Expr) bool { return by == name.Name || names(entry, of) })
+	}
+}
+
+// put notes that the function stores by a statement that does what is said, of
+// the values given, and says what of it depends on what the registry holds, ""
+// for nothing.
+func (w *storeWalk) put(does string, values []ast.Expr) string {
+	w.puts = true
+	switch {
+	case w.asked:
+		return does + " only where what " + w.code.registry.Var + " holds allows it" + firstStays
+	case slices.ContainsFunc(values, w.asks):
+		return does + " with what " + w.code.registry.Var + " holds, which a new entry changes for those after it"
+	}
 	return ""
 }
 
@@ -505,6 +636,7 @@ func (w *storeWalk) assign(x *ast.AssignStmt) string {
 			if why := w.writes(target); why != "" {
 				return why
 			}
+			w.takes(x.Rhs, ast.Unparen(target).(*ast.Ident))
 			continue
 		}
 		into := types.ExprString(target)
@@ -512,12 +644,20 @@ func (w *storeWalk) assign(x *ast.AssignStmt) string {
 			return "changes " + into
 		}
 		call, called := ast.Unparen(x.Rhs[at]).(*ast.CallExpr)
+		stored := x.Rhs[at : at+1]
 		switch {
-		case called && w.builtin(call.Fun) == "append" && len(call.Args) > 0 && types.ExprString(call.Args[0]) == into:
+		case called && w.builtin(call.Fun) == "append" && appendsTo(target, call):
+			stored = call.Args[1:]
 		case !indexed:
 			return "sets " + into + " to another value"
 		case w.free[into] == nil:
 			return "sets " + into + " without a look that ends where the key is taken: a new entry may replace one that was there"
+		}
+		if indexed {
+			stored = append([]ast.Expr{index.Index}, stored...)
+		}
+		if why := w.put("stores into "+into, stored); why != "" {
+			return why
 		}
 		if !w.code.known {
 			w.code.into[part] = true
@@ -564,26 +704,24 @@ func (w *storeWalk) foundFree(cond ast.Expr) {
 	}
 }
 
-// ended reports whether the last statement of a block ends the function it
-// stands in: a return or a panic.
-func ended(b *ast.BlockStmt) bool {
+// panics reports whether the last statement of a block is a panic.
+func (w *storeWalk) panics(b *ast.BlockStmt) bool {
 	if len(b.List) == 0 {
 		return false
 	}
-	switch last := b.List[len(b.List)-1].(type) {
-	case *ast.ReturnStmt:
-		return true
-	case *ast.ExprStmt:
-		call, ok := last.X.(*ast.CallExpr)
-		return ok && types.ExprString(call.Fun) == "panic"
+	last, ok := b.List[len(b.List)-1].(*ast.ExprStmt)
+	if !ok {
+		return false
 	}
-	return false
+	call, ok := last.X.(*ast.CallExpr)
+	return ok && w.builtin(call.Fun) == "panic"
 }
 
 // values says what the first of the expressions that does more than make a
 // value does, "" for none. Making one may fail.
 func (w *storeWalk) values(list ...ast.Expr) string {
 	why := ""
+	var storing []*ast.CallExpr
 	for _, e := range list {
 		if e == nil {
 			continue
@@ -603,11 +741,33 @@ func (w *storeWalk) values(list ...ast.Expr) string {
 					return false
 				}
 				why = cmp.Or(why, w.calls(ast.Unparen(x.Fun)))
+				if w.code.puts[w.declared(x.Fun)] {
+					storing = append(storing, x)
+				}
 			}
 			return why == ""
 		})
 	}
+	for _, call := range storing {
+		why = cmp.Or(why, w.put("calls "+types.ExprString(call.Fun), call.Args))
+	}
 	return why
+}
+
+// declared is the name of the function of the package, or of the method of the
+// registry's type, that a call calls, "" for any other.
+func (w *storeWalk) declared(fun ast.Expr) string {
+	switch f := generic(fun).(type) {
+	case *ast.Ident:
+		if ofPackage(w.fn, f) && w.code.names[f.Name] == token.FUNC {
+			return f.Name
+		}
+	case *ast.SelectorExpr:
+		if method := w.code.kind + "." + f.Sel.Name; w.code.root(w.fn, f.X) && len(w.code.funcs[method]) > 0 {
+			return method
+		}
+	}
+	return ""
 }
 
 // keeps says what of the registry a function literal may keep, "" for nothing:
@@ -670,7 +830,7 @@ var (
 // registry's type that does no more, or one of storeBuiltins and valueCalls.
 func (w *storeWalk) calls(fun ast.Expr) string {
 	text := types.ExprString(fun)
-	stores := func(name string) string {
+	if name := w.declared(fun); name != "" {
 		if why := w.code.stores(name); why != "" {
 			return "calls " + text + ", which " + why
 		}
@@ -694,16 +854,10 @@ func (w *storeWalk) calls(fun ast.Expr) string {
 			return "calls " + text + ", a value it holds"
 		}
 		_, basic := types.Universe.Lookup(f.Name).(*types.TypeName)
-		switch declared := w.code.names[f.Name]; {
-		case declared == token.TYPE, declared == token.ILLEGAL && (basic || storeBuiltins[f.Name]):
+		if declared := w.code.names[f.Name]; declared == token.TYPE || declared == token.ILLEGAL && (basic || storeBuiltins[f.Name]) {
 			return ""
-		case declared == token.FUNC:
-			return stores(f.Name)
 		}
 	case *ast.SelectorExpr:
-		if method := w.code.kind + "." + f.Sel.Name; w.code.root(w.fn, f.X) && len(w.code.funcs[method]) > 0 {
-			return stores(method)
-		}
 		if q, ok := f.X.(*ast.Ident); ok && ofPackage(w.fn, q) && w.code.names[q.Name] == token.ILLEGAL && valueCalls[importNamed(w.fn.file.file.Imports, q.Name)][f.Sel.Name] {
 			return ""
 		}

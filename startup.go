@@ -149,10 +149,13 @@ type startState struct {
 	// asked for all at once (outsideAtHand).
 	atHand map[string]bool
 	// refused says why the setting of a registry whose entries act on call
-	// does not hold, by "<package> <variable>" (refusedOnCall), and entries
-	// what a package linked anew registers, by its directory (entriesOf).
+	// does not hold, by "<package> <variable>" (refusedOnCall). By directory,
+	// entries are what a package linked anew registers (entriesOf), files the Go
+	// files of a package (goFilesOf), and code what entryWalk asks of them.
 	refused map[string]string
 	entries map[string]entries
+	files   map[string][]parsedFile
+	code    map[string]*entryCode
 }
 
 func newStartState() *startState {
@@ -161,7 +164,7 @@ func newStartState() *startState {
 		closures: map[string]closureJudgement{}, deps: map[string]depWalk{}, kept: map[string]string{},
 		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{}, failing: map[string]map[string]string{}, moved: map[string]string{}, modules: map[string]string{},
 		former: map[string]*startFacts{}, steady: map[string]steadyFiles{}, surely: map[string]startWalk{}, places: map[string]startPlace{}, versions: map[string][]countedVersion{}, atHand: map[string]bool{},
-		refused: map[string]string{}, entries: map[string]entries{},
+		refused: map[string]string{}, entries: map[string]entries{}, files: map[string][]parsedFile{}, code: map[string]*entryCode{},
 	}
 }
 
