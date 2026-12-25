@@ -55,6 +55,8 @@ shared:
   - {paths: [testdata/seed*], package: kit/seed, entry: "kit/seed/seed.go#Load", builders: ["kit/seed/seed.go#Builder.Build"], why: "the seed rows"}
 registries:
   - {package: app/plugins, var: registry, writers: [Register], helpers: [mustAdd], readers: ["app/plugins/run.go#All"], why: "the plugins"}
+  - {package: app/desk, var: commands, writers: [Add], readers: ["app/desk/desk.go#Open"], acts: on-call, enumerators: ["app/desk/desk.go#Names", "app/desk/list_test.go#every"], why: "the commands"}
+  - {package: app/routes, var: routes, writers: [Add], readers: ["app/routes/routes.go#table.all"], acts: on-call, enumerators: [], why: "the routes"}
 keyedEmbeds:
   - {paths: [app/text/messages/], every: ["app/text/text.go#Catalog.Keys"], why: "the texts by key"}
 otherFiles: reached
@@ -118,8 +120,14 @@ record: {maxAutoLanes: 4}
 	}; !reflect.DeepEqual(got.Variants, want) {
 		t.Errorf("variants = %+v, want %+v", got.Variants, want)
 	}
-	if len(got.Shared) != 1 || got.Shared[0].Entry != "kit/seed/seed.go#Load" || len(got.Registries) != 1 || got.Registries[0].Var != "registry" || len(got.Tooling) != 1 {
+	if len(got.Shared) != 1 || got.Shared[0].Entry != "kit/seed/seed.go#Load" || len(got.Registries) != 3 || got.Registries[0].Var != "registry" || got.Registries[0].OnCall || len(got.Tooling) != 1 {
 		t.Errorf("shared %+v, registries %+v, tooling %+v", got.Shared, got.Registries, got.Tooling)
+	}
+	if want := (testimpact.Registry{
+		Package: "app/desk", Var: "commands", Writers: []string{"Add"}, Readers: []string{"app/desk/desk.go#Open"},
+		OnCall: true, Enumerators: []string{"app/desk/desk.go#Names", "app/desk/list_test.go#every"}, Why: "the commands",
+	}); !reflect.DeepEqual(got.Registries[1], want) || !got.Registries[2].OnCall || len(got.Registries[2].Enumerators) != 0 {
+		t.Errorf("registries = %+v, want %+v as the second, and a third whose entries act on call and that nothing lists", got.Registries, want)
 	}
 	if want := []testimpact.KeyedEmbed{{Paths: []string{"app/text/messages/"}, Every: []string{"app/text/text.go#Catalog.Keys"}, Why: "the texts by key"}}; !reflect.DeepEqual(got.KeyedEmbeds, want) {
 		t.Errorf("keyedEmbeds = %+v, want %+v", got.KeyedEmbeds, want)
@@ -243,6 +251,10 @@ func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
 		{"a files map function", "version: 1\ndatabase: {filesMap: {embeddedOpen: x, embeddedRoles: \"a.go#R\", migrate: \"a.go#M\"}}\n", "database.filesMap.embeddedOpen"},
 		{"an unexported writer", "version: 1\nregistries: [{package: a, var: r, writers: [w], readers: [\"a/a.go#R\"], why: x}]\n", "registries[0].writers[0]"},
 		{"an exported helper", "version: 1\nregistries: [{package: a, var: r, writers: [W], helpers: [H], readers: [\"a/a.go#R\"], why: x}]\n", "registries[0].helpers[0]"},
+		{"entries that act otherwise", "version: 1\nregistries: [{package: a, var: r, writers: [W], readers: [\"a/a.go#R\"], acts: later, why: x}]\n", "registries[0].acts is \"later\": the entries act at-start or on-call"},
+		{"entries that act on call without enumerators", "version: 1\nregistries: [{package: a, var: r, writers: [W], readers: [\"a/a.go#R\"], acts: on-call, why: x}]\n", "registries[0].enumerators is missing"},
+		{"enumerators of entries that act at start", "version: 1\nregistries: [{package: a, var: r, writers: [W], readers: [\"a/a.go#R\"], enumerators: [], why: x}]\n", "registries[0].enumerators is given where the entries act at start"},
+		{"an enumerator that is no function", "version: 1\nregistries: [{package: a, var: r, writers: [W], readers: [\"a/a.go#R\"], acts: on-call, enumerators: [a/a.go], why: x}]\n", "registries[0].enumerators[0]"},
 		{"a variable that is no identifier", "version: 1\nregistries: [{package: a, var: 1r, writers: [W], readers: [\"a/a.go#R\"], why: x}]\n", "registries[0].var"},
 		{"a digest of upper case", "version: 1\ndatabase: {argumentFunctions: {app.f: 0123456789AB}}\n", "database.argumentFunctions.app.f"},
 		{"a short digest", "version: 1\ndatabase: {argumentFunctions: {app.f: abc}}\n", "database.argumentFunctions.app.f"},
@@ -430,7 +442,7 @@ func TestATrustSectionHoldsWhatItSays(t *testing.T) {
   ladders:
     sometimes: [package, function]
     stale: [db+came, came]
-    registration: [readers+probe, readers]
+    registration: [readers+probe, readers, on-call]
     startup: [every-linker]
     declUses: [transitive]
   shared:
@@ -453,7 +465,7 @@ func TestATrustSectionHoldsWhatItSays(t *testing.T) {
 				Ladders: map[testimpact.RuleID][]string{
 					testimpact.RuleSometimes:    {"package", "function"},
 					testimpact.RuleStale:        {"db+came", "came"},
-					testimpact.RuleRegistration: {"readers+probe", "readers"},
+					testimpact.RuleRegistration: {"readers+probe", "readers", "on-call"},
 					testimpact.RuleStartup:      {"every-linker"},
 					testimpact.RuleDeclUses:     {"transitive"},
 				},

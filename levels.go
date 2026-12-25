@@ -52,7 +52,8 @@ const (
 	RuleStale RuleID = "stale"
 	// RuleRegistration is an init function that only registers into a
 	// listed registry: at its widest it reaches the readers' tests and the
-	// cheapest test of each binary that links the package.
+	// cheapest test of each binary that links the package. Its narrowest level
+	// is for new entries of a registry whose entries act on call (oncall.go).
 	RuleRegistration RuleID = "registration"
 	// RuleStartup is a change to what runs when a process starts: at its
 	// widest it reaches every test whose binary links the package.
@@ -76,7 +77,7 @@ type Ladder struct {
 var ladders = []Ladder{
 	{Rule: RuleSometimes, Levels: []string{"package", levelFunction}},
 	{Rule: RuleStale, Levels: []string{"db+came", levelCame}},
-	{Rule: RuleRegistration, Levels: []string{"readers+probe", levelReaders}},
+	{Rule: RuleRegistration, Levels: []string{"readers+probe", levelReaders, levelOnCall}},
 	{Rule: RuleStartup, Levels: []string{"every-linker", levelProbe}},
 	{Rule: RuleDeclUses, Levels: []string{"transitive", levelDirect}},
 }
@@ -106,6 +107,13 @@ const (
 	// levelReaders: an init function that only registers reaches the
 	// readers' tests alone (pickRegistry).
 	levelReaders = "readers"
+	// levelOnCall: as levelReaders, but a new entry of a registry whose
+	// entries act on call reaches the tests that look at the entries, and the
+	// cheapest test of each binary, instead of the readers' tests
+	// (pickRegistry); and a package that is linked for the first time and
+	// does nothing at start but register is judged by its entries
+	// (pickEntering).
+	levelOnCall = "on-call"
 	// levelProbe: what runs at start reaches the cheapest test of each
 	// binary that links the package (pickStart).
 	levelProbe = "probe"

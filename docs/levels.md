@@ -59,7 +59,7 @@ Rules that hold in `on`:
 |---|---|---|---|
 | `sometimes` | `pickKey` | `package` → `function` | `function` |
 | `stale` | `stale` | `db+came` → `came` | `came` |
-| `registration` | `pickRegistry` | `readers+probe` → `readers` | `readers` |
+| `registration` | `pickRegistry` | `readers+probe` → `readers` → `on-call` | `on-call` where a registry says [`acts: on-call`](config.md#registries), else `readers` |
 | `startup` | `initChange`, `goFile`, `usersOf` | `every-linker` → `probe` | locked at `every-linker` |
 | `declUses` | `usersOf` | `transitive` → `direct` | locked at `transitive`; shadowed only |
 
@@ -75,6 +75,7 @@ The suggested floors come from an offline replay of about 400 recent gate runs o
 - `sometimes=function` saved 16 % of the picks, `stale=came` 3 %, and both together 19 %.
 - Every narrower plan was a subset of the widest one, and no dropped test failed later.
 - `startup=probe` showed one real miss: an init function filled a registry that is not listed under `registries`, and only some tests read it. Keep it locked until every such registry is listed with its readers.
+  The entries of that registry act on call, and the tests that failed go through all the names one may be called by. `registration=on-call` picks such tests by the function that lists the names, once it stands under `enumerators`. Where it is not listed, they are few, their new records run what the entry brought, and the level does not come: they are reach misses.
 - The coverage check cannot see the risk of `declUses=direct`, and that level adds misses together with `sometimes=function`. Keep it locked.
 
 ```yaml
@@ -84,7 +85,7 @@ trust:
   ladders:
     sometimes: [package, function]
     stale: [db+came, came]
-    registration: [readers+probe, readers]
+    registration: [readers+probe, readers, on-call]
     startup: [every-linker]       # locked
     declUses: [transitive]        # locked, still shadowed
 ```
