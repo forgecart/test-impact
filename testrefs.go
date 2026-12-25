@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -58,27 +59,33 @@ import (
 // Every test of the package runs, as before, where that cannot be told
 // (testRefs.why and changedTestDecls name the cause): a version of it, or
 // another test file of the package, does not parse; its package clause, a
-// //go: directive or a build constraint changed; a dot import came or went;
-// an import went whose path leaves the test binary (no other file of the
-// package imports it, and the testing package does not link it), or that
-// the file's package waits for no more (testLeft); one came that the file's
-// package did not wait for, and what it links anew may run something as the
-// test binary starts, or its packages may start in another order
-// (testImport); one came that may take a name another went with; a new
-// declaration takes a predeclared name; init or TestMain changed; a changed
-// variable's initialiser calls or receives, which runs as every test's
-// process starts; a changed method belongs to a type the package's non-test
-// code declares, which that code may call through an interface, or to an
-// alias, whose methods are those of the type it stands for; what runs
-// as the process starts (TestMain, an init function, an initialiser that
-// calls or receives) names a changed declaration, directly or through
-// others; a file of the package has a //go:linkname directive or imports
-// "C".
+// //go: directive or a build constraint changed; a dot import came or went; an
+// import went whose path leaves the test binary (no other file of the package
+// imports it, and the testing package does not link it), or that the file's
+// package waits for no more (testLeft); one came that the file's package did
+// not wait for, and what it links anew may run something as the test binary
+// starts, or its packages may start in another order (testImport); one came
+// that may take a name another went with; a new declaration takes a
+// predeclared name; init or TestMain changed; a changed variable's initialiser
+// calls or receives, which runs as every test's process starts, and is not
+// pure; a changed method belongs to a type the package's non-test code
+// declares, which that code may call through an interface, or to an alias,
+// whose methods are those of the type it stands for; what runs as the process
+// starts (TestMain, an init function, an initialiser that calls or receives
+// and is not pure) names a changed declaration, directly or through others; a
+// file of the package has a //go:linkname directive or imports "C".
 //
-// An initialiser that neither calls nor receives can fail all the same as the
-// process starts: var third = sizes.All[2] does where the list is shorter.
-// Where the file gained an import and such an initialiser of the package's test
-// files changed with it, or names a declaration that did, every test of the
+// A pure initialiser (pure.go) does no more than one that neither calls nor
+// receives: it makes the variable's value, and the tests that name the
+// variable read it. Both versions of a changed one are judged, each by the
+// names of its own tree, and one that only names what changed in the tree
+// under test, as in the package's other code. But a call of a function of the
+// package itself is not pure here (testResolver).
+//
+// An initialiser can fail all the same as the process starts: var third =
+// sizes.All[2] does where the list is shorter, and regexp.MustCompile where
+// the pattern does not compile. Where such an initialiser of the package's
+// test files changed, or names a declaration that did, every test of the
 // binary fails alike, so one runs: the cheapest of the package, where the file
 // reaches none by name.
 //
@@ -106,6 +113,9 @@ type testDecl struct {
 	// a variable whose initialiser may fail there, though it may do neither
 	// (inertStrict).
 	start, fails bool
+	// pure judges the initialiser of a variable that start marks (pureInit);
+	// nil for any other declaration.
+	pure func() (impure string, fails bool)
 	// test marks a function that may be a test of the package.
 	test bool
 }
@@ -143,9 +153,43 @@ func (s *selection) testRefsOf(dir string) *testRefs {
 			was[c.Path] = s.in.Source.Old(c.Path)
 		}
 	}
-	refs := readTestRefs(tests, others, was, s.resolver(dir, false))
+	refs := readTestRefs(tests, others, was, s.testResolver(dir, false))
 	s.testDecls[dir] = refs
 	return refs
+}
+
+// testResolver is the resolver of the package in dir, in the map's commit when
+// old is true, else in the tree under test, by which the initialisers of its
+// test files' variables are judged. It knows no function of the package
+// itself, by its bare name or by an external test file's import: one that a
+// test file declares is in no record, so that nothing but its name says that
+// it changed, and it may have acted before it did. A function of another
+// package is in the record of every test whose binary called it at start.
+func (s *selection) testResolver(dir string, old bool) *typeResolver {
+	known := s.resolver(dir, old)
+	known.funcs = nil
+	importedFuncs := known.importedFuncs
+	known.importedFuncs = func(importPath, name string) (pureFunc, bool) {
+		if inner, ok := known.dirOf(importPath); ok && inner == dir {
+			return pureFunc{}, false
+		}
+		return importedFuncs(importPath, name)
+	}
+	return known
+}
+
+// testPlaced reports whether the package of a test file of dir keeps its place
+// in the order the packages of the test binary start in, whatever values its
+// test files have made at start: it surely has one by what else it runs or
+// waits for (surelyTests), as each that waits for the testing package does.
+// The external test package needs none: the main program of go test alone
+// waits for it, and starts last.
+func (s *selection) testPlaced(dir string, external bool) bool {
+	if external || s.surelyTests(dir, "", false, false).placed {
+		return true
+	}
+	s.outsideAtHand(dir)
+	return s.surelyTests(dir, "", false, true).placed
 }
 
 // readTestRefs reads the declarations of a package's test files, and the
@@ -328,11 +372,15 @@ func (r *testRefs) add(file string, decl ast.Decl, scope initScope) {
 				}
 				start := d.Tok == token.VAR && !inert(s, nilConversions{})
 				fails := d.Tok == token.VAR && !inertStrict(s, scope)
+				var pure func() (string, bool)
+				if start {
+					pure = sync.OnceValues(func() (string, bool) { return pureInit(s, scope) })
+				}
 				for _, name := range s.Names {
 					// A blank variable is named by no code; one whose
 					// initialiser runs code still runs it at start, and one
 					// that may fail does so there.
-					item := testDecl{key: name.Name, file: file, names: []string{name.Name}, refs: names, start: start, fails: fails}
+					item := testDecl{key: name.Name, file: file, names: []string{name.Name}, refs: names, start: start, fails: fails, pure: pure}
 					if name.Name == "_" {
 						if !start && !fails {
 							continue
@@ -344,6 +392,17 @@ func (r *testRefs) add(file string, decl ast.Decl, scope initScope) {
 			}
 		}
 	}
+}
+
+// atStart says what a declaration may do as the test process starts: act, as
+// an init function, TestMain or an initialiser that is not pure may, and, a
+// variable's initialiser, fail.
+func (d testDecl) atStart() (acts, fails bool) {
+	if d.pure == nil {
+		return d.start, d.fails
+	}
+	impure, fails := d.pure()
+	return impure != "", fails
 }
 
 // startFlag is the flag by which a test binary runs some of its tests, and so
@@ -436,17 +495,24 @@ type testChange struct {
 	// workspace, "" where its files do not say; ok is false for any other
 	// package.
 	clause func(importPath string) (name string, ok bool)
+	// was and is know the package in the trees of old and updated
+	// (testResolver); nil knows nothing of it.
+	was, is *typeResolver
+	// placed reports whether a value that is made at start leaves the file's
+	// package in its place among those that start (testPlaced); nil where that
+	// is not asked.
+	placed func() bool
 }
 
 // changedTestDecls returns the top-level declarations of a test file that
 // differ between its two versions, and why the change cannot be held to
 // them ("" when it can).
 func changedTestDecls(c testChange) ([]changedDecl, string) {
-	before, ok := readGo(c.old, nil)
+	before, ok := readGo(c.old, c.was)
 	if !ok {
 		return nil, "its version before the change does not parse"
 	}
-	after, ok := readGo(c.updated, nil)
+	after, ok := readGo(c.updated, c.is)
 	if !ok {
 		return nil, "it does not parse"
 	}
@@ -490,8 +556,14 @@ func changedTestDecls(c testChange) ([]changedDecl, string) {
 			return nil, "an init function of it changed, which runs as every test's process starts"
 		case key == "TestMain":
 			return nil, "its TestMain changed, which runs every test"
-		case before.live[key] || after.live[key]:
-			return nil, "the initialiser of " + varName(key) + " calls or receives, and runs as every test's process starts"
+		case before.impure[key] != "" || after.impure[key] != "":
+			why := "the initialiser of " + varName(key) + " calls or receives, and runs as every test's process starts: "
+			if after.impure[key] == "" {
+				return nil, why + "before the change, " + before.impure[key]
+			}
+			return nil, why + after.impure[key]
+		case (before.live[key] || after.live[key]) && c.placed != nil && !c.placed():
+			return nil, moved + "the initialiser of " + varName(key) + " runs as every test's process starts, and may be all that the package has to run then"
 		case blank(key) && !after.strict[key]:
 			// A blank variable that only makes a value: no code names
 			// it, and it runs nothing and cannot fail.
@@ -864,10 +936,11 @@ func (r *testRefs) way(reach testReach, at int) string {
 // compile without them, so what names one is either in it or names another
 // thing of that name, which the search by name finds too; and what may
 // reach past its names (an init function, TestMain, an initialiser that
-// calls or receives, a method of a type the non-test code declares, an
-// import that may act as the test binary starts, a //go: directive, a build
-// constraint, a predeclared name) reaches every test of the package, as for
-// any change. With base set, the change is the one from its base.
+// calls or receives and is not pure, a method of a type the non-test code
+// declares, an import that may act as the test binary starts, a //go:
+// directive, a build constraint, a predeclared name) reaches every test of the
+// package, as for any change. With base set, the change is the one from its
+// base.
 func (s *selection) testFileDecls(c Change, dir string, base bool) (reached bool, why string) {
 	read := once(s, fromBase("declarations", base), c, func() testFileRead { return s.readTestFile(c, dir, base) })
 	if read.why != "" {
@@ -893,9 +966,16 @@ func (s *selection) testFileDecls(c Change, dir string, base bool) (reached bool
 			reached = s.pick(at, "the test file "+c.Path+" of its package changed outside its test functions, and its test function is in none of the package's test files") || reached
 		}
 	}
-	if read.gained != "" && judged.fails != "" && !reached {
+	if judged.fails != "" && !reached {
 		if at := s.cheapest(tests); at >= 0 {
-			reached = s.pick(at, "the test file "+c.Path+" imports "+read.gained+", which it did not, and the initialiser of "+judged.fails+" may fail when the test binary starts, in every test of it alike: the cheapest test of its binary")
+			how := " changed"
+			switch {
+			case c.Status == 'A':
+				how = " is new"
+			case read.gained != "":
+				how = " imports " + read.gained + ", which it did not"
+			}
+			reached = s.pick(at, "the test file "+c.Path+how+", and the initialiser of "+judged.fails+" may fail when the test binary starts, in every test of it alike: the cheapest test of its binary")
 		}
 	}
 	return reached, ""
@@ -940,7 +1020,9 @@ func (s *selection) readTestFile(c Change, dir string, base bool) testFileRead {
 		return testFileRead{why: "a version of it cannot be read"}
 	}
 	external := s.externalTest(dir, updated)
-	change := testChange{file: c.Path, old: old, updated: updated, files: map[string][]byte{}}
+	// The version of the change's base is judged by the names of the tree
+	// under test, as for any Go file that a landing changed too (ownChange).
+	change := testChange{file: c.Path, old: old, updated: updated, files: map[string][]byte{}, was: s.testResolver(dir, !base), is: s.testResolver(dir, false)}
 	for _, file := range slices.Concat(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)) {
 		change.files[file] = s.in.Source.New(file)
 	}
@@ -954,6 +1036,7 @@ func (s *selection) readTestFile(c Change, dir string, base bool) testFileRead {
 		return judged.why, judged.linked
 	}
 	change.left = func(importPath string) string { return s.testLeft(dir, importPath, external) }
+	change.placed = func() bool { return s.testPlaced(dir, external) }
 	change.clause = func(importPath string) (string, bool) {
 		inner, ok := s.in.Config.PackageDir(importPath)
 		return s.clauseOf(inner, false), ok
@@ -1035,7 +1118,10 @@ func judgeTestFile(refs *testRefs, c testChange) (fileReach, string) {
 		return fileReach{}, why
 	}
 	for at, d := range refs.decls {
-		if _, ok := reach.next[at]; ok && d.start {
+		if _, ok := reach.next[at]; !ok {
+			continue
+		}
+		if acts, _ := d.atStart(); acts {
 			what := "the initialiser of " + d.key
 			switch d.key {
 			case "init":
@@ -1054,8 +1140,10 @@ func judgeTestFile(refs *testRefs, c testChange) (fileReach, string) {
 		differs[varName(d.key)] = true
 	}
 	for at, d := range refs.decls {
-		if _, ok := reach.next[at]; d.fails && out.fails == "" && (ok || d.file == c.file && differs[d.key]) {
-			out.fails = d.key + " in " + d.file
+		if _, ok := reach.next[at]; out.fails == "" && (ok || d.file == c.file && differs[d.key]) {
+			if _, fails := d.atStart(); fails {
+				out.fails = d.key + " in " + d.file
+			}
 		}
 		if !d.test {
 			continue
