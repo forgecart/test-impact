@@ -237,3 +237,51 @@ func ReachOfTestFile(files map[string]string, file, old string) (map[string]stri
 	maps.DeleteFunc(judged.reasons, func(name, _ string) bool { return !isTestName(name) })
 	return judged.reasons, why
 }
+
+// StartOrder is what the plan works out of the test binary of a package in the
+// tree under test, for the first build of the tests (schedule).
+type StartOrder struct {
+	// Order are the packages that have a place in the order they start in, or
+	// may, but that what the runtime waits for comes first.
+	Order []string
+	// Runs says of each whether what it holds itself runs at start: yes, no,
+	// or "may".
+	Runs map[string]string
+	// Doubt are those that may start earlier than in Order.
+	Doubt []string
+}
+
+// StartOrderOf returns the StartOrder of the test binary of the package in dir,
+// and why it cannot be told, "" where it can.
+func StartOrderOf(in Input, dir string) (StartOrder, string) {
+	s := newReading(in).selection(in)
+	was := s.linkedIn(dir, nil)
+	if was.why != "" {
+		return StartOrder{}, was.why
+	}
+	is := s.linkedIn(dir, &was)
+	order, ok := s.schedule(is, 0)
+	if !ok {
+		return StartOrder{}, "the packages do not import each other as listed"
+	}
+	first := map[string]bool{}
+	for _, n := range order {
+		if n.importPath == "runtime" {
+			startsFirst(n, first)
+		}
+	}
+	out := StartOrder{Runs: map[string]string{}}
+	for _, ofRuntime := range []bool{true, false} {
+		for _, n := range order {
+			if first[n.importPath] != ofRuntime {
+				continue
+			}
+			out.Order = append(out.Order, n.importPath)
+			out.Runs[n.importPath] = map[placing]string{unplaced: "no", mayPlace: "may", placed: "yes"}[s.ownPlace(n.starter, 0)]
+			if n.doubt {
+				out.Doubt = append(out.Doubt, n.importPath)
+			}
+		}
+	}
+	return out, ""
+}

@@ -145,7 +145,7 @@
 //     than one package of the workspace, or what the source of a package
 //     outside it shows of these, or a source that is not at hand:
 //     outside.go) or move a package in the order the packages start in
-//     (orderKept, startup.go; movers, outside.go),
+//     (orderKept, startup.go; movers, outside.go; inOrder, schedule.go),
 //     and so may an import that any file of the importing package gained
 //     or lost since the map's commit, or a file of it that came with a
 //     //go: directive other than an embed pattern or that is linked and is
@@ -162,7 +162,8 @@
 //     startorder.go): where the binary may no longer link a package that acted
 //     at start, or where the packages may start in another order and one that
 //     starts at another point for it acts then, or reads what another may have
-//     changed by then (movers);
+//     changed by then (movers), but where the order can be worked out and
+//     those that act start in it as they did (inOrder, schedule.go);
 //   - it executed generated code whose source changed: the query of a
 //     changed .sql file, or the code of what changed in a .proto file or
 //     holds that. One that executed other code of the .proto file, or of
@@ -246,7 +247,7 @@
 //     or an initialiser that runs at start, an import that leaves the
 //     binary, one that enters it with something to run at start, one that
 //     may change the order the packages start in (testImport, testLeft,
-//     startup.go), a directive, a build constraint, a method of a type of
+//     startup.go; inOrder, schedule.go), a directive, a build constraint, a method of a type of
 //     the package's own code, a //go:linkname directive or cgo); it is the
 //     cheapest of its package, a test file of which gained an import and has
 //     a variable that may fail at start by it; or a file under its package no
