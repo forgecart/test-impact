@@ -393,6 +393,15 @@ func TestWhole(t *testing.T) {
 	landed = w.commit(map[string]string{"libs/till/till.go": "package till\n\nimport \"" + lib + "app\"\n\nfunc Sell() string { return app.Own() }\n"})
 	w.holds("a key went that a function names to which a landing brought a test", map[string]string{"libs/text/data/app.json": strings.Replace(all, `"own.f": "F", `, "", 1)}, w.results(), recorded, landed,
 		[]string{"libs/app TestOwn", "libs/till TestSell"}, picks("libs/app TestOwn", "libs/till TestSell"))
+
+	// TestSell comes to other code since the landing again, and none of it asks
+	// for the key: only a program does, which no test binary can hold.
+	w.git("reset", "-q", "--hard", base)
+	landed = w.commit(map[string]string{
+		"libs/till/till.go":     "package till\n\nimport \"" + lib + "app\"\n\nfunc Sell() string { return app.Kept() }\n",
+		"libs/cmd/show/main.go": "package main\n\nimport \"" + lib + "text\"\n\nfunc main() { println(text.Text(\"landed.f\")) }\n",
+	})
+	w.holds("a value changed whose key a landed program names", map[string]string{"libs/text/data/app.json": strings.Replace(all, `"landed.f": "F"`, `"landed.f": "G"`, 1)}, w.results(), recorded, landed, nil, picks())
 }
 
 // A test file's import that makes a package start in another order: each

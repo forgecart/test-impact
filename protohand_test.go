@@ -332,3 +332,58 @@ func TestATestThatOpenedWhatIsGeneratedRunsForAChangedProtoFile(t *testing.T) {
 		t.Errorf("one of typed queries, by what the map holds: picked for %q", reasons["e2e/a TestOther"])
 	}
 }
+
+// A test that has at hand for sure what changed runs at every level, though there
+// is more that it would be asked for at a wider one alone: a way up from a message,
+// in a function of a package it executed that another test executes in one run and
+// not in another.
+func TestWhatATestHasAtHandForSureIsNotHeldBackForMore(t *testing.T) {
+	t.Parallel()
+	const upFile, rate = "libs/up/up.go", "gen/billing/v1/billing.pb.go#Rate.GetId"
+	registry := seeing("protoregistry.GlobalFiles.RangeFiles(func(f protoreflect.FileDescriptor) bool { count(f.Services().Get(0).Methods()); return true })")
+	asks := seeing("_, ok := to.(deskv1connect.OrderServiceHandler); count(ok)")
+	for _, c := range []struct{ name, see, up, how string }{
+		{"it lists the registry", registry, "count(d.ParentFile().Services())", "names RangeFiles"},
+		{"it asks for the interface, and more code may", asks, "_, ok := d.(deskv1connect.OrderServiceHandler); count(ok)", "asks for OrderServiceHandler"},
+		{"it may alone", seeing("count(name)"), "count(d.ParentFile().Services())", ""},
+		{"it may ask for the interface alone", seeing("count(name)"), "_, ok := d.(deskv1connect.OrderServiceHandler); count(ok)", ""},
+	} {
+		for _, sometimes := range []string{"", "function"} {
+			_, reasons, _ := deskCase{desk: tracked, levels: testimpact.Levels{Sometimes: sometimes}, more: map[string]string{
+				seeFile: c.see, upFile: "package up\n\nimport (\n\t\"example.com/repo/gen/desk/v1/deskv1connect\"\n\t\"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc Climb(d protoreflect.Descriptor) { " + c.up + " }\n\nfunc Rest() {}\n",
+			}, change: func(in *testimpact.Input) {
+				packages := in.Map.Packages
+				linked := packages["libs/see"].Imports
+				packages["libs/up"] = testimpact.Package{Imports: linked}
+				packages["e2e/a"] = testimpact.Package{Imports: append([]string{"libs/see", "libs/up"}, linked...)}
+				packages["e2e/b"] = packages["e2e/a"]
+				in.Tests = map[string][]string{"e2e/a": {"TestApart"}, "e2e/b": {"TestClimbs"}}
+				in.Map = testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+					passedTest("e2e/a", "TestApart", 1, []string{seeFile + "#See", upFile + "#Rest", rate}), passedTest("e2e/b", "TestClimbs", 2, []string{upFile + "#Climb", rate}),
+				}, packages)
+				in.Map.Sometimes = []int{slices.Index(in.Map.Funcs, upFile+"#Climb")}
+			}}.plan(t)
+			why := reasons["e2e/a TestApart"]
+			if want := c.how != "" || sometimes == ""; (why != "") != want || !strings.Contains(why, c.how) && sometimes != "" {
+				t.Errorf("%s, at the level %q: picked for %q, want %q", c.name, sometimes, why, c.how)
+			}
+		}
+	}
+}
+
+// Where the files of the tree cannot be listed nobody can tell which code has a file
+// at hand: every test runs whose binary links what is generated from it.
+func TestEveryTestHasAFileAtHandWhereTheTreeCannotBeListed(t *testing.T) {
+	t.Parallel()
+	for _, linked := range []bool{true, false} {
+		why := deskCase{desk: tracked, change: func(in *testimpact.Input) {
+			in.Source = unlistedSource{in.Source.(source)}
+			if !linked {
+				in.Map.Packages["e2e/a"] = testimpact.Package{Imports: []string{"libs/names"}}
+			}
+		}}.apart(t)
+		if want := "its binary links the package " + deskGen + ", generated from " + deskFile + ", which changed, and the files of the tree cannot be listed"; linked != (why == want) || !linked && why != "" {
+			t.Errorf("its binary links the code: %t, picked for %q", linked, why)
+		}
+	}
+}

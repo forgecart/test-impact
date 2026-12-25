@@ -319,8 +319,8 @@ func TestATestFilesNewImportThatMayActAtStartReachesThePackage(t *testing.T) {
 		{"an init function of one build", map[string]string{"libs/kit/kit.go": plain, "libs/kit/k_linux.go": "//go:build linux\n\npackage kit\n\nfunc init() { println() }\n"}, "", "libs/kit/k_linux.go has an init function"},
 		{
 			"an initialiser that calls what may act",
-			kitOnly("package kit\n\nimport \"strings\"\n\nconst K = 1\n\nvar plain = strings.NewReplacer(\"a\", \"b\")\n"),
-			"", "the initialiser of plain in libs/kit/kit.go is not pure: it calls strings.NewReplacer, which is not known to act on its arguments alone",
+			kitOnly("package kit\n\nimport \"strings\"\n\nconst K = 1\n\nvar plain = strings.NewReader(\"a\")\n"),
+			"", "the initialiser of plain in libs/kit/kit.go is not pure: it calls strings.NewReader, which is not known to act on its arguments alone",
 		},
 		{
 			"an initialiser that registers, in a package linked after a quiet one",

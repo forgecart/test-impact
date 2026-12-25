@@ -521,7 +521,7 @@ func TestATestFilesImportRunsOneTestWhereAValueOfItMayFailAtStart(t *testing.T) 
 		{name: "a variable of another file, by a constant", old: "\nconst place = 1\n", updated: "\nconst place = kit.Last\n", beside: index, want: "TestFour", why: "third in e2e/shop/all_test.go"},
 		{name: "a variable without a name of another file", old: "\nconst place = 1\n", updated: "\nconst place = kit.Last\n", beside: strings.Replace(index, "third", "_", 1), want: "TestFour", why: "_ in e2e/shop/all_test.go"},
 		{name: "a package the binary links already", imported: mp + "libs/store", updated: "\nvar _ = store.All[2]\n", want: "TestFour", why: "_ in e2e/shop/shop_test.go"},
-		{name: "no import that came", imported: "none", updated: "\nvar _ = []string{\"small\"}[1:]\n"},
+		{name: "no import that came", imported: "none", updated: "\nvar _ = []string{\"small\"}[1:]\n", want: "TestFour", why: "_ in e2e/shop/shop_test.go"},
 		{name: "a variable without a name beside one of another file", updated: "\nvar _ = kit.All\n", beside: strings.Replace(index, "third = all[place]", "_ = all[1]", 1)},
 		{name: "a variable that a test names", updated: "\nvar third = kit.All[2]\n", five: "_ = third", want: "TestFive"},
 		{name: "values that cannot fail", updated: "\nvar (\n\tall  = kit.All\n\tlast = map[string]int{\"large\": kit.Last}\n\t_    = kit.All\n)\n"},
@@ -544,7 +544,11 @@ func TestATestFilesImportRunsOneTestWhereAValueOfItMayFailAtStart(t *testing.T) 
 			if strings.Join(got, ", ") != c.want {
 				t.Fatalf("picked %q (%q), want %q", got, reasons, c.want)
 			}
-			if want := "the test file e2e/shop/shop_test.go imports " + imported + ", which it did not, and the initialiser of " + c.why + " may fail when the test binary starts, in every test of it alike: the cheapest test of its binary"; c.why != "" && reasons[c.want] != want {
+			how := " imports " + imported + ", which it did not"
+			if imported == "none" {
+				how = " changed"
+			}
+			if want := "the test file e2e/shop/shop_test.go" + how + ", and the initialiser of " + c.why + " may fail when the test binary starts, in every test of it alike: the cheapest test of its binary"; c.why != "" && reasons[c.want] != want {
 				t.Errorf("%s runs because %q, want %q", c.want, reasons[c.want], want)
 			}
 		})

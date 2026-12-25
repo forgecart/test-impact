@@ -905,9 +905,10 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 }
 
 // waysToOrders says that code finds what the file of the orders declares without
-// a descriptor given to it. A test that executed such code, and nothing
-// generated from the file, is asked too (protohand_test.go).
-var waysToOrders = regexp.MustCompile(`(Range|Num)(Files|FilesByPackage|Messages|Enums)\(|File_orders_v1_orders_proto|OrderService_ServiceDesc|orders\.v1\.OrderService\b|"orders\.proto"`)
+// a descriptor given to it, or asks for an interface of the service. A test that
+// executed such code, and nothing generated from the file, is asked too
+// (protohand_test.go, protogrown_test.go).
+var waysToOrders = regexp.MustCompile(`(Range|Num)(Files|FilesByPackage|Messages|Enums)\(|File_orders_v1_orders_proto|OrderService_ServiceDesc|orders\.v1\.OrderService\b|"orders\.proto"|\.\(\w+\.OrderService\w+\)`)
 
 // A test file can meet what the proto file gained too, and no recording says
 // which test executed what of it.

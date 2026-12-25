@@ -362,6 +362,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	fullLandings := flags.Int("full-landings", 0, "for a recording: every test when more than this many landings came since the map's last full recording")
 	leaveRest := flags.Bool("rest", false, "for a recording: every test runs whatever the rules pick, as with -every, but only what they pick is recorded; the plan deals the others, the rest, over the same shards, where testimpact run -rest runs them with go test (the run after a merge). Takes -full-after and -full-landings: every test is recorded when either is past, when the recorder records otherwise than the map's did, and wherever a plan is of every test")
 	every := flags.Bool("every", false, "for a recording: record every test whatever the rules pick, and keep what they picked, each with its reason, for the recording to be held against (the run after a merge)")
+	instead := flags.Bool("instead", true, "with -rest: a plan of every test says what the rules would have picked, and why (instead and reasons in the plan). With =false the rules are not asked where every test is recorded anyway (-full-after, -full-landings, another recorder): such a plan takes no longer for each landing since the map's commit, and backstop holds its failed tests against the gate's runs alone (-selections)")
 	minAge := flags.Duration("min-age", 0, "for a recording: when the map was recorded less than this ago and the plan is not of every test, say so in the plan (\"young\"); testimpact matrix records nothing when every module's plan says so")
 	shards := flags.Int("shards", 0, "for a recording: write into the plan the shards to record it in: as many as its tests fill at 300 s each, by the time the map says their last recording took (10 s for a test it holds no time of), and at most this many")
 	shardsOut := flags.String("shards-out", "", "with -shards: append \"shards=<JSON list>\" and \"count=<n>\" to this file (a job's outputs)")
@@ -383,6 +384,9 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	}
 	if *fullLandings < 0 {
 		return fail.New(entry.CodeUsage, "plan -full-landings takes a number of landings, 1 or more")
+	}
+	if !*instead && !*leaveRest {
+		return fail.New(entry.CodeUsage, "plan takes -instead=false with -rest alone: any other plan is what the rules pick")
 	}
 	if *leaveRest {
 		if problem := checkRestFlags(*every, *base, *variant, *testsFile, *fullAfter > 0 && *fullLandings > 0); problem != "" {
@@ -438,6 +442,9 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	if m != nil && *leaveRest && due == "" {
 		due = recordedOtherwise(m)
 	}
+	// Where every test is recorded whatever the rules pick, their answer is
+	// only what a failed test is held against (backstop).
+	unasked := due != "" && *leaveRest && !*instead
 	src := &trees{git: g, root: *root, base: from, head: *head, changeBase: *base, cfg: cfg}
 	src.proven = in.Proven
 	// The config's module prefix holds for the tree under test, or is
@@ -468,6 +475,8 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		in.Blocks = *base != ""
 		in.Carries = *base == "" && !*every && due == ""
 		in.RunsRest = *leaveRest
+	}
+	if m != nil && !unasked {
 		in.BuildList = selectorBuildList(g, src, w, in.Changes)
 		if in.BuildList != nil && in.BuildList.Problem == "" {
 			_, _ = fmt.Fprintf(stdout, "testimpact: %s: module files changed; of the versions the workspace is built from, %d moved\n", in.Module, len(in.BuildList.Moved))
@@ -476,7 +485,12 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 			}
 		}
 	}
-	result := testimpact.Select(in)
+	var result testimpact.Plan
+	if unasked {
+		result = recordedWhole(in, due)
+	} else {
+		result = testimpact.Select(in)
+	}
 	if g.failed != nil {
 		// A file git did not hand over read as one that is not there.
 		return g.failed
@@ -1250,10 +1264,11 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	}
 	fresh := m
 	all := p == nil || picked == nil
-	if all && len(shards) == 0 {
-		// Every shard was lost: nothing says a test passed, and a map
-		// stamped as a recording of every test would put the next one off.
-		return fail.New(codeRead, "no shard of a recording of every test is there: no map is written, and the map before stays the newest")
+	if lost := lostPart(p, shards); all && lost != "" {
+		// Nothing says what the tests of a lost shard did. A map without them
+		// would have every plan select them, and one stamped as a recording of
+		// every test would put the next one off, which records them.
+		return fail.New(codeRead, lost+": no map is written, and the map before stays the newest")
 	}
 	now := w.clock.Now().UTC().Format(time.RFC3339)
 	if all {
@@ -1362,6 +1377,35 @@ func merge(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 		m.Tests[i].SeedFailure, m.Tests[i].Output = "", ""
 	}
 	return writeMap(m, *out, stdout)
+}
+
+// lostPart says which part of a recording of every test is not there: all of
+// it, or some of the shards that its plan deals the plain pass over
+// (testimpact.Plan.Shards); "" for none, and where no plan says how many they
+// are. A variant's pass does not count: no plan says over how many shards that
+// is dealt, or whether the module still has one.
+func lostPart(p *recordingPlan, shards []*testimpact.Map) string {
+	if len(shards) == 0 {
+		return "no shard of a recording of every test is there"
+	}
+	if p == nil {
+		return ""
+	}
+	if of, there := len(p.Shards), plainShards(shards); there < of {
+		return fmt.Sprintf("of the %d shards of a recording of every test only %d are there", of, there)
+	}
+	return ""
+}
+
+// plainShards counts the shards' maps of the plain pass.
+func plainShards(shards []*testimpact.Map) int {
+	plain := 0
+	for _, shard := range shards {
+		if shard.Variant == "" {
+			plain++
+		}
+	}
+	return plain
 }
 
 // readForget reads the functions of merge -forget-sometimes: one key a
