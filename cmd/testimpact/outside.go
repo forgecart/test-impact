@@ -64,7 +64,11 @@ func (t *trees) Outside(importPaths ...string) ([]string, bool) {
 	return of.linked, of.ok
 }
 
-// linkOutside is Outside, worked out from what is listed.
+// linkOutside is Outside, worked out from what is listed. Every build is listed
+// before the answer says that a package is not at hand in one: a plan asks for all
+// that a binary links in one call (testimpact.OutsideSource), and then for each
+// package by itself, which would take the go command for every package of a build
+// that was not listed.
 func (t *trees) linkOutside(importPaths []string) ([]string, bool) {
 	cgo := []string{"0", "1"}
 	if t.cfg.Build.Constraints == testimpact.ConstraintsGate {
@@ -73,25 +77,27 @@ func (t *trees) linkOutside(importPaths []string) ([]string, bool) {
 			cgo = []string{"1"}
 		}
 	}
-	linked, at := map[string]bool{}, 0
+	at := 0
 	for _, variant := range append([]testimpact.Variant{{}}, t.cfg.Variants...) {
 		for _, race := range [][]string{nil, {"race"}} {
 			for _, on := range cgo {
 				if at == len(t.outside) {
 					t.outside = append(t.outside, map[string]*outsidePackage{})
 				}
-				listed := t.outside[at]
-				t.listOutside(listed, on, slices.Concat(t.cfg.Build.Tags, variant.Tags, race), importPaths)
-				for _, importPath := range importPaths {
-					if listed[importPath].Incomplete {
-						return nil, false
-					}
-					linked[importPath] = true
-					for _, imported := range listed[importPath].Deps {
-						linked[imported] = true
-					}
-				}
+				t.listOutside(t.outside[at], on, slices.Concat(t.cfg.Build.Tags, variant.Tags, race), importPaths)
 				at++
+			}
+		}
+	}
+	linked := map[string]bool{}
+	for _, listed := range t.outside {
+		for _, importPath := range importPaths {
+			if listed[importPath].Incomplete {
+				return nil, false
+			}
+			linked[importPath] = true
+			for _, imported := range listed[importPath].Deps {
+				linked[imported] = true
 			}
 		}
 	}

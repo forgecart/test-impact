@@ -202,7 +202,8 @@ func (s *selection) firstOutside(importer, binary string, members []string) stri
 // package binary start later than they did, or earlier (when), "" where it does
 // not. Those are
 // the packages from, every other of the binary that waits for one of them, by
-// the map or in the tree under test, and its test files; or, where external is
+// the map or in the tree under test, or may by what generated code is made from
+// now, and its test files; or, where external is
 // set, the files of its external test package alone, which no package waits
 // for. Where the map does not list what the binary links, all that waits for
 // one of them counts.
@@ -255,9 +256,9 @@ func (s *selection) movers(binary string, external bool, when string, from ...st
 			return moved + dir + " starts " + when + ", and " + acts
 		}
 		files = append(files, held...)
-		waiting := len(queue)
-		for _, user := range slices.Concat(s.ix.importers[dir], changed) {
-			if (linked == nil || linked[cfg.ImportPath(user)]) && (slices.Contains(s.ix.importers[dir], user) || slices.Contains(s.startFacts(user).imports, cfg.ImportPath(dir))) {
+		waiting, importers := len(queue), slices.Concat(s.ix.importers[dir], s.madeUsers(dir))
+		for _, user := range slices.Concat(importers, changed) {
+			if (linked == nil || linked[cfg.ImportPath(user)]) && (slices.Contains(importers, user) || slices.Contains(s.startFacts(user).imports, cfg.ImportPath(dir))) {
 				queue = append(queue, user)
 			}
 		}

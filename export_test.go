@@ -238,6 +238,21 @@ func ReachOfTestFile(files map[string]string, file, old string) (map[string]stri
 	return judged.reasons, why
 }
 
+// OrderStays reports whether the plan tells the order in which the packages of the
+// test binary of the package in dir start, before the change and after it, and that
+// no two of those that act changed places in it.
+func OrderStays(in Input, dir string) bool {
+	order := newReading(in).selection(in).startsTold(dir)
+	return order.told && order.later == nil
+}
+
+// SqlcAlways and SqlcTyped are the packages that sqlc has the code import that
+// uses pgx v5, and those that it chooses for a type.
+var (
+	SqlcAlways = sqlcAlways
+	SqlcTyped  = sqlcTyped
+)
+
 // StartOrder is what the plan works out of the test binary of a package in the
 // tree under test, for the first build of the tests (schedule).
 type StartOrder struct {

@@ -862,7 +862,15 @@ Generated code and what it is generated from.
 - `dirs`: a package with one of these path elements, such as `gen`, is generated code that the tree under test does not hold.
   `plan` then assumes it may act when a process starts.
   What each such package imports is read when the tests are recorded, for each build of the tests: `plan` needs it for the order in which the packages of a test binary start.
-  It takes that as it was unless something the package is generated from changed since: a file of `from` or `fromContaining` (for every generated package), a file of the typed queries (for the packages made from it), or a `.proto` file (for the package its `go_package` names and those below it). A `.proto` file is let pass where its import lines, its options and its services are the same and it declares messages before and after.
+  Where something the package is generated from changed since, `plan` works out what the generator writes into the imports by now. It tells the order where it is the same whatever that is:
+  - a `.proto` file reaches the package its `go_package` names and those below it. Its import lines say what they import, in each tree by its own version of the file. The packages of its services are followed as long as an rpc takes or returns a message of the file itself, before and after. A package of `proto.importsEvery` imports what it did unless a `.proto` file came or went;
+  - a file of the typed queries reaches the packages made from it, and a `.sql` file that is a source by `from` or `fromContaining` alone, as a migration is, those that `sqlc` names. They are followed where they use pgx v5 and a config of sqlc says which types their columns may have (`overrides`). An override of a package that a test binary does not link, or that starts later there, keeps the order from being told for that binary, and so does a changed file that names the type `vector` where the binary does not link `github.com/pgvector/pgvector-go`.
+
+  It cannot tell what a package imports, and so not the order for a test binary that links it, once
+  - any other file of `from` or `fromContaining` changed, or a `.sql` one without `generated.sqlc` (for every generated package), or a config of sqlc (for the packages it names);
+  - a `.proto` file came or went, got its first message or service or lost its last one, or changed in an option or an extension that stands beside these, in `features`, or in an import line that names a file neither in the tree nor one of `google/protobuf/`. For another `go_package` and for an `import public` that is so for every generated package.
+
+  An import between two packages that such a binary links picks its tests where what starts later by it may act.
   A generator's own files that the config does not name go unseen here too.
   Generated code must be in place before `record`. The recording watches these directories, where they stand in one that holds a tracked file: the record of a test that opened a file there, itself or by the go command, says in which (`gen/shop/v1/*`).
 - `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file code is generated from always counts.

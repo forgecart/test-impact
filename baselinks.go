@@ -12,9 +12,10 @@ import (
 // What a test binary links as the change comes to it. The map's list says what
 // it linked at the map's commit. A landing since may have had one of its packages
 // import another that the list does not hold, or have taken the last import of
-// one that it holds. The packages of the tree before the change (linkedIn) show
-// both: a package came where one of the binary imports it now, and went where
-// none does. So a package that went and that the change brings back is new to the
+// one that it holds. So may one that changed what generated code is made from.
+// The packages of the tree before the change (linkedIn) show both: a package came
+// where one of the binary imports it now, and went where none is sure to. So a
+// package that went and that the change brings back is new to the
 // binary, with all it does at start, and one that came is not; and the binary is
 // one of those that link a package which came to it.
 //
@@ -27,15 +28,17 @@ type landedImporters struct {
 	// dirs are the directories of the packages a Go file of which landed, each
 	// with whether one of these is no test file.
 	dirs map[string]bool
-	// edges are the imports that a file gained or lost.
+	// edges are the imports that a file gained or lost, or a package of generated
+	// code did or may have.
 	edges []landedEdge
 }
 
 // landedEdge is an import of a file in dir, one of its test files where test is
-// set, that a landing brought or, where came is not set, took.
+// set, that a landing brought or, where came is not set, took. may is set for one
+// of generated code that it may have taken or left.
 type landedEdge struct {
-	dir, path  string
-	test, came bool
+	dir, path       string
+	test, came, may bool
 }
 
 // of reports whether an edge is one of the packages of the test binary of the
@@ -73,7 +76,35 @@ func (s *selection) landedImporters() *landedImporters {
 			}
 		}
 	}
+	if len(s.in.Since) > 0 {
+		for _, dir := range sortedKeys(mapKeys(s.in.Map.Packages)) {
+			if recorded := s.in.Map.Packages[dir].Builds; len(recorded) > 0 && s.in.Config.GeneratedDir(dir) {
+				l.edges = append(l.edges, s.madeEdges(dir, recorded)...)
+			}
+		}
+	}
 	return l
+}
+
+// madeEdges returns the imports that the landings had a package of generated code
+// gain, and those that it lost by them or may have. What sqlc chooses for a type
+// is not among the latter: the driver waits for it.
+func (s *selection) madeEdges(dir string, recorded []BuildImports) (edges []landedEdge) {
+	made := s.madeCode(dir, true)
+	if made.why != "" || len(made.sources) == 0 {
+		return nil
+	}
+	for i, b := range made.builds {
+		for _, importPath := range without(b.surely, recorded[i].Imports) {
+			edges = append(edges, landedEdge{dir: dir, path: importPath, came: true})
+		}
+		for _, importPath := range without(recorded[i].Imports, b.surely) {
+			if may := slices.Contains(b.maybe, importPath); !may || !slices.Contains(sqlcTyped, importPath) {
+				edges = append(edges, landedEdge{dir: dir, path: importPath, may: may})
+			}
+		}
+	}
+	return edges
 }
 
 // landedGo reports whether a landing before the change changed a Go file of the
@@ -201,7 +232,7 @@ func (s *selection) linksBefore(at int, importPath string) (links, known bool) {
 // that a landing brought it to.
 func (s *selection) linkersOf(dir string) []int {
 	linkers := s.ix.linkers[dir]
-	if s.sinceBase || len(s.landedImporters().edges) == 0 {
+	if s.sinceBase || !slices.ContainsFunc(s.landedImporters().edges, func(e landedEdge) bool { return !e.may }) {
 		return linkers
 	}
 	if s.start.brought == nil {

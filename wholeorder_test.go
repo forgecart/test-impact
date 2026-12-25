@@ -253,8 +253,10 @@ func TestTheImportsOfGeneratedCodeHoldUntilASourceOfItChanges(t *testing.T) {
 	)
 	for _, c := range []struct {
 		name, file, old, updated string
-		// links is the generated package of the binary, libs/gen/stamp for "".
-		links string
+		// links is the generated package of the binary, libs/gen/stamp for "", and
+		// beside are more files of every tree.
+		links  string
+		beside map[string]string
 		// config sets more of the config.
 		config func(*testimpact.Config)
 		// ran are functions the map holds.
@@ -269,7 +271,10 @@ func TestTheImportsOfGeneratedCodeHoldUntilASourceOfItChanges(t *testing.T) {
 		{name: "the first message", file: "proto/stamp.proto", old: head + goes + "enum Kind {\n  KIND_NONE = 0;\n}\n", updated: head + goes + "enum Kind {\n  KIND_NONE = 0;\n}\n" + stamp},
 		{name: "a default that is no finite number", file: "proto/stamp.proto", old: head + goes + stamp, updated: head + goes + "message Stamp {\n  optional float id = 1 [default = inf];\n}\n"},
 		{name: "a service that came", file: "proto/stamp.proto", old: head + goes + stamp, updated: head + goes + stamp + asks},
-		{name: "an rpc that came", file: "proto/stamp.proto", old: head + goes + stamp + asks, updated: head + goes + stamp + strings.Replace(asks, "}", "  rpc Put(Stamp) returns (Stamp);\n}", 1)},
+		{name: "an rpc that came", file: "proto/stamp.proto", old: head + goes + stamp + asks, updated: head + goes + stamp + strings.Replace(asks, "}", "  rpc Put(Stamp) returns (Stamp);\n}", 1), told: true},
+		{name: "a service whose rpcs name messages of other files alone", file: "proto/stamp.proto", old: head + goes + stamp + asks, updated: head + goes + stamp + "service Stamps {\n  rpc Get(apart.Apart) returns (apart.Apart);\n}\n", links: "libs/gen/stamp/stampconnect"},
+		{name: "a field, for the package of its services", file: "proto/stamp.proto", old: head + goes + stamp + asks, updated: head + goes + more + asks, links: "libs/gen/stamp/stampconnect", told: true},
+		{name: "an import, for a package below it that has a proto file of its own", file: "proto/stamp.proto", old: head + goes + stamp + asks, updated: head + "import \"google/protobuf/any.proto\";\n\n" + goes + stamp + asks, links: "libs/gen/stamp/v1", beside: map[string]string{"proto/v1.proto": head + strings.Replace(goes, "gen/stamp", "gen/stamp/v1", 1) + stamp}, told: true},
 		{name: "an import, for the package of its services", file: "proto/stamp.proto", old: head + goes + stamp + asks, updated: head + "import \"apart.proto\";\n\n" + goes + stamp + asks, links: "libs/gen/stamp/stampconnect"},
 		{name: "another package for its code", file: "proto/stamp.proto", old: head + goes + stamp, updated: head + strings.Replace(goes, "gen/stamp", "gen/ink", 1) + stamp},
 		{name: "a file that came", file: "proto/ink.proto", updated: head + goes + "message Ink {}\n"},
@@ -279,7 +284,16 @@ func TestTheImportsOfGeneratedCodeHoldUntilASourceOfItChanges(t *testing.T) {
 		{name: "a field, where the generators that are known did", file: "proto/stamp.proto", old: head + goes + stamp, updated: head + goes + more, ran: []string{"libs/gen/stamp/stamp.pb.go#Stamp.GetId", "libs/gen/stamp/stamp_grpc.pb.go#NewStampsClient"}, told: true},
 		{name: "an import of a file of another package", file: "proto/apart.proto", old: apart + "message Apart {}\n", updated: apart + "import \"google/protobuf/any.proto\";\nmessage Apart {}\n", told: true},
 		{name: "an import that is handed on", file: "proto/apart.proto", old: apart + "message Apart {}\n", updated: apart + "import public \"google/protobuf/any.proto\";\nmessage Apart {}\n"},
-		{name: "an import, for a package made of every proto file", file: "proto/apart.proto", old: apart + "message Apart {}\n", updated: apart + "import \"google/protobuf/any.proto\";\nmessage Apart {}\n", config: func(cfg *testimpact.Config) { cfg.Generated.Proto.ImportsEvery = []string{"libs/gen/stamp"} }},
+		{name: "an import, for a package made of every proto file", file: "proto/apart.proto", old: apart + "message Apart {}\n", updated: apart + "import \"google/protobuf/any.proto\";\nmessage Apart {}\n", config: everyStamp, told: true},
+		{name: "a file that came, for a package made of every proto file", file: "proto/apart.proto", updated: apart + "message Apart {}\n", config: everyStamp},
+		{name: "a .sql file that no rule places, for a package that is none of the typed queries", file: "db/schema/1.sql", old: "SELECT 1;", updated: "SELECT 2;", config: func(cfg *testimpact.Config) {
+			cfg.Generated.From = []string{"db/schema/"}
+			queriesConfig(cfg)
+		}, told: true},
+		{name: "such a file, for a package of the typed queries", file: "db/schema/1.sql", old: "SELECT 1;", updated: "SELECT 2;", links: "libs/stamps/gen", config: func(cfg *testimpact.Config) {
+			cfg.Generated.From = []string{"db/schema/"}
+			queriesConfig(cfg)
+		}},
 		{name: "a proto file that no code is generated from", file: "libs/stamp/testdata/stamp.proto", old: head + goes + stamp, updated: head + "import \"apart.proto\";\n\n" + goes + stamp, told: true},
 		{name: "a file of generated.from", file: "tools/template.yaml", old: "a", updated: "b", config: func(cfg *testimpact.Config) { cfg.Generated.From = []string{"tools/template.yaml"} }},
 		{name: "a file of generated.fromContaining", file: "tools/stamps.tmpl", old: "a", updated: "b", config: func(cfg *testimpact.Config) { cfg.Generated.FromContaining = []string{"stamps"} }},
@@ -297,7 +311,7 @@ func TestTheImportsOfGeneratedCodeHoldUntilASourceOfItChanges(t *testing.T) {
 			}
 			links := []string{"money", "fees", strings.TrimPrefix(dir, "libs/")}
 			at := orderChange{
-				old:     files{"libs/money/money.go": moneyFile, "libs/fees/fees.go": feesFile, "e2e/a/a_test.go": linksLibs(links...), dir + "/made.go": notesStart(path.Base(dir), "made", "errors"), c.file: c.old},
+				old:     mergeFiles([]files{c.beside, {"libs/money/money.go": moneyFile, "libs/fees/fees.go": feesFile, "e2e/a/a_test.go": linksLibs(links...), dir + "/made.go": notesStart(path.Base(dir), "made", "errors"), c.file: c.old}}),
 				lands:   files{c.file: c.updated},
 				updated: files{"libs/fees/fees.go": amountFile},
 			}
@@ -350,6 +364,11 @@ func withStubs(in testimpact.Input) testimpact.Input {
 	in.Map.SetLinked(links)
 	in.Source = landedBeyond{beyond{src.source}, src.base}
 	return in
+}
+
+// everyStamp has libs/gen/stamp import the package of every proto file.
+func everyStamp(cfg *testimpact.Config) {
+	cfg.Generated.Proto.ImportsEvery = []string{"libs/gen/stamp"}
 }
 
 // queriesConfig has the queries of <dir>/queries generated into <dir>/gen.
