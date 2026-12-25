@@ -353,7 +353,7 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 		}
 		return []byte(c.graph), nil
 	case name == "env" && strings.Contains(line, " go list -m "):
-		return resolveLikeGo(dir)
+		return resolveLikeGo(dir, args)
 	case strings.HasPrefix(line, "go list "):
 		return []byte(c.listed), nil
 	case strings.HasPrefix(line, "go tool covdata textfmt "):
