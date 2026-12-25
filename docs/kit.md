@@ -141,6 +141,7 @@ What the reader does:
   A table of the same name in the other database is another table.
 - What a test's code and statements name is read against the catalog of each database it holds, for its use of that one.
 - A kind whose catalog the map does not hold is read as a map without a catalog: every test that holds a database of that kind runs for its changed files.
+  Where the map holds the catalog of another database, no test of the recording was handed one of this kind. With an `exclusive` [`filesMap`](config.md#database) of the kind, its files then run no test for being embedded.
 - Seed is each database's own: the test that answers for Seed is one that seeds a database of the file's kind.
 - A line whose `kind` the config does not name makes the use of the database of no kind not known: such a test runs for every migration and fixture of it.
 

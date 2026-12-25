@@ -219,8 +219,11 @@ const (
 // patterns hold is judged by these rules alone, those functions' among
 // them, and not by who executed the embedding package; and the map is read
 // as one of the shared database, as above, whether or not it holds the
-// three functions. Any other file the package embeds, and every file of a
-// map without a catalog, keeps the //go:embed rule.
+// three functions. Any other file the package embeds keeps the //go:embed
+// rule, and so does every file of a map without a catalog. But a map that
+// holds the catalog of another database, and none of the file's, says that no
+// test held that one (Map.unused): its file reaches those who read it by
+// these functions.
 
 // Catalog is the catalog of the tests' database at the map's commit, as
 // the kit wrote it (the kit protocol's catalog).
@@ -398,6 +401,18 @@ func (m *Map) catalogOf(name string) *Catalog {
 // whether it was recorded with the kit's use.
 func (m *Map) hasCatalog() bool {
 	return m.Catalog != nil || len(m.Catalogs) > 0
+}
+
+// unused reports whether the map says of a database of which it holds no
+// catalog that no test held one: it holds the catalog of another, so the kit
+// wrote what the tests of the recording used, and nobody comes to the files of
+// this one but by the functions of its filesMap (FilesMap.Exclusive), which a
+// record names. What a package's holder read has to be known too, where the
+// kit holds a fixture for a package's tests (Map.Holders).
+func (m *Map) unused(cfg *Config, name string) bool {
+	fm := cfg.forDatabase(name).Database.FilesMap
+	return fm != nil && fm.Exclusive && m.catalogOf(name) == nil && m.hasCatalog() &&
+		(cfg.Kit == nil || cfg.Kit.Hold == nil || len(m.Holders) > 0)
 }
 
 // database returns the map of one database: for a kind, a copy whose
@@ -714,6 +729,10 @@ func DiffUse(a, b *Map) (lines []string, compared int) {
 // (FoldUse writes it, shared reads it: the map's format, not a message).
 const sharedUse = "it works on the shared database "
 
+// strayUse starts DBUse.Unsure of a test that held a database of a kind which
+// the config of the recording did not name (FoldUses).
+const strayUse = "the kit wrote a use line for the database kind "
+
 // shared reports whether the test is judged by the objects its statements
 // name: its counts are not known only because it works on the shared
 // database, and its record holds names.
@@ -919,7 +938,7 @@ func FoldUses(lines []UseLine, kinds []string) (db *DBUse, dbs map[string]*DBUse
 		if db == nil {
 			db = &DBUse{}
 		}
-		db.Unsure = fmt.Sprintf("the kit wrote a use line for the database kind %q, which the config's database.kinds does not name", stray)
+		db.Unsure = fmt.Sprintf(strayUse+"%q, which the config's database.kinds does not name", stray)
 	}
 	for _, name := range kinds {
 		if use := FoldUse(byKind[name]); use != nil {
@@ -1535,7 +1554,9 @@ type dbState struct {
 	// exclusive is true where the config's FilesMap says its functions are
 	// the only ways a test reads or applies the embedded files
 	// (FilesMap.Exclusive): the map is read as one of the shared database,
-	// files is false, and yet these rules stand for a file's every reach.
+	// files is false, and yet these rules stand for a file's every reach. In a
+	// map without a catalog it is true only where that says that no test held
+	// the database (Map.unused).
 	exclusive bool
 	// rowsSeeded is true when a test of the map seeds its database by the
 	// fixtures' rows alone (DBUse.fromRows): only then may one such test
@@ -1558,9 +1579,6 @@ func (s *selection) db(name string) *dbState {
 	d := &dbState{in: in}
 	s.dbs[name] = d
 	m := in.Map
-	if m.Catalog == nil {
-		return d
-	}
 	d.files = true
 	if fm := in.Config.Database.FilesMap; fm != nil {
 		for key, places := range map[string]*[]int{fm.EmbeddedOpen: &d.embedded, fm.EmbeddedRoles: &d.roles, fm.Migrate: &d.migrate} {
@@ -1575,6 +1593,10 @@ func (s *selection) db(name string) *dbState {
 		}
 	} else {
 		d.files = false
+	}
+	if m.Catalog == nil {
+		d.files, d.exclusive = false, s.in.Map.unused(s.in.Config, name)
+		return d
 	}
 	d.usable = true
 	g := newDBGraph(m, !d.files, in.Config.schema())
@@ -2150,8 +2172,15 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 			if t.DB != nil && (kind != "fixture" || t.DB.Seeded) {
 				reached = s.pick(at, "holds a database, and "+c.Path+" "+did+": the map holds no catalog to read what its statements name against, so what it uses is not known") || reached
 			}
+			// The recording may have been made with a config that did not name
+			// the kind yet.
+			if use := s.in.Map.Tests[at].DB; database != "" && use != nil && strings.HasPrefix(use.Unsure, strayUse) {
+				reached = s.pick(at, "may hold a database of the kind "+database+" ("+use.Unsure+"), and "+c.Path+" "+did) || reached
+			}
 		}
-		return reached, false
+		if !d.exclusive {
+			return reached, false
+		}
 	}
 	handled = d.files || d.exclusive
 
@@ -2189,7 +2218,22 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 			}
 		}
 	}
+	if !d.usable {
+		// The holder of a package may have made a database that no test held.
+		// Where the file does not apply, each test of the package fails with
+		// its holder: the cheapest shows it.
+		for _, h := range s.in.Map.Holders {
+			read := slices.ContainsFunc(slices.Concat(d.embedded, d.roles, d.migrate), func(f int) bool { return slices.Contains(h.Executed, f) })
+			if at := s.cheapest(s.testsIn(h.Package)); at >= 0 && (read || h.Version != HolderVersion) {
+				reached = s.pick(at, "the cheapest test of "+h.Package+", whose holder may make a database of it, and "+c.Path+" "+did) || reached
+			}
+		}
+		s.note(c.Path + " " + did + ": the map holds the catalog of another database and not of its own, so no test of the recording held that, and only the functions of filesMap read its files (exclusive): it runs no test for embedding it")
+	}
 	s.inDB = inDB
+	if !d.usable {
+		return reached, handled
+	}
 	holds := func(t Test) bool {
 		return t.DB != nil && (kind != "fixture" || t.DB.Seeded)
 	}
