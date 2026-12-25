@@ -85,16 +85,18 @@ The widest level is the rule as it always was.
 | `registration` | `readers+probe` → `readers` → `on-call` | an `init` function that only registers picks the readers' tests, without the cheapest test of each binary; at `on-call` a new entry of a registry whose entries [act only for a caller that names them](docs/config.md#registries) picks the tests that go through the entries, and the cheapest tests that show that a program still starts |
 | `startup` | `every-linker` → `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive` → `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |
+| `common` | `every` → `cover` | a change to code that a large part of the tests execute, such as the start of a program, picks a sample of them that together execute [everything that stands behind it](docs/levels.md#common-code), not every test that executed it |
 
 `trust.ladders` lists the levels a rule may take; the last is its floor, the narrowest it may go.
 A rule the config leaves out is locked at its widest, so none of these narrows until the config lists its ladder.
+`common` is not even judged until then, so that a branch with an older version can still read the level file.
 The rule for an exported method that a type gains ([below](#what-it-understands)) is none of them: it has no ladder and waits for no evidence, and picks fewer tests in every repository, whatever `trust` says.
 
 - **Two tiers.** The shared level, per module and rule, moves only with the recordings of every test after landings.
   A pull request's own level moves only with that pull request's gate runs: a failure of its own widens it, and it is never narrower than the shared level.
   A plan is judged at the wider of the two, rule by rule.
 - **Narrowing needs evidence.** An exposure of a rule is a landing whose gate plan the rule's next narrower level would have reduced.
-  A reach miss is a test that level left out whose new record runs a function the landing changed or added, which its old record did not run and few tests run.
+  A reach miss is a test that level left out whose new record runs a function the landing changed or added, which its old record did not run and few tests run; for `common`, only where no test that this level picks runs it.
   A rule narrows one step when its last `narrow.window` exposures (30 by default) hold no narrowing miss and at most `narrow.maxReachMisses` reach misses (0 by default), at most once each `narrow.every` (24h), not within `cooldown` (7d) after a widen, and never past its floor.
 - **A miss widens it back.** `testimpact attribute` gives each failed test of the recording a class: `flake`, `recorder-only`, `inherited`, `landed-red`, `unknown`, `narrowing-miss` or `rule-gap`.
   With that attribution (`levels -attribution`), only a `narrowing-miss`, a test the levels left out that then failed, widens the rule that left it out: to its widest, by default.

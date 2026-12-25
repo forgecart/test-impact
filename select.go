@@ -322,6 +322,9 @@ type Plan struct {
 	// read is what the selection read, for the plans of the same map and
 	// trees at other levels (judgeLevels).
 	read *reading
+	// sampled are the tests, each "<package> <name>", that the plan picks for
+	// the sample of the rule common alone (sampleCommon).
+	sampled map[string]bool
 }
 
 // DropAttribution leaves out of the plan every reason of a pick but its
@@ -629,6 +632,10 @@ type selection struct {
 	// asBefore are the changed files of the task runner that run no test by
 	// themselves, for the targets run as before (onlyGrew, sameRuns).
 	asBefore map[string]bool
+	// common is what the rule common keeps of the picks until every other rule
+	// has picked; nil at its widest level, and in a selection that another one
+	// makes beside it (common.go).
+	common *commonPicks
 }
 
 // changedNames are declarations of the package pkg in dir, and members of its
@@ -847,6 +854,9 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 	}
 	plan.read = read
 	s := read.selection(in)
+	if in.Levels.at(RuleCommon, levelCover) {
+		s.common = &commonPicks{uses: map[int][]commonUse{}, stays: map[int]bool{}}
+	}
 	for at, t := range in.Map.Tests {
 		if !s.held[at] {
 			continue
@@ -961,6 +971,9 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 	// Seed's stand-in is chosen once every other rule has picked: one a
 	// later file or the stale pass picks is no stand-in.
 	s.resolveSeeds(func(at int) bool { return s.codeReached[at] || s.older().codeReached[at] }, &plan)
+	// Once each test has every reason there is: common code alone leaves out
+	// none that has another.
+	s.sampleCommon(&plan)
 	s.seedAnswers(&plan)
 	s.relink(&plan)
 
@@ -1203,7 +1216,7 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		// So is which part of a proto file a test meets (meetProtos). Where each
 		// of the tests that are asked runs in any case, nothing is read.
 		if left := s.protoLeft[c.Path]; !s.narrowed(RuleStale, levelCame) {
-			ask(c.Path, ", in a part that the record does not show its test to meet: the test may come to that through a function its record does not hold", func(at int) bool { return left[at] != "" && s.picks[at] == nil })
+			ask(c.Path, ", in a part that the record does not show its test to meet: the test may come to that through a function its record does not hold", func(at int) bool { return left[at] != "" && !s.runs(at) })
 		}
 	}
 	// A data file that a test file embeds reaches the tests of the package that
@@ -1431,7 +1444,11 @@ func PackageTestFile(file string) bool { return packageTestFile(file) }
 // has it, and reports whether it does. While a narrower level withholds a
 // pick (withhold) it selects nothing and reports false, and the test still
 // counts as reached by code.
-func (s *selection) pick(at int, reason string) bool {
+func (s *selection) pick(at int, reason string) bool { return s.pickAs(at, reason, nil) }
+
+// pickAs is pick for a reason that the rule common takes, with the common code
+// that it names; use is nil for a reason that it does not take.
+func (s *selection) pickAs(at int, reason string, use *commonUse) bool {
 	if !s.held[at] || s.only != nil && s.only[at] == nil {
 		return false
 	}
@@ -1444,6 +1461,9 @@ func (s *selection) pick(at int, reason string) bool {
 	if s.withholding {
 		return false
 	}
+	if s.common != nil && use == nil {
+		s.common.stays[at] = true
+	}
 	if s.reasons[at] == nil {
 		s.reasons[at] = map[string]bool{}
 	}
@@ -1451,6 +1471,9 @@ func (s *selection) pick(at int, reason string) bool {
 		return true
 	}
 	s.reasons[at][reason] = true
+	if s.common != nil && use != nil {
+		s.common.uses[at] = append(s.common.uses[at], *use)
+	}
 	if p, ok := s.picks[at]; ok {
 		p.More++
 		p.All = append(p.All, s.intern(reason))
@@ -1476,6 +1499,8 @@ func (s *selection) intern(reason string) int {
 
 // pickFuncs selects the tests that executed one of the functions; reason
 // words it for the function's key. It reports whether any test was picked.
+// Within byExecution the reason is one that the rule common takes, where the
+// function is common.
 func (s *selection) pickFuncs(funcs []int, reason func(key string) string) bool {
 	picked := false
 	for _, f := range funcs {
@@ -1484,8 +1509,12 @@ func (s *selection) pickFuncs(funcs []int, reason func(key string) string) bool 
 			continue
 		}
 		why := reason(s.in.Map.Funcs[f])
+		var use *commonUse
+		if s.common != nil && s.common.taking {
+			use = s.commonUseOf(f)
+		}
 		for _, at := range tests {
-			picked = s.pick(at, why) || picked
+			picked = s.pickAs(at, why, use) || picked
 		}
 	}
 	return picked
@@ -2062,10 +2091,12 @@ func (s *selection) goFile(c Change) bool {
 			reached = picked || reached
 			continue
 		}
-		reached = s.pickKey(FuncKey(c.Path, fn), "executed "+c.Path+" "+fn+", which changed") || reached
+		reached = s.byExecution(func() bool { return s.pickKey(FuncKey(c.Path, fn), "executed "+c.Path+" "+fn+", which changed") }) || reached
 	}
 	if len(change.Vars) > 0 {
-		reached = s.pickKey(FuncKey(c.Path, VarsFunc), "executed a function of a package-level variable of "+c.Path+", which changed") || reached
+		reached = s.byExecution(func() bool {
+			return s.pickKey(FuncKey(c.Path, VarsFunc), "executed a function of a package-level variable of "+c.Path+", which changed")
+		}) || reached
 	}
 	// What runs or may change when a process starts, each case on its
 	// own: one that is narrowed hides no other.
@@ -2288,7 +2319,9 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 				continue
 			}
 			for _, fn := range uses.Funcs {
-				reached = s.pickKeyAs(FuncKey(file, fn), "executed "+file+" "+fn+why, file+" "+fn+sometimes) || reached
+				reached = s.byExecution(func() bool {
+					return s.pickKeyAs(FuncKey(file, fn), "executed "+file+" "+fn+why, file+" "+fn+sometimes)
+				}) || reached
 			}
 			if len(uses.Decls) == 0 {
 				continue
@@ -2306,7 +2339,9 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 			// runs at start: what those pick is withheld.
 			if uses.Vars {
 				vars := func() bool {
-					return s.pickKeyAs(FuncKey(file, VarsFunc), "executed a function of a package-level variable of "+file+why, "a function of a package-level variable of "+file+sometimes)
+					return s.byExecution(func() bool {
+						return s.pickKeyAs(FuncKey(file, VarsFunc), "executed a function of a package-level variable of "+file+why, "a function of a package-level variable of "+file+sometimes)
+					})
 				}
 				if onlyDirect {
 					s.withhold(vars)

@@ -417,6 +417,10 @@ func TestAFileWithoutTrustHasTheNeutralTrust(t *testing.T) {
 			t.Errorf("%s: ladder %q, floor %q; want it locked at %s", l.Rule, ladder, got.Trust.Floor(l.Rule), l.Levels[0])
 		}
 	}
+	// The rule common is judged where the config names it, and nowhere else.
+	if _, named := got.Trust.Ladders[testimpact.RuleCommon]; named || len(got.Trust.Rules()) != len(testimpact.Rules())-1 {
+		t.Errorf("ladders %v, the rules judged %v; want every rule but common", got.Trust.Ladders, got.Trust.Rules())
+	}
 	// So does a trust section that says nothing but its mode off.
 	off, err := config.Parse([]byte("version: 1\ntrust: {mode: off}\n"), "x.yaml")
 	if err != nil || !reflect.DeepEqual(off.Trust, config.Neutral().Trust) {
@@ -469,6 +473,7 @@ func TestATrustSectionHoldsWhatItSays(t *testing.T) {
 					testimpact.RuleStartup:      {"every-linker"},
 					testimpact.RuleDeclUses:     {"transitive"},
 				},
+				Common: testimpact.CommonTrust{Share: 20},
 				Shared: testimpact.SharedTrust{
 					Narrow: testimpact.Narrow{Window: 30, MaxReachMisses: 0, FewRunners: 50, Step: 1, Every: 24 * time.Hour},
 					OnMiss: testimpact.MoveReset, Steps: 1, RuleGap: testimpact.MoveNone, Cooldown: 7 * 24 * time.Hour,
@@ -483,7 +488,8 @@ func TestATrustSectionHoldsWhatItSays(t *testing.T) {
 ` + github + `trust:
   mode: on
   scope: repo
-  ladders: {startup: [every-linker, probe], declUses: [transitive, direct]}
+  ladders: {startup: [every-linker, probe], declUses: [transitive, direct], common: [every, cover]}
+  common: {share: 35}
   shared:
     narrow: {window: 5, maxReachMisses: 2, fewRunners: 10, step: 2, every: 90m}
     onMiss: step
@@ -501,7 +507,9 @@ func TestATrustSectionHoldsWhatItSays(t *testing.T) {
 					testimpact.RuleRegistration: {"readers+probe"},
 					testimpact.RuleStartup:      {"every-linker", "probe"},
 					testimpact.RuleDeclUses:     {"transitive", "direct"},
+					testimpact.RuleCommon:       {"every", "cover"},
 				},
+				Common: testimpact.CommonTrust{Share: 35},
 				Shared: testimpact.SharedTrust{
 					Narrow: testimpact.Narrow{Window: 5, MaxReachMisses: 2, FewRunners: 10, Step: 2, Every: 90 * time.Minute},
 					OnMiss: testimpact.MoveStep, Steps: 3, RuleGap: testimpact.MoveReset, Cooldown: 36 * time.Hour,
@@ -555,6 +563,13 @@ func TestATrustSectionIsRefusedNamingTheKey(t *testing.T) {
 		{"a ladder that reorders", trust("{ladders: {startup: [probe, every-linker]}}"), "trust.ladders.startup starts at probe"},
 		{"a ladder that repeats a level", trust("{ladders: {stale: [db+came, db+came]}}"), "trust.ladders.stale is db+came, db+came"},
 		{"a ladder that skips back", trust("{ladders: {declUses: [transitive, direct, transitive]}}"), "trust.ladders.declUses is transitive, direct, transitive"},
+		{"an empty ladder of common", trust("{ladders: {common: []}}"), "trust.ladders.common is empty"},
+		{"common at cover alone", trust("{ladders: {common: [cover]}}"), "trust.ladders.common starts at cover"},
+		{"a share of nothing", trust("{common: {share: 0}}"), "trust.common.share is 0"},
+		{"a share below nothing", trust("{common: {share: -20}}"), "trust.common.share is -20"},
+		{"a share of more than all", trust("{common: {share: 101}}"), "trust.common.share is 101"},
+		{"a share of a fraction", trust("{common: {share: 12.5}}"), "trust.common.share, line 3"},
+		{"a share that is no number", trust("{common: {share: 20%}}"), "trust.common.share, line 3"},
 		{"no window", trust("{shared: {narrow: {window: 0}}}"), "trust.shared.narrow.window is 0"},
 		{"no few runners", trust("{shared: {narrow: {fewRunners: 0}}}"), "trust.shared.narrow.fewRunners is 0"},
 		{"no narrowing step", trust("{shared: {narrow: {step: 0}}}"), "trust.shared.narrow.step is 0"},

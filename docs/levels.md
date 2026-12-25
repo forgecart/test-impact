@@ -4,7 +4,8 @@ Some rules of the selector are broad on purpose:
 
 - a function that a test executes only sometimes picks every test that executed a function of its package;
 - a change to what runs at start picks every test whose binary links the package;
-- an older record is picked again for a migration by all that the test's code can come to.
+- an older record is picked again for a migration by all that the test's code can come to;
+- a change to code that nearly every test executes, such as the start of a program, picks nearly every test.
 
 Impact levels let a repository narrow such a rule one step at a time.
 The recordings of every test after each landing (full runs) keep proving that the narrower level is safe.
@@ -62,6 +63,7 @@ Rules that hold in `on`:
 | `registration` | `pickRegistry` | `readers+probe` → `readers` → `on-call` | `on-call` where a registry says [`acts: on-call`](config.md#registries), else `readers` |
 | `startup` | `initChange`, `goFile`, `usersOf` | `every-linker` → `probe` | locked at `every-linker` |
 | `declUses` | `usersOf` | `transitive` → `direct` | locked at `transitive`; shadowed only |
+| `common` | `sampleCommon` | `every` → `cover` | locked at `every`, until its `next` has been watched over some landings |
 
 What each narrower level picks is in [config.md](config.md#trust).
 
@@ -69,6 +71,7 @@ What each narrower level picks is in [config.md](config.md#trust).
 
 **To lock a rule**, give it a ladder of one level, its widest, or leave it out: it then stays at its widest whatever the level files say.
 A locked rule is still shadowed: each plan's `levels.next` says what its next level would pick and leave out, marked `beyondFloor`, so the evidence for unlocking it builds up.
+The rule `common` came later than the others and has to be named for that: where `trust.ladders` leaves it out it is not judged, and neither a plan nor a level file names it.
 
 The suggested floors come from an offline replay of about 400 recent gate runs of a consuming repository:
 
@@ -88,7 +91,37 @@ trust:
     registration: [readers+probe, readers, on-call]
     startup: [every-linker]       # locked
     declUses: [transitive]        # locked, still shadowed
+    common: [every]               # locked, still shadowed; not judged when left out
 ```
+
+### Common code
+
+The start of a program is code that every end-to-end test executes, and so are the wiring of its services and a helper that each request passes.
+A change to it picks every one of these tests, though most of them learn the same from it: the program still starts.
+At `common=cover` a sample answers for the others.
+
+**What is common.** A function, or a block where the map holds blocks, that at least [`trust.common.share`](config.md#trust) percent of the tests of the module's map executed (20 by default), and at least 100 of them.
+The rule takes the reasons that name such code as executed: a changed function or block, a function that uses a changed declaration, a function of a package-level variable, a query, code generated from a proto file.
+It takes them only for a file outside the planned module: a helper of the tests themselves is judged as before.
+Every other reason stays, and a test that has one runs: a changed test file, a file that it opened, the database, a registry, an `init` function (`startup`), a function that a test executes only sometimes (`sometimes`), a new test, one that failed when it was recorded.
+
+**What stands behind a file.** The functions that some test executed, and fewer than that share: those of the file itself, of the packages that it imports, and of the packages that these import, by the tree under test and without its test files.
+
+**The sample.** Of the tests that this rule alone would pick, the plan keeps as many as it takes for every function behind the files that one of them executed to be executed by one that it keeps.
+It takes the test that adds the most such functions for its recorded time, then the next, and among equals the first by package and name.
+A test that runs for another reason stands for none of them, since its own code or its record may have changed.
+
+Two hundred tests start a shop by `boot.Start`, which calls `orders.New()` and `refunds.New(50)`, and the change makes that `refunds.New(100)`.
+Three of the tests cancel an order, two make a refund, and one of these takes it back.
+`Cancel`, `Refund` and `Undo` stand behind `boot.go`, and two tests run: the one that makes a refund and takes it back, and the cheapest of the three that cancel an order.
+
+**In doubt** a file is judged as at `every`: where nothing stands behind it, or nothing that a test picked for it executed; and where its imports, or those of a package that it imports, cannot be read, as where the tree does not hold that package.
+
+**What the plan says.** The reason of a test of the sample names the common code, how many tests executed it, and one function that the test stands for with the number of the others. A note for each file says how many tests executed what changed in it, how many functions stand behind it and how many tests the sample keeps, or why the file is in doubt.
+
+**What it misses.** A mistake in common code that shows in some of the tests of a function, and not in the one that stands for them.
+The recording of every test after the landing finds the failure, `attribute` calls it a `narrowing-miss`, and `common` goes back to `every`.
+That is why the suggested floor is `every`: name the rule as `common: [every]`, read what `levels.next.common` would leave out over some landings, and allow `cover` then.
 
 ## Evidence: what moves the shared level
 
@@ -102,7 +135,8 @@ Times are the new map's `recordedAt`, never the clock.
 - **Reach miss**: a test that the next level dropped, where all of these hold:
   - its record in the new map executes a function the landing changed or added;
   - its record in the map before did not;
-  - fewer than `trust.shared.narrow.fewRunners` tests of the new map execute that function.
+  - fewer than `trust.shared.narrow.fewRunners` tests of the new map execute that function;
+  - for the rule `common`, no test that the plan at that level picks executes that function in its record in the new map. Common code often brings a function to tests that did not execute it before, and the sample is there to stand for them.
 - **Narrow** a rule by `narrow.step` levels when its last `narrow.window` exposures hold at most `narrow.maxReachMisses` reach misses and no narrowing miss. There are three limits:
   - at most one step per `narrow.every`;
   - no step within `cooldown` after a widen;

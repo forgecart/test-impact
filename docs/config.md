@@ -1319,12 +1319,14 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | `registration` | `readers+probe`, `readers`, `on-call` | `readers`: an init function that only registers picks the readers' tests, without the cheapest test of each binary; `on-call`: a new entry of a [registry](#registries) whose entries act on call picks the tests that go through the entries and a few of the cheapest tests, not every reader's |
 | `startup` | `every-linker`, `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive`, `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |
+| `common` | `every`, `cover` | a change to code that a large part of the tests execute picks a sample of them that together execute everything that [stands behind it](levels.md#common-code), not every test that executed it |
 
 | key | type | default | refused |
 |---|---|---|---|
 | `trust.mode` | `off`, `shadow` or `on` | `off` | any other value; `shadow` or `on` without `github.trunk`, `github.mapWorkflow` and `github.gateWorkflow` |
 | `trust.scope` | `repo` or `module` | `module` | any other value |
 | `trust.ladders.<rule>` | list of levels | the rule's widest level alone | a rule not in the table above; an empty list; a level not of the rule's ladder; a list that does not start at the widest level, or skips, repeats or reorders levels |
+| `trust.common.share` | integer, in percent | `20` | below 1; above 100; no whole number |
 | `trust.shared.narrow.window` | integer | `30` | below 1 |
 | `trust.shared.narrow.maxReachMisses` | integer | `0` | below 0 |
 | `trust.shared.narrow.fewRunners` | integer | `50` | below 1 |
@@ -1347,7 +1349,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
   Without a file, or with one of another map commit or module, every rule is at its widest and the plan says why.
   So too with a file this version cannot use: one that is not JSON, or that names a rule or a level it does not know (a newer version's may). The plan sets it aside as `fetch -levels-out` does, and does not fail: `levels.problem` says `the level file <file> is set aside:` and why. `prlevels -shared` and `levels -before` set such a file aside too.
   In `shadow` the plan stays the one at the widest levels. Its `levels` block records the levels, how many tests they would run, the tests they would leave out by the rule that owns each, and each rule's next level, also past its floor.
-  A test is owned by the one rule that, put back to its widest alone, picks it again; where none does, or more than one, it goes under `combined`, and `combinedBy` names the rules.
+  A test is owned by the one rule that, put back to its widest alone, picks it again (and not merely for the sample of `common`, which may be another one then); where none does, or more than one, it goes under `combined`, and `combinedBy` names the rules.
   A plan of every test stays one: the levels make no selection for it.
   `compare` then prints a `LEVELS` line for each failed test the levels would have left out; its exit status does not change.
   In `on`, the plan's `mode`, `picks`, `pickedMillis` and `runs` are those of the plan at the effective levels; its `levels` block is the one of `shadow`, `dropped` included, plus `widest`: the pick count and time of the plan at the widest levels.
@@ -1355,6 +1357,8 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 - `scope`: a level is kept for the whole repository (`repo`) or for each module (`module`).
   In this version each module's level file holds its own levels under the key of `repo` too, moved only by that module's recordings: a miss in one module does not widen another's.
 - `ladders`: the levels a rule may take, widest first. The last one is the rule's floor: no level narrows it further. A ladder of one level locks the rule at its widest, and so does leaving the rule out.
+  The rule `common` alone is not judged at all where `ladders` leaves it out: no plan's `levels` and no level file names it. A version that does not know a rule sets a level file aside that names it, and every rule is then at its widest. So bring a version that knows `common` to every branch first, and then name it: `common: [every]` keeps it locked and shadowed, `common: [every, cover]` lets it narrow.
+- `common.share`: a function, or a block where the map holds blocks, is common when at least this share of the tests of the module's map executed it, and at least 100 of them. What fewer than the share executed is what can stand behind it.
 - `shared`: what moves the level that every pull request shares. Only a recording of every test after a landing moves it.
   - `narrow`: a rule narrows by `step` levels when its last `window` exposures (landings whose plan its next level would have narrowed) hold at most `maxReachMisses` reach misses and no narrowing miss, at most once each `every`. A function that `fewRunners` or more tests execute makes no reach miss.
   - `onMiss`: a test the narrower level left out that then failed widens the rule to its widest (`reset`), or by `steps` levels (`step`).
@@ -1362,6 +1366,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
   - `cooldown`: no rule narrows for this long after it widened.
   - `testimpact levels` moves the shared level after a recording of every test (`plan -every`), from the level file before, the gate plans of the landings since (`selections`), the recording's failed tests and the maps before and after it. It writes the next level file of the new map's commit; `fetch -levels-out` hands it to the gate with the map.
     An exposure of a rule is a landing whose plan, judged at the rule's current shared level, its next level would have narrowed. A reach miss is a test that next level left out whose record in the new map runs a function the landing changed or added that its record before did not run and that fewer than `fewRunners` tests of the new map run.
+    For the rule `common` it is one only where, beside that, no test that the plan at that level picks runs the function in its new record: to stand for the others is what the sample is for. A new test counts among those that the plan picks.
     Times are the new map's `recordedAt`, never the clock. Any step of a level starts its window empty.
     With `-attribution <file>`, what `testimpact attribute` wrote of the recording, each failed test moves the level by its class: only a `narrowing-miss` widens, and only the rules that left the test out (a test under `combined` widens each rule `combinedBy` names, or each rule the plan was judged narrower at); a `rule-gap` moves by `ruleGap`; `flake`, `recorder-only`, `inherited`, `landed-red` and `unknown` move nothing; and a landing that an `unknown` failure may be of is no exposure.
     Without `-attribution`, a failed test of the recording that a landing's levels left out (`levels.dropped`) widens that rule by `onMiss`, whatever made it fail.

@@ -292,11 +292,15 @@ func (s *selection) queriesOf(file, out string, before, after map[string]string)
 		ofFile := method && (wasThere || isThere)
 		switch {
 		case whole && (ofFile || strings.HasPrefix(path.Base(generated), name)):
-			reached = s.pickFuncs([]int{at}, func(key string) string {
-				return "executed " + show(key) + ", generated from " + file + ", which was added, removed or emptied"
+			reached = s.byExecution(func() bool {
+				return s.pickFuncs([]int{at}, func(key string) string {
+					return "executed " + show(key) + ", generated from " + file + ", which was added, removed or emptied"
+				})
 			}) || reached
 		case !whole && ofFile && (wasThere != isThere || was != is):
-			reached = s.pickKey(key, "executed the query "+query+" of "+file+", which changed") || reached
+			reached = s.byExecution(func() bool {
+				return s.pickKey(key, "executed the query "+query+" of "+file+", which changed")
+			}) || reached
 		}
 	}
 	return reached

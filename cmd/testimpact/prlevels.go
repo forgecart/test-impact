@@ -160,7 +160,7 @@ func prLevels(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	own := ownFile{Format: ownFormat, PR: *pr, Module: module, MapCommit: shared.MapCommit}
 	key := trust.ScopeKey(module)
 	at := func(l testimpact.Levels) {
-		own.Levels = map[string]map[testimpact.RuleID]string{key: byRule(l)}
+		own.Levels = map[string]map[testimpact.RuleID]string{key: byRule(trust, l)}
 	}
 	write := func() error {
 		data, err := json.MarshalIndent(own, "", " ")
@@ -513,10 +513,10 @@ func orUnfinished(conclusion string) string {
 	return conclusion
 }
 
-// byRule returns the level of every rule, by rule.
-func byRule(l testimpact.Levels) map[testimpact.RuleID]string {
+// byRule returns the level of every rule that the config judges, by rule.
+func byRule(trust testimpact.Trust, l testimpact.Levels) map[testimpact.RuleID]string {
 	out := map[testimpact.RuleID]string{}
-	for _, ladder := range testimpact.Rules() {
+	for _, ladder := range trust.Rules() {
 		out[ladder.Rule] = l.Of(ladder.Rule)
 	}
 	return out

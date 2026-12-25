@@ -330,7 +330,7 @@ func TestModeOnSetsAsideALevelFileThisVersionCannotUse(t *testing.T) {
 		whyIsWhole bool
 	}{
 		{"a rule this version does not know", false, strings.Replace(atFunction, `"sometimes"`, `"flaky"`, 1),
-			`the level file %s names the rule "flaky" under "e2e": the rules are sometimes, stale, registration, startup, declUses`, true},
+			`the level file %s names the rule "flaky" under "e2e": the rules are sometimes, stale, registration, startup, declUses, common`, true},
 		{"a level this version does not know", false, strings.Replace(atFunction, `"function"`, `"block"`, 1),
 			`the level file %s gives sometimes under "e2e" the level "block": its levels are package, function`, true},
 		{"not JSON", false, `{"format": 1, "module": "e2e", "mapCommit": "` + firstCommit + `", "levels": {`,

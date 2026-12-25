@@ -249,7 +249,7 @@ func TestTheSharedLevelMovesByItsEvidence(t *testing.T) {
 			}
 			got, moves := trust.MoveShared(c.before, c.ev, fullRunAt)
 			want := map[testimpact.RuleID]testimpact.RuleState{}
-			for _, l := range testimpact.Rules() {
+			for _, l := range trust.Rules() {
 				want[l.Rule] = testimpact.RuleState{Level: l.Levels[0]}
 				if state, ok := c.want[l.Rule]; ok {
 					want[l.Rule] = state
@@ -258,10 +258,10 @@ func TestTheSharedLevelMovesByItsEvidence(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("the states =\n%+v\nwant\n%+v", got, want)
 			}
-			if len(moves) != len(testimpact.Rules()) {
-				t.Fatalf("%d moves, want one for each of the %d rules: %+v", len(moves), len(testimpact.Rules()), moves)
+			if len(moves) != len(trust.Rules()) {
+				t.Fatalf("%d moves, want one for each of the %d rules: %+v", len(moves), len(trust.Rules()), moves)
 			}
-			for i, l := range testimpact.Rules() {
+			for i, l := range trust.Rules() {
 				if moves[i].Rule != l.Rule || moves[i].To != got[l.Rule].Level {
 					t.Errorf("move %d = %+v, want %s to %s", i, moves[i], l.Rule, got[l.Rule].Level)
 				}
