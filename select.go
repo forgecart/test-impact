@@ -2391,7 +2391,6 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 		at = s.packageAt
 	}
 	return &typeResolver{
-		dir:      dir,
 		carries:  s.in.Carries && !old,
 		inTurn:   func(names []string) bool { return s.inTurn(dir, old, false, names) },
 		syntax:   s.read.syntax,
@@ -2667,7 +2666,6 @@ func (s *selection) readTurns(dir string, old, tests bool) *startTurns {
 			}
 		}
 	}
-	known.apart = true
 	of := &startTurns{vars: map[string]map[string]bool{}, funcs: map[string]map[string]bool{}}
 	note := func(into map[string]map[string]bool, name string, decl ast.Node) {
 		held := everyName(decl)
@@ -2689,6 +2687,7 @@ func (s *selection) readTurns(dir string, old, tests bool) *startTurns {
 			}
 		}
 		scope := newInitScope(tree.Imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
+		scope.apart = true
 		for _, spec := range valued(tree) {
 			for i, value := range spec.Values {
 				names := spec.Names

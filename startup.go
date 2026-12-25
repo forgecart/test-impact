@@ -1240,9 +1240,9 @@ func fileStartWork(file string, parsed *ast.File, known *typeResolver) (why, act
 	}
 	scope := newInitScope(parsed.Imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
 	calls := *known
-	calls.uncalled, calls.apart = false, true
+	calls.uncalled = false
 	apart := scope
-	apart.types = &calls
+	apart.types, apart.apart = &calls, true
 	for _, value := range valued(parsed) {
 		if inertStrict(value, scope) {
 			continue

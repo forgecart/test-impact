@@ -349,9 +349,6 @@ func pureInit(spec *ast.ValueSpec, scope initScope) (why string, fails bool) {
 func judgeInit(spec *ast.ValueSpec, scope initScope) (judged, startUse) {
 	uses := startUse{}
 	scope.uses = &uses
-	if scope.types != nil {
-		scope.home = scope.types.dir
-	}
 	all := judged{}
 	for _, value := range spec.Values {
 		all = all.and(scope.pure(value, nil))
@@ -412,18 +409,23 @@ func (sc initScope) pure(e ast.Expr, elided ast.Expr) judged {
 // None does where the right one is a constant, for the compiler refuses such a
 // divisor and such a shift, and a constant can be compared with anything. Two
 // others fail in every process or in none where neither hangs on a variable.
+//
+// && and || evaluate the right one only by what the left one is: where that hangs on
+// a variable, one process may come to what fails there and the next one not.
 func (sc initScope) pureOperator(x *ast.BinaryExpr) judged {
-	both := sc.pure(x.X, nil).and(sc.pure(x.Y, nil))
-	if both.why != "" || inertBinary[x.Op] {
-		return both
-	}
+	left, right := sc.pure(x.X, nil), sc.pure(x.Y, nil)
+	both, varies := left.and(right), left.varies || left.local
 	switch {
-	case sc.constant(x.Y) || sc.isNil(x.Y):
-	case both.varies || both.local:
+	case both.why != "":
+		return both
+	case inertBinary[x.Op] && !(varies && right.fails && (x.Op == token.LAND || x.Op == token.LOR)):
+		return both
+	case !inertBinary[x.Op] && (sc.constant(x.Y) || sc.isNil(x.Y)):
+		return sc.computes(both)
+	case varies || right.varies || right.local:
 		return judged{why: "it evaluates " + types.ExprString(x) + ", which may fail or act at run time"}
-	default:
-		both.fails = true
 	}
+	both.fails = true
 	return sc.computes(both)
 }
 
@@ -437,7 +439,8 @@ func (sc initScope) pureLiteral(lit *ast.CompositeLit, elided ast.Expr) judged {
 		typ = elided
 	}
 	keys, elem := sc.literalKeys(typ)
-	if keys == keysUnknown && slices.ContainsFunc(lit.Elts, func(element ast.Expr) bool {
+	told := keys != keysUnknown
+	if !told && slices.ContainsFunc(lit.Elts, func(element ast.Expr) bool {
 		pair, ok := element.(*ast.KeyValueExpr)
 		return ok && sc.namesField(pair.Key)
 	}) {
@@ -456,6 +459,9 @@ func (sc initScope) pureLiteral(lit *ast.CompositeLit, elided ast.Expr) judged {
 			return all
 		}
 	}
+	if !told {
+		sc.computes(all)
+	}
 	return all
 }
 
@@ -466,15 +472,16 @@ func (sc initScope) namesField(key ast.Expr) bool {
 	return ok && sc.packageName(name.Name) && !slices.ContainsFunc(sc.imports, func(spec *ast.ImportSpec) bool { return spec.Name != nil && spec.Name.Name == name.Name })
 }
 
-// pureKey judges a key of a composite literal, read as keys says (literalKeys):
-// one that inertKey allows, a constant, or a pure value of a kind that always
-// hashes.
+// pureKey judges a key of a composite literal, read as keys says (literalKeys): the
+// name of a field, an index or a key of a predeclared type, both pure, and, where
+// the type of the keys is not known, a pure one that always hashes, as a constant
+// does and a value of one of the kinds there are (kindOf).
 func (sc initScope) pureKey(key ast.Expr, keys int) judged {
-	if sc.inertKey(key, keys) || sc.constant(key) {
+	if _, name := key.(*ast.Ident); name && keys == keysFields {
 		return judged{}
 	}
 	j := sc.pure(key, nil)
-	if j.why == "" && keys != keysBasic && sc.kindOf(key) == "" && !sc.outerConstant(key) {
+	if j.why == "" && keys == keysUnknown && !sc.constant(key) && sc.kindOf(key) == "" && !sc.outerConstant(key) {
 		return judged{why: "a key of its literal, " + types.ExprString(key) + ", may fail to hash"}
 	}
 	return j
@@ -500,28 +507,26 @@ func (sc initScope) pureName(e ast.Expr) judged {
 			return judged{}
 		}
 	}
-	if sc.constant(e) || sc.plainName(e) != "" || sc.types != nil && sc.types.apart && sc.outerFixed(e) {
+	if sc.constant(e) || sc.plainName(e) != "" || sc.apart && sc.outerFixed(e) {
 		return judged{}
 	}
-	inner := len(sc.calls) > 0
-	home := bare && (!inner || sc.types.dir == sc.home)
+	inner, own := len(sc.calls) > 0, bare && sc.foreign == ""
 	if _, isFunc := sc.workspaceFunc(e); isFunc {
-		if inner && home {
+		if inner && own {
 			sc.handsOn()
 		}
-		return judged{own: home}
+		return judged{own: own}
 	}
-	j := judged{varies: true, own: home}
-	if inner {
-		if !home {
-			j.other = types.ExprString(e)
-			if bare {
-				j.other = path.Base(sc.types.dir) + "." + j.other
-			}
+	j := judged{varies: true, own: own}
+	if !inner {
+		return j
+	}
+	if !own {
+		if j.other = types.ExprString(e); bare {
+			j.other = sc.foreign + "." + j.other
 		}
-		return sc.computes(j)
 	}
-	return j
+	return sc.computes(j)
 }
 
 // pureCall judges a call: a conversion that cannot fail, a plain calculation of the
@@ -535,7 +540,7 @@ func (sc initScope) pureCall(call *ast.CallExpr) judged {
 	}
 	one := len(call.Args) == 1 && !call.Ellipsis.IsValid()
 	if one && sc.convertible(call.Fun) {
-		return sc.pure(call.Args[0], nil)
+		return sc.computes(sc.pure(call.Args[0], nil))
 	}
 	if sc.typeRead(call) {
 		return judged{}
@@ -566,7 +571,7 @@ func (sc initScope) pureCall(call *ast.CallExpr) judged {
 		return sc.workspaceCall(call, fn)
 	}
 	if one && sc.outerConvertible(call.Fun) {
-		return sc.pure(call.Args[0], nil)
+		return sc.computes(sc.pure(call.Args[0], nil))
 	}
 	return judged{why: "it calls " + types.ExprString(call.Fun) + ", which is not known to act on its arguments alone"}
 }
@@ -803,7 +808,10 @@ func (sc initScope) workspaceCall(call *ast.CallExpr, fn pureFunc) judged {
 		of.fails = false
 		within.params[param.name] = of
 	}
-	within.calls, within.home, within.uses = append(slices.Clip(sc.calls), fn.key), sc.home, sc.uses
+	within.calls, within.foreign, within.uses, within.apart = append(slices.Clip(sc.calls), fn.key), sc.foreign, sc.uses, sc.apart
+	if pkg, _ := sc.imported(call.Fun); pkg != "" {
+		within.foreign = pkg
+	}
 	made := within.body(body)
 	if made.why != "" {
 		return judged{why: "it calls " + name + ", whose result is not pure: " + made.why}

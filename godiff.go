@@ -438,8 +438,6 @@ func inert(spec *ast.ValueSpec, conversions nilConversions) bool {
 // struct types of each workspace package it imports, all read from the
 // same tree as the file.
 type typeResolver struct {
-	// dir is the directory of the package.
-	dir string
 	// dirOf returns the directory of a workspace package's import path,
 	// and false for the path of a package outside the workspace
 	// (Config.PackageDir).
@@ -487,10 +485,6 @@ type typeResolver struct {
 	// uncalled is set where no call of such a function counts as pure at all
 	// (startWork), and only its name does, as what runs later (runsLater).
 	uncalled bool
-	// apart is set where it matters which names are those of variables of other
-	// packages (judged.other, readTurns): one of a package outside the workspace is
-	// then looked up in the source of that (outer).
-	apart bool
 	// outer returns the name in the package clause of a package outside the
 	// workspace, and what it declares (OutsideSource); false where that is not at
 	// hand.
@@ -587,9 +581,12 @@ func interfaceMethods(files [][]byte, syntax *syntaxes) (map[string]bool, bool) 
 // of a function of the workspace that a pure initialiser calls
 // (workspaceCall), params are the function's parameters and what it declares for
 // itself, and calls the functions the judgement is within, outermost first
-// (pureFunc.key); both are empty outside one. home is the directory of the package
-// whose initialiser is judged, and uses what the judgement notes of that one, nil
-// where nobody asks.
+// (pureFunc.key); both are empty outside one. foreign is the name of the package of
+// such a function where it is another than the initialiser's, "" elsewhere, and uses
+// what the judgement notes of the initialiser, nil where nobody asks. apart is set
+// where it matters which names are those of variables of other packages
+// (judged.other, readTurns): one of a package outside the workspace is then looked
+// up in the source of that (outer).
 type initScope struct {
 	types       *typeResolver
 	imports     []*ast.ImportSpec
@@ -597,8 +594,9 @@ type initScope struct {
 	conversions nilConversions
 	params      map[string]held
 	calls       []string
-	home        string
+	foreign     string
 	uses        *startUse
+	apart       bool
 }
 
 // newInitScope is the scope of a file with the imports given.
