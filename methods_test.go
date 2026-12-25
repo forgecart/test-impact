@@ -93,6 +93,10 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 	list := func(text string) map[string]string {
 		return map[string]string{"libs/u/list.go": "package u\n\nimport \"reflect\"\n\n" + text + "\n"}
 	}
+	// listing is list in a file with more imports, each as it is written.
+	listing := func(text string, imports ...string) map[string]string {
+		return map[string]string{"libs/u/list.go": "package u\n\nimport (\n\t" + strings.Join(append(imports, `"reflect"`), "\n\t") + "\n)\n\n" + text + "\n"}
+	}
 	const (
 		zone    = "package h\n\ntype Zone struct{}\n\nfunc (Zone) Serve() {}\n"
 		quarter = "\nfunc (z Zone) Quarter() int { return 0 }\n"
@@ -441,6 +445,31 @@ func TestAnExportedMethodATypeGainsReachesWhoCanSeeIt(t *testing.T) {
 		{name: "a route takes methods", both: list("func List(r Route) any { return reflect.TypeOf(r.Methods(\"GET\")) }"), want: compiled},
 		{name: "a request has a method", both: list("func List(r Request) any { return reflect.TypeOf(r.Method(\"GET\")) }"), want: compiled},
 		{name: "one is asked for its method, and one for that of two", both: list("func List(r Request, m Mock) any { return reflect.TypeOf(r.Method() == m.Method(1, 2)) }"), want: compiled},
+		{name: "one hands on that of a request of net/http", both: listing("func List(r *http.Request, to func(any)) { to(reflect.TypeOf(r)); to(r.Method) }", `"net/http"`), want: compiled},
+		{name: "one does of a request in a variable, by another name of net/http", both: listing("func List(to func(any)) {\n\tvar r web.Request\n\tto(reflect.TypeOf(r))\n\tto(r.Method)\n}", `web "net/http"`), want: compiled},
+		{name: "one does of a request, and hands on what takes them", both: listing("func List(r *http.Request, v reflect.Value, to func(any)) { to(r.Method); to(v.Method) }", `"net/http"`), want: seen},
+		{name: "one does of what another package calls a request", both: listing("func List(r *web.Request, to func(any)) { to(reflect.TypeOf(r)); to(r.Method) }", `web "example.org/web"`), want: seen},
+		{name: "one does of a request of its own, which may be more", both: listing("type Request struct{ reflect.Value }\n\nfunc List(r *Request, to func(any)) { to(r.Method) }", `"net/http"`), want: seen},
+		{name: "one does of another type of net/http", both: listing("func List(r *http.Client, to func(any)) { to(reflect.TypeOf(r)); to(r.Method) }", `"net/http"`), want: seen},
+		{name: "one makes a request with it", both: listing("func List(r Call) any {\n\tr.On, _ = http.NewRequestWithContext(r.Context, r.Method, r.URL, nil)\n\treturn reflect.TypeOf(r)\n}", `"net/http"`), want: compiled},
+		{name: "one makes a request of a test with it", both: listing("func List(r Call) any { return reflect.TypeOf(httptest.NewRequest(r.Method, r.URL, nil)) }", `"net/http/httptest"`), want: compiled},
+		{name: "one gives what takes them to what another package calls so", both: listing("func List(v reflect.Value) { http.NewRequest(v.Method) }", `http "example.org/web"`), want: seen},
+		{name: "one gives it to a method of a variable called so", both: listing("var _ http.Client\n\nfunc List(http client, v reflect.Value) { http.NewRequest(v.Method) }", `"net/http"`), want: seen},
+		{name: "one selects something of it", both: list("func List(act Act) any { return reflect.TypeOf(act.Method.Name()) }"), want: compiled},
+		{name: "one appends to it", both: list("func List(s *Service, m any) any {\n\ts.Method = append(s.Method, m)\n\treturn reflect.TypeOf(s)\n}"), want: compiled},
+		{name: "one appends what takes them", both: list("func List(v reflect.Value, all []any) any { return append(all, v.Method) }"), want: seen},
+		{name: "one writes a literal of a type of the name", both: listing("func List() any { return reflect.TypeOf(rpc.Method{Name: \"Place\"}) }", `"example.org/rpc"`), want: compiled},
+		{name: "one calls a function of a package of the workspace", both: beside(listing("func List() any { return reflect.TypeOf(verbs.Methods()) }", `"example.com/repo/libs/verb"`), map[string]string{"libs/verb/verb.go": "package verbs\n\nfunc Methods() []string { return nil }\n"}), want: compiled},
+		{name: "one hands one on", both: beside(listing("func List(to func(any)) { to(reflect.TypeOf(verbs.Methods)); to(verbs.Method) }", `"example.com/repo/libs/verb"`), map[string]string{"libs/verb/verb.go": "package verbs\n\nfunc Methods() []string { return nil }\n\nvar Method = 1\n"}), want: compiled},
+		{name: "one calls one of a package outside that the file names", both: listing("func List() any { return reflect.TypeOf(verbs.Methods()) }", `verbs "example.org/verb"`), want: compiled},
+		{name: "one ranges over those of a variable called so", both: listing("func List(v any) {\n\tprintln(verbs.All)\n\tverbs := reflect.TypeOf(v)\n\tfor m := range verbs.Methods() {\n\t\tprintln(m.Name)\n\t}\n}", `verbs "example.org/verb"`), want: seen},
+		{name: "one does of a variable that has the name of a package's directory", both: beside(listing("func List(v any) {\n\tprintln(verbs.All)\n\tfor m := range verb.Methods() {\n\t\tprintln(m.Name)\n\t}\n}", `"example.com/repo/libs/verb"`), map[string]string{
+			"libs/verb/verb.go": "package verbs\n\nconst All = 1\n", "libs/u/verb.go": "package u\n\nimport \"reflect\"\n\nvar verb reflect.Type\n",
+		}), want: seen},
+		{name: "one ranges over those that a package keeps", both: map[string]string{
+			"libs/h/keep.go": "package h\n\nimport \"reflect\"\n\nvar Methods = reflect.TypeOf(1).Methods\n",
+			"libs/u/list.go": "package u\n\nimport \"example.com/repo/libs/h\"\n\nfunc List(v any) {\n\tfor range h.Methods() {\n\t\tprintln()\n\t}\n}\n",
+		}, want: every},
 		{name: "a function that only a test that names nothing of the type executed lists them", both: list("func Count(v any) int { return reflect.TypeOf(v).NumMethod() }"), want: compiled},
 		{name: "one that a test executes only in some runs does", both: list("func Count(v any) int { return reflect.TypeOf(v).NumMethod() }"), with: func(m *testimpact.Map) {
 			m.Sometimes = []int{slices.Index(m.Funcs, "libs/u/list.go#Count")}
