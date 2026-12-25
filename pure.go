@@ -24,22 +24,22 @@ import (
 // of such values whose keys cannot fail to hash, the address of one,
 // conversions that cannot fail (a nil pointer of a declared type among
 // them), calls of pureCalls with constant arguments and of onceCalls with
-// a function literal, the names of a type that pureTypeReads reads, and
-// calls of a function of the workspace that returns such a value (below).
-// No function value but the literal that one of onceCalls holds, no
-// method, no value of a variable but time.UTC reaches a call of the standard
-// library it makes, and a function of the workspace it calls does nothing
-// with its arguments but make the value it returns of them, so it can
-// register nothing and change no state that a test reads elsewhere: what
-// changed is the variable's value alone, which the tests read that executed
-// a function that names it (the rule of changed declarations). A call of
-// pureCalls may still panic (a pattern that does not compile), alike in
-// every test of a binary, since its arguments are constants, and so may a
-// function of the workspace whose result makes such a call: the cheapest
-// test of each binary that links the package sees it (pickCheapest). A
-// pure initialiser without such a call cannot fail at all: a blank
-// assertion, var _ I = (*T)(nil), is checked by the compiler alone and
-// picks no test.
+// a function literal or a function of the workspace by its name, the names
+// of a type that pureTypeReads reads, and calls of a function of the
+// workspace that returns such a value (below). No function value but the one
+// that one of onceCalls holds, no method, no value of a variable but
+// time.UTC reaches a call of the standard library it makes, and a function
+// of the workspace it calls does nothing with its arguments but make the
+// value it returns of them, so it can register nothing and change no state
+// that a test reads elsewhere: what changed is the variable's value alone,
+// which the tests read that executed a function that names it (the rule of
+// changed declarations). A call of pureCalls may still panic (a pattern
+// that does not compile), alike in every test of a binary, since its
+// arguments are constants, and so may a function of the workspace whose
+// result makes such a call: the cheapest test of each binary that links the
+// package sees it (pickCheapest). A pure initialiser without such a call
+// cannot fail at all: a blank assertion, var _ I = (*T)(nil), is checked by
+// the compiler alone and picks no test.
 //
 // A function of the workspace is one that a package of the workspace
 // declares once, in files that all parse: the initialiser's own package,
@@ -54,13 +54,14 @@ import (
 // where its arguments are and that expression is, judged by the rules above
 // in the scope of the function's own file, each parameter a pure value that
 // is no constant: errors.New(msg) there is not pure, for msg is no
-// constant. The expression reads no name but a parameter, a constant and
-// the predeclared nil, never a variable or a function's value: what a
-// variable holds when the call runs is whatever its package's initialisers
-// and init functions made of it, which the text does not show, and the
-// value the call returns could share it with that package. A call of a
-// function the judgement is already within (a recursive one) is not pure,
-// and neither is one more than pureDepth calls deep.
+// constant. The expression reads no name but a parameter, a constant, the
+// predeclared nil and the function that one of onceCalls holds, never a
+// variable or another function's value: what a variable holds when the call
+// runs is whatever its package's initialisers and init functions made of
+// it, which the text does not show, and the value the call returns could
+// share it with that package. A call of a function the judgement is already
+// within (a recursive one) is not pure, and neither is one more than
+// pureDepth calls deep.
 //
 // The judgement is pureInit's, made of both versions of the variable, each
 // with the functions of the workspace of its own tree: an old initialiser
@@ -174,10 +175,13 @@ var pureValues = map[string]map[string]bool{
 
 // onceCalls are the functions of the standard library's package sync that
 // return a function which runs another at its first call. Given a function
-// literal, a pure initialiser may call one: it makes the function it returns
-// and runs nothing of the literal, which the tests execute that call the
-// variable (VarsFunc). Another argument is not judged: a call that returns the
-// function runs at start, and a function that is named there may be nil.
+// literal, or a function of the workspace by its name (runsLater), a pure
+// initialiser may call one: it makes the function it returns and runs nothing of
+// the other, which the tests execute that call the variable (VarsFunc, for a
+// literal). Another argument is not judged: a call that returns the function runs
+// at start, a method's value reads what it is a method of, and what a variable
+// holds the text does not show. Nor is a call of the variable: that runs the
+// function, at start where another initialiser makes it.
 var onceCalls = map[string]bool{"OnceFunc": true, "OnceValue": true, "OnceValues": true}
 
 // pureTypeReads are the methods of the reflect.Type that the standard
@@ -402,10 +406,9 @@ func (sc initScope) pureName(e ast.Expr) string {
 }
 
 // pureCall: a conversion that cannot fail of a pure value, a call of
-// pureCalls with constant arguments, one of onceCalls with a function literal,
-// a read of pureTypeReads, or a call of a function of the workspace
-// (workspaceCall): one the package declares, by its bare name, or one a
-// workspace package the file imports declares, through the import.
+// pureCalls with constant arguments, one of onceCalls with a function that is
+// there without a call (runsLater), a read of pureTypeReads, or a call of a
+// function of the workspace (workspaceFunc, workspaceCall).
 func (sc initScope) pureCall(call *ast.CallExpr) (why string, fails bool) {
 	if sc.conversions.runsNothing(call) || sc.nilPointer(call) {
 		return "", false
@@ -420,13 +423,8 @@ func (sc initScope) pureCall(call *ast.CallExpr) (why string, fails bool) {
 		return "", fails
 	}
 	name := types.ExprString(call.Fun)
-	switch fun := call.Fun.(type) {
-	case *ast.SelectorExpr:
-		q, ok := fun.X.(*ast.Ident)
-		if !ok || !sc.packageName(q.Name) {
-			break
-		}
-		if panics, known := pureCalls[sc.stdImport(q.Name)][fun.Sel.Name]; known {
+	if pkg, fn := sc.imported(call.Fun); pkg != "" {
+		if panics, known := pureCalls[sc.stdImport(pkg)][fn]; known {
 			for _, arg := range call.Args {
 				if !sc.constant(arg) && !sc.pureValue(arg) {
 					return "it calls " + name + " with " + types.ExprString(arg) + ", which is no constant", false
@@ -434,24 +432,50 @@ func (sc initScope) pureCall(call *ast.CallExpr) (why string, fails bool) {
 			}
 			return "", panics(call.Args)
 		}
-		if len(call.Args) == 1 && onceCalls[fun.Sel.Name] && sc.stdImport(q.Name) == "sync" {
-			if _, literal := ast.Unparen(call.Args[0]).(*ast.FuncLit); literal {
-				return "", false
-			}
-		}
-		if importPath := sc.importOf(q.Name); importPath != "" && sc.types.importedFuncs != nil {
-			if fn, ok := sc.types.importedFuncs(importPath, fun.Sel.Name); ok {
-				return sc.workspaceCall(call, name, fn)
-			}
-		}
-	case *ast.Ident:
-		if !sc.params[fun.Name] && sc.types != nil && sc.types.funcs != nil {
-			if fn, ok := sc.types.funcs(fun.Name); ok {
-				return sc.workspaceCall(call, name, fn)
-			}
+		if len(call.Args) == 1 && onceCalls[fn] && sc.stdImport(pkg) == "sync" && sc.runsLater(call.Args[0]) {
+			return "", false
 		}
 	}
+	if fn, ok := sc.workspaceFunc(call.Fun); ok && !sc.types.uncalled {
+		return sc.workspaceCall(call, name, fn)
+	}
 	return "it calls " + name + ", which is not known to act on its arguments alone", false
+}
+
+// runsLater reports whether an argument of one of onceCalls is a function that is
+// there without a call: a function literal, or a declared one by its name.
+func (sc initScope) runsLater(arg ast.Expr) bool {
+	arg = ast.Unparen(arg)
+	_, literal := arg.(*ast.FuncLit)
+	_, named := sc.workspaceFunc(arg)
+	return literal || named
+}
+
+// imported returns, for a name of an imported package, that of the import and its
+// own; "" for anything else.
+func (sc initScope) imported(e ast.Expr) (pkg, name string) {
+	if x, ok := e.(*ast.SelectorExpr); ok {
+		if q, ok := x.X.(*ast.Ident); ok && sc.packageName(q.Name) {
+			return q.Name, x.Sel.Name
+		}
+	}
+	return "", ""
+}
+
+// workspaceFunc returns the function of the workspace that e names: one that the
+// package declares, by its bare name, or one that a workspace package that the file
+// imports declares, through the import.
+func (sc initScope) workspaceFunc(e ast.Expr) (fn pureFunc, ok bool) {
+	if sc.types == nil {
+		return fn, false
+	}
+	if name, bare := e.(*ast.Ident); bare && !sc.params[name.Name] && sc.types.funcs != nil {
+		return sc.types.funcs(name.Name)
+	}
+	if pkg, name := sc.imported(e); pkg != "" && sc.importOf(pkg) != "" && sc.types.importedFuncs != nil {
+		return sc.types.importedFuncs(sc.importOf(pkg), name)
+	}
+	return fn, false
 }
 
 // workspaceCall judges a call of a function of the workspace, which call

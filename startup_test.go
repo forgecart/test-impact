@@ -353,6 +353,10 @@ func TestAFirstTimeImportWhoseOnlyStartWorkIsAListedCallPicksOneTestOfEachBinary
 			extra: map[string]string{"libs/f/g.go": "package f\n\nimport \"errors\"\n\nvar errGone = errors.New(\"gone\")\n"}, want: probes,
 		},
 		{name: "a pattern above a value that cannot fail", imports: "regexp", decls: pattern + "\ntype word string\n\nvar first = word(\"a\")\n", want: probes},
+		{name: "a declared function that runs at the first call", imports: "sync", decls: "func made() int { return 1 }\n\nvar shape = sync.OnceValue(made)\n"},
+		{name: "one of another package of the workspace", imports: "sync\"\n\nimport \"" + mp + "libs/q", decls: "var shape = sync.OnceValue(q.One)\n"},
+		{name: "one that a call returns", imports: "sync", decls: "func made() func() { return nil }\n\nvar shape = sync.OnceFunc(made())\n", want: every, why: canRun},
+		{name: "one that another variable calls", imports: "sync", decls: "func made() int { return 1 }\n\nvar later = sync.OnceValue(made)\n\nvar shape = later()\n", want: every, why: canRun},
 		{name: "a pattern a variable holds", imports: "regexp", decls: "var text = \"^[a-z]+$\"\n\nvar shape = regexp.MustCompile(text)\n", want: every, why: canRun},
 		{name: "a call no list holds", imports: "os", decls: "var shape = os.Getenv(\"SHAPE\")\n", want: every, why: canRun},
 		{name: "a method of a pattern", imports: "regexp", decls: "var shape = regexp.MustCompile(\"^a$\").String()\n", want: every, why: canRun},
@@ -395,7 +399,7 @@ const listedProbe = "what that links anew makes its values at start by calls tha
 
 // listedLinked is what both binaries link where libs/i waits for what the
 // packages of the listed calls import.
-var listedLinked = append(slices.Clone(startupLinked), "errors", "os", "reflect", "regexp")
+var listedLinked = append(slices.Clone(startupLinked), "errors", "os", "reflect", "regexp", "sync")
 
 // listedCall is a change that makes libs/i/a.go import the package in dir
 // for the first time, whose one file has the body (and which the files of
@@ -403,7 +407,7 @@ var listedLinked = append(slices.Clone(startupLinked), "errors", "os", "reflect"
 func listedCall(dir, body string, extra map[string]string) (source, []testimpact.Change) {
 	files := map[string]string{
 		dir + "/f.go":    body,
-		"libs/i/std.go":  "package i\n\nimport (\n\t_ \"errors\"\n\t_ \"os\"\n\t_ \"reflect\"\n\t_ \"regexp\"\n)\n",
+		"libs/i/std.go":  "package i\n\nimport (\n\t_ \"errors\"\n\t_ \"os\"\n\t_ \"reflect\"\n\t_ \"regexp\"\n\t_ \"sync\"\n)\n",
 		"libs/q/made.go": "package q\n\nfunc One() int { return 1 }\n",
 	}
 	maps.Copy(files, extra)

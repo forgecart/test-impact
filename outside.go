@@ -197,7 +197,7 @@ func (s *selection) movers(binary string, external bool, when string, from ...st
 	var files, changed []string
 	tests := func(of string) string {
 		known := s.resolver(of, false)
-		known.funcs, known.importedFuncs = nil, nil
+		known.uncalled = true
 		for _, file := range src.TestFiles(of) {
 			data := src.New(file)
 			if external && !s.externalTest(of, data) {

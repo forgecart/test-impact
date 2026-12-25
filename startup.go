@@ -1120,7 +1120,7 @@ func valued(file *ast.File) []*ast.ValueSpec {
 // change that makes the function act would not reach them.
 func (s *selection) besideListed(dir string, files []string, parsed map[string]*ast.File) (why string, probe bool) {
 	known := *s.resolver(dir, false)
-	known.funcs, known.importedFuncs = nil, nil
+	known.uncalled = true
 	for _, tree := range parsed {
 		scope := newInitScope(tree.Imports, &known, nilConversions{isStruct: known.structTypes(), bare: true})
 		for _, value := range valued(tree) {
@@ -1164,7 +1164,7 @@ func (s *selection) startWork(dir string, files []string, parsed map[string]*ast
 	known := s.resolver(dir, old)
 	// A pure initialiser may call a function of the workspace (pureFunc), but
 	// not here (startFacts.acts); why asks of no function.
-	known.funcs, known.importedFuncs = nil, nil
+	known.uncalled = true
 	for _, file := range files {
 		tree, ok := parsed[file]
 		if !ok {

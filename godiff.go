@@ -482,6 +482,9 @@ type typeResolver struct {
 	// carries is set for the tree under test of a plan that carries tests
 	// (Input.Carries): no call of such a function is pure (workspaceCall).
 	carries bool
+	// uncalled is set where no call of such a function counts as pure at all
+	// (startWork), and only its name does, as what runs later (runsLater).
+	uncalled bool
 	// vars and importedVars return a variable so, of a package's name
 	// that only one of its files declares, as a variable (pureVar).
 	vars         func(name string) (pureVar, bool)
