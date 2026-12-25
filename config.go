@@ -10,6 +10,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -943,6 +944,27 @@ func (c *Config) everyBuild(file string, src []byte) bool {
 	return !slices.ContainsFunc(tags, func(more []string) bool {
 		with := slices.Concat(c.Build.Tags, more)
 		return !buildHolds(file, src, false, with) || !buildHolds(file, src, true, with)
+	})
+}
+
+// someBuild reports whether some build of the tests for their system may hold
+// a Go file, whatever Build.Cgo says of the gate's: with cgo or without, in the
+// plain pass or a variant's, with or without the tag that the go command sets for
+// a flag of go test (-race, -msan, -asan), and by a later release of Go than the
+// one that built the selector.
+func (c *Config) someBuild(file string, src []byte) bool {
+	passes, more := [][]string{nil}, [][]string{nil, {"race"}, {"msan"}, {"asan"}, nil}
+	for _, v := range c.Variants {
+		passes = append(passes, v.Tags)
+	}
+	for release := len(build.Default.ReleaseTags) + 1; release <= len(build.Default.ReleaseTags)+20; release++ {
+		more[len(more)-1] = append(more[len(more)-1], "go1."+strconv.Itoa(release))
+	}
+	return slices.ContainsFunc(passes, func(pass []string) bool {
+		return slices.ContainsFunc(more, func(more []string) bool {
+			with := slices.Concat(c.Build.Tags, pass, more)
+			return buildHolds(file, src, false, with) || buildHolds(file, src, true, with)
+		})
 	})
 }
 

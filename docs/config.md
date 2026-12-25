@@ -646,6 +646,8 @@ A test with an older record is missed where a landing has it read the file by it
   A test of a file the run does not build then matches nothing, which is harmless.
 - `gate`: only the files that a build for the system `plan` runs on would compile, with `build.cgo` and `build.tags`.
   Use it when the tests always run on one system with a fixed set of tags.
+  A changed test file then picks no test for its code where no pass builds it, neither with `build.tags` nor with those of a [variant](#variants), before the change or after it. So name each tag that a run of the tests sets.
+  The tags that `go test` sets by itself count as set: `cgo`, and that of `-race`, `-msan` and `-asan`. So does a later release of Go than the one that built `testimpact`.
 
 `build.tags`, when set, are also passed to `go test` as `-tags`, by `record` and by `run`, whatever `build.constraints` says.
 Without a variant, `record` finds a package by its tests that need none of these tags. When every test of a package needs one, none of them is recorded, and each plan picks them as new. One test that needs none cures it.
