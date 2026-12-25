@@ -40,6 +40,7 @@ func offPrefixClone(t *testing.T, config string) *clone {
 	t.Helper()
 	c := newClone(t)
 	c.commits = []string{firstCommit, secondCommit}
+	c.ancestors = []string{firstCommit + " " + secondCommit}
 	if err := os.CopyFS(c.root, os.DirFS(offPrefixTree)); err != nil {
 		t.Fatalf("copy %s: %v", offPrefixTree, err)
 	}
