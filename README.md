@@ -82,7 +82,7 @@ The widest level is the rule as it always was.
 |---|---|---|
 | `sometimes` | `package` → `function` | a function a test executes only in some runs picks the tests that executed it, not every test that executed its package |
 | `stale` | `db+came` → `came` | a record older than the code it runs (landings came after the map's commit) is picked again only for a change that takes back what landed, a file in a package that came after the map's commit, a data file that a test file of its package embeds, or a key of a keyed file that code newer than the map names, not for a migration, fixture or roles file that the test's code can come to use, nor for every key that came or went, nor for a part of a `.proto` file that its test is not seen to meet |
-| `registration` | `readers+probe` → `readers` | an `init` function that only registers picks the readers' tests, without the cheapest test of each binary |
+| `registration` | `readers+probe` → `readers` → `on-call` | an `init` function that only registers picks the readers' tests, without the cheapest test of each binary; at `on-call` a new entry of a registry whose entries [act only for a caller that names them](docs/config.md#registries) picks the tests that go through the entries, and the cheapest tests that show that a program still starts |
 | `startup` | `every-linker` → `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive` → `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |
 

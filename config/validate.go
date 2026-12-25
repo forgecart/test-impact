@@ -411,9 +411,18 @@ func (v *validator) registry(key string, r registryKeys) testimpact.Registry {
 	if len(r.Readers) == 0 {
 		v.refuse(key+".readers", "is empty: name the functions that read the registry")
 	}
+	onCall := r.Acts == "on-call"
+	switch {
+	case onCall && r.Enumerators == nil:
+		v.refuse(key+".enumerators", "is missing: name the functions that go through the entries or their names, or [] for none")
+	case r.Acts != "" && r.Acts != "at-start" && !onCall:
+		v.refuse(key+".acts", "is %q: the entries act at-start or on-call", string(r.Acts))
+	case !onCall && r.Enumerators != nil:
+		v.refuse(key+".enumerators", "is given where the entries act at start: every reader's tests see them")
+	}
 	return testimpact.Registry{
 		Package: v.dir(key+".package", r.Package), Var: string(r.Var), Writers: texts(r.Writers), Helpers: texts(r.Helpers),
-		Readers: v.funcKeys(key+".readers", r.Readers), Why: v.why(key+".why", r.Why),
+		Readers: v.funcKeys(key+".readers", r.Readers), OnCall: onCall, Enumerators: v.funcKeys(key+".enumerators", r.Enumerators), Why: v.why(key+".why", r.Why),
 	}
 }
 
