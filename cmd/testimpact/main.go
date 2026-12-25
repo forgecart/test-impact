@@ -49,7 +49,8 @@
 // a launcher, this command as "testimpact launch", which measures it
 // (launch.go), and writes its coverage profile through a pipe (carry.go),
 // with the counters of its processes of the same binary that ended before
-// it folded in (childcover.go).
+// it folded in (childcover.go). A test one of whose processes left no
+// counters is recorded as one whose record is not whole.
 //
 // -variant records the pass of one of the config's variants: the test
 // binaries built with its build tags added, the packages listed as they
@@ -2571,7 +2572,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	}
 	r := &recorder{
 		ctx: ctx, root: abs, module: path.Clean(filepath.ToSlash(*module)), programs: w.programs, tests: w.tests, clock: w.clock,
-		stdout: stdout, stderr: stderr, linked: map[string][]string{}, names: map[string]string{}, history: map[string]testimpact.Cost{},
+		stdout: stdout, stderr: stderr, linked: map[string][]string{}, names: map[string]string{}, external: map[string]bool{}, history: map[string]testimpact.Cost{},
 		counts: counts{again: map[string]int{}, waited: map[string]int{}}, config: cfg,
 		coverInit: !goflagNamed(w.getenv("GOFLAGS"), "overlay"), printed: *printed,
 	}
@@ -2946,10 +2947,13 @@ type recorder struct {
 	// coverInit says that each test binary is built with the test file
 	// that tells its processes a coverage directory (childcover.go): false
 	// where GOFLAGS holds an -overlay of its own. coverInitDir is where the
-	// file and its overlays are written (coverInitHome), and covers counts
-	// the tests' coverage directories (pool.begin).
+	// file, the one beside it and their overlays are written
+	// (coverInitHome), external are the packages that have an external test
+	// package, by directory, and covers counts the tests' coverage
+	// directories (pool.begin).
 	coverInit    bool
 	coverInitDir string
+	external     map[string]bool
 	covers       int
 	// printed is set where the shard keeps what a failed test printed (kept).
 	printed bool
@@ -3096,6 +3100,9 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 		}
 		if r.names != nil && r.names[dir] == "" && !strings.HasSuffix(p.Name, "_test") {
 			r.names[dir] = p.Name
+		}
+		if r.external != nil && len(p.XTestGoFiles) > 0 {
+			r.external[dir] = true
 		}
 		pkg := packages[dir]
 		for _, imported := range append(append(p.Imports, p.TestImports...), p.XTestImports...) {
@@ -3260,9 +3267,9 @@ func (r *recorder) recordPart(ctx context.Context, part testimpact.Part, declare
 		build = append(build, "-tags="+strings.Join(tags, ","))
 	}
 	if r.coverInit {
-		// A child the test starts of this binary, with an environment of
-		// its own, is told the test's coverage directory (childcover.go).
-		overlay, err := coverOverlay(r.coverInitDir, pkgDir, r.names[dir])
+		// A child the test starts of this binary is told where to write its
+		// counters, however it ends (childcover.go).
+		overlay, err := coverOverlay(r.coverInitDir, pkgDir, r.names[dir], r.external[dir])
 		if err != nil {
 			return nil, err
 		}

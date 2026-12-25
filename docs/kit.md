@@ -288,8 +288,8 @@ if dir := os.Getenv("EXAMPLE_TEST_HOLDER_COVERAGE"); dir != "" {
 ```
 
 `runtime/coverage` writes the counters of a binary built with `-covermode=atomic` alone, so with `coverVar` set `record` builds every test binary so.
-The recorder folds that directory, with what the processes the holder started wrote into its `GOCOVERDIR`, through `go tool covdata textfmt`, and the map keeps it as what the package's holder executed: its functions and their blocks, as a test's.
-A holder that writes nothing there, or whose coverage cannot be read, leaves no record, and the recording says so; its package's tests are recorded as ever.
+The recorder folds that directory, with the coverage of the processes the holder started, through `go tool covdata textfmt`, and the map keeps it as what the package's holder executed: its functions and their blocks, as a test's.
+A holder that writes nothing there, whose coverage cannot be read, or that started its own binary again where that process left no coverage (one that was killed, say) leaves no record, and the recording says so; its package's tests are recorded as ever.
 A change to a [`held`](config.md#shared) share then reaches a package's tests only through what their holder executed.
 
 With `coverVar` set the kit promises that the holder executes what a run of the package's tests without the hold executes to make, migrate and remove the fixture: a branch of the fixture's code that only such a run takes is in no record, and a change to it reaches no test through the share.

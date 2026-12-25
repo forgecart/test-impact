@@ -47,6 +47,7 @@ Where it cannot tell, it runs the test:
 - a test the map does not hold (new, or never recorded);
 - a test that failed or skipped itself when it was recorded;
 - a test that opened more files than the recording could follow;
+- a test that started its own test binary again, where that process left no coverage: one that was killed, say (see [Limitations](#limitations));
 - every test, when there is no map it can trust, or a changed file is one no rule covers, such as a file outside the module that the config does not list (see [Limitations](#limitations)).
 
 ## How it earns trust
@@ -382,7 +383,13 @@ Notes:
 - The kernel's notice of an open names no process. While tests run side by side, a file one of them opens is credited to every test running then, and the reason says `ran beside other tests`: such a test may run for a file it never read.
   A test that failed or saw many files beside others is recorded again alone.
 - A child process of the test's own binary that ends before the test does is recorded with the test.
-  Functions that other programs execute, or a child process killed or still running when the test ends, are not recorded; the files they open are.
+  Whether it returns from its tests, fails or calls `os.Exit` does not matter, nor whether the test, a shell or another such process starts it.
+  Some leave no coverage: one that is killed, panics, still runs when the test ends, calls `os.Exit` in an `init` function, puts another program in its place (`syscall.Exec`), is given a `-test.gocoverdir` of its own, or calls `os.Exit` with a `GOCOVERDIR` of its own or an empty environment.
+  The recording says so, and every plan picks the test.
+- Not recorded, and nothing says so: the functions that other programs execute, and those that a `TestMain` executes after `m.Run`.
+  Nor is a child process that cannot write to the recording's directory (it has another root directory or user), that cannot find it (a daemon with an environment of its own), or that ends before any `init` function of the tested package runs (an imported package ends it, say).
+  With an `-overlay` in the recorder's `GOFLAGS`, only a child process that calls `os.Exit` with the test's environment is recorded.
+  The files that all of them open are recorded.
 - A test is judged by what it did when recorded: a path it takes only in some runs counts once a recording has seen it.
 - Code that a landing since the map's commit changed, and that a change changes again without taking it back, picks the tests whose record holds it, or that execute code naming a declaration of it. A test that has come to execute a function of it since then is missed until it is recorded again.
   So is what a change takes back of something that is compared as one, where another part of it differs from the map's commit: a block of a function whose signature changed too or that holds a label, one of a file's `init` functions, one entry of a table, one key of a JSON file, one line of a text.

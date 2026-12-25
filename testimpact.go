@@ -261,8 +261,9 @@
 //     every test that executed its package; a changed Go file lies in a
 //     package of which the test executed a function the tree no longer has
 //     under that name (Test.Lost);
-//   - the map does not hold it (a new test), or holds it as failed or as
-//     one that skipped itself.
+//   - the map does not hold it (a new test), or holds it as failed, as one
+//     that skipped itself, or as one whose record is not whole (ReadsLost,
+//     ChildLost).
 //
 // Where the selection cannot tell, the test runs. Everything runs only
 // where no map can know (FullRun): the module files and the workspace, the
@@ -478,13 +479,14 @@ type Map struct {
 }
 
 // CoverVersion is the version of what the recorder records of a test's
-// coverage (Map.CoverVersion) this selector writes: 1, what the test's
+// coverage (Map.CoverVersion) this selector writes: 2, what the test's
 // process executed and what the processes of the test's binary it started
-// wrote out as they ended. A recording at another version than the map
-// before's can show a test executing more than it was seen to before
-// without the test doing anything else: Carry does not read that as a
-// function the test executes only sometimes.
-const CoverVersion = 1
+// did, however each ended; at version 1, of those processes only what the
+// ones that called os.Exit wrote out. A recording at another version than
+// the map before's can show a test executing more than it was seen to
+// before without the test doing anything else: Carry does not read that as
+// a function the test executes only sometimes.
+const CoverVersion = 2
 
 // HolderVersion is the version of a holder's record (Holder.Version) this
 // selector writes and reads: 1, what the holder executed when it was last
@@ -534,6 +536,10 @@ type Test struct {
 	// ReadsLost is true when the test opened more files than the recorder
 	// could follow; the test is then always selected.
 	ReadsLost bool `json:"readsLost,omitempty"`
+	// ChildLost is true when a process of its test binary that the test
+	// started left no coverage, as one that is killed leaves none: what it
+	// executed is not in Executed, and the test is always selected.
+	ChildLost bool `json:"childLost,omitempty"`
 	// Executed are the places in Map.Funcs of the functions it executed,
 	// ascending.
 	Executed []int `json:"executed"`
@@ -1165,6 +1171,7 @@ func joinPasses(a, b Recorded) Recorded {
 	out.Passed = a.Passed && b.Passed
 	out.Skipped = a.Skipped && b.Skipped
 	out.ReadsLost = a.ReadsLost || b.ReadsLost
+	out.ChildLost = a.ChildLost || b.ChildLost
 	out.Alone = a.Alone || b.Alone
 	out.Millis, out.PeakKiB, out.CPUMillis = max(a.Millis, b.Millis), max(a.PeakKiB, b.PeakKiB), max(a.CPUMillis, b.CPUMillis)
 	out.Share, out.Beside = max(a.Share, b.Share), max(a.Beside, b.Beside)
@@ -1240,8 +1247,9 @@ func joinPackage(a, b Package) Package {
 // Marks are made only where both recordings of the test passed: one that
 // failed, skipped itself, was stopped or ran out of time ended early, and
 // what it executed or did not then is not what the test does from run to
-// run. Its record grows all the same, and the selection picks the test
-// while its record says it did not pass.
+// run. Nor does one say that which lacks what a child executed (ChildLost).
+// Its record grows all the same, and the selection picks the test while its
+// record says it did not pass or is not whole.
 //
 // A function a test executed this time and not before is marked only where
 // it could have been seen before: the map before holds it (Map.Funcs), and
@@ -1414,7 +1422,7 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 			// does from run to run: one that failed, skipped itself, was
 			// stopped or ran out of time ended early, and what it did not
 			// reach, or reached on its way out, is of that end alone.
-			ran := t.Passed && !t.Skipped && was.Passed && !was.Skipped
+			ran := t.Passed && !t.Skipped && !t.ChildLost && was.Passed && !was.Skipped && !was.ChildLost
 			keys, sets, lost := kept(was)
 			then := map[string]bool{}
 			for i, key := range keys {

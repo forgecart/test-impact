@@ -89,8 +89,8 @@ type clone struct {
 	// listed is what go list answers; binary what the test binary does,
 	// by test.
 	listed string
-	// covdata are the directories each go tool covdata textfmt read, and
-	// covdataFails makes it fail.
+	// covdata are the directories each go tool covdata textfmt read, as whole
+	// paths, and covdataFails makes it fail.
 	covdata      [][]string
 	covdataFails bool
 	// work is what go list answers for the packages of the workspace, and graph
@@ -185,6 +185,9 @@ type testRun struct {
 	takes    time.Duration
 	beats    int
 	measured bool
+	// left is what the test's processes left in its coverage directory
+	// (leave).
+	left map[string]string
 	// noProfile makes the process leave no coverage profile, as a binary
 	// whose own TestMain leaves before the tests; stops makes it stop the
 	// whole recording, as an interrupt does; cut says that its profile did
@@ -355,28 +358,31 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 		return []byte(c.listed), nil
 	case strings.HasPrefix(line, "go tool covdata textfmt "):
 		// As go tool covdata folds the coverage the directories after -i
-		// hold: here what each holds in its coveredFileName (hold_test.go).
+		// hold: here what each holds in its coveredFileName (hold_test.go)
+		// and in the counters' files of a test's processes (leave).
+		whole := func(name string) string {
+			if filepath.IsAbs(name) {
+				return name
+			}
+			return filepath.Join(dir, name)
+		}
 		var dirs []string
 		var out string
 		for _, arg := range args {
 			if list, ok := strings.CutPrefix(arg, "-i="); ok {
-				dirs = strings.Split(list, ",")
+				for name := range strings.SplitSeq(list, ",") {
+					dirs = append(dirs, whole(name))
+				}
 			}
 			if file, ok := strings.CutPrefix(arg, "-o="); ok {
-				out = file
-			}
-		}
-		profile := "mode: set\n"
-		for _, dir := range dirs {
-			if covered, err := os.ReadFile(filepath.Join(dir, coveredFileName)); err == nil {
-				profile += string(covered)
+				out = whole(file)
 			}
 		}
 		if c.covdataFails {
 			return []byte("covdata: no applicable files\n"), refused
 		}
 		c.covdata = append(c.covdata, dirs)
-		return nil, os.WriteFile(out, []byte(profile), 0o600)
+		return nil, os.WriteFile(out, []byte("mode: set\n"+foldedLikeGo(dirs)), 0o600)
 	case strings.HasPrefix(line, "go test -c "):
 		// The binary is the file after -o.
 		return nil, os.WriteFile(args[slices.Index(args, "-o")+1], []byte("binary"), 0o700)
@@ -393,6 +399,51 @@ func (c *clone) output(_ context.Context, dir string, _ bool, name string, args 
 	}
 	c.t.Errorf("the command started %q, which the test does not answer", line)
 	return nil, refused
+}
+
+// foldedLikeGo is the profile, without its mode line, of the coverage that
+// dirs hold: each block once, executed where one of their files says so.
+func foldedLikeGo(dirs []string) string {
+	executed := map[string]bool{}
+	for _, dir := range dirs {
+		files, _ := filepath.Glob(filepath.Join(dir, "covcounters.*"))
+		for _, file := range append(files, filepath.Join(dir, coveredFileName)) {
+			covered, _ := os.ReadFile(file)
+			for line := range strings.Lines(string(covered)) {
+				block, count, _ := strings.Cut(strings.TrimSpace(line), " ")
+				statements, times, _ := strings.Cut(count, " ")
+				executed[block+" "+statements] = executed[block+" "+statements] || times != "0"
+			}
+		}
+	}
+	var profile strings.Builder
+	for _, block := range slices.Sorted(maps.Keys(executed)) {
+		profile.WriteString(block + map[bool]string{true: " 1\n", false: " 0\n"}[executed[block]])
+	}
+	return profile.String()
+}
+
+// leave makes in dir, a test's coverage directory, what the processes of its
+// binary left there, by name: a directory, whose name ends in a slash, the
+// link that names the test's own process, or a file and its text.
+func leave(t *testing.T, dir string, left map[string]string) {
+	t.Helper()
+	for name, text := range left {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		err := os.MkdirAll(filepath.Dir(path), 0o700)
+		switch {
+		case err != nil:
+		case strings.HasSuffix(name, "/"):
+			err = os.MkdirAll(path, 0o700)
+		case name == coverTest:
+			err = os.Symlink(text, path)
+		default:
+			err = os.WriteFile(path, []byte(text), 0o600)
+		}
+		if err != nil {
+			t.Errorf("leave %s in the coverage directory %s: %v", name, dir, err)
+		}
+	}
 }
 
 // tree is what git ls-tree -r answers for a commit: its files, or those under
@@ -625,6 +676,7 @@ func (c *clone) runTest(ctx context.Context, call testCall) testEnd {
 		end.err = refused
 		return end
 	}
+	leave(c.t, valueOf(call.env, "GOCOVERDIR"), did.left)
 	if !did.noProfile {
 		profile, _ := strings.CutPrefix(call.args[len(call.args)-1], "-test.coverprofile=")
 		if err := os.WriteFile(profile, []byte("mode: set\n"+did.profile), 0o600); err != nil {
