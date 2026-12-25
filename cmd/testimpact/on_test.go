@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -309,6 +310,70 @@ func TestModeOnRunsTheWidestPlanWhenALevelFileIsInDoubt(t *testing.T) {
 	}
 }
 
+// A level file this version cannot use, one fetch -levels-out would not
+// have written (not JSON, or naming a rule or a level it does not know, as
+// a newer version's may), is set aside by plan as fetch sets it aside: the
+// plan does not fail, every rule is at its widest in on, and one line says
+// why. An own level file of the same kind puts the own level in doubt, and
+// in on every rule is at its widest too.
+func TestModeOnSetsAsideALevelFileThisVersionCannotUse(t *testing.T) {
+	t.Parallel()
+	ownOf := func(levels string) string {
+		return `{"format": 1, "pr": 7, "module": "e2e", "mapCommit": "` + firstCommit + `", "levels": {"e2e": ` + levels + `}}`
+	}
+	for _, c := range []struct {
+		name string
+		// own is set where the file is the own level file, beside a shared
+		// one at sometimes=function.
+		own        bool
+		text, why  string
+		whyIsWhole bool
+	}{
+		{"a rule this version does not know", false, strings.Replace(atFunction, `"sometimes"`, `"flaky"`, 1),
+			`the level file %s names the rule "flaky" under "e2e": the rules are sometimes, stale, registration, startup, declUses`, true},
+		{"a level this version does not know", false, strings.Replace(atFunction, `"function"`, `"block"`, 1),
+			`the level file %s gives sometimes under "e2e" the level "block": its levels are package, function`, true},
+		{"not JSON", false, `{"format": 1, "module": "e2e", "mapCommit": "` + firstCommit + `", "levels": {`,
+			"read the level file %s: ", false},
+		{"an own file of a rule this version does not know", true, ownOf(`{"flaky": "all"}`),
+			`the own level file %s names the rule "flaky" under "e2e"`, true},
+		{"an own file of a level this version does not know", true, ownOf(`{"sometimes": "block"}`),
+			`the own level file %s gives sometimes under "e2e" the level "block": its levels are package, function`, true},
+		{"an own file that is not JSON", true, `{"format": 1, "pr": 7,`,
+			"read the own level file %s: ", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cl, file := sometimesClone(t)
+			bad := levelFile(t, c.text)
+			args, want := []string{"-levels", bad}, "the level file "+bad+" is set aside: "
+			if c.own {
+				args = []string{"-levels", levelFile(t, atFunction), "-own", bad}
+				want = "in mode on the pull request's own level is in doubt: the own level file " + bad + " is set aside: "
+			}
+			want += string(testimpact.CodeLevels) + ": " + fmt.Sprintf(c.why, bad)
+			p, printed, _ := planIn(t, cl, onSometimes, fromBase(file, args...)...)
+			l := p.Levels
+			if l == nil || !strings.HasPrefix(l.Problem, want) || (c.whyIsWhole && l.Problem != want) {
+				t.Fatalf("levels %+v, want the problem %q", l, want)
+			}
+			if !slices.Equal(names(p.Picks), []string{"TestF", "TestG"}) || l.Effective[testimpact.RuleSometimes] != "package" || l.Widest == nil || l.Widest.Picks != 2 || len(l.Dropped) != 0 {
+				t.Errorf("picked %q at %v, widest %+v, dropped %v; want the widest levels' picks, TestF and TestG", names(p.Picks), l.Effective, l.Widest, l.Dropped)
+			}
+			if (l.From != nil) != c.own {
+				t.Errorf("from %+v; want a file read from only where the shared file was taken", l.From)
+			}
+			line := "testimpact: e2e: levels (on): every rule is at its widest: " + want
+			if c.whyIsWhole {
+				line += "\n"
+			}
+			if !strings.Contains(printed, line) || strings.Count(printed, "every rule is at its widest") != 1 {
+				t.Errorf("printed\n%s\nwant the one line %q", printed, line)
+			}
+		})
+	}
+}
+
 // action -mode on prints picked for a plan in on that picks a test, and
 // none for one that picks none; run then calls go test for the effective
 // plan's picks alone.
@@ -574,13 +639,19 @@ func TestTheLevelsDocIsLinkedAndTheCommandsHaveRows(t *testing.T) {
 	}
 }
 
-// Each testimpact call docs/levels.md sketches names a command and flags
-// that command has.
-func TestTheLevelsDocNamesTheRealFlags(t *testing.T) {
+// Each testimpact call that docs/levels.md and docs/after-merge.md sketch names
+// a command and flags that command has.
+func TestTheDocsNameTheRealFlags(t *testing.T) {
 	t.Parallel()
-	doc := string(mustRead(t, filepath.Join("..", "..", "docs", "levels.md")))
+	for _, name := range []string{"docs/levels.md", "docs/after-merge.md"} {
+		namesRealFlags(t, name, string(mustRead(t, filepath.Join("..", "..", filepath.FromSlash(name)))))
+	}
+}
+
+func namesRealFlags(t *testing.T, doc, text string) {
+	t.Helper()
 	calls := 0
-	for _, line := range strings.Split(strings.ReplaceAll(doc, "\\\n", " "), "\n") {
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\\\n", " "), "\n") {
 		at := strings.Index(line, "testimpact ")
 		if at < 0 || !strings.Contains(line[at:], " -") {
 			continue
@@ -593,7 +664,7 @@ func TestTheLevelsDocNamesTheRealFlags(t *testing.T) {
 		var usage bytes.Buffer
 		_ = command(context.Background(), []string{name, "-h"}, world{getenv: func(string) string { return "" }}, io.Discard, &usage)
 		if usage.Len() == 0 {
-			t.Errorf("docs/levels.md calls testimpact %s, which prints no flags", name)
+			t.Errorf("%s calls testimpact %s, which prints no flags", doc, name)
 			continue
 		}
 		calls++
@@ -603,11 +674,11 @@ func TestTheLevelsDocNamesTheRealFlags(t *testing.T) {
 				continue
 			}
 			if !strings.Contains(usage.String(), "\n  "+flag+" ") && !strings.Contains(usage.String(), "\n  "+flag+"\n") {
-				t.Errorf("docs/levels.md calls testimpact %s %s, a flag it does not have", name, flag)
+				t.Errorf("%s calls testimpact %s %s, a flag it does not have", doc, name, flag)
 			}
 		}
 	}
 	if calls < 8 {
-		t.Errorf("docs/levels.md sketches %d testimpact calls with flags, want the map workflow's and the gate's", calls)
+		t.Errorf("%s sketches %d testimpact calls with flags, want those of its workflows", doc, calls)
 	}
 }

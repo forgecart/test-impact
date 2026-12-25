@@ -1,0 +1,17 @@
+# Two entries: each its own query file, schema and package.
+version: "2"
+sql:
+  - engine: postgresql
+    schema: ../../../db/schema/one
+    queries: one.sql
+    gen:
+      go:
+        package: onedb
+        out: gen/onedb
+  - engine: postgresql
+    schema: ../../../db/schema/two
+    queries: two.sql
+    gen:
+      go:
+        package: twodb
+        out: gen/twodb

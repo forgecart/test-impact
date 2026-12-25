@@ -13,8 +13,9 @@ import (
 // The reading is of statements, not of the grammar: each statement is
 // taken by its first words, and of each kind this file knows it takes the
 // object the statement changes and the objects the change hangs new
-// duties on (the tables a new foreign key refers to). A statement of a kind
-// it does not know, or of a known kind in a form it does not know, makes
+// duties on (the tables a new foreign key refers to). Of a statement that
+// makes or alters an object it also keeps the words, for all else the object
+// may refer to (sqlRefers). A statement of a kind it does not know, or of a known kind in a form it does not know, makes
 // the whole file unknown: the selection then runs every test that applied
 // the file, as before this reading existed (dbuse.go).
 
@@ -115,6 +116,21 @@ type sqlHook struct {
 	like     bool
 }
 
+// sqlRefers is a statement that makes or alters an object, as it stands.
+// What the object refers to from then on is among the names of the
+// statement: the tables behind REFERENCES and those a view reads, the type of
+// a column, the functions and the sequences of a default, a check, a policy or
+// an index, the function of a trigger. PostgreSQL refuses to drop these, and
+// to alter some of them, so they reach the tests whose code does (dbuse.go,
+// dbChange). Any name counts, that of a column too: it takes too much rather
+// than too little, and few tests drop or alter anything.
+type sqlRefers struct {
+	// what is the statement, with the object it touches: "CREATE TABLE
+	// archive_notes".
+	what   string
+	tokens []sqlToken
+}
+
 // computedCalls are the functions of the system that touch a relation by
 // the name they are handed: a call whose first argument is no string
 // constant touches a relation no name of the text says.
@@ -135,6 +151,8 @@ type sqlFile struct {
 	// table or a domain that runs when rows are written.
 	writes []sqlWrite
 	hooks  []sqlHook
+	// refers are its statements that make or alter an object.
+	refers []sqlRefers
 	// global says why every test that holds a database runs; full, why
 	// every test runs; unknown, which statement was not understood.
 	global, full, unknown string
@@ -292,9 +310,9 @@ func (f *sqlFile) touch(class byte, role int, name, what string) {
 func (f *sqlFile) statement(c *cursor) {
 	switch {
 	case c.word("create"):
-		f.create(c)
+		f.referring(c, f.create)
 	case c.word("alter"):
-		f.alter(c)
+		f.referring(c, f.alter)
 	case c.word("drop"):
 		f.drop(c)
 	case c.word("comment"):
@@ -325,6 +343,17 @@ func (f *sqlFile) statement(c *cursor) {
 		f.full = "the statement " + head(c.t) + " changes a setting of the session that applies the migrations"
 	default:
 		f.lost(c)
+	}
+}
+
+// referring reads a statement that makes or alters an object by read, and
+// keeps its words where it touches one that read knows (sqlRefers).
+func (f *sqlFile) referring(c *cursor, read func(*cursor)) {
+	before := len(f.refs)
+	read(c)
+	if len(f.refs) > before {
+		touched := f.refs[before]
+		f.refers = append(f.refers, sqlRefers{what: touched.what + " " + touched.name, tokens: c.t})
 	}
 }
 
@@ -886,14 +915,56 @@ func (f *sqlFile) calls(c *cursor, what string) {
 	}
 }
 
-// call reads SELECT f('<table>') for a function of ArgumentFunctions; any
-// other SELECT is not understood.
+// call reads SELECT f('<table>', ...) for a function of
+// ArgumentFunctions: the first argument a string that names the table, cast
+// or not, and every other a constant, by its place or by its name
+// (name => 'value'), which the review of the function vouches changes no
+// other table. Any other SELECT is not understood.
 func (f *sqlFile) call(c *cursor) {
 	fn, ok := c.name()
-	if !ok || !c.punct("(") || c.done() || c.t[c.i].kind != tokString || c.i+2 != len(c.t) || !c.t[c.i+1].punct(")") {
+	if !ok || !c.punct("(") || c.done() || c.t[c.i].kind != tokString {
+		f.lost(c)
+		return
+	}
+	table := c.t[c.i].text
+	c.i++
+	c.cast()
+	for c.punct(",") {
+		if c.i+2 < len(c.t) && c.t[c.i].name() && c.t[c.i+1].punct("=") && c.t[c.i+2].punct(">") {
+			c.i += 3
+		}
+		if !c.constant() {
+			f.lost(c)
+			return
+		}
+	}
+	if !c.punct(")") || !c.done() {
 		f.lost(c)
 		return
 	}
 	bare := fn[strings.LastIndexByte(fn, '.')+1:]
-	f.refs = append(f.refs, sqlRef{class: classRelation, role: roleArgument, name: c.t[c.i].text, what: "SELECT " + bare, by: bare})
+	f.refs = append(f.refs, sqlRef{class: classRelation, role: roleArgument, name: table, what: "SELECT " + bare, by: bare})
+}
+
+// cast consumes a cast to a type named by one word, '<text>'::regclass,
+// if it is next.
+func (c *cursor) cast() {
+	if c.i+1 < len(c.t) && c.t[c.i].punct("::") && c.t[c.i+1].name() {
+		c.i += 2
+	}
+}
+
+// constant consumes a constant, cast or not: a string, a number, true,
+// false or null.
+func (c *cursor) constant() bool {
+	if c.done() {
+		return false
+	}
+	switch t := c.t[c.i]; {
+	case t.kind == tokString, t.kind == tokNumber, t.is("true"), t.is("false"), t.is("null"):
+		c.i++
+		c.cast()
+		return true
+	}
+	return false
 }

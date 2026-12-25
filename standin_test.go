@@ -4,6 +4,7 @@
 package testimpact_test
 
 import (
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -97,6 +98,8 @@ type standInCase struct {
 	// edit changes the map before the ways are marked.
 	edit func(m *testimpact.Map, tests map[string][]string)
 	ways map[string]string
+	// levels are those the plan is made at.
+	levels testimpact.Levels
 	// want are the picks, by "<package> <name>" or, in e2e/db, by name;
 	// wantStandIns the plan's stand-ins, nil where none answers.
 	want         []string
@@ -159,7 +162,7 @@ func selectStandIn(t testing.TB, cfg *testimpact.Config, c standInCase, old bool
 	slices.SortFunc(since, byPath)
 	plan := selectPlan(t, testimpact.Input{
 		Map: m, Tests: tests, Changes: changes, Since: since, Source: listed{source{old: before, updated: updated}},
-		Config: cfg,
+		Config: cfg, Levels: c.levels,
 	})
 	return plan
 }
@@ -648,6 +651,17 @@ func TestTheStandInIsTheCheapestTestNoOtherRulePicks(t *testing.T) {
 			wantStandIns: []string{seedStandIn},
 		},
 		{
+			// The members of the type are followed to the tests with old
+			// records alone, and the stand-in, which is none, still runs.
+			name:         "such a landing, and a type that goes with its method",
+			edit:         cheapRunsNew,
+			change:       map[string]string{migration: renameHolds},
+			edits:        map[string][2]string{"libs/x/x.go": {"package x\n\ntype T struct{}\n\nfunc (T) Size() int { return 1 }\n", "package x\n"}},
+			since:        map[string][2]string{helpers: newKit},
+			want:         with(narrow, seedStandIn),
+			wantStandIns: []string{seedStandIn},
+		},
+		{
 			// The embedded migrations' reader runs by a rule of migrations,
 			// but its own code read them, before its Seed as well.
 			name: "the cheapest read the embedded migrations itself",
@@ -724,6 +738,8 @@ func TestTheStandInIsTheCheapestTestNoOtherRulePicks(t *testing.T) {
 func TestAMigrationSinceTheMapIsAnsweredByAStandInToo(t *testing.T) {
 	t.Parallel()
 	const since, migration = "db/migrations/team/2.sql", "db/migrations/team/3.sql"
+	embedded := maps.Clone(standInFixtures)
+	embedded["e2e/db/rows_test.go"] = "package db\n\nimport _ \"embed\"\n\n//go:embed rows.txt\nvar rows string\n\nfunc TestNoDatabase(t *testing.T) { _ = rows }\n"
 	runStandInCases(t, []standInCase{
 		{
 			name:  "every test seeds by the rows",
@@ -812,6 +828,20 @@ func TestAMigrationSinceTheMapIsAnsweredByAStandInToo(t *testing.T) {
 			noNote: "since the map's commit",
 		},
 		{
+			// The older records of the package whose test file embeds the file
+			// alone come into the plan, and with them the tests of that package
+			// that the stale pass's stand-in answered for.
+			name:     "a landing since the map and a data file that a test file of a package embeds",
+			since:    map[string][2]string{since: {"", renameHolds}},
+			fixtures: embedded,
+			edit: func(m *testimpact.Map, tests map[string][]string) {
+				seedingTests(m, tests)
+				m.Packages["e2e/db"] = testimpact.Package{Patterns: []string{"rows.txt"}}
+			},
+			edits: map[string][2]string{"e2e/db/rows.txt": {"one\n", "two\n"}},
+			want:  with(migrationAlways, "TestHolds", "TestAudit", "TestNoDatabase"),
+		},
+		{
 			// No rule brings the stale pass's picks into the plan: the
 			// tests it dropped are none the plan would have run.
 			name:  "a change that brings nothing of the stale pass into the plan",
@@ -827,6 +857,95 @@ func TestAMigrationSinceTheMapIsAnsweredByAStandInToo(t *testing.T) {
 			want:  []string{"TestNoDatabase"},
 		},
 	})
+}
+
+// At the level stale=came a migration picks no test for its older record, and
+// what landed still counts for Seed: no test that a landing reaches by code
+// stands in for it, and the plan names a stand-in of the landings that it picks.
+func TestWhatLandedCountsForSeedWhereAnOlderRecordIsTrusted(t *testing.T) {
+	t.Parallel()
+	const since, migration = "db/migrations/team/2.sql", "db/migrations/team/3.sql"
+	at := testimpact.Levels{}.With(testimpact.RuleStale, "came")
+	for _, c := range []standInCase{
+		{
+			name: "a stand-in of the landings among the picks", levels: at,
+			since:        map[string][2]string{since: {"", renameHolds}},
+			change:       map[string]string{migration: "CREATE TABLE marks (id int PRIMARY KEY);\n"},
+			wantStandIns: []string{cheapStandIn},
+		},
+		{
+			name: "a landing that changed a function the cheapest executed", levels: at,
+			since: map[string][2]string{"libs/x/x.go": {"package x\n\nfunc X() int { return 1 }\n", "package x\n\nfunc X() int { return 2 }\n"}},
+			edit: func(m *testimpact.Map, tests map[string][]string) {
+				seedingTests(m, tests)
+				addFunc(m, "libs/x/x.go#X", "TestCheap")
+			},
+			change:       map[string]string{migration: renameHolds},
+			wantStandIns: []string{seedStandIn},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			plan := selectStandIn(t, withArguments(exampleConfig(t), map[string]string{"enable_row_policy": policyDigest()}), c, false)
+			if !slices.Equal(plan.SeedStandIns, c.wantStandIns) {
+				t.Errorf("SeedStandIns = %q, want %q", plan.SeedStandIns, c.wantStandIns)
+			}
+		})
+	}
+}
+
+// A keyed file whose changed key landed code names brings the stale tests
+// into the plan, as a migration does, and so does one of which a key went, for
+// the tests that read it: those the stale pass's stand-in answered for are the
+// plan's too.
+func TestAKeyThatOlderRecordsMayAskForKeepsWhatAStandInAnsweredFor(t *testing.T) {
+	t.Parallel()
+	const data = "libs/text/data/app.json"
+	files := maps.Clone(standInFixtures)
+	files["libs/text/text.go"], files["libs/text/text_test.go"] = keyedTree(appGo)["libs/text/text.go"], keyedTree(appGo)["libs/text/text_test.go"]
+	for name, c := range map[string]struct {
+		edit [2]string
+		// more is a Go file that landed with the migration, and readers are the
+		// tests that read the file, nil for all.
+		more    string
+		readers []string
+	}{
+		"landed code names it": {[2]string{earlyAlone, lateAlone}, "package more\n\nfunc Text() string { return \"app.late\" }\n", []string{"TestNoDatabase"}},
+		"it went":              {[2]string{keyedTree(appGo)[data], earlyAlone}, "package more\n", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			in := standInCase{
+				fixtures: files, edits: map[string][2]string{data: c.edit},
+				since: map[string][2]string{"db/migrations/team/2.sql": {"", renameHolds}, "libs/more/more.go": {"", c.more}},
+				edit: func(m *testimpact.Map, tests map[string][]string) {
+					readers := c.readers
+					if readers == nil {
+						readers = tests["e2e/db"]
+					}
+					addFunc(m, "libs/text/text.go#Load", readers...)
+					addFunc(m, "libs/text/text.go#Keys")
+					m.Packages["libs/text"] = testimpact.Package{Embeds: []string{data}, Patterns: []string{"data"}}
+				},
+			}
+			cfg := withArguments(exampleConfig(t), map[string]string{"enable_row_policy": policyDigest()})
+			cfg.KeyedEmbeds = keyedConfig(t).KeyedEmbeds
+			plan, today := selectStandIn(t, cfg, in, false), selectStandIn(t, cfg, in, true)
+			if want := []string{cheapStandIn}; !slices.Equal(plan.SeedStandIns, want) {
+				t.Errorf("SeedStandIns = %q, want %q", plan.SeedStandIns, want)
+			}
+			picks := names(plan)
+			var dropped []string
+			for _, name := range names(today) {
+				if !slices.Contains(picks, name) {
+					dropped = append(dropped, "e2e/db "+name)
+				}
+			}
+			if len(dropped) == 0 || !slices.Equal(plan.SeedDropped, dropped) {
+				t.Errorf("SeedDropped = %q, want %q, what the older records pick and this plan does not", plan.SeedDropped, dropped)
+			}
+		})
+	}
 }
 
 // A plan of every test keeps what Seed's stand-ins answered for, for the

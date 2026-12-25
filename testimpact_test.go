@@ -90,10 +90,10 @@ func (r *Row) Gone() {}
 		{"a constant after the last of an iota block", strings.Replace(old, "\tSecond\n", "\tSecond\n\tThird\n", 1), want{}},
 		{"a variable's value", strings.Replace(old, "{1, 2}", "{1, 2, 3}", 1), want{Names: []string{"table"}, Vars: []string{"table"}}},
 		{"a new variable that only holds a value", old + "\nvar added = 1\n", want{Vars: []string{"added"}}},
-		{"a new variable whose initialiser calls", old + "\nvar added = fmt.Sprint(1)\n", want{Vars: []string{"added"}, Live: true, LiveStrict: true}},
+		{"a new variable whose initialiser calls", old + "\nvar added = fmt.Sprint(1)\n", want{Vars: []string{"added"}, Live: true, LiveStrict: true, Impure: "the initialiser of added is not pure: it calls fmt.Sprint, which is not known to act on its arguments alone"}},
 		{
 			"a variable whose initialiser stops calling", strings.Replace(old, "var made = fmt.Sprint(1)", "var made = \"1\"", 1),
-			want{Names: []string{"made"}, Vars: []string{"made"}, Live: true, LiveStrict: true},
+			want{Names: []string{"made"}, Vars: []string{"made"}, Live: true, LiveStrict: true, Impure: "the old initialiser of made is not pure: it calls fmt.Sprint, which is not known to act on its arguments alone"},
 		},
 		{"a field's tag", strings.Replace(old, `json:"name"`, `json:"title"`, 1), want{Names: []string{"Row"}, Members: []string{"Name"}}},
 		{
@@ -116,12 +116,16 @@ func (r *Row) Gone() {}
 			want{Imports: []string{"example.com/driver"}},
 		},
 		{
+			// Every variable of the file is made anew as a process starts, of
+			// what the names of its text stand for now.
 			"a new import under a predeclared name", strings.Replace(old, `import "fmt"`, "import (\n\t\"fmt\"\n\tstring \"os\"\n)", 1),
-			want{Imports: []string{"os"}, File: true, Funcs: all, Names: names},
+			want{Imports: []string{"os"}, File: true, Funcs: all, Names: names, Vars: []string{"made", "table"}, Live: true, LiveStrict: true, Impure: "the initialiser of made is not pure: it calls fmt.Sprint, which is not known to act on its arguments alone"},
 		},
 		{
+			// made is fmt.Sprint(1) in both versions, and another package's
+			// Sprint makes it now.
 			"an import path swapped under the same name", strings.Replace(old, `import "fmt"`, `import fmt "example.com/fmt"`, 1),
-			want{Imports: []string{"example.com/fmt"}, File: true, Funcs: all, Names: names},
+			want{Imports: []string{"example.com/fmt"}, File: true, Funcs: all, Names: names, Vars: []string{"made", "table"}, Live: true, LiveStrict: true, Impure: "the initialiser of made is not pure: it calls fmt.Sprint, which is not known to act on its arguments alone"},
 		},
 		{
 			"a build constraint", "//go:build linux\n\n" + old,
@@ -147,6 +151,134 @@ func (r *Row) Gone() {}
 	}
 }
 
+// Go refuses a file that imports a package it does not use, and a use of a
+// package the file does not import. An import that went took every use of
+// it along, and one that came brings only new uses: the functions and
+// declarations that hold them changed, and nothing else of the file reads
+// otherwise. The file as a whole changes its meaning only where a name now
+// stands for something else: a path swapped under one name, a name of an
+// import that went still named in the file, a blank, dot or cgo import.
+func TestDiffGoCountsTheFileWholeOnlyWhereAnImportChangesWhatANameMeans(t *testing.T) {
+	t.Parallel()
+	const base = `package p
+
+import (
+	"errors"
+	"fmt"
+)
+
+const Code = 1
+
+func Open() error { return errors.New("x") }
+
+func Keep() int { return Code }
+`
+	// went is base without the errors import, Open using fmt instead.
+	went := strings.Replace(strings.Replace(base, "\t\"errors\"\n", "", 1), `errors.New("x")`, `fmt.Errorf("x")`, 1)
+	aliased := strings.Replace(strings.Replace(base, "\t\"errors\"\n", "\tstderrors \"errors\"\n", 1), "errors.New", "stderrors.New", 1)
+	type want = testimpact.GoChange
+	all, names := []string{"Keep", "Open"}, []string{"Code"}
+	cases := []struct {
+		name     string
+		old, new string
+		want     want
+	}{
+		{"an import that went with its uses", base, went, want{Funcs: []string{"Open"}}},
+		{"an aliased import that went with its uses", aliased, went, want{Funcs: []string{"Open"}}},
+		{"an import that came with its uses", went, base, want{Funcs: []string{"Open"}, Imports: []string{"errors"}}},
+		{"an aliased import that came with its uses", went, aliased, want{Funcs: []string{"Open"}, Imports: []string{"errors"}}},
+		{"an import spelled with its own name", base, strings.Replace(base, "\t\"errors\"\n", "\terrors \"errors\"\n", 1), want{}},
+		{
+			"an alias renamed with its uses", aliased, strings.Replace(aliased, "stderrors", "errs", 2),
+			want{Funcs: []string{"Open"}},
+		},
+		{
+			"an import path swapped under the same name", base, strings.Replace(base, "\t\"errors\"\n", "\terrors \"example.com/errors\"\n", 1),
+			want{File: true, Funcs: all, Names: names, Imports: []string{"example.com/errors"}},
+		},
+		{
+			"an import path swapped under the name an initialiser calls",
+			base + "\nvar errGone = errors.New(\"gone\")\n",
+			strings.Replace(base, "\t\"errors\"\n", "\terrors \"example.com/errors\"\n", 1) + "\nvar errGone = errors.New(\"gone\")\n",
+			want{
+				File: true, Funcs: all, Names: []string{"Code", "errGone"}, Imports: []string{"example.com/errors"}, Vars: []string{"errGone"}, Live: true, LiveStrict: true,
+				Impure: "the initialiser of errGone is not pure: it calls errors.New, which is not known to act on its arguments alone",
+			},
+		},
+		{
+			// Go lets no file import a package under a name the package
+			// declares: the variable limits went, and Fits reads the import.
+			"an import that takes the name of a variable that went, beside another that came",
+			base + "\nvar limits = struct{ Max int }{4}\n\nfunc Fits(n int) bool { return n <= limits.Max }\n",
+			strings.Replace(base, "import (\n", "import (\n\t\"example.com/limits\"\n\t\"os\"\n", 1) + "\nfunc Fits(n int) bool { return n <= limits.Max }\n",
+			want{File: true, Funcs: []string{"Fits", "Keep", "Open"}, Names: []string{"Code", "limits"}, Imports: []string{"example.com/limits", "os"}, Vars: []string{"limits"}},
+		},
+		{
+			"an import that takes the name of a parameter of a function that changed",
+			base + "\nfunc Fits(n int, limits struct{ Max int }) bool { return n <= limits.Max }\n",
+			strings.Replace(base, "import (\n", "import (\n\t\"example.com/limits\"\n", 1) + "\nfunc Fits(n int) bool { return n <= limits.Max }\n",
+			want{Funcs: []string{"Fits"}, Imports: []string{"example.com/limits"}},
+		},
+		{
+			"aliases swapped between two paths",
+			strings.Replace(strings.Replace(base, "\t\"errors\"\n\t\"fmt\"\n", "\te \"errors\"\n\tf \"fmt\"\n", 1), "errors.New", "e.New", 1),
+			strings.Replace(strings.Replace(base, "\t\"errors\"\n\t\"fmt\"\n", "\tf \"errors\"\n\te \"fmt\"\n", 1), "errors.New", "e.New", 1),
+			want{File: true, Funcs: all, Names: names},
+		},
+		{
+			// The name of the import that went is still named, and now
+			// stands for a declaration of the package, in this file or
+			// in another: Open reads otherwise with no change of its own.
+			"an import that went whose name the file still names", base, strings.Replace(base, "\t\"errors\"\n", "", 1),
+			want{File: true, Funcs: all, Names: names},
+		},
+		{
+			"an import that went while a declaration took its name", base,
+			strings.Replace(base, "\t\"errors\"\n", "", 1) + "\ntype errs struct{}\n\nfunc (errs) New(string) error { return nil }\n\nvar errors errs\n",
+			want{File: true, Funcs: all, Names: []string{"Code", "errors", "errs"}, Added: []string{"errs.New"}, Vars: []string{"errors"}},
+		},
+		{
+			// A path whose last element is a major version names its
+			// package by the element before.
+			"an import of a major version that went whose name the file still names",
+			strings.Replace(base, "\t\"errors\"\n", "\t\"example.com/errors/v2\"\n", 1),
+			strings.Replace(base, "\t\"errors\"\n", "", 1),
+			want{File: true, Funcs: all, Names: names},
+		},
+		{
+			"a blank import that went", strings.Replace(base, "\t\"fmt\"\n", "\t\"fmt\"\n\t_ \"example.com/driver\"\n", 1), base,
+			want{File: true, Funcs: all, Names: names},
+		},
+		{
+			"a blank import that came, as before: its initialisation alone", base, strings.Replace(base, "\t\"fmt\"\n", "\t\"fmt\"\n\t_ \"example.com/driver\"\n", 1),
+			want{Imports: []string{"example.com/driver"}},
+		},
+		{
+			"a dot import that went", strings.Replace(strings.Replace(base, "\t\"fmt\"\n", "\t\"fmt\"\n\t. \"strings\"\n", 1), "return Code", "return Code + len(ToUpper(\"\"))", 1),
+			base,
+			want{File: true, Funcs: all, Names: names},
+		},
+		{
+			"a dot import that came", base, strings.Replace(strings.Replace(base, "\t\"fmt\"\n", "\t\"fmt\"\n\t. \"strings\"\n", 1), "return Code", "return Code + len(ToUpper(\"\"))", 1),
+			want{File: true, Funcs: all, Names: names, Imports: []string{"strings"}},
+		},
+		{
+			"a cgo import that went", strings.Replace(base, "import (", "// #include <stdio.h>\nimport \"C\"\n\nimport (", 1), base,
+			want{File: true, Funcs: all, Names: names},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got := testimpact.DiffGo([]byte(c.old), []byte(c.new))
+			c.want.Package = "p"
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("DiffGo = %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
 // A member that comes to a type that embeds another may take the name of a
 // member the embedded type promoted: code that read the promoted one now
 // reads the new one, with no change of its own.
@@ -160,6 +292,34 @@ func TestANewMemberOfATypeThatEmbedsAnotherCounts(t *testing.T) {
 	plain := testimpact.DiffGo([]byte(old), []byte(strings.Replace(old, "Plain struct{ X int }", "Plain struct{ X, Y int }", 1)))
 	if !slices.Equal(plain.Names, []string{"Plain"}) || len(plain.Members) != 0 {
 		t.Errorf("a new field of a type that embeds none: %+v, want the type Plain and no member: nothing that was there reads it", plain)
+	}
+	pointer := testimpact.DiffGo([]byte(old), []byte(strings.Replace(old, "\tB\n", "\t*B\n", 1)))
+	if !slices.Equal(pointer.Names, []string{"A"}) || !slices.Equal(pointer.Members, []string{"B"}) {
+		t.Errorf("a type that embeds another's pointer in its place: %+v, want the type A and the member B", pointer)
+	}
+}
+
+// A field may have the name of the type of another one, and neither stands for
+// the other.
+func TestAFieldThatHasTheNameOfAnothersTypeCounts(t *testing.T) {
+	t.Parallel()
+	const old = "package p\n\ntype A struct {\n\tB int\n\tc B\n}\n"
+	if got := testimpact.DiffGo([]byte(old), []byte(strings.Replace(old, "B int", "B int64", 1))); !slices.Equal(got.Members, []string{"B"}) {
+		t.Errorf("DiffGo = %+v, want the member B: its type changed", got)
+	}
+	if got := testimpact.DiffGo([]byte(old), []byte(strings.Replace(old, "c B", "c *B", 1))); !slices.Equal(got.Members, []string{"c"}) {
+		t.Errorf("DiffGo = %+v, want the member c alone", got)
+	}
+}
+
+// An embedded member is known by the name of its type, however it is embedded:
+// that is how code names it.
+func TestAnEmbeddedMemberThatChangedIsNamedByItsType(t *testing.T) {
+	t.Parallel()
+	const old = "package p\n\ntype B struct{ Y int }\n\ntype A struct {\n\tB\n\tX int\n}\n"
+	change := testimpact.DiffGo([]byte(old), []byte(strings.Replace(old, "\tB\n", "\t*B\n", 1)))
+	if !slices.Equal(change.Names, []string{"A"}) || !slices.Equal(change.Members, []string{"B"}) {
+		t.Errorf("an embedded type that became a pointer to it: %+v, want the type A and the member B", change)
 	}
 }
 
@@ -209,7 +369,7 @@ func d() Row { return Row{Name: "x"} }
 func (r Rows) e() int { return hidden }
 `
 	got, ok := testimpact.FindUses([]byte(same), "m/p", "p", true, names, members)
-	if want := (testimpact.Uses{Package: "p", Funcs: []string{"a", "b", "d", "Rows.e"}, Decls: []string{"cached", "made", "Twice", "Again"}, Vars: true, Live: true}); !ok || !reflect.DeepEqual(got, want) {
+	if want := (testimpact.Uses{Package: "p", Funcs: []string{"a", "b", "d", "Rows.e"}, Decls: []string{"cached", "made", "Twice", "Again"}, Vars: true, Live: true, Impure: "the initialiser of made is not pure: it calls build, which is not known to act on its arguments alone"}); !ok || !reflect.DeepEqual(got, want) {
 		t.Errorf("uses in the declaring package = %+v, want %+v", got, want)
 	}
 	const other = `package q
@@ -253,11 +413,11 @@ func TestQueriesAreComparedByNameWithoutComments(t *testing.T) {
 
 func TestGoPackageDirReadsWhereAProtoFilesCodeLands(t *testing.T) {
 	t.Parallel()
-	dir, ok := testimpact.GoPackageDir([]byte("syntax = \"proto3\";\noption go_package = \"example.com/repo/libs/host/api/gen/example/hold/v1;hostv1\";\n"), testimpact.FixturePrefix)
+	dir, ok := testimpact.GoPackageDir([]byte("syntax = \"proto3\";\noption go_package = \"example.com/repo/libs/host/api/gen/example/hold/v1;hostv1\";\n"), fixtureConfig(t))
 	if !ok || dir != "libs/host/api/gen/example/hold/v1" {
 		t.Errorf("GoPackageDir = %q, %v, want libs/host/api/gen/example/hold/v1, true", dir, ok)
 	}
-	if _, ok := testimpact.GoPackageDir([]byte("option go_package = \"example.com/x;x\";\n"), testimpact.FixturePrefix); ok {
+	if _, ok := testimpact.GoPackageDir([]byte("option go_package = \"example.com/x;x\";\n"), fixtureConfig(t)); ok {
 		t.Errorf("a go_package outside the workspace was accepted")
 	}
 }
@@ -272,7 +432,7 @@ func TestAProfilesBlocksFindTheirFunctions(t *testing.T) {
 		"example.com/repo/libs/x/p.go:11.20,13.2 1 3\n" +
 		"example.com/other/o.go:1.1,2.2 1 1\n"
 	var got []string
-	err := testimpact.ReadProfile(strings.NewReader(profile), testimpact.FixturePrefix, func(b testimpact.Block) {
+	err := testimpact.ReadProfile(strings.NewReader(profile), fixtureConfig(t), func(b testimpact.Block) {
 		if b.Executed {
 			got = append(got, testimpact.FuncKey(b.File, funcs.At(b.Line, b.Column)))
 		}
@@ -283,7 +443,7 @@ func TestAProfilesBlocksFindTheirFunctions(t *testing.T) {
 	if want := []string{"libs/x/p.go#(vars)", "libs/x/p.go#R.B"}; !slices.Equal(got, want) {
 		t.Errorf("executed functions = %q, want %q", got, want)
 	}
-	if err := testimpact.ReadProfile(strings.NewReader("mode: set\nnot a block\n"), testimpact.FixturePrefix, func(testimpact.Block) {}); !fail.Has(err, testimpact.CodeProfile) {
+	if err := testimpact.ReadProfile(strings.NewReader("mode: set\nnot a block\n"), fixtureConfig(t), func(testimpact.Block) {}); !fail.Has(err, testimpact.CodeProfile) {
 		t.Errorf("a line that is no block: %v, want %s", err, testimpact.CodeProfile)
 	}
 }

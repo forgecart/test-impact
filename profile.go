@@ -31,10 +31,10 @@ type Block struct {
 
 // ReadProfile reads a coverage profile as go test writes it ("mode: set",
 // then "<import path>/<file>:<line>.<column>,<line>.<column> <statements>
-// <count>") and hands each block of the workspace, whose import paths
-// start with prefix, to visit. A block of a package outside the workspace
-// is left out.
-func ReadProfile(r io.Reader, prefix string, visit func(Block)) error {
+// <count>") and hands each block of the workspace, whose import paths are
+// cfg's (Config.PackageDir), to visit. A block of a package outside the
+// workspace is left out.
+func ReadProfile(r io.Reader, cfg *Config, visit func(Block)) error {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
@@ -42,7 +42,7 @@ func ReadProfile(r io.Reader, prefix string, visit func(Block)) error {
 		if strings.HasPrefix(line, "mode:") || line == "" {
 			continue
 		}
-		block, ok := parseBlock(line, prefix)
+		block, ok := parseBlock(line, cfg)
 		if !ok {
 			return fail.Newf(CodeProfile, "the coverage profile holds a line that is no block: %q", line)
 		}
@@ -57,7 +57,7 @@ func ReadProfile(r io.Reader, prefix string, visit func(Block)) error {
 	return nil
 }
 
-func parseBlock(line, prefix string) (Block, bool) {
+func parseBlock(line string, cfg *Config) (Block, bool) {
 	colon := strings.LastIndexByte(line, ':')
 	if colon < 0 {
 		return Block{}, false
@@ -77,7 +77,7 @@ func parseBlock(line, prefix string) (Block, bool) {
 	if !ok1 || !ok2 || err != nil {
 		return Block{}, false
 	}
-	file, inWorkspace := strings.CutPrefix(name, prefix)
+	file, inWorkspace := cfg.PackageDir(name)
 	if !inWorkspace {
 		return Block{}, true
 	}

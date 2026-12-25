@@ -9,10 +9,11 @@ package main
 // request runs of its head branch, and its merge-queue runs. A run whose
 // verdict (verdict.go) holds the pull request's own red in the module
 // widens the level by trust.pr.onRed; a run that ended in success brings it
-// back by trust.pr.onGreen; nothing else moves it, and it is never narrower
-// than the shared level (testimpact.Trust.ReplayOwn). plan -own then judges
-// the change at the wider of the two, rule by rule. No run of another pull
-// request is read, and nothing here moves the shared level.
+// back by trust.pr.onGreen, unless its verdict leaves a picked test
+// unjudged; nothing else moves it, and it is never narrower than the shared
+// level (testimpact.Trust.ReplayOwn). plan -own then judges the change at
+// the wider of the two, rule by rule. No run of another pull request is
+// read, and nothing here moves the shared level.
 //
 // Each attempt of a run is read on its own: the selection artifact of a
 // job is named <github.selectionArtifact><job>-<attempt>, so an earlier
@@ -81,6 +82,7 @@ type ownEvent struct {
 	Module string `json:"module"`
 	// Class is what the attempt was to the own level: own (its red,
 	// trust.pr.onRed), green (trust.pr.onGreen), or one that moves nothing:
+	// unjudged (a failed test without an answer, which may be its red),
 	// flake, inherited, nontest, unpicked (only tests the plan did not pick
 	// failed as the pull request's own), cancelled, or none (no plan of
 	// the module, no verdict, or a verdict of no failure).
@@ -139,10 +141,7 @@ func prLevels(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	if token.IsEmpty() {
 		return fail.New(entry.CodeUsage, "set "+tokenVariable+" to a token that may read the repository's runs and artifacts; a token is never a flag")
 	}
-	shared, why, err := readSharedForOwn(*sharedFile)
-	if err != nil {
-		return err
-	}
+	shared, why := readSharedForOwn(*sharedFile)
 	if shared == nil {
 		// No shared level to start at: plan -own then finds no own file, and
 		// takes the shared level, as plan -levels finds it.
@@ -218,26 +217,26 @@ func removeOwn(file string) error {
 }
 
 // readSharedForOwn reads the shared level file the own level starts at.
-// Where there is none, one that cannot be read, or one of another format,
-// it returns none and why.
-// A file that is not JSON, or that names a rule or a level this version
-// does not know, fails with testimpact.CodeLevels.
-func readSharedForOwn(file string) (*testimpact.LevelFile, string, error) {
+// Where there is none, one that cannot be read, one set aside, or one of
+// another format, it returns none and why. A file that is not JSON, or
+// that names a rule or a level this version does not know, is set aside as
+// fetch -levels-out and plan -levels set it aside (readLevels).
+func readSharedForOwn(file string) (*testimpact.LevelFile, string) {
 	data, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, "the shared level file " + file + " is not there (none published yet, or none fetched)", nil
+		return nil, "the shared level file " + file + " is not there (none published yet, or none fetched)"
 	}
 	if err != nil {
-		return nil, "the shared level file " + file + " cannot be read: " + err.Error(), nil
+		return nil, "the shared level file " + file + " cannot be read: " + err.Error()
 	}
 	f, err := testimpact.ReadLevelFile(data, file)
 	if err != nil {
-		return nil, "", err
+		return nil, "the shared level file " + file + " is set aside: " + err.Error()
 	}
 	if f.Format != testimpact.LevelFormat {
-		return nil, fmt.Sprintf("the shared level file %s is of format %d, and this version reads format %d", file, f.Format, testimpact.LevelFormat), nil
+		return nil, fmt.Sprintf("the shared level file %s is of format %d, and this version reads format %d", file, f.Format, testimpact.LevelFormat)
 	}
-	return f, "", nil
+	return f, ""
 }
 
 // prRun is one run of a workflow, as GitHub lists it.
@@ -433,8 +432,10 @@ func (r *gateReader) ownEvents(number int, headRef, trunk, module string, counts
 // ownOutcome classes one attempt of a run for the module into e, and
 // returns what it does to the own level. An own red counts whatever the
 // run ended as, a cancelled run's among them: it was found before. Green
-// is a success that planned the module, whatever flakes its verdict holds.
-// It returns why where the attempt's conclusion cannot be read.
+// is a success that planned the module, whatever flakes its verdict holds,
+// but not with a picked test that is not judged: that one may be the pull
+// request's own red. It returns why where the attempt's conclusion cannot
+// be read.
 func (r *gateReader) ownOutcome(run prRun, attempt int, planned bool, verdicts []verdictFile, counts []string, e *ownEvent) (testimpact.OwnOutcome, string) {
 	if !planned {
 		e.Class, e.Why = classNone, "no job of it kept a plan of the module"
@@ -444,12 +445,14 @@ func (r *gateReader) ownOutcome(run prRun, attempt int, planned bool, verdicts [
 	for _, v := range verdicts {
 		tests = append(tests, v.Tests...)
 	}
+	unjudged := false
 	if slices.Contains(counts, testimpact.CountTest) {
 		var red []string
 		for _, t := range tests {
 			if t.Class == classOwn && t.Picked {
 				red = append(red, t.ID)
 			}
+			unjudged = unjudged || t.Class == classUnjudged && t.Picked
 		}
 		if len(red) > 0 {
 			e.Class, e.Why = classOwn, fmt.Sprintf("its verdict holds %d failed tests of the pull request's own that the plan picked (%s); it ended as %s", len(red), red[0], orUnfinished(run.Conclusion))
@@ -472,7 +475,7 @@ func (r *gateReader) ownOutcome(run prRun, attempt int, planned bool, verdicts [
 		conclusion = ended.Conclusion
 	}
 	switch {
-	case conclusion == "success":
+	case conclusion == "success" && !unjudged:
 		e.Class, e.Why = classGreen, "it ended in success and planned the module"
 		return testimpact.OwnGreen, ""
 	case conclusion == "cancelled":
@@ -489,14 +492,14 @@ func (r *gateReader) ownOutcome(run prRun, attempt int, planned bool, verdicts [
 			classes[class]++
 		}
 		e.Class = classNone
-		for _, class := range []string{classUnpicked, classInherited, classFlake, classNontest} {
+		for _, class := range []string{classUnjudged, classUnpicked, classInherited, classFlake, classNontest} {
 			if classes[class] > 0 {
 				e.Class = class
 				break
 			}
 		}
-		e.Why = fmt.Sprintf("its verdict holds no failed test of the pull request's own that the plan picked (%d unpicked, %d inherited, %d flake, %d nontest); it ended as %s",
-			classes[classUnpicked], classes[classInherited], classes[classFlake], classes[classNontest], orUnfinished(conclusion))
+		e.Why = fmt.Sprintf("its verdict holds no failed test of the pull request's own that the plan picked (%d unpicked, %d inherited, %d flake, %d nontest%s); it ended as %s",
+			classes[classUnpicked], classes[classInherited], classes[classFlake], classes[classNontest], unjudgedCount(classes[classUnjudged]), orUnfinished(conclusion))
 	}
 	return testimpact.OwnNothing, ""
 }
@@ -529,21 +532,24 @@ func levelText(l testimpact.Levels) string {
 }
 
 // readOwn reads the own level file (prlevels -out) for a plan of module:
-// its levels by the scope's key. Where it gives none (no file, one of
-// another format or module, or one without the scope's key), the own level
-// is shared, and From.Problem says why; a file that fell back to the
-// shared level says so too. A file that is not JSON, or that names a rule
-// or a level this version does not know, fails with
-// testimpact.CodeLevels. A file of another map commit than the plan's is
-// taken: the plan judges at the wider of it and the shared level. doubt
-// says why the file cannot vouch for the pull request's own level: one the
-// plan does not take, or one that fell back to the shared level, whatever
-// the reason (a pull request no run of which was read cannot be told from
-// a fork's, whose runs GitHub ties to no pull request); it is empty for a
-// file that replayed the runs.
-func readOwn(file, module string, trust testimpact.Trust, shared testimpact.Levels) (own *testimpact.OwnLevels, doubt string, err error) {
-	none := func(problem string) (*testimpact.OwnLevels, string, error) {
-		return &testimpact.OwnLevels{Levels: shared, From: testimpact.OwnFrom{Problem: problem}}, problem, nil
+// its levels by the scope's key. Where it gives none (no file, one that
+// cannot be read, one set aside, one of another format or module, or one
+// without the scope's key), the own level is shared, and From.Problem says
+// why; a file that fell back to the shared level says so too. A file that
+// is not JSON, or that names a rule or a level this version does not know,
+// is set aside as the shared level file is (readLevels). A file of another
+// map commit than the plan's is taken: the plan judges at the wider of it
+// and the shared level. doubt says why the file cannot vouch for the pull
+// request's own level: one the plan does not take, or one that fell back
+// to the shared level, whatever the reason (a pull request no run of which
+// was read cannot be told from a fork's, whose runs GitHub ties to no pull
+// request); it is empty for a file that replayed the runs.
+func readOwn(file, module string, trust testimpact.Trust, shared testimpact.Levels) (own *testimpact.OwnLevels, doubt string) {
+	none := func(problem string) (*testimpact.OwnLevels, string) {
+		return &testimpact.OwnLevels{Levels: shared, From: testimpact.OwnFrom{Problem: problem}}, problem
+	}
+	setAside := func(err error) (*testimpact.OwnLevels, string) {
+		return none("the own level file " + file + " is set aside: " + err.Error())
 	}
 	data, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -554,13 +560,13 @@ func readOwn(file, module string, trust testimpact.Trust, shared testimpact.Leve
 	}
 	var f ownFile
 	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, "", fail.Wrap(err, testimpact.CodeLevels, "read the own level file "+file)
+		return setAside(fail.Wrap(err, testimpact.CodeLevels, "read the own level file "+file))
 	}
 	sum := sha256.Sum256(data)
 	from := testimpact.OwnFrom{PR: f.PR, MapCommit: f.MapCommit, SHA256: hex.EncodeToString(sum[:])[:12], Problem: f.Fallback}
 	if f.Format != ownFormat {
 		from.Problem = fmt.Sprintf("the own level file is of format %d, and this version reads format %d", f.Format, ownFormat)
-		return &testimpact.OwnLevels{Levels: shared, From: from}, from.Problem, nil
+		return &testimpact.OwnLevels{Levels: shared, From: from}, from.Problem
 	}
 	var levels testimpact.Levels
 	for _, key := range slices.Sorted(maps.Keys(f.Levels)) {
@@ -570,9 +576,9 @@ func readOwn(file, module string, trust testimpact.Trust, shared testimpact.Leve
 			ladder, known := testimpact.LadderOf(rule)
 			switch {
 			case !known:
-				return nil, "", fail.Newf(testimpact.CodeLevels, "the own level file %s names the rule %q under %q", file, rule, key)
+				return setAside(fail.Newf(testimpact.CodeLevels, "the own level file %s names the rule %q under %q", file, rule, key))
 			case !slices.Contains(ladder, rules[rule]):
-				return nil, "", fail.Newf(testimpact.CodeLevels, "the own level file %s gives %s under %q the level %q: its levels are %s", file, rule, key, rules[rule], strings.Join(ladder, ", "))
+				return setAside(fail.Newf(testimpact.CodeLevels, "the own level file %s gives %s under %q the level %q: its levels are %s", file, rule, key, rules[rule], strings.Join(ladder, ", ")))
 			}
 			l = l.With(rule, rules[rule])
 		}
@@ -590,5 +596,5 @@ func readOwn(file, module string, trust testimpact.Trust, shared testimpact.Leve
 	case f.Fallback != "":
 		doubt = "the own level file fell back to the shared level: " + f.Fallback
 	}
-	return &testimpact.OwnLevels{Levels: levels, From: from}, doubt, nil
+	return &testimpact.OwnLevels{Levels: levels, From: from}, doubt
 }

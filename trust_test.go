@@ -114,6 +114,12 @@ func TestTheSharedLevelMovesByItsEvidence(t *testing.T) {
 			why:    "held: 2 of 3 exposures",
 		},
 		{
+			name: "a landing twice in one run, as by a plan made again and by its gate's plan, counts once",
+			ev:   testimpact.LevelEvidence{Landings: append(exposedLandings(2, sometimes, "package", nil), exposedLandings(1, sometimes, "package", nil)...)},
+			want: map[testimpact.RuleID]testimpact.RuleState{sometimes: {Level: "package", Exposures: exposures(0, 2)}},
+			why:  "held: 2 of 3 exposures",
+		},
+		{
 			name:   "a third landing after two counted before narrows it",
 			before: map[testimpact.RuleID]testimpact.RuleState{sometimes: {Level: "package", Exposures: exposures(0, 2)}},
 			ev:     testimpact.LevelEvidence{Landings: exposedLandings(3, sometimes, "package", nil)},

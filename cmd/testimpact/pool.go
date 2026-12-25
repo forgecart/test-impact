@@ -39,6 +39,7 @@ import (
 //     profile of a binary shows every file the binary was built with
 //     coverage of, so the pool starts a second test only once a profile of
 //     this binary has been folded: until then one test runs at a time.
+//     Every other test waits for that one, so it is a short one (first).
 //   - No notice of an opened file names the process that opened it, so
 //     what was opened while a test ran is handed to every test that ran at
 //     that moment (ledger.go): each test's reading holds all it opened, and
@@ -84,6 +85,12 @@ type pool struct {
 	// running tests (share).
 	shared time.Time
 	tests  []testimpact.Recorded
+	// env is what every test process of the package is told beside the
+	// recorder's env, and held is closed once the package's holder has
+	// ended, after which no test starts: the kit's hold (hold.go). Both are
+	// nil without a holder.
+	env  []string
+	held <-chan struct{}
 }
 
 // waiting is a test that waits to start.
@@ -122,6 +129,8 @@ type active struct {
 	// free while it ran so; measured says both were read.
 	freeAtStart, leastFree int64
 	measured               bool
+	// cover is its coverage directory, of its own (begin).
+	cover string
 }
 
 // ended is how a worker's test ended.
@@ -183,7 +192,7 @@ func (p *pool) run(names []string) ([]testimpact.Recorded, error) {
 		if len(queue) == 0 && len(p.running) == 0 {
 			break
 		}
-		if p.ctx.Err() != nil {
+		if p.stopped() {
 			// Stopped: what runs is left to end, nothing starts.
 			if len(p.running) == 0 {
 				break
@@ -201,7 +210,7 @@ func (p *pool) run(names []string) ([]testimpact.Recorded, error) {
 	// Recorded again, alone: one at a time, with no test beside it. A test
 	// recorded again is not recorded a third time, so the list is whole.
 	for _, t := range p.again {
-		if p.ctx.Err() != nil {
+		if p.stopped() {
 			break
 		}
 		p.start(t)
@@ -213,6 +222,17 @@ func (p *pool) run(names []string) ([]testimpact.Recorded, error) {
 		return nil, fail.Wrap(err, codeProgram, "the recording was stopped")
 	}
 	return p.tests, nil
+}
+
+// stopped says that no test is to start: the recording was stopped, or the
+// package's holder has ended (hold.go).
+func (p *pool) stopped() bool {
+	select {
+	case <-p.held:
+		return true
+	default:
+		return p.ctx.Err() != nil
+	}
 }
 
 // over takes what a test that ended did; a test that is to be recorded
@@ -246,7 +266,7 @@ func (p *pool) next(queue []*waiting) (int, bool) {
 	r := p.r
 	if len(p.running) == 0 {
 		r.state.rest()
-		return 0, true
+		return p.first(queue), true
 	}
 	if !p.folded || r.state.lanes <= 1 {
 		return 0, false
@@ -274,6 +294,38 @@ func (p *pool) next(queue []*waiting) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// first says which waiting test starts where none runs: the first in the
+// queue's order (inOrder), but while no profile of the binary has been folded.
+// No test starts beside the one that runs then (next), so every lane but one
+// stands empty for as long as it takes: it is the shortest by what the map
+// before says they took. What the pool waits for is a whole profile, which
+// names every block of the binary, executed or not, and any test that ends by
+// itself leaves one: tests whose record shows that theirs did are chosen
+// before those whose record names nothing they executed (Cost.Blank). A test
+// that runs alone keeps its place at the head of the queue: none may run
+// beside it in any case, and its profile opens the pool for the others. A
+// test the map before holds no time of may take long: it is chosen only where
+// none has one.
+func (p *pool) first(queue []*waiting) int {
+	r := p.r
+	if p.folded || r.state.lanes <= 1 || predict(queue[0].cost, p.seen, p.unseenKiB, r.limits).alone {
+		return 0
+	}
+	better := func(a, b testimpact.Cost) bool {
+		if a.Blank != b.Blank {
+			return b.Blank
+		}
+		return a.Millis < b.Millis
+	}
+	first := -1
+	for at, t := range queue {
+		if t.cost.Millis > 0 && (first < 0 || better(t.cost, queue[first].cost)) {
+			first = at
+		}
+	}
+	return max(first, 0)
 }
 
 // sample reads the container's use and notes it. Where the kernel killed a
@@ -347,13 +399,21 @@ func (p *pool) start(t *waiting) {
 	r := p.r
 	lane, a := p.begin(t)
 	dir := p.lane(lane)
+	cover := a.cover
 	call := testCall{
 		dir: p.pkgDir, binary: p.binary,
 		args: []string{
 			"-test.run", "^" + t.name + "$", "-test.v", "-test.count=1", "-test.timeout=" + a.limit.String(),
+			"-test.gocoverdir=" + cover,
 			"-test.coverprofile=" + filepath.Join(dir, profileFileName),
 		},
-		env:     append(r.useEnv(dir), r.env...),
+		// GOCOVERDIR last, so that it is the one the process gets: one of
+		// the recorder's own environment (a recorder run under go test
+		// -cover, say) is no test's, would gather the counters of every
+		// test's children in one place, and leave them out of each test's
+		// profile. coverDirVar names it to the children the test starts
+		// with an environment of their own (childcover.go).
+		env:     append(append(append(r.useEnv(dir), r.env...), p.env...), "GOCOVERDIR="+cover, coverDirVar+"="+cover),
 		started: func(pid int) { a.pid.Store(int64(pid)) },
 		scratch: dir,
 	}
@@ -399,6 +459,14 @@ func (p *pool) begin(t *waiting) (int, *active) {
 	// The tests' kit writes what the test used of its databases to the
 	// file its process's environment names, anew for each test.
 	_ = os.Remove(used)
+	// The coverage directory is the test's own, and new: counters a test
+	// before it left in its directory, or a process of it writes there
+	// after it ended (one that outlived it, one in a session of its own
+	// that the end of the test's session did not reach), are folded into
+	// no other test's profile.
+	a.cover = filepath.Join(dir, coverDirName+"-"+strconv.Itoa(r.covers))
+	r.covers++
+	newCoverDir(a.cover)
 	// A test whose end was said meanwhile leaves before this one begins: a
 	// test that is over is beside no test. (One whose process ends in the
 	// moment after this is beside it for that moment, as any test that
@@ -484,12 +552,26 @@ func (p *pool) finish(e ended) (again *waiting) {
 	dir := p.lane(e.lane)
 	if used, err := os.ReadFile(filepath.Join(dir, useFileName)); err == nil {
 		lines, err := testimpact.ReadUseLines(used)
-		rec.DB = testimpact.FoldUse(lines)
+		kinds := r.config.Database.KindNames()
+		rec.DB, rec.DBs = testimpact.FoldUses(lines, kinds)
 		if err != nil {
-			rec.DB = &testimpact.DBUse{Unsure: "the use the kit wrote could not be read"}
+			// Which databases the lines were of is not known: the use of
+			// each is not.
+			const unread = "the use the kit wrote could not be read"
+			rec.DB, rec.DBs = &testimpact.DBUse{Unsure: unread}, nil
+			for _, kind := range kinds {
+				if rec.DBs == nil {
+					rec.DBs = map[string]*testimpact.DBUse{}
+				}
+				rec.DBs[kind] = &testimpact.DBUse{Unsure: unread}
+			}
 		}
 	}
 	blocks, found, err := r.readProfile(filepath.Join(dir, profileFileName), !p.folded, &rec)
+	// The counters are in the profile: their files, as large as the
+	// workspace's coverage, are not kept. A process that writes there
+	// later finds no directory, and its counters reach no test.
+	_ = os.RemoveAll(a.cover)
 	if err == nil && found && p.folded && blocks != p.whole {
 		err = fail.Newf(codeRead, "the coverage profile lists %d blocks, the binary's profile %d: it is not whole", blocks, p.whole)
 	}
@@ -534,6 +616,10 @@ func (p *pool) finish(e ended) (again *waiting) {
 	}
 	_, _ = fmt.Fprintf(r.stdout, "testimpact: recorded %s %s: %s, %d ms, %d functions, %d files opened, %s, %d MiB, %d ms of processor\n",
 		p.dir, t.name, state, rec.Millis, len(rec.Funcs), len(rec.Read), where, rec.PeakKiB/kib, rec.CPUMillis)
+	if !rec.Passed && r.printed {
+		// What tell shows in its issue (Test.Output).
+		rec.Output = kept(output, os.Environ())
+	}
 	p.tests = append(p.tests, rec)
 	return nil
 }

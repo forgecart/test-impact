@@ -126,19 +126,20 @@ func TestTheCostsOfAMapAreOfTheTestsTheTreeHas(t *testing.T) {
 	t.Parallel()
 	m := sideBySide()
 	m.Tests = append(m.Tests,
-		testimpact.Test{Package: "e2e/x", Name: "TestFailed", Millis: 50, Read: []string{"a", "b"}},
+		testimpact.Test{Package: "e2e/x", Name: "TestFailed", Millis: 50, Read: []string{"a", "b"}, Executed: []int{0}},
 		testimpact.Test{Package: "e2e/x", Name: "TestLost", Passed: true, ReadsLost: true, Millis: 60},
 		testimpact.Test{Package: "e2e/gone", Name: "TestGone", Passed: true, Millis: 70},
 	)
 	got := m.Costs(map[string][]string{"e2e/x": {"TestWide", "TestNear", "TestAlone", "TestFailed", "TestLost", "TestNew"}})
 	want := map[string]testimpact.Cost{
 		// One of its three files it opened itself; the two others it was
-		// only seen to open beside other tests.
-		"e2e/x TestWide":   {Millis: 900, PeakKiB: 204800, CPUMillis: 450, Reads: 1},
-		"e2e/x TestNear":   {Millis: 300, Alone: true},
-		"e2e/x TestAlone":  {Millis: 100, Reads: 1},
+		// only seen to open beside other tests. The map names no function
+		// that any of them executed but TestFailed.
+		"e2e/x TestWide":   {Millis: 900, PeakKiB: 204800, CPUMillis: 450, Reads: 1, Blank: true},
+		"e2e/x TestNear":   {Millis: 300, Alone: true, Blank: true},
+		"e2e/x TestAlone":  {Millis: 100, Reads: 1, Blank: true},
 		"e2e/x TestFailed": {Millis: 50, Reads: 2, Failed: true},
-		"e2e/x TestLost":   {Millis: 60, Failed: true},
+		"e2e/x TestLost":   {Millis: 60, Failed: true, Blank: true},
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("costs = %+v, want %+v", got, want)
@@ -225,7 +226,7 @@ func TestMergeAndCarryKeepCostsAndWhatWasOpenedBesideOthers(t *testing.T) {
 	if got, want := testNamed(t, m, "TestAlone"), testNamed(t, previous, "TestAlone"); !reflect.DeepEqual(got, want) {
 		t.Errorf("the test that was not recorded again = %+v, want as before, %+v", got, want)
 	}
-	if got, want := m.Costs(tests)["e2e/x TestWide"], (testimpact.Cost{Millis: 1000, PeakKiB: 307200, CPUMillis: 500, Reads: 1}); got != want {
+	if got, want := m.Costs(tests)["e2e/x TestWide"], (testimpact.Cost{Millis: 1000, PeakKiB: 307200, CPUMillis: 500, Reads: 1, Blank: true}); got != want {
 		t.Errorf("the carried map's cost of TestWide = %+v, want %+v", got, want)
 	}
 }
@@ -636,5 +637,25 @@ func TestATestRecordedBesideOthersWeighsItsShare(t *testing.T) {
 	want := map[string]int64{"e2e/host TestAlone": 4000, "e2e/host TestBeside": 2000, "e2e/host TestNew": 3000}
 	if !timed || !maps.Equal(weights, want) {
 		t.Errorf("the weights = %v (timed %v), want %v", weights, timed, want)
+	}
+}
+
+// DealBeside counts what the shards hold already: a package that fits into
+// the part of a shard that is left to it goes there whole, and to the shard
+// that holds least.
+func TestDealBesideCountsWhatTheShardsHold(t *testing.T) {
+	t.Parallel()
+	tests := map[string][]string{"m/a": {"TestOne", "TestTwo"}}
+	weights := map[string]int64{"m/a TestOne": 50, "m/a TestTwo": 50}
+	got := testimpact.DealBeside(tests, weights, []int64{60, 50})
+	if len(got) != 2 || len(got[0]) != 0 || len(got[1]) != 1 || !got[1][0].Holds("TestOne") || !got[1][0].Holds("TestTwo") {
+		t.Errorf("beside 60 and 50 the package of 100 is dealt %+v, want it whole to the second shard", got)
+	}
+	// Alone it is more than half of what there is, and is cut.
+	if got := testimpact.DealBeside(tests, weights, []int64{0, 0}); len(got[0]) != 1 || len(got[1]) != 1 {
+		t.Errorf("with nothing beside it the package is dealt %+v, want a part to each shard", got)
+	}
+	if got := testimpact.DealBeside(tests, weights, nil); got != nil {
+		t.Errorf("over no shard: %+v, want nothing", got)
 	}
 }

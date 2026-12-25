@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"fmt"
 	"go/ast"
+	"go/doc"
 	"go/parser"
 	"go/token"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Change is one file that differs between the map's commit and the tree
@@ -53,6 +55,20 @@ type DirSource interface {
 	Files(dir string) []string
 }
 
+// BaseSource is a Source that also reads the change's base. A Go file of
+// the change that a landing changed too, between the map's commit and the
+// base (Input.Since), is then judged by what the change itself did to it
+// (landedOf), and any such file by what the change takes back of the landing
+// too (takenBack). A Source without it has such a file judged from the map's
+// commit as a whole: what landed there counts with the change, and what the
+// change takes back is not seen.
+type BaseSource interface {
+	Source
+	// Base returns the file as the change's base has it, nil when it has
+	// none or no base is known.
+	Base(file string) []byte
+}
+
 // Rule is a path whose change no map can follow: every test runs.
 type Rule struct {
 	// Pattern is a file, a directory with its closing slash, or "**/<name>"
@@ -72,9 +88,36 @@ type Rule struct {
 	// from its base, the gate's question, such a file reaches the tests
 	// that opened it, as any file does.
 	RecordingOnly bool
+	// GateOnly marks a path that only the gate runs and reads, such as its
+	// workflow: how a test is recorded does not depend on it. Where every
+	// test runs beside the recording (Input.RunsRest), such a file asks for
+	// no new record, and reaches the tests that opened it, as any file does.
+	// In every other plan the rule counts, for a plan of a recording may be
+	// the gate's too.
+	GateOnly bool
+	// Except are globs of path.Match for the files of a rule of a
+	// directory that it leaves out, such as a doc.go that holds only the
+	// package's comment: such a file is judged as any file is, by the map,
+	// and a later rule may still take it. A glob without a / matches a
+	// file's name in any directory under the rule's; one with a / matches
+	// the file's path under the rule's directory.
+	Except []string
+	// Once marks a path that decides merely how the tests run: one green
+	// run of every test with its content is enough. The rule says nothing of
+	// a file that such a run answers for, an earlier commit's or one to come
+	// before the change lands (Input.Proven).
+	Once bool
 	// moduleFile marks the built-in rules of a module's go.mod and go.sum,
 	// which Input.BuildList answers for where it is worked out.
 	moduleFile bool
+}
+
+// Takes reports whether a changed file falls under the rule. A test file the
+// go command builds into its package's test binary (packageTestFile) falls
+// under no rule of the selector's own code (Selector), and a file that Except
+// names under no rule that names it.
+func (r Rule) Takes(file string) bool {
+	return (!r.Selector || !packageTestFile(file)) && matches(r.Pattern, file) && !r.excepts(file)
 }
 
 // Tool is a file outside the Go code that stands behind a package: its
@@ -95,7 +138,9 @@ type Tool struct {
 // database server's template, which the first process to come migrates and
 // every later one copies. Only the builder's recording holds the code that
 // built it, and which test that was is chance; the change reaches every
-// test that stands on what was built.
+// test that stands on what was built, unless it is to the bodies of
+// functions alone and none of them is among what the Builders reach. A
+// file under the Paths of more than one share is judged by each.
 type Share struct {
 	// Paths are the Go files, each a file, a directory with its closing
 	// slash, or the start of a file's name with a closing "*", whose change
@@ -109,10 +154,21 @@ type Share struct {
 	Entry   string
 	// Builders are the functions of Package that build the state for the
 	// others. Every function of the workspace they reach, by name, must lie
-	// under Paths or under a path of Config.FullRun.
+	// under Paths or under a path of Config.FullRun. Where there are any, a
+	// change to the bodies of functions alone under Paths reaches the tests
+	// that executed Entry only where the builders reach a changed function
+	// by name, and is judged by the tests that executed it otherwise; a
+	// change of any other kind, a file Paths names by itself, and a Held
+	// share are judged as without them (builders.go).
 	Builders []string
 	// Why says what is shared.
 	Why string
+	// Held says that the state is the kit's held fixture (Kit.Hold), which
+	// the holder of each package builds for the package's test processes:
+	// where the map holds what that holder executed (Map.Holders), a
+	// change reaches the package's tests only through what it executed
+	// (held.go).
+	Held bool
 }
 
 // Registry is package state that init functions fill through listed
@@ -172,6 +228,10 @@ type Pick struct {
 type Plan struct {
 	// Module is the directory of the module, "e2e".
 	Module string `json:"module"`
+	// Variant is the variant whose pass the plan is for (testimpact plan
+	// -variant, Config.Variants); "" for the plain pass. testimpact run
+	// runs a plan of a variant only when told the same variant.
+	Variant string `json:"variant,omitempty"`
 	// MapCommit is the commit of the map the selection read; empty without
 	// a map.
 	MapCommit string `json:"mapCommit"`
@@ -197,8 +257,12 @@ type Plan struct {
 	Unreached []string `json:"unreached,omitempty"`
 	// Notes say, for a changed migration or fixture, what it was read to
 	// touch and why the tests it does not reach cannot be affected
-	// (dbuse.go), and for a function judged by its blocks how many of the
-	// tests that executed it the change reaches (blocks.go).
+	// (dbuse.go), for a function judged by its blocks how many of the
+	// tests that executed it the change reaches (blocks.go), and for a Go
+	// file a landing changed too before the change's base, what of it
+	// landed there and is no part of the change (landedOf). And, for a file
+	// another run of the change answers for, that it does, or why that run
+	// is not used (Proven.Notes).
 	Notes []string `json:"notes,omitempty"`
 	// Changed is the number of changed files.
 	Changed int `json:"changed"`
@@ -225,6 +289,12 @@ type Plan struct {
 	// testimpact backstop). Sorted.
 	SeedStandIns []string `json:"seedStandIns,omitempty"`
 	SeedDropped  []string `json:"seedDropped,omitempty"`
+	// Relinked are the test packages, by directory, whose binary the
+	// changes link a package into anew without picking their tests for it,
+	// in the plan of a recording that carries tests (Input.Carries). What
+	// they link now is read with the recording: where every shard of it was
+	// lost, testimpact merge carries none of their tests. Sorted.
+	Relinked []string `json:"relinked,omitempty"`
 	// Shards numbers the shards a recording of the plan is dealt over
 	// (testimpact plan -shards).
 	Shards []int `json:"shards,omitempty"`
@@ -243,6 +313,9 @@ type Plan struct {
 	// widest levels would have picked (OnLevels); nil otherwise, and in
 	// mode off.
 	Levels *PlanLevels `json:"levels,omitempty"`
+	// read is what the selection read, for the plans of the same map and
+	// trees at other levels (judgeLevels).
+	read *reading
 }
 
 // DropAttribution leaves out of the plan every reason of a pick but its
@@ -286,6 +359,9 @@ type Input struct {
 	// between its base and the tree under test, each with its Status as
 	// from the map's commit (Source.Old reads the map's commit). Without a
 	// base, every file that differs between the map's commit and the tree.
+	// A Go file of them that is in Since too is judged by what the change
+	// itself did to it, where Source reads the base (BaseSource). One that
+	// the change takes back to the map's commit's version is among them.
 	Changes []Change
 	// Since are the files that differ between the map's commit and the
 	// change's base, Status as from the map's commit: what landed after the
@@ -312,6 +388,26 @@ type Input struct {
 	// says why). Being the gate's question, it also leaves out the paths of
 	// FullRun only the recording runs (recordingOnly).
 	Blocks bool
+	// Carries is set for the plan of a recording that carries the tests it
+	// does not pick from the map before (Carry). A carried record stands for
+	// the landing's commit: the test must execute no more than it says, and
+	// its binary link no more than the map lists, or a later change of what
+	// came would not reach the test. So a landing that has a process run a
+	// function of the workspace at start picks every test of the binary,
+	// though none sees it yet: an initialiser that calls one is not pure
+	// (workspaceCall), and an init function that registers runs the writers
+	// of the registry (registryOnly). And where a binary links a package
+	// anew one test is picked, for what the binaries link is read with a
+	// recording (relink). It is not set for a recording of every test, which
+	// carries none, and Select drops it where a file runs every test: what
+	// the failures of such a recording are held against (Plan.Instead) is
+	// what the gate's rules pick.
+	Carries bool
+	// RunsRest is set for the plan of a run after a merge that runs every
+	// test: those it picks are recorded, and the others run plainly beside
+	// them (testimpact plan -rest). A rule of every test then asks for a
+	// recording of every test, and one marked GateOnly asks for none.
+	RunsRest bool
 	// Levels narrows the rules that have levels (levels.go): the zero
 	// value is every rule at its widest, the selection as it always was. A
 	// reason that only a narrower level gives ends with
@@ -319,6 +415,12 @@ type Input struct {
 	// Seed's stand-in is chosen, and the records old are judged, as at the
 	// widest levels (withhold); stale=came may still leave them out.
 	Levels Levels
+	// Proven is another run of the change, an earlier commit's or one to
+	// come, and the files it answers for; nil for none. A recording has none.
+	Proven *Proven
+	// read is what an earlier selection of the same input but for its Levels
+	// read (Plan.read); nil where there is none.
+	read *reading
 }
 
 // BuildList is the workspace's resolved module versions at the map's
@@ -386,9 +488,16 @@ func (s *selection) moved() {
 
 // selection is a Select call under way.
 type selection struct {
-	in    Input
-	ix    *index
+	in Input
+	// read is what the selection shares with the others of its plan
+	// (reading.go). What is read once below, from the index to the values a
+	// package names, are its maps, the same for all of them.
+	read *reading
+	ix   *index
+	// head are the tests of the tree under test, by ID, and held says of
+	// each recorded test, by its place in the map, whether it is one.
 	head  map[string]bool
+	held  []bool
 	picks map[int]*Pick
 	// place is each recorded test's place in the map by its ID.
 	place map[string]int
@@ -401,9 +510,9 @@ type selection struct {
 	texts    []string
 	interned map[string]int
 	extra    map[string]*Pick
-	// dbs is the reading of migrations and fixtures, made when the first
-	// one is met (dbuse.go).
-	dbs *dbState
+	// dbs is the reading of the migrations and fixtures of each database,
+	// "" the unnamed one, made when the first of it is met (dbuse.go).
+	dbs map[string]*dbState
 	// bodies are the two versions of each changed Go file read for its
 	// statements, and notes what the blocks said of each function judged
 	// by them (blocks.go).
@@ -418,14 +527,54 @@ type selection struct {
 	declared   map[string]map[string]bool
 	clauses    map[string]string
 	interfaces map[string]map[string]bool
+	// within holds, while it is not nil, every pick to its tests (gained).
+	within *readerSet
+	// pure are the constants and the convertible types each package
+	// declares, by the same keys (pureIn).
+	pure map[string]pureDecls
+	// protos is what the proto files code is generated from say
+	// (protoinit.go), shared with the selection of stale. left reports a Go
+	// file that is not in the tree under test, but was left in the working
+	// tree by a build, which users then passes by; nil where all are asked
+	// (protoSeers).
+	protos *protoSources
+	left   func(file string) bool
 	// start is what the startup rules read of the trees (startup.go),
 	// shared with the selection of stale.
 	start *startState
+	// relinked are the tests, by their places, whose binary an import of the
+	// change links a package into anew without picking them, each with the
+	// import (linksAnew).
+	relinked map[int]string
 	// inDB is set while the rules of a migration or fixture pick
 	// (dbChange); codeReached are the tests any other rule picked, which
 	// no stand-in for Seed may be (resolveSeeds).
 	inDB        bool
 	codeReached map[int]bool
+	// embedded is what the source of each package says of its //go:embed
+	// variables, read when a file it embeds first changes (embedreaders.go).
+	embedded map[string]*embedSource
+	// testData is the first changed data file that a test file embeds, by the
+	// package: such a file reaches the tests with an older record too (stale).
+	testData map[string]string
+	// testDecls is what the test files of each package directory declare
+	// and name, read when a test file of it first changes outside its test
+	// functions (testrefs.go).
+	testDecls map[string]*testRefs
+	// keyed is what each changed keyed file reaches, by the package that
+	// embeds it and the file (keyedOf).
+	keyed map[string]*keyReach
+	// builders is what the builders of each share reach, by the share's
+	// builders (builderReachOf); values the names each package directory
+	// names as values (valuesIn), nil for one whose file does not parse.
+	builders map[string]*builderReach
+	values   map[string]map[string]bool
+	// protoReads are the changed proto files as they were read, for what is
+	// asked of all of them (meetProtos, compileProtos), and protoLeft, by the
+	// file, the tests that were asked whether they can meet what changed in one,
+	// for they executed none of the code generated for it.
+	protoReads []protoRead
+	protoLeft  map[string]map[int]string
 	// seedCalls are the calls of Seed's rule that wait for the stand-in
 	// (seedsOf); standIns are the stand-ins resolveSeeds picked, and
 	// dropped the tests a stand-in answered for.
@@ -436,23 +585,66 @@ type selection struct {
 	// with what Seed's writes reach through what the file touches (the
 	// stale pass's are noted in the plan where it left tests out).
 	answered []answeredSeed
-	// stale is what the stale pass's own selection decided of Seed and
-	// what its other rules picked (stale).
-	staleReached  map[int]bool
-	staleStandIns []int
-	staleDropped  map[int]bool
-	staleAnswered []answeredSeed
+	// older is what the files since the map's commit reach, by a selection of
+	// their own (readSince): its picks are the tests whose record is older than
+	// the code they run. The first that asks has it read. Behind many landings
+	// that costs more than all the rest of a plan, and most changes ask for
+	// nothing of it (stale). staleDropped are the tests that a stand-in of the
+	// landings answered for and that a rule of stale would have picked.
+	older        func() *selection
+	staleDropped map[int]bool
 	// withholding is set while what a rule's widest level picks runs
 	// where a narrower level leaves it out (withhold).
 	withholding bool
+	// twice are the files of the change that also differ between the map's
+	// commit and the change's base, where the source reads the base
+	// (BaseSource); landings is what a landing left in each of them, read
+	// when its Go code is first judged, nil where what the change did to it
+	// cannot be told (landedOf). The stale pass shares both, and is
+	// sinceBase: it judges such a file from the map's commit to the base,
+	// by what landed alone.
+	twice     map[string]bool
+	landings  map[string]*landing
+	sinceBase bool
+	// asked notes the files landedOf is asked for while a reading is made
+	// that the selections of the plan share (keep); nil while none is.
+	asked *[]string
+	// gone are the members that went with their type (GoChange.Gone), and
+	// gainers the types that gained a method which only a test may see that
+	// lists methods or renders a template (GoChange.Gained). only are, where
+	// it is not nil, the tests that alone may be picked: the stale pass
+	// follows both to the tests whose record is old.
+	gone, gainers []changedNames
+	only          map[int]*Pick
+	// asBefore are the changed files of the task runner that run no test by
+	// themselves, for the targets run as before (onlyGrew, sameRuns).
+	asBefore map[string]bool
+}
+
+// changedNames are declarations of the package pkg in dir, and members of its
+// types, that changed with a changed file, or went.
+type changedNames struct {
+	dir, pkg, file string
+	names, members []string
+}
+
+// landing is a Go file of the change that a landing changed too, between
+// the map's commit and the change's base, as the base has it (landedOf).
+type landing struct {
+	// src is the file's text, and file the same read (readGo).
+	src  []byte
+	file *goFile
 }
 
 // seedCall is a call of Seed's rule for an object a migration reaches,
 // answered by a stand-in once every other rule has picked (resolveSeeds):
 // left are the tests that seed by the fixtures' rows alone, are in the
 // tree, and used none of objects, what Seed's writes reach through it;
-// used those that used one, each with why.
+// used those that used one, each with why. database is the migration's
+// database: Seed writes the rows of each database apart, so a stand-in
+// answers for its own database's Seed alone.
 type seedCall struct {
+	database       string
 	file, did, why string
 	left           []int
 	used           map[int]string
@@ -484,21 +676,32 @@ func (s *selection) resolveSeeds(code func(at int) bool, plan *Plan) {
 	for _, c := range s.in.Changes {
 		changed[path.Dir(c.Path)] = true
 	}
-	standIn := -1
-	for at, t := range m.Tests {
-		if !t.DB.fromRows() || !t.Passed || t.Skipped || t.ReadsLost || !s.head[t.ID()] || changed[t.Package] || code(at) {
-			continue
+	// The stand-in of each database, by what the tests used of it.
+	standIns := map[string]int{}
+	standInOf := func(database string) int {
+		if at, ok := standIns[database]; ok {
+			return at
 		}
-		if standIn < 0 || t.Millis < m.Tests[standIn].Millis {
-			standIn = at
+		standIn := -1
+		for at, t := range s.db(database).in.Map.Tests {
+			if !t.DB.fromRows() || !t.Passed || t.Skipped || t.ReadsLost || !s.head[t.ID()] || changed[t.Package] || code(at) {
+				continue
+			}
+			if standIn < 0 || t.Millis < m.Tests[standIn].Millis {
+				standIn = at
+			}
 		}
+		standIns[database] = standIn
+		return standIn
 	}
 	s.inDB = true
 	defer func() { s.inDB = false }()
 	var files []string
 	objects := map[string]map[string]bool{}
 	did := map[string]string{}
+	answeredBy := map[string]int{}
 	for _, call := range s.seedCalls {
+		standIn := standInOf(call.database)
 		used := slices.Sorted(maps.Keys(call.used))
 		if len(call.left) == 0 {
 			// Every test that seeds so used what Seed's writes reach:
@@ -529,6 +732,7 @@ func (s *selection) resolveSeeds(code func(at int) bool, plan *Plan) {
 			objects[call.file] = map[string]bool{}
 			files = append(files, call.file)
 			did[call.file] = call.did
+			answeredBy[call.file] = standIn
 		}
 		for _, k := range call.objects {
 			objects[call.file][k] = true
@@ -538,8 +742,11 @@ func (s *selection) resolveSeeds(code func(at int) bool, plan *Plan) {
 	if len(files) == 0 {
 		return
 	}
-	s.standIns = append(s.standIns, standIn)
 	for _, file := range files {
+		standIn := answeredBy[file]
+		if !slices.Contains(s.standIns, standIn) {
+			s.standIns = append(s.standIns, standIn)
+		}
 		answered := answeredSeed{file: file, did: did[file], objects: sortedKeys(objects[file])}
 		s.answered = append(s.answered, answered)
 		s.seedNote(plan, file+" "+did[file]+": Seed is answered by "+m.Tests[standIn].ID()+", which seeds its database by the fixtures' rows: a test that seeds so and used none of "+strings.Join(answered.objects, ", ")+" is not picked for Seed.")
@@ -558,7 +765,17 @@ func (s *selection) seedNote(plan *Plan, note string) {
 // picked, of this selection and of the stale pass's.
 func (s *selection) seedAnswers(plan *Plan) {
 	standIns, dropped := map[string]bool{}, map[string]bool{}
-	for _, at := range append(append([]int(nil), s.standIns...), s.staleStandIns...) {
+	chosen := s.standIns
+	for at := range s.picks {
+		if !s.codeReached[at] {
+			// A test that the change reaches by code is no stand-in of the
+			// stale pass either (selectSince): where every pick is one, none
+			// is among them.
+			chosen = slices.Concat(chosen, s.older().standIns)
+			break
+		}
+	}
+	for _, at := range chosen {
 		if _, picked := s.picks[at]; picked {
 			standIns[s.in.Map.Tests[at].ID()] = true
 		}
@@ -575,7 +792,7 @@ func (s *selection) seedAnswers(plan *Plan) {
 	// A test the stale pass's stand-in answered for that the plan leaves
 	// out is not stale: the plan says why.
 	if stale {
-		for _, a := range s.staleAnswered {
+		for _, a := range s.older().answered {
 			s.seedNote(plan, a.file+" "+a.did+" since the map's commit: a test that seeds its database by the fixtures' rows and used none of "+strings.Join(a.objects, ", ")+" is not stale for it: Seed writes the same rows into every such test, and the landing's own "+s.in.Config.GateName()+" ran Seed after it (seedDropped).")
 		}
 	}
@@ -593,12 +810,12 @@ func Select(in Input) Plan {
 	return plan
 }
 
-// selectReached is Select, and returns too the tests any rule but the
-// database's reached by code, in the selection or in its stale pass
-// (codeReached, staleReached), by "<package> <name>": the tests no stand-in
-// for Seed may be.
-func selectReached(in Input) (Plan, map[string]bool) {
-	plan := Plan{Module: in.Module, Changed: len(in.Changes)}
+// selectReached is Select, and returns too what tells, when it is asked, the
+// tests any rule but the database's reached by code, in the selection or in
+// its stale pass (codeReached), by "<package> <name>": the tests no stand-in
+// for Seed may be. It is nil for a plan without a config or a map.
+func selectReached(in Input) (Plan, func() map[string]bool) {
+	plan := Plan{Module: in.Module, Changed: len(in.Changes), Notes: in.Proven.Notes()}
 	for _, names := range in.Tests {
 		plan.Tests += len(names)
 	}
@@ -614,24 +831,22 @@ func selectReached(in Input) (Plan, map[string]bool) {
 	}
 	cfg := in.Config
 	plan.Module, plan.MapCommit = in.Map.Module, in.Map.Commit
-	s := &selection{
-		in: in, ix: newIndex(in.Map, cfg.ModulePrefix), head: map[string]bool{}, picks: map[int]*Pick{}, place: map[string]int{}, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{}, start: newStartState(),
-		codeReached: map[int]bool{}, dropped: map[int]bool{},
+	read := in.read
+	if read == nil {
+		read = newReading(in)
 	}
-	for dir, names := range in.Tests {
-		for _, name := range names {
-			s.head[dir+" "+name] = true
-		}
-	}
-	recorded := map[string]bool{}
+	plan.read = read
+	s := read.selection(in)
 	for at, t := range in.Map.Tests {
-		if !s.head[t.ID()] {
+		if !s.held[at] {
 			continue
 		}
-		recorded[t.ID()] = true
-		s.place[t.ID()] = at
 		plan.Millis += t.Millis
 		switch {
+		case t.Plain && t.Skipped:
+			s.pick(at, "it skipped itself when it last ran, after its recording: what it executes now is not known")
+		case t.Plain && !t.Passed:
+			s.pick(at, "it failed when it last ran, after its recording")
 		case t.Skipped:
 			s.pick(at, "it skipped itself when it was recorded, so what it executes is not known")
 		case !t.Passed:
@@ -642,7 +857,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {
-			if !recorded[dir+" "+name] {
+			if _, recorded := s.place[dir+" "+name]; !recorded {
 				const unheld = "the map does not hold it: new, or never recorded"
 				s.extra[dir+" "+name] = &Pick{Package: dir, Name: name, Reason: unheld, All: []int{s.intern(unheld)}}
 			}
@@ -665,7 +880,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			// path that runs every test (a pinned tool's, built on its
 			// own outside the workspace) is not narrowed by the
 			// workspace's versions, here or by any later rule.
-			if rule, ok := cfg.fullRuleBut(c.Path, true, in.Blocks); ok {
+			if rule, ok := s.everyTest(c, true); ok {
 				plan.Full = append(plan.Full, c.Path+" changed: "+rule.Why)
 				continue
 			}
@@ -679,15 +894,19 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			}
 			continue
 		}
-		if rule, ok := cfg.fullRuleBut(c.Path, false, in.Blocks); ok {
+		if rule, ok := s.everyTest(c, false); ok {
 			plan.Full = append(plan.Full, c.Path+" changed: "+rule.Why)
 			continue
 		}
 		if why := cfg.ProjectOf(c.Path, in.Map.Module); why != "" {
-			plan.Full = append(plan.Full, c.Path+" changed: "+why)
-			continue
+			if !s.marksAsBefore(c.Path, s.sameRuns(c)) {
+				plan.Full = append(plan.Full, c.Path+" changed: "+why)
+				continue
+			}
 		}
-		if s.unlisted(c.Path) {
+		if s.asBefore[c.Path] {
+			s.notes = append(s.notes, c.Path+" changed, but not how its targets run (the inputs of test or lint, inputs that only grew, or a comment alone): it runs no test by itself")
+		} else if s.unlisted(c.Path) {
 			plan.Full = append(plan.Full, c.Path+" changed: no rule of the config says what it reaches (otherFiles: full)")
 			continue
 		}
@@ -695,6 +914,9 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			plan.Unreached = append(plan.Unreached, c.Path)
 		}
 	}
+	s.meetProtos(&plan)
+	// A version that moved beside a proto file runs every test (below).
+	s.compileProtos(&plan)
 	if in.BuildList != nil && in.BuildList.Problem == "" {
 		s.moved()
 		for _, mod := range in.BuildList.Moved {
@@ -707,7 +929,7 @@ func selectReached(in Input) (Plan, map[string]bool) {
 			// code of the map's commit. Code generated anew could link a
 			// moved module where no list says so.
 			for _, c := range changes {
-				if cfg.GeneratedFrom(c.Path) {
+				if cfg.GeneratedFrom(c.Path) || s.sqlcSource(c.Path) {
 					plan.Full = append(plan.Full, c.Path+" changed together with a version the workspace is built from: code generated from it may link a module no recording has seen")
 				}
 			}
@@ -716,15 +938,27 @@ func selectReached(in Input) (Plan, map[string]bool) {
 
 	plan.Notes = append(plan.Notes, s.notes...)
 
-	if len(in.Since) > 0 {
+	s.older = func() *selection { return &selection{} }
+	if len(in.Since) > 0 && !s.read.undone {
+		// As the change's own rules leave the files that a landing changed
+		// too: a rule that asks may read one more of them first (addedHere).
+		landings := maps.Clone(s.landings)
+		s.older = sync.OnceValue(func() *selection { return s.readSince(changes, landings) })
 		s.stale(changes, &plan)
 	}
 	// Seed's stand-in is chosen once every other rule has picked: one a
 	// later file or the stale pass picks is no stand-in.
-	s.resolveSeeds(func(at int) bool { return s.codeReached[at] || s.staleReached[at] }, &plan)
+	s.resolveSeeds(func(at int) bool { return s.codeReached[at] || s.older().codeReached[at] }, &plan)
 	s.seedAnswers(&plan)
+	s.relink(&plan)
 
 	full := len(plan.Full) > 0
+	if full && in.Carries {
+		// Every test is recorded: none is carried. What a type table says
+		// of an initialiser differs then (resolver), so nothing is shared.
+		in.Carries, in.read = false, nil
+		return selectReached(in)
+	}
 	for at, p := range s.picks {
 		t := in.Map.Tests[at]
 		p.Package, p.Name, p.Millis = t.Package, t.Name, t.Millis
@@ -753,67 +987,311 @@ func selectReached(in Input) (Plan, map[string]bool) {
 		plan.Stead()
 		plan.Mode = ModeFull
 	}
-	reached := map[string]bool{}
-	for _, set := range []map[int]bool{s.codeReached, s.staleReached} {
-		for at := range set {
-			reached[in.Map.Tests[at].ID()] = true
+	return plan, func() map[string]bool {
+		reached := map[string]bool{}
+		for _, set := range []map[int]bool{s.codeReached, s.older().codeReached} {
+			for at := range set {
+				reached[in.Map.Tests[at].ID()] = true
+			}
 		}
+		return reached
 	}
-	return plan, reached
 }
 
 // stale picks the tests whose record is older than the code they now run:
 // those the files of Input.Since reach by the rules of a change (FullRun,
 // Tooling and the module files left out: they decide how every test runs,
-// not what one executes). Such a test is picked for that only where a file
+// not what one executes). A file of the change among them is judged from
+// the map's commit already, what landed in it with the change, unless the
+// change was judged by what it did to the file alone (landedOf, readKeyReach), or took
+// something of the file back (takenBack): then the file reaches them by what
+// landed in it, from the map's commit to the change's base, but one that is
+// back as a whole reaches none (stillLanded). All of them are
+// picked where the change takes something back of a file that is no test file
+// (takesBack), and those that the code of the files left out else reaches
+// are among them then. Else such a test is picked for that only where a file
 // of the change says what no record can answer: a migration, a fixture or
 // the roles (dbKind), which reach a test by what its record says it used of
-// its database (but at the level stale=came), or a file in or under a
-// package that came after the map's commit, which no record knows; a file
-// of the change that picks one is reached. Which records are old is judged
-// at every rule's widest level. For any other file of the change an older
-// record is trusted as it stands: its test runs where the record reaches
-// the file by the rules of a change, as every test does, and that its
-// binary links the file's package picks it no more (in a large workspace an end-to-end binary
-// links nearly every package). What such a record misses is named after the
+// its database, where the test's code can come to a use of what the file
+// touches now or to code that the change changes too, or does not say whether
+// it can (olduse.go; but at the level stale=came), a file of the task runner whose
+// targets run as before (asBefore; one that is not the module's own, where a
+// recorded test opened it; toldSince asks the other files a test opened), where
+// the test's code may open it (inputuse.go), or a
+// data file that a test file of the test's package embeds (pickTestEmbedded),
+// which reach a test by what its record says it opened, or a file in or under a
+// package that came after the map's commit, which no record knows: one that no
+// recorded test of another package links and of which the repository held no Go
+// file that the tests are built with but test files at the map's commit
+// (heldGo), and holds one now; and a keyed file of which such a
+// package, or a function that a landing added to another, names a changed
+// key (namedSince), or of which a key came or went, or which a landing changed
+// too, for the tests that read it and may ask for that (keysSince; but at the level stale=came). A file of the
+// change that picks one is reached. Which records are old is judged at every rule's
+// widest level. For any other file of the change an older record is trusted
+// as it stands: its test runs where the record reaches the file by the rules
+// of a change, as every test does, and that its binary links the file's
+// package picks it no more (in a large workspace an end-to-end binary links
+// nearly every package). What such a record misses is named after the
 // landing: a recording of every test after every push to the trunk, held
 // against what the gate selected (testimpact backstop -selections), names a
 // failed test the selection left out.
+//
+// The members of a type that went with the change (GoChange.Gone) are
+// followed by name to these tests, and to no other: whether one can have
+// held a value of the type, an old record does not say. So are the
+// declarations that the change changed since its base (changedSince).
+//
+// Which records are old is read only where one of these rules asks for it
+// (selection.older).
 func (s *selection) stale(changes []Change, plan *Plan) {
+	came := s.cameSince()
+	s.staleDropped = map[int]bool{}
+	// What follows repeats what the stale pass picked: whether a rule other
+	// than the database's picked a test there is in its own record
+	// (codeReached), so these picks are none such here.
+	s.inDB = true
+	defer func() { s.inDB = false }()
+	reached := map[string]bool{}
+	// pickStale picks the test at place at and, the first time it does,
+	// keeps with the pick every reason the files since the map's commit
+	// gave it (Pick.Stale): those reasons do not change from one pick to
+	// the next.
+	merged := map[int]bool{}
+	pickStale := func(at int, reason string) bool {
+		if !s.pick(at, reason) {
+			return false
+		}
+		if !merged[at] {
+			merged[at] = true
+			p, old := s.picks[at], s.older()
+			for _, inner := range old.picks[at].All {
+				p.Stale = append(p.Stale, s.intern(old.texts[inner]))
+			}
+		}
+		return true
+	}
+	stale := sync.OnceValue(func() []int { return slices.Sorted(maps.Keys(s.older().picks)) })
+	// pickOlder picks, for a changed file, those of the tests with an older
+	// record of which does says what the change does that no record can answer.
+	// Where it says so of no recorded test at all, nothing is read.
+	pickOlder := func(file string, does func(at int) string) {
+		if !s.anyHeld(func(at int) bool { return does(at) != "" }) {
+			return
+		}
+		old := s.older()
+		for _, at := range stale() {
+			if does := does(at); does != "" {
+				reached[file] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change "+does) || reached[file]
+			}
+		}
+		// The tests a stand-in answered for in the stale pass, which it would
+		// have picked otherwise: those this rule would then have picked here
+		// are the ones the stand-in answered for in this plan, but for those
+		// it picks (Plan.SeedDropped).
+		for at := range old.dropped {
+			if does(at) != "" {
+				s.staleDropped[at] = true
+			}
+		}
+	}
+	// ask is pickOlder for a file that the change touches and the tests that of
+	// takes; why says what of the file no record can answer.
+	ask := func(file, why string, of func(at int) bool) {
+		does := "touches " + file + why
+		pickOlder(file, func(at int) string {
+			if !of(at) {
+				return ""
+			}
+			return does
+		})
+	}
+	every := func(int) bool { return true }
+	for _, c := range changes {
+		if s.takesBack(c) {
+			// An older record says what the test executed before the landing
+			// that is taken back, and not whether it comes to that by now.
+			does := "takes back " + s.takenBack(c.Path)
+			pickOlder(c.Path, func(int) string { return does })
+			continue
+		}
+		if s.in.Config.dbKind(c.Path) != "" && s.narrowed(RuleStale, levelCame) {
+			// At the level stale=came an older record is trusted for a
+			// migration, a fixture or the roles as for any other file that
+			// lies in no package that came after the map's commit.
+			continue
+		}
+		if s.in.Config.dbKind(c.Path) != "" {
+			// A migration or a fixture reaches a test by what its record
+			// says it used of its database (dbuse.go), and lies in no
+			// package. What the test may use now its code says (olduse.go).
+			pickOlder(c.Path, func(at int) string {
+				now := s.usesNow(c)[at]
+				if now == "" {
+					return ""
+				}
+				return "touches " + c.Path + ", which reaches a test by what its record says it used of its database, and " + now
+			})
+			continue
+		}
+		if s.asBefore[c.Path] && (len(s.ix.readers[c.Path]) > 0 || s.in.Config.ProjectOf(c.Path, s.in.Map.Module) != "") {
+			// A file of the task runner that runs no test by itself, for the
+			// targets run as before, reaches the tests that opened it, and
+			// an older record does not say what the test opens now. At
+			// stale=came too: any other change of the file runs every test.
+			// But nx.json, and the file of a project the module is none of,
+			// are of every module: where no recorded test of this one opened
+			// the file, an older record is trusted as for any other.
+			// What the test may open now its code says (inputuse.go).
+			pickOlder(c.Path, func(at int) string {
+				now := s.opensNow(c.Path)[at]
+				if now == "" {
+					return ""
+				}
+				return "touches " + c.Path + ", which reaches a test by what its record says it opened, and " + now
+			})
+			continue
+		}
+		// A file in or under a package that came after the map's commit is
+		// code no record knows: only a test whose code changed since can run
+		// it. A package the map knows is answered by the records themselves.
+		for dir := path.Dir(c.Path); dir != "." && dir != "/"; dir = path.Dir(dir) {
+			if came[dir] {
+				ask(c.Path, " in "+dir+", a package that came after the map's commit", func(at int) bool { return !s.foreignTestFile(c.Path, at) })
+				break
+			}
+		}
+		// So may such a package, or a function that landed since, ask for a
+		// changed key of a keyed file.
+		if asks := once(s, "asked for since", c, func() string { return s.namedSince(c.Path, came) }); asks != "" {
+			ask(c.Path, ", "+asks, every)
+		}
+		// Which test asks for a key is read off what its record says it
+		// executed, as what a test uses of its database is: at the same
+		// level an older record is trusted for a key that came or went.
+		if !s.narrowed(RuleStale, levelCame) {
+			asks, what := s.keysSince(c.Path), "came or went"
+			if len(asks) > 0 && !s.keysMoved(c.Path) {
+				what = "changed its value"
+			}
+			for _, why := range slices.Compact(slices.Sorted(maps.Values(asks))) {
+				ask(c.Path, ", which it read and of which a key "+what+": "+why, func(at int) bool { return asks[at] == why })
+			}
+		}
+		// So is which part of a proto file a test meets (meetProtos). Where each
+		// of the tests that are asked runs in any case, nothing is read.
+		if left := s.protoLeft[c.Path]; !s.narrowed(RuleStale, levelCame) {
+			ask(c.Path, ", in a part that the record does not show its test to meet: the test may come to that through a function its record does not hold", func(at int) bool { return left[at] != "" && s.picks[at] == nil })
+		}
+	}
+	// A data file that a test file embeds reaches the tests of the package that
+	// name the variable (pickTestEmbedded), and those that opened it, and an older
+	// record does not say what its test opens now. At stale=came too: where names
+	// do not tell who reads the variable, every test of the package runs. One file
+	// stands for all of the package.
+	for _, dir := range slices.Sorted(maps.Keys(s.testData)) {
+		ask(s.testData[dir], ", which reaches a test by what its record says it opened", func(at int) bool { return s.in.Map.Tests[at].Package == dir })
+	}
+	// Which code can have held a value of a type that went, and calls
+	// another type's method now, a record says that is no older than that
+	// code (GoChange.Gone). A test with an old one is reached by the name,
+	// as it is by that of a declaration that a landing brought. Nor does an old
+	// one say whether its test lists the methods of a type by now, or renders a
+	// template: a type that gained a method reaches it by its name, as any
+	// changed type does (gained).
+	if named := append(s.changedSince(changes), s.gone...); len(named)+len(s.gainers) > 0 && len(stale()) > 0 {
+		s.only = s.older().picks
+		for _, n := range named {
+			reached[n.file] = s.users(n.dir, n.pkg, n.names, n.members, n.file) || reached[n.file]
+		}
+		for _, n := range s.gainers {
+			reached[n.file] = s.users(n.dir, n.pkg, n.names, nil, n.file+" (a new method, which a test whose record is older than its code may see by now)") || reached[n.file]
+		}
+		s.only = nil
+	}
+	unreached := plan.Unreached[:0]
+	for _, file := range plan.Unreached {
+		if !reached[file] {
+			unreached = append(unreached, file)
+		}
+	}
+	plan.Unreached = unreached
+}
+
+// anyHeld reports whether of takes a recorded test that the tree under test
+// still has.
+func (s *selection) anyHeld(of func(at int) bool) bool {
+	for at, held := range s.held {
+		if held && of(at) {
+			return true
+		}
+	}
+	return false
+}
+
+// cameSince returns the directories of the Go packages that came after the
+// map's commit: a Go file that is no test file was added to the directory
+// since, or edited so that a build of the tests takes it, the map knows no test
+// of another package that links it, and the repository held no such file of it
+// at the map's commit that a build of the tests takes (heldGo). That the map does not know a package says nothing of
+// when it came: the map's packages are those the module's tests build with,
+// and a package of the repository that no test of the module builds with, as
+// an application package beside a library module, is one the map does not know
+// however long it stood. Nor does a package come with a test file: it is in no
+// binary but its own package's, so a directory of test files alone is no code
+// that a recorded test may run now. One that the map knows by its own tests
+// alone comes with its first other file. They are read once for a plan.
+func (s *selection) cameSince() map[string]bool {
+	if s.read.came != nil {
+		return s.read.came
+	}
+	came := map[string]bool{}
+	for _, c := range s.in.Since {
+		dir := path.Dir(c.Path)
+		if c.Status == 'D' || !strings.HasSuffix(c.Path, ".go") || packageTestFile(c.Path) || came[dir] || s.linkedByOthers(dir) {
+			continue
+		}
+		// An edit brings a package where a build takes the file since, which none did.
+		if (c.Status == 'A' || s.in.Config.somePass(c.Path, s.before(c.Path))) && !s.heldGo(dir) {
+			came[dir] = true
+		}
+	}
+	s.read.came = came
+	return came
+}
+
+// selectSince makes the selection of the stale pass: what the files since
+// the map's commit reach, by the rules of a change. It is the same at every
+// level of the plan (readSince).
+func (s *selection) selectSince(changes []Change, landings map[string]*landing) *selection {
 	touched := map[string]bool{}
 	for _, c := range changes {
 		touched[c.Path] = true
 	}
-	old := &selection{
-		in: s.in, ix: s.ix, head: s.head, picks: map[int]*Pick{}, place: s.place, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{}, start: s.start,
-		codeReached: map[int]bool{}, dropped: map[int]bool{},
-	}
+	old := s.read.selection(s.in)
+	old.landings, old.sinceBase = landings, true
 	// A record is older than its code by the function, as before: which
 	// tests the landings since the map reach is not narrowed by blocks, nor
 	// by levels.
 	old.in.Blocks = false
 	old.in.Levels = Levels{}
-	since := append([]Change(nil), s.in.Since...)
+	since := s.stillLanded()
 	sort.Slice(since, func(i, j int) bool { return since[i].Path < since[j].Path })
-	// came are the directories of Go packages the map does not know and
-	// that came after its commit.
-	came := map[string]bool{}
 	var scratch Plan
+	back := slices.ContainsFunc(changes, s.takesBack)
 	for _, c := range since {
-		if dir := path.Dir(c.Path); c.Status == 'A' && strings.HasSuffix(c.Path, ".go") && len(s.ix.linkers[dir]) == 0 {
-			if _, known := s.in.Map.Packages[dir]; !known {
-				came[dir] = true
-			}
-		}
-		if touched[c.Path] {
-			// The change's own file, judged from the map's commit already.
+		if touched[c.Path] && landings[c.Path] == nil && s.takenBack(c.Path) == "" && (!s.twice[c.Path] || s.keyedEntry(c.Path) == nil) {
+			// The change's own file, judged from the map's commit already,
+			// what landed in it with the change. One the change judged by
+			// what it did to it alone (landedOf, readKeyReach) is judged
+			// here by what landed in it.
 			continue
 		}
 		if tool, ok := s.in.Config.toolOf(c.Path); ok {
 			old.pickFuncs(s.ix.packageFuncs(tool.Package), func(string) string { return "executed the package " + tool.Package + ", and " + c.Path + " changed" })
 			continue
 		}
-		if _, ok := s.in.Config.FullRule(c.Path); ok || s.in.Config.IsProjectFile(c.Path) || s.unlisted(c.Path) {
+		if !back && s.forEveryTest(c.Path) {
 			continue
 		}
 		full := len(scratch.Full)
@@ -829,103 +1307,48 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	// Seed's stand-in of the landings since the map is chosen once their
 	// every other rule, and the change's, has picked.
 	old.resolveSeeds(func(at int) bool { return s.codeReached[at] || old.codeReached[at] }, &scratch)
-	s.staleReached, s.staleStandIns = old.codeReached, old.standIns
-	if len(old.picks) == 0 {
-		return
-	}
-	stale := make([]int, 0, len(old.picks))
-	for at := range old.picks {
-		stale = append(stale, at)
-	}
-	sort.Ints(stale)
-	// dropped are the tests a stand-in answered for in the stale pass, which
-	// it would have picked otherwise: those the rules below would then have
-	// picked here are the ones the stand-in answered for in this plan
-	// (Plan.SeedDropped).
-	var dropped []int
-	for at := range old.dropped {
-		if _, picked := old.picks[at]; !picked {
-			dropped = append(dropped, at)
-		}
-	}
-	sort.Ints(dropped)
-	s.staleDropped = map[int]bool{}
-	relay := func(cond func(at int) bool) {
-		for _, at := range dropped {
-			if cond(at) {
-				s.staleDropped[at] = true
+	return old
+}
+
+// linkedByOthers reports whether a recorded test of another package than the
+// one in dir links it.
+func (s *selection) linkedByOthers(dir string) bool {
+	return slices.ContainsFunc(s.ix.linkers[dir], func(at int) bool { return s.in.Map.Tests[at].Package != dir })
+}
+
+// heldGo reports whether the map's commit has a Go file, test files left
+// out, directly in dir (Source.Old): one the tree under test still has, or
+// one a change since the map's commit (Input.Since, Input.Changes) removed.
+// A file either marks as added since the map's commit is not read, as the
+// map's commit has none such: for a package whose every file came, nothing
+// is. A directory that held only test files at the map's commit, or beside
+// them only files that no build of the tests takes (Config.somePass), as a
+// program that generates code, held no package another could import, and
+// held no Go file here.
+func (s *selection) heldGo(dir string) bool {
+	added := map[string]bool{}
+	files := slices.Clone(s.in.Source.GoFiles(dir))
+	for _, list := range [][]Change{s.in.Since, s.in.Changes} {
+		for _, c := range list {
+			if path.Dir(c.Path) != dir {
+				continue
 			}
-		}
-	}
-	// The plan says why the tests the stale pass's stand-in answered for
-	// are not stale, where it leaves one out (seedAnswers): its own notes
-	// are the scratch's.
-	s.staleAnswered = old.answered
-	// What follows repeats what the stale pass picked: whether a rule other
-	// than the database's picked a test there is in its own record
-	// (staleReached), so these picks are none such here.
-	s.inDB = true
-	defer func() { s.inDB = false }()
-	reached := map[string]bool{}
-	// pickStale picks the test at place at and, the first time it does,
-	// keeps with the pick every reason the files since the map's commit
-	// gave it (Pick.Stale): those reasons do not change from one pick to
-	// the next.
-	merged := map[int]bool{}
-	pickStale := func(at int, reason string) bool {
-		if !s.pick(at, reason) {
-			return false
-		}
-		if !merged[at] {
-			merged[at] = true
-			p := s.picks[at]
-			for _, inner := range old.picks[at].All {
-				p.Stale = append(p.Stale, s.intern(old.texts[inner]))
+			if c.Status == 'A' {
+				added[c.Path] = true
 			}
+			files = append(files, c.Path)
 		}
-		return true
 	}
-	for _, c := range changes {
-		if s.in.Config.dbKind(c.Path) != "" && s.narrowed(RuleStale, levelCame) {
-			// At the level stale=came an older record is trusted for a
-			// migration, a fixture or the roles as for any other file that
-			// lies in no package that came after the map's commit.
+	slices.Sort(files)
+	for _, file := range slices.Compact(files) {
+		if !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") || added[file] {
 			continue
 		}
-		if s.in.Config.dbKind(c.Path) != "" {
-			// A migration or a fixture reaches a test by what its record
-			// says it used of its database (dbuse.go), and lies in no
-			// package: an older record says nothing of what the test uses
-			// now.
-			for _, at := range stale {
-				reached[c.Path] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+c.Path+", which reaches a test by what its record says it used of its database") || reached[c.Path]
-			}
-			relay(func(int) bool { return true })
-			continue
-		}
-		// A file in or under a package that came after the map's commit is
-		// code no record knows: only a test whose code changed since can run
-		// it. A package the map knows is answered by the records themselves.
-		for dir := path.Dir(c.Path); dir != "." && dir != "/"; dir = path.Dir(dir) {
-			if came[dir] {
-				for _, at := range stale {
-					if s.foreignTestFile(c.Path, at) {
-						continue
-					}
-					reached[c.Path] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change touches "+c.Path+" in "+dir+", a package that came after the map's commit") || reached[c.Path]
-				}
-				relay(func(at int) bool { return !s.foreignTestFile(c.Path, at) })
-				break
-			}
+		if src := s.in.Source.Old(file); src != nil && s.in.Config.somePass(file, src) {
+			return true
 		}
 	}
-	unreached := plan.Unreached[:0]
-	for _, file := range plan.Unreached {
-		if !reached[file] {
-			unreached = append(unreached, file)
-		}
-	}
-	plan.Unreached = unreached
+	return false
 }
 
 // foreignTestFile reports whether file is a test file that the binary of
@@ -966,23 +1389,31 @@ func (p *Plan) Stead() {
 // out, testdata and those whose name starts with "." or "_", and not itself
 // so named (go help packages, go help test).
 func packageTestFile(file string) bool {
-	if !strings.HasSuffix(file, "_test.go") {
-		return false
-	}
-	for _, part := range strings.Split(file, "/") {
-		if part == "testdata" || strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_") {
-			return false
-		}
-	}
-	return true
+	return strings.HasSuffix(file, "_test.go") && !unbuilt(file)
 }
+
+// unbuilt reports whether the go command builds file into no package: one in a
+// directory testdata, or named, or in a directory named, with a leading "." or
+// "_" (go help packages). Its use only what reads it as text knows.
+func unbuilt(file string) bool {
+	return slices.ContainsFunc(strings.Split(file, "/"), func(part string) bool {
+		return part == "testdata" || strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_")
+	})
+}
+
+// PackageTestFile reports whether the go command builds file into the test
+// binary of its package, by the file's path alone.
+func PackageTestFile(file string) bool { return packageTestFile(file) }
 
 // pick selects the recorded test at place at, if the tree under test still
 // has it, and reports whether it does. While a narrower level withholds a
 // pick (withhold) it selects nothing and reports false, and the test still
 // counts as reached by code.
 func (s *selection) pick(at int, reason string) bool {
-	if !s.head[s.in.Map.Tests[at].ID()] {
+	if !s.held[at] || s.only != nil && s.only[at] == nil {
+		return false
+	}
+	if s.within != nil && !s.reads(at) {
 		return false
 	}
 	if !s.inDB {
@@ -1042,6 +1473,14 @@ func (s *selection) pickFuncs(funcs []int, reason func(key string) string) bool 
 // executes only sometimes reaches every test that executed its package;
 // at the level sometimes=function, only the tests that executed it.
 func (s *selection) pickKey(key, reason string) bool {
+	return s.pickKeyAs(key, reason, show(key)+" changed, which a test executes in one run and not in another")
+}
+
+// pickKeyAs is pickKey where what reaches the function is not that it
+// changed: spread words, after "executed the package <dir>, and ", why a
+// function executed only sometimes reaches its package. It picks what
+// pickKey picks.
+func (s *selection) pickKeyAs(key, reason, spread string) bool {
 	at, ok := s.ix.place[key]
 	if !ok {
 		return false
@@ -1051,9 +1490,11 @@ func (s *selection) pickKey(key, reason string) bool {
 		file, _ := splitKey(key)
 		dir := path.Dir(file)
 		spread := func() bool {
-			return s.pickFuncs(s.ix.byDir[dir], func(string) string {
-				return "executed the package " + dir + ", and " + show(key) + " changed, which a test executes in one run and not in another"
-			})
+			why, any := "executed the package "+dir+", and "+spread, false
+			for _, at := range s.ix.testsOf(dir) {
+				any = s.pick(at, why) || any
+			}
+			return any
 		}
 		if s.narrowed(RuleSometimes, levelFunction) {
 			s.withhold(spread)
@@ -1084,14 +1525,6 @@ func (s *selection) withhold(widest func() bool) {
 	s.withholding = was
 }
 
-// sharers returns the functions whose tests stand on a Share's state.
-func (s *selection) sharers(share Share) []int {
-	if at, ok := s.ix.place[share.Entry]; ok && len(s.ix.byFunc[at]) > 0 {
-		return []int{at}
-	}
-	return s.ix.packageFuncs(share.Package)
-}
-
 // pickPackage selects every test of the tree under test in a package.
 func (s *selection) pickPackage(dir, reason string) bool {
 	picked := false
@@ -1101,29 +1534,36 @@ func (s *selection) pickPackage(dir, reason string) bool {
 		}
 	}
 	// Tests the map does not hold are picked already (extra).
-	return picked || len(s.in.Tests[dir]) > 0
+	return picked || s.within == nil && len(s.in.Tests[dir]) > 0
 }
 
 // unlisted reports whether a changed file runs every test because no rule
 // of the config says what it reaches (OtherFilesFull): it is no Go file
 // and no module's go.mod or go.sum, lies outside the planned module, and
-// is no quiet file, no file of typed queries or of their generator, no
-// proto file, no project file, no file of the database in a map that holds
-// a catalog to judge it by, and no file a package embeds. The callers read
-// the tools and the rules of every test before. A script a test opens may
-// still decide how every test runs, so a reader does not answer for it.
+// is no quiet file, no file of typed queries or of their generator
+// (sqlcListed), no proto file code is generated from (ProtoSource), no
+// project file, no file of the database in a map that holds a catalog to
+// judge it by, no file a package embeds, and none that a rule marked Once
+// lists and another run of the change answers for (Config.Spared).
+// The callers read the tools and the rules of every test before. A script
+// a test opens may still decide how every test runs, so a reader does not
+// answer for it.
 func (s *selection) unlisted(file string) bool {
 	cfg := s.in.Config
 	if !cfg.otherFilesFull() || strings.HasSuffix(file, ".go") || moduleFile(file) || strings.HasPrefix(file, s.in.Map.Module+"/") {
 		return false
 	}
-	if anyMatches(cfg.Quiet, file) || cfg.queryFile(file) || strings.HasSuffix(file, ".proto") || cfg.IsProjectFile(file) {
+	if anyMatches(cfg.Quiet, file) || cfg.queryFile(file) || cfg.ProtoSource(file) || cfg.IsProjectFile(file) {
 		return false
 	}
-	if _, ok := cfg.sqlcConfig(file); ok {
+	if cfg.Spared(s.in.Proven, file) || cfg.gateAlone(file, true) {
+		// A rule of every test lists it, and everyTest left it out.
 		return false
 	}
-	if cfg.dbKind(file) != "" && s.in.Map.Catalog != nil {
+	if _, ok := cfg.sqlcConfig(file); ok || s.sqlcListed(file) {
+		return false
+	}
+	if cfg.dbKind(file) != "" && s.in.Map.catalogOf(cfg.dbOf(file)) != nil {
 		return false
 	}
 	if len(s.ix.embeds(file)) > 0 {
@@ -1140,9 +1580,13 @@ func (s *selection) unlisted(file string) bool {
 // change applies the rules to one changed file and reports whether it
 // reached a test.
 func (s *selection) change(c Change, plan *Plan) bool {
+	c = s.asSince(c)
 	reached := false
 	for _, at := range s.ix.readers[c.Path] {
 		reached = s.pick(at, s.ix.opened(at, c.Path)+", which changed") || reached
+	}
+	if s.asBefore[c.Path] {
+		reached = s.toldSince(c) || reached
 	}
 	if c.Status != 'M' {
 		// A test that listed a directory finds what was added to it or
@@ -1163,40 +1607,44 @@ func (s *selection) change(c Change, plan *Plan) bool {
 	dbReached, handled := s.dbChange(c, plan)
 	s.inDB = false
 	reached = reached || dbReached
+	// What sqlc generates from the file (sqlc.go), a migration that is
+	// also a schema file of the typed queries among them: the database's
+	// rules do not judge generated code.
+	reached = s.typedQueries(c, plan) || reached
 	if handled {
 		// A migration, a fixture or the roles, in a map whose tests make
-		// their databases from the files: the database's rules stand for
-		// the file's every reach.
+		// their databases from the files, or whose filesMap is exclusive:
+		// the database's rules stand for the file's every reach.
 		return reached
 	}
 
 	dir := path.Dir(c.Path)
 	inModule := strings.HasPrefix(c.Path, s.in.Map.Module+"/")
+	// judged is set where the rule of the file's kind knows whom it reaches,
+	// and that may be nobody.
+	judged := false
 	switch {
 	case strings.HasSuffix(c.Path, "_test.go"):
 		if inModule {
 			reached = s.testFile(c) || reached
 		}
+		reached = s.listImports(c) || reached
 	case strings.HasSuffix(c.Path, ".go"):
 		reached = s.goFile(c) || reached
+		reached = s.startOrder(c) || reached
+		reached = s.listImports(c) || reached
 		reached = s.sharedFile(c) || reached
-	case s.in.Config.queryFile(c.Path):
-		reached = s.queryFile(c) || reached
-	case strings.HasSuffix(c.Path, ".proto"):
-		reached = s.protoFile(c, plan) || reached
-	default:
-		if gen, ok := s.in.Config.sqlcConfig(c.Path); ok {
-			reached = s.pickFuncs(s.ix.byDir[gen], func(string) string {
-				return "executed a typed query of " + gen + ", generated by " + c.Path + ", which changed"
-			}) || reached
-		}
+	case s.in.Config.ProtoSource(c.Path):
+		var picked bool
+		picked, judged = s.protoFile(c, plan)
+		reached = picked || reached
 	}
 
-	// A package may embed any file, a Go file among them.
+	// A package may embed any file, a Go file among them. The tests that
+	// can read it are those that executed a reader of the variable that
+	// takes it, where the package's source shows them (pickEmbedded).
 	for _, embedder := range s.ix.embeds(c.Path) {
-		reached = s.pickFuncs(s.ix.packageFuncs(embedder), func(string) string {
-			return "executed the package " + embedder + ", one of whose //go:embed patterns takes " + c.Path + ", which changed"
-		}) || reached
+		reached = s.pickEmbedded(embedder, c, "executed the package "+embedder+", one of whose //go:embed patterns takes "+c.Path+", which changed") || reached
 	}
 	// The nearest directory a package embeds from answers for a new one
 	// below it: an embed pattern takes whole trees.
@@ -1208,15 +1656,19 @@ func (s *selection) change(c Change, plan *Plan) bool {
 			if strings.HasSuffix(c.Path, ".go") && in == embedder && !slices.Contains(s.in.Map.Packages[embedder].Embeds, c.Path) {
 				continue
 			}
-			reached = s.pickFuncs(s.ix.packageFuncs(embedder), func(string) string {
-				return "executed the package " + embedder + ", which embeds from " + in + "/, under which " + c.Path + " changed"
-			}) || reached
+			reached = s.pickEmbedded(embedder, c, "executed the package "+embedder+", which embeds from "+in+"/, under which "+c.Path+" changed") || reached
 		}
 		if len(embedders) > 0 {
 			break
 		}
 	}
-	if !strings.HasSuffix(c.Path, ".go") && inModule && !reached && !s.in.Map.Imported && !moduleFile(c.Path) {
+	// A project file of the module, or under a rule of every test, gets here
+	// only where its targets run as before (asBefore), where another run of the
+	// change answers for it (Input.Proven), or where the gate alone reads it
+	// (Rule.GateOnly). Outside testdata it is the task runner's and no test
+	// data: it reaches the tests that opened it alone.
+	projectFile := s.in.Config.IsProjectFile(c.Path) && !inTestdata(c.Path)
+	if !strings.HasSuffix(c.Path, ".go") && inModule && !reached && !judged && !s.in.Map.Imported && !moduleFile(c.Path) && !projectFile {
 		// A file under a test package that no recorded test opened: test
 		// data the recording could not attribute, or new. Not for an
 		// imported map (Map.Imported): its tests' own files are not Go's
@@ -1226,6 +1678,30 @@ func (s *selection) change(c Change, plan *Plan) bool {
 		}
 	}
 	return reached
+}
+
+// commentsOnly reports whether a changed file is a Go file of a package
+// whose two versions differ in comments and spacing alone (CommentsOnly):
+// the go command builds the same code from both, so a rule of every test
+// (Config.FullRun), which stands for what the file's code decides, does
+// not take it. It is judged as any file is: it reaches the tests that
+// opened it, and the packages that embed it. A test file is left out, for
+// the go command reads the output comment of an example as the test's
+// assertion; and so is a file the go command builds into no package (in
+// testdata, or named, or in a directory named, with a leading "." or
+// "_"), whose use only what reads it as text knows. A file a landing changed
+// too has to be only comments apart from the change's base as well: code
+// that the change takes back to the text of the map's commit is code it
+// changed, and a test the landing edited with it may now fail.
+func (s *selection) commentsOnly(c Change) bool {
+	if c.Status != 'M' || !strings.HasSuffix(c.Path, ".go") || strings.HasSuffix(c.Path, "_test.go") || unbuilt(c.Path) {
+		return false
+	}
+	updated := s.in.Source.New(c.Path)
+	if s.twice[c.Path] && !CommentsOnly(s.in.Source.(BaseSource).Base(c.Path), updated) {
+		return false
+	}
+	return CommentsOnly(s.in.Source.Old(c.Path), updated)
 }
 
 // testPackageOf returns the nearest directory at or above dir, inside the
@@ -1240,35 +1716,130 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 }
 
 // testFile: a changed test file of the module. Where only test functions
-// changed, those tests run; anything else in the file (a helper, TestMain,
-// a declaration, an import that went, a directive) reaches every test of
-// its package.
+// changed, those tests run, and those that start one of them in a child
+// process (startsTests). Anything else in the file (a helper, TestMain,
+// a declaration, an import that came or went, the package clause, a
+// directive) reaches the tests that name a changed declaration, directly or
+// through the package's other test-file declarations, where the package's
+// test files show them (testrefs.go), and every test of its package where
+// they do not. An example whose output comment changed what go test checks
+// of it runs too, though comments are no code otherwise (changedChecks). A
+// file that a landing changed too is held against the change's base as well:
+// what the change took back of it is as the map's commit has it.
 func (s *selection) testFile(c Change) bool {
+	change, _ := s.changeOf(c, false)
+	reached := s.testFileCode(c, change, false)
+	if s.againstBase(c.Path) {
+		status := once(s, "status since the base", c, func() byte { return became(s.from(c.Path, true), s.in.Source.New(c.Path)) })
+		reached = s.testFileCode(Change{Path: c.Path, Status: status}, s.ownChange(c.Path, nil), true) || reached
+	}
+	for _, name := range once(s, "checks", c, func() []string { return s.changedChecks(c) }) {
+		reached = s.pickTest(path.Dir(c.Path), name, "the output its example checks changed in "+c.Path) || reached
+	}
+	return reached
+}
+
+// changedChecks returns the examples of a changed test file whose output,
+// as go test checks it (exampleChecks), differs from the map's commit:
+// those go test runs in the tree under test and ran with another output or
+// did not run. One whose output comment went is no test any more, and has
+// nothing to run. Where a landing changed the file too, what the change did
+// to it counts: an output the change left as the base has it is the
+// landing's alone, and one it took back is not.
+func (s *selection) changedChecks(c Change) []string {
+	versions := s.former(c.Path)
+	was := exampleChecks(versions[len(versions)-1])
+	var names []string
+	for name, check := range exampleChecks(s.judged(c.Path)) {
+		if old, ok := was[name]; !ok || old != check {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// testFileCode: the code of a changed test file (testFile), which differs in
+// change from the map's commit's version or, with base set, from the one of the
+// change's base.
+func (s *selection) testFileCode(c Change, change GoChange, base bool) bool {
 	dir := path.Dir(c.Path)
-	updated := s.in.Source.New(c.Path)
-	change := DiffGo(s.in.Source.Old(c.Path), updated)
-	if change.Empty() {
+	head := once(s, fromBase("head", base), c, func() bool { return s.headChanged(c.Path, base) })
+	if change.Empty() && !head {
 		return false
 	}
-	onlyTests := !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0
+	onlyTests := !head && !change.File && len(change.Names)+len(change.Members)+len(change.Vars)+len(change.Imports) == 0 && !once(s, "starts tests", Change{Path: dir}, func() bool { return s.startsTests(dir) })
+	held := once(s, "functions", c, func() []string { return ParseFuncs(s.judged(c.Path)).Names() })
 	var changed []string
 	for _, fn := range append(append([]string(nil), change.Funcs...), change.Added...) {
 		switch {
 		case !isTestName(fn):
 			onlyTests = false
-		case updated != nil && funcIn(updated, fn):
+		case contains(held, fn):
 			changed = append(changed, fn)
 		}
 		// A test function the new tree no longer has is gone, not changed.
 	}
 	if !onlyTests {
-		return s.pickPackage(dir, "the test file "+c.Path+" of its package changed outside its test functions")
+		reached, why := s.testFileDecls(c, dir, base)
+		if why == "" && once(s, "takes a name", c, func() bool { return s.takesName(c, dir) }) {
+			why = "an import of it takes a name that the package declared, and what kept its text may read the import now"
+		}
+		if why == "" {
+			return reached
+		}
+		return s.pickPackage(dir, "the test file "+c.Path+" of its package changed outside its test functions: "+why)
 	}
 	reached := false
 	for _, name := range changed {
 		reached = s.pickTest(dir, name, "its test function changed in "+c.Path) || reached
 	}
 	return reached
+}
+
+// startsTests reports whether a test file of the package in dir holds the
+// flag by which a test may start another one, in a child process: what
+// changed in a test's own function reaches the one that starts it then.
+func (s *selection) startsTests(dir string) bool {
+	return slices.ContainsFunc(s.in.Source.TestFiles(dir), func(file string) bool {
+		return bytes.Contains(s.in.Source.New(file), []byte(startFlag))
+	})
+}
+
+// takesName reports whether an import that came to a changed test file takes
+// a name that the file held and its package declared at the map's commit
+// (importTakes).
+func (s *selection) takesName(c Change, dir string) bool {
+	was, had := readGo(s.in.Source.Old(c.Path), nil)
+	is, has := readGo(s.judged(c.Path), nil)
+	return had && has && slices.ContainsFunc(is.imports, func(spec string) bool {
+		return !slices.Contains(was.imports, spec) && importTakes(spec, was, s.resolver(dir, true), s.resolver(dir, false))
+	})
+}
+
+// headChanged reports whether the change took an import from a test file, or
+// moved the file to the other of its directory's two packages, its own and
+// the external test package. The test binary may link less then, and its
+// packages may start in another order: that reaches tests the file does not
+// hold, though nothing but test functions changed with it, or nothing at all
+// (changedTestDecls judges it). What the base of the change has already is of
+// the landing that wrote it, as for the file's code (goChange), and the
+// stale pass counts it. With base set, the file is compared from there.
+func (s *selection) headChanged(file string, base bool) bool {
+	old, updated := s.from(file, base), s.judged(file)
+	landed := old
+	if l := s.landedOf(file); l != nil && !s.sinceBase {
+		landed = l.src
+	}
+	if clause := clauseOf(updated); !bytes.Equal(clauseOf(old), clause) && !bytes.Equal(clauseOf(landed), clause) {
+		return true
+	}
+	before, _ := importSpecs(old)
+	held, _ := importSpecs(landed)
+	after, _ := importSpecs(updated)
+	return slices.ContainsFunc(before, func(spec importSpec) bool {
+		return importsPath(held, spec.path) && !importsPath(after, spec.path)
+	})
 }
 
 // pickTest selects one test of the tree under test by package and name. A
@@ -1303,6 +1874,26 @@ func (s *selection) pickStart(dir, reason string) bool {
 	return s.pickLinks(dir, reason)
 }
 
+// pickInitialisers is the startup rule for changed initialisers of
+// package-level variables that call or receive (GoChange.Live, Uses.Live):
+// where one is not pure in a version (impure says why), every test whose
+// binary links the package in dir (pickStart); where each is pure, one test
+// of each such binary when one may still fail at start (probe), else none.
+// A pure initialiser registers nothing and acts on no state but its
+// variable's value (pure.go): the tests that read the value are those that
+// executed a function that names the variable, which the rule of changed
+// declarations picks.
+func (s *selection) pickInitialisers(dir, reason, impure string, probe bool) bool {
+	switch {
+	case impure != "":
+		return s.pickStart(dir, reason+", and "+impure)
+	case probe:
+		return s.pickCheapest(dir, reason+": it is pure, so it registers nothing and acts alike in every test of the binary, where it may still fail at start: the cheapest test of its binary")
+	}
+	s.notes = append(s.notes, reason+": it is pure and cannot fail, so no test is picked for the start of the binaries that link "+dir)
+	return false
+}
+
 // isTestName reports whether name is that of a function go test runs by
 // name: a test, a fuzz target (its seed corpus) or an example. An example
 // runs only when it says what it prints (TestsOf); one that does not is
@@ -1320,10 +1911,6 @@ func isTestName(name string) bool {
 // by name.
 func IsTestName(name string) bool { return isTestName(name) && !strings.Contains(name, ".") }
 
-func funcIn(src []byte, name string) bool {
-	return contains(ParseFuncs(src).Names(), name)
-}
-
 func contains(values []string, value string) bool {
 	for _, v := range values {
 		if v == value {
@@ -1333,10 +1920,76 @@ func contains(values []string, value string) bool {
 	return false
 }
 
+// goChange is what a changed Go file differs in (diffGo), from the map's
+// commit to the tree under test; for one a landing changed too, between
+// the map's commit and the change's base, what the change itself did to it
+// (landedOf), and in the stale pass what landed in it, from the map's
+// commit to the base.
+func (s *selection) goChange(c Change, oldTypes, newTypes *typeResolver) GoChange {
+	old, updated := s.in.Source.Old(c.Path), s.judged(c.Path)
+	if l := s.landedOf(c.Path); l != nil && !s.sinceBase {
+		return diffGo(old, updated, oldTypes, newTypes, l.file)
+	}
+	return diffGo(old, updated, oldTypes, newTypes, nil)
+}
+
+// landedOf returns a Go file of the change that a landing changed too,
+// between the map's commit and the change's base, as the base has it; nil
+// where what the change did to it cannot be told, and the file is judged
+// from the map's commit as a whole: the base does not hold it or holds one
+// that does not parse, or the change from the base counts the file whole
+// (GoChange.File: a //go: directive, a build constraint, or an import that
+// may give a name of it another meaning, whose names are judged by its
+// package both at the map's commit and in the tree under test). The records
+// are of the map's commit, and the change is judged from there, but only in
+// what it touched: a function or a declaration it left as the base has it
+// is the landing's alone (diffGo). That landing's gate judged it, and it
+// marks the records older than their code, as it does in a file only the
+// landings touched (stale). The plan notes what the change left so.
+func (s *selection) landedOf(file string) *landing {
+	if !s.twice[file] {
+		return nil
+	}
+	if s.asked != nil {
+		*s.asked = append(*s.asked, file)
+	}
+	if l, read := s.landings[file]; read {
+		return l
+	}
+	found := keep(s, s.read.landings, file, func() landingRead { return s.readLanding(file) })
+	s.landings[file] = found.landing
+	if len(found.left) > 0 {
+		s.note(file + " changed before the change's base too: what the change left as the base has it (" + strings.Join(found.left, ", ") + ") landed there, and only marks the records older than their code")
+	}
+	return found.landing
+}
+
+// readLanding reads what landedOf returns, and what of the file is the
+// landing's alone, for its note.
+func (s *selection) readLanding(file string) landingRead {
+	src := s.in.Source.(BaseSource).Base(file)
+	if src == nil {
+		return landingRead{}
+	}
+	parsed, ok := readGo(src, nil)
+	if !ok {
+		return landingRead{}
+	}
+	updated := s.in.Source.New(file)
+	dir := path.Dir(file)
+	newTypes := s.resolver(dir, false)
+	for _, names := range []*typeResolver{s.resolver(dir, true), newTypes} {
+		if diffGo(src, updated, names, newTypes, nil).File {
+			return landingRead{}
+		}
+	}
+	return landingRead{landing: &landing{src: src, file: parsed}, left: landedOnly(s.in.Source.Old(file), updated, parsed)}
+}
+
 // goFile: a changed Go file that is no test file.
 func (s *selection) goFile(c Change) bool {
 	dir := path.Dir(c.Path)
-	change := diffGo(s.in.Source.Old(c.Path), s.in.Source.New(c.Path), s.resolver(dir, true), s.resolver(dir, false))
+	change, protos := s.changeOf(c, true)
 	if change.Empty() {
 		return false
 	}
@@ -1363,18 +2016,26 @@ func (s *selection) goFile(c Change) bool {
 	if change.InitChanged {
 		reached = s.initChange(c, change) || reached
 	}
-	if change.File && change.HasInit && !change.Directives {
-		// An import went or changed, or a new one takes a predeclared name
-		// or is a dot import, in a file with an init function: what the
-		// init function runs may differ, and a record carried after a
-		// narrowed landing (registryOnly) need not hold the init function.
+	if change.File && change.HasInit && !change.Directives && !change.Constraints {
+		// An import went or changed, or a new one takes a name of the package
+		// or a predeclared one or is a dot import, in a file with an init
+		// function: what the init function runs may differ, and a record
+		// carried after a narrowed landing (registryOnly) need not hold the
+		// init function.
 		reached = s.pickStart(dir, "its binary links the package "+dir+", whose file "+c.Path+" has an init function and an import that went, changed or takes a predeclared name") || reached
 	}
 	if change.Live {
-		reached = s.pickStart(dir, "its binary links the package "+dir+", and the initialiser of "+strings.Join(change.Vars, ", ")+" in "+c.Path+" changed or is new") || reached
+		how := " changed or is new"
+		if change.File && !change.Directives && !change.Constraints {
+			how = " changed, is new, or stands under an import that did"
+		}
+		reached = s.pickLive(dir, "its binary links the package "+dir+", and the initialiser of "+strings.Join(change.Vars, ", ")+" in "+c.Path+how, change.Impure, change.Probe, change.FromProto, protos) || reached
 	}
 	if change.Directives {
 		reached = s.pickStart(dir, "its binary links the package "+dir+", and a //go: directive of "+c.Path+" changed") || reached
+	}
+	if change.Constraints {
+		reached = s.pickStart(dir, "its binary links the package "+dir+", and a build constraint of "+c.Path+", or a comment that names one, changed") || reached
 	}
 	for _, imported := range change.Imports {
 		reached = s.newImport(c.Path, imported) || reached
@@ -1382,24 +2043,40 @@ func (s *selection) goFile(c Change) bool {
 	if len(change.Names)+len(change.Members) > 0 {
 		reached = s.users(dir, change.Package, change.Names, change.Members, c.Path) || reached
 	}
-	return reached
+	if len(change.Gone) > 0 {
+		s.gone = append(s.gone, changedNames{dir: dir, pkg: change.Package, file: c.Path, members: change.Gone})
+	}
+	return s.gained(dir, change.Package, change.Gained, c.Path) || reached
 }
 
 // sharedFile: a changed Go file that is part of what one test process
-// builds for the others (Shared), or of a package a test lost a function
-// of (Test.Lost).
+// builds for the others (Shared), of each share whose paths it is under and
+// whose builders may reach the change (reachesChange), or of a package a
+// test lost a function of (Test.Lost). What a builder meets is in no test's
+// record: the package's types are not asked here, so an exported method that
+// one of them gains is a change of it (GoChange.Gained).
 func (s *selection) sharedFile(c Change) bool {
-	if DiffGo(s.in.Source.Old(c.Path), s.in.Source.New(c.Path)).Empty() {
+	dir := path.Dir(c.Path)
+	shares, lost := s.in.Config.sharesOf(c.Path), s.ix.lost[dir]
+	if len(shares)+len(lost) == 0 {
+		return false
+	}
+	change, _ := s.changeOf(c, false)
+	if change.Empty() {
 		return false
 	}
 	reached := false
-	if share, ok := s.in.Config.sharedBy(c.Path); ok {
-		reached = s.pickFuncs(s.sharers(share), func(string) string {
-			return "executed the package " + share.Package + ", and " + c.Path + " changed: " + share.Why
-		})
+	for _, share := range shares {
+		// A change to the bodies of functions alone that no builder of the
+		// share reaches is judged as any Go file is (builders.go).
+		if ok, changed := s.reachesChange(share, c, change); !ok {
+			s.notes = append(s.notes, fmt.Sprintf("%s changed (%s): its builders reach none of the functions that changed (%s): the tests that stand on what they build are not picked for it",
+				c.Path, share.Why, strings.Join(changed, ", ")))
+			continue
+		}
+		reached = s.pickShared(share, c, change, c.Path+" changed") || reached
 	}
-	dir := path.Dir(c.Path)
-	for _, at := range s.ix.lost[dir] {
+	for _, at := range lost {
 		reached = s.pick(at, c.Path+" changed, in a package a function of which it executed and the tree no longer has under that name") || reached
 	}
 	return reached
@@ -1473,7 +2150,7 @@ func (s *selection) users(dir, pkg string, names, members []string, origin strin
 // any package that imports it through others.
 func (s *selection) usersOf(b batch) ([]batch, bool) {
 	what := strings.Join(append(sortedKeys(b.names), sortedKeys(b.members)...), ", ")
-	onlyDirect := s.narrowed(RuleDeclUses, levelDirect)
+	asks, onlyDirect := b.asks(), s.narrowed(RuleDeclUses, levelDirect)
 	direct := map[string]bool{b.dir: true}
 	for _, importer := range s.ix.importers[b.dir] {
 		direct[importer] = true
@@ -1487,6 +2164,10 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 	var next []batch
 	reached := false
 	for _, user := range scope {
+		if s.within != nil && !s.readable(user) {
+			// None of the tests the picks are held to runs code of it.
+			continue
+		}
 		names := b.names
 		if !direct[user] {
 			names = nil
@@ -1510,20 +2191,12 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 		if len(exported)+len(members) == 0 {
 			continue
 		}
-		files := s.in.Source.GoFiles(user)
-		if len(s.in.Tests[user]) > 0 {
-			files = append(files, s.in.Source.TestFiles(user)...)
-		}
 		// At the level declUses=direct, the declarations that name one are
 		// followed only to withhold what they reach.
 		follow := batch{dir: user, names: map[string]bool{}, origin: b.origin, withheld: b.withheld || onlyDirect}
-		for _, file := range files {
-			src := s.in.Source.New(file)
-			if src == nil || !mentions(src, exported, members) {
-				continue
-			}
-			uses, ok := findUses(src, s.in.Config.ModulePrefix+b.dir, b.pkg, user == b.dir, exported, members, s.structIn(b.dir, false))
-			if !ok {
+		for _, found := range s.usersIn(user, b, asks, exported, members) {
+			file, uses, protos := found.file, found.uses, found.protos
+			if !found.ok {
 				// A file that does not parse may name anything.
 				reached = s.pickFuncs(s.ix.byFile[file], func(key string) string {
 					return "executed " + show(key) + ", whose file does not parse and may use " + what + ", changed in " + b.origin
@@ -1531,6 +2204,10 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 				continue
 			}
 			why := ", which uses " + what + ", changed in " + b.origin
+			// A function that uses one did not change itself: the reason
+			// of its spread, where a test executes it only sometimes, says
+			// what it uses.
+			sometimes := ", which a test executes in one run and not in another, uses " + what + ", changed in " + b.origin
 			if strings.HasSuffix(file, "_test.go") {
 				decls, helper := len(uses.Decls) > 0, false
 				for _, fn := range uses.Funcs {
@@ -1555,7 +2232,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 				continue
 			}
 			for _, fn := range uses.Funcs {
-				reached = s.pickKey(FuncKey(file, fn), "executed "+file+" "+fn+why) || reached
+				reached = s.pickKeyAs(FuncKey(file, fn), "executed "+file+" "+fn+why, file+" "+fn+sometimes) || reached
 			}
 			if len(uses.Decls) == 0 {
 				continue
@@ -1573,7 +2250,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 			// runs at start: what those pick is withheld.
 			if uses.Vars {
 				vars := func() bool {
-					return s.pickKey(FuncKey(file, VarsFunc), "executed a function of a package-level variable of "+file+why)
+					return s.pickKeyAs(FuncKey(file, VarsFunc), "executed a function of a package-level variable of "+file+why, "a function of a package-level variable of "+file+sometimes)
 				}
 				if onlyDirect {
 					s.withhold(vars)
@@ -1583,7 +2260,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 			}
 			if uses.Live {
 				live := func() bool {
-					return s.pickStart(user, "its binary links the package "+user+", and the initialiser of a variable of "+file+" uses "+what+", changed in "+b.origin)
+					return s.pickLive(user, "its binary links the package "+user+", and the initialiser of a variable of "+file+" uses "+what+", changed in "+b.origin, uses.Impure, uses.Probe, uses.FromProto, protos)
 				}
 				if onlyDirect {
 					s.withhold(live)
@@ -1597,6 +2274,24 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 		}
 	}
 	return next, reached
+}
+
+// filesAtMap returns the Go files of the package in dir, or its test files,
+// that the map's commit may hold (Source.Old): those the tree under test
+// lists, and those that went since.
+func (s *selection) filesAtMap(dir string, tests bool) []string {
+	list := s.in.Source.GoFiles
+	if tests {
+		list = s.in.Source.TestFiles
+	}
+	files := slices.Clone(list(dir))
+	for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
+		if c.Status == 'D' && path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && strings.HasSuffix(c.Path, "_test.go") == tests {
+			files = append(files, c.Path)
+		}
+	}
+	slices.Sort(files)
+	return slices.Compact(files)
 }
 
 // structIn answers whether a name is a struct type the Go files of the
@@ -1619,7 +2314,7 @@ func (s *selection) structIn(dir string, old bool) func(string) bool {
 			for _, file := range s.in.Source.GoFiles(dir) {
 				files = append(files, read(file))
 			}
-			structs = structTypes(files)
+			structs = structTypes(files, s.read.syntax)
 			if s.structs == nil {
 				s.structs = map[string]map[string]bool{}
 			}
@@ -1632,26 +2327,130 @@ func (s *selection) structIn(dir string, old bool) func(string) bool {
 // resolver answers what inertStrict asks of the package in dir, in the
 // map's commit when old is true, else in the tree under test: each part is
 // read at its first question. The files are those the tree under test
-// lists, as for structIn.
+// lists, as for structIn. What a package outside the workspace imports of
+// others outside it is answered for too (packageAt).
 func (s *selection) resolver(dir string, old bool) *typeResolver {
-	prefix := s.in.Config.ModulePrefix
+	at := s.in.Config.PackageDir
+	if outsidePath(dir) {
+		at = s.packageAt
+	}
 	return &typeResolver{
-		prefix:   prefix,
+		carries:  s.in.Carries && !old,
+		syntax:   s.read.syntax,
+		dirOf:    at,
 		declares: s.declaredIn(dir, old),
 		structs:  s.structIn(dir, old),
 		clause: func(importPath string) string {
-			inner, ok := strings.CutPrefix(importPath, prefix)
+			inner, ok := at(importPath)
 			if !ok {
 				return ""
 			}
 			return s.clauseOf(inner, old)
 		},
 		importedStructs: func(importPath, name string) bool {
-			inner, ok := strings.CutPrefix(importPath, prefix)
+			inner, ok := at(importPath)
 			return ok && s.structIn(inner, old)(name)
 		},
+		gain: func(receiver, method string, pointer bool) string {
+			return s.methodGain(dir, receiver, method, pointer)
+		},
 		interfaces: s.interfacesIn(dir, old),
+		went:       s.wentFrom(dir),
+		constants: func(name string) bool {
+			return s.pureIn(dir, old).constants[name]
+		},
+		convertible: func(name string) bool {
+			return s.pureIn(dir, old).convertible[name]
+		},
+		typeNames: func(name string) bool {
+			return s.pureIn(dir, old).typeNames[name]
+		},
+		importedConstants: func(importPath, name string) bool {
+			inner, ok := at(importPath)
+			return ok && s.pureIn(inner, old).constants[name]
+		},
+		importedConvertible: func(importPath, name string) bool {
+			inner, ok := at(importPath)
+			return ok && s.pureIn(inner, old).convertible[name]
+		},
+		importedTypeNames: func(importPath, name string) bool {
+			inner, ok := at(importPath)
+			return ok && s.pureIn(inner, old).typeNames[name]
+		},
+		funcs: func(name string) (pureFunc, bool) {
+			return s.pureFuncIn(dir, old, name)
+		},
+		importedFuncs: func(importPath, name string) (pureFunc, bool) {
+			inner, ok := at(importPath)
+			if !ok {
+				return pureFunc{}, false
+			}
+			return s.pureFuncIn(inner, old, name)
+		},
+		vars: func(name string) (pureVar, bool) {
+			return s.pureVarIn(dir, old, name)
+		},
+		importedVars: func(importPath, name string) (pureVar, bool) {
+			inner, ok := at(importPath)
+			if !ok {
+				return pureVar{}, false
+			}
+			return s.pureVarIn(inner, old, name)
+		},
 	}
+}
+
+// pureVarIn returns the variable of that name the package in dir declares
+// once (pureNames), in the map's commit when old is true, else in the tree
+// under test, with the scope of its file in the same tree; false for any
+// other name.
+func (s *selection) pureVarIn(dir string, old bool, name string) (pureVar, bool) {
+	v, ok := s.pureIn(dir, old).vars[name]
+	if !ok {
+		return pureVar{}, false
+	}
+	known := s.resolver(dir, old)
+	scope := newInitScope(v.imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
+	return pureVar{packageVar: v, scope: scope, key: dir + " " + name}, true
+}
+
+// pureFuncIn returns the function of that name the package in dir
+// declares once (pureNames), in the map's commit when old is true, else in
+// the tree under test, with the scope of its file in the same tree; false
+// for any other name.
+func (s *selection) pureFuncIn(dir string, old bool, name string) (pureFunc, bool) {
+	fn, ok := s.pureIn(dir, old).funcs[name]
+	if !ok {
+		return pureFunc{}, false
+	}
+	known := s.resolver(dir, old)
+	scope := newInitScope(fn.imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
+	return pureFunc{decl: fn.decl, scope: scope, key: dir + " " + name}, true
+}
+
+// pureIn returns what a pure initialiser asks of the names the package in
+// dir declares (pureNames), in the map's commit when old is true, else in
+// the tree under test, read from its Go files and its test files at the
+// first question. The files are those the tree under test lists, as for
+// structIn.
+func (s *selection) pureIn(dir string, old bool) pureDecls {
+	key, read := "new "+dir, s.in.Source.New
+	if old {
+		key, read = "old "+dir, s.in.Source.Old
+	}
+	if decls, ok := s.pure[key]; ok {
+		return decls
+	}
+	var files [][]byte
+	for _, file := range append(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)...) {
+		files = append(files, read(file))
+	}
+	decls := pureNames(files, s.read.syntax)
+	if s.pure == nil {
+		s.pure = map[string]pureDecls{}
+	}
+	s.pure[key] = decls
+	return decls
 }
 
 // interfacesIn answers whether an interface type of the package in dir has
@@ -1702,17 +2501,44 @@ func (s *selection) readInterfaces(dir string, old bool, read func(string) []byt
 		}
 		files = append(files, src)
 	}
-	names, readable := interfaceMethods(files)
+	names, readable := interfaceMethods(files, s.read.syntax)
 	if !readable {
 		return nil
 	}
 	return names
 }
 
+// wentFrom answers whether a type went from the package in dir: a file that
+// changed since the map's commit, no test file, defined it there, and no
+// file of the tree under test, test files among them, declares its name. A
+// type that moved to another file of the package did not go, and none did
+// from a package that does not read whole (readInterfaces). Nor did a name
+// that such a file, one of another build, had as an alias: the type it stood
+// for may stay.
+func (s *selection) wentFrom(dir string) func(string) bool {
+	return func(name string) bool {
+		if s.interfacesIn(dir, false)("") || s.declaredIn(dir, false)(name) {
+			return false
+		}
+		went := false
+		for _, c := range append(slices.Clone(s.in.Changes), s.in.Since...) {
+			if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !strings.HasSuffix(c.Path, "_test.go") {
+				defined, declared := declaredTypes(s.in.Source.Old(c.Path), s.read.syntax)[name]
+				if declared && !defined {
+					return false
+				}
+				went = went || defined
+			}
+		}
+		return went
+	}
+}
+
 // declaredIn answers whether the package in dir declares a name at package
 // level in one of its files, test files among them, in the map's commit
-// when old is true, else in the tree under test. A file that does not
-// parse may declare any name.
+// when old is true, else in the tree under test. The map's commit has the
+// files too that the tree under test has no more (Changes, Since). A file
+// that does not parse may declare any name.
 func (s *selection) declaredIn(dir string, old bool) func(string) bool {
 	key, read := "new "+dir, s.in.Source.New
 	if old {
@@ -1722,12 +2548,20 @@ func (s *selection) declaredIn(dir string, old bool) func(string) bool {
 		names, ok := s.declared[key]
 		if !ok {
 			names = map[string]bool{}
-			for _, file := range append(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)...) {
+			files := append(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)...)
+			if old {
+				for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
+					if path.Dir(c.Path) == dir && strings.HasSuffix(c.Path, ".go") && !slices.Contains(files, c.Path) {
+						files = append(files, c.Path)
+					}
+				}
+			}
+			for _, file := range files {
 				src := read(file)
 				if src == nil {
 					continue
 				}
-				parsed, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+				parsed, err := s.read.syntax.parse(src)
 				if err != nil {
 					// The empty name stands for every name.
 					names[""] = true
@@ -1806,15 +2640,16 @@ func (s *selection) clauseOf(dir string, old bool) string {
 	return name
 }
 
-// mentions reports whether a file's text holds one of the names at all.
+// mentions reports whether a file's text holds one of the names at all, as
+// a word of its own.
 func mentions(src []byte, names, members map[string]bool) bool {
 	for name := range names {
-		if bytes.Contains(src, []byte(name)) {
+		if holdsWord(src, name) {
 			return true
 		}
 	}
 	for name := range members {
-		if bytes.Contains(src, []byte(name)) {
+		if holdsWord(src, name) {
 			return true
 		}
 	}
@@ -1830,40 +2665,11 @@ func sortedKeys(set map[string]bool) []string {
 	return keys
 }
 
-// queryFile: a changed file of typed queries. sqlc writes the queries of
-// <dir>/<Sqlc.Queries>/<name>.sql as methods of Queries in
-// <dir>/<Sqlc.Gen>/<name>.sql.go.
-func (s *selection) queryFile(c Change) bool {
-	gen := path.Dir(path.Dir(c.Path)) + "/" + s.in.Config.Generated.Sqlc.Gen + "/" + path.Base(c.Path) + ".go"
-	before, after := Queries(s.in.Source.Old(c.Path)), Queries(s.in.Source.New(c.Path))
-	if len(before) == 0 || len(after) == 0 {
-		return s.pickFuncs(s.ix.byFile[gen], func(key string) string {
-			return "executed " + show(key) + ", generated from " + c.Path + ", which was added, removed or emptied"
-		})
-	}
-	reached := false
-	for name, body := range before {
-		if after[name] != body {
-			reached = s.pickKey(FuncKey(gen, "Queries."+name), "executed the query "+name+" of "+c.Path+", which changed") || reached
-		}
-	}
-	return reached
-}
-
-// protoFile: a changed proto file reaches the tests that executed its
-// generated code, the registration every process runs left out, and the
-// tests that read its descriptor (descriptorReaders).
-func (s *selection) protoFile(c Change, plan *Plan) bool {
-	src := s.in.Source.New(c.Path)
-	if src == nil {
-		src = s.in.Source.Old(c.Path)
-	}
-	gen, pkg, ok := goPackage(src, s.in.Config.ModulePrefix)
-	if !ok {
-		plan.Full = append(plan.Full, c.Path+" changed: a proto file whose go_package names no directory of the workspace")
-		return true
-	}
-	base := strings.TrimSuffix(path.Base(c.Path), ".proto")
+// generatedFuncs are the recorded functions generated from a proto file into
+// the package gen and those under it, by their place in the map, the
+// registration every process runs left out.
+func (s *selection) generatedFuncs(file, gen string) []int {
+	base := strings.TrimSuffix(path.Base(file), ".proto")
 	var funcs []int
 	for at, key := range s.in.Map.Funcs {
 		file, fn := splitKey(key)
@@ -1879,61 +2685,7 @@ func (s *selection) protoFile(c Change, plan *Plan) bool {
 		}
 		funcs = append(funcs, at)
 	}
-	reached := s.pickFuncs(funcs, func(key string) string {
-		return "executed " + show(key) + ", generated from " + c.Path + ", which changed"
-	})
-	return s.descriptorReaders(c.Path, gen, pkg) || reached
-}
-
-// descriptorReaders: a test that reads what a proto file declares (its
-// messages and their fields, its services, methods and options) from the
-// file's descriptor executes no function of the generated code: the
-// descriptor is built when the process starts, and the test reads it
-// through the variable the generated code declares for it (DescriptorVars).
-// A contract test that holds a message to its fields is such a test. A test
-// function that names the variable is its reader; a test file that names it
-// anywhere else (a helper, a package-level variable) makes every test of
-// its package one. Only test files are read: the code that hands the
-// descriptor to a server when it starts is the registration every process
-// runs, and a test reaches a server's calls through the generated code it
-// executes.
-func (s *selection) descriptorReaders(file, gen, pkg string) bool {
-	names := map[string]bool{}
-	for _, name := range DescriptorVars(file) {
-		names[name] = true
-	}
-	dirs := make([]string, 0, len(s.in.Tests))
-	for dir := range s.in.Tests {
-		dirs = append(dirs, dir)
-	}
-	sort.Strings(dirs)
-	reached := false
-	for _, dir := range dirs {
-		for _, testFile := range s.in.Source.TestFiles(dir) {
-			src := s.in.Source.New(testFile)
-			if src == nil || !mentions(src, names, nil) {
-				continue
-			}
-			uses, ok := FindUses(src, s.in.Config.ModulePrefix+gen, pkg, false, names, nil)
-			if !ok {
-				// A file that does not parse may read anything.
-				reached = s.pickPackage(dir, "the test file "+testFile+" of its package does not parse and may read the descriptor of "+file+", which changed") || reached
-				continue
-			}
-			whole := len(uses.Decls) > 0
-			for _, fn := range uses.Funcs {
-				if !isTestName(fn) {
-					whole = true
-					continue
-				}
-				reached = s.pickTest(dir, fn, "its test function in "+testFile+" reads the descriptor of "+file+", which changed") || reached
-			}
-			if whole {
-				reached = s.pickPackage(dir, "the test file "+testFile+" of its package reads the descriptor of "+file+" outside its test functions, which changed") || reached
-			}
-		}
-	}
-	return reached
+	return funcs
 }
 
 // show words a function key for a reason: "<file> <function>".
@@ -1961,6 +2713,12 @@ func (p Plan) Print(w io.Writer) {
 		line("testimpact: %s: ALL %d tests run", p.Module, p.Tests)
 		for _, why := range p.Full {
 			line("  %s", why)
+		}
+		for _, note := range p.Notes {
+			// The others say how picks came to be, and there are none.
+			if ofAnotherRun(note) {
+				line("testimpact: %s", note)
+			}
 		}
 		p.printLevels(line)
 		return
@@ -2165,6 +2923,41 @@ func TestsOf(src []byte) []string {
 		names = append(names, fn.Name.Name)
 	}
 	return names
+}
+
+// exampleChecks returns, by function name, what go test checks of each
+// example of a test file that it runs: its output comment, as go test
+// compares it with what the example prints. go test reads the comment as
+// go/doc does (doc.Examples: the last comment of the body, when it starts
+// with "Output:" or "Unordered output:", its text as ast.CommentGroup.Text
+// gives it), and compares the two trimmed of the space around them, with
+// their lines sorted where the comment says the order does not count
+// (testing's InternalExample.processRunResult). So the space around the
+// output, the space at the end of its lines and the order of an unordered
+// one's lines change nothing go test checks; a space within a line, an
+// empty line between two, or whether the order counts do. nil where the
+// file is nil or does not parse.
+func exampleChecks(src []byte) map[string]string {
+	if src == nil {
+		return nil
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution|parser.ParseComments)
+	if err != nil {
+		return nil
+	}
+	checks := map[string]string{}
+	for _, example := range doc.Examples(file) {
+		if example.Output == "" && !example.EmptyOutput {
+			// go test compiles it and does not run it.
+			continue
+		}
+		want, kind := strings.TrimSpace(example.Output), "output"
+		if example.Unordered {
+			want, kind = strings.Join(slices.Sorted(strings.SplitSeq(want, "\n")), "\n"), "unordered output"
+		}
+		checks["Example"+example.Name] = kind + ":\n" + want
+	}
+	return checks
 }
 
 // printsOutput reports whether an example's body ends in a comment that

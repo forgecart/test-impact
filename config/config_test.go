@@ -46,15 +46,23 @@ module: {prefix: example.com/shop/}
 fullRun:
   - {path: ci/build.sh, why: "it builds every binary", selector: true}
   - {path: "**/Makefile", why: "a make file builds the tests", recordingOnly: true}
+  - {path: ci/gate/, why: "the gate", except: [doc.go, "*_test.go", "testdata/*.json"]}
+  - {path: ci/steps/, why: "the gate's steps", once: true, selector: true}
+  - {path: ci/gate.yml, why: "the gate's workflow", once: true, gateOnly: true}
 tooling:
   - {path: tools/gen/, package: tools/gen, why: "it generates code"}
 shared:
   - {paths: [testdata/seed*], package: kit/seed, entry: "kit/seed/seed.go#Load", builders: ["kit/seed/seed.go#Builder.Build"], why: "the seed rows"}
 registries:
   - {package: app/plugins, var: registry, writers: [Register], helpers: [mustAdd], readers: ["app/plugins/run.go#All"], why: "the plugins"}
+keyedEmbeds:
+  - {paths: [app/text/messages/], every: ["app/text/text.go#Catalog.Keys"], why: "the texts by key"}
 otherFiles: reached
 quiet: [docs/, "**/README.md"]
 build: {constraints: gate, cgo: true, tags: [integration]}
+variants:
+  - {name: proxy, tags: [viaproxy], env: [SHOP_TEST_PROXY_URL]}
+  - {name: replica-2, env: [SHOP_TEST_REPLICA]}
 generated:
   dirs: [gen]
   from: [api/]
@@ -95,14 +103,26 @@ record: {maxAutoLanes: 4}
 	if want := []testimpact.Rule{
 		{Pattern: "ci/build.sh", Why: "it builds every binary", Selector: true},
 		{Pattern: "**/Makefile", Why: "a make file builds the tests", RecordingOnly: true},
+		{Pattern: "ci/gate/", Why: "the gate", Except: []string{"doc.go", "*_test.go", "testdata/*.json"}},
+		{Pattern: "ci/steps/", Why: "the gate's steps", Once: true, Selector: true},
+		{Pattern: "ci/gate.yml", Why: "the gate's workflow", Once: true, GateOnly: true},
 	}; !reflect.DeepEqual(got.FullRun, want) {
 		t.Errorf("fullRun = %+v, want %+v", got.FullRun, want)
 	}
 	if want := (testimpact.BuildSettings{Constraints: testimpact.ConstraintsGate, Cgo: true, Tags: []string{"integration"}}); !reflect.DeepEqual(got.Build, want) {
 		t.Errorf("build = %+v, want %+v", got.Build, want)
 	}
+	if want := []testimpact.Variant{
+		{Name: "proxy", Tags: []string{"viaproxy"}, Env: []string{"SHOP_TEST_PROXY_URL"}},
+		{Name: "replica-2", Env: []string{"SHOP_TEST_REPLICA"}},
+	}; !reflect.DeepEqual(got.Variants, want) {
+		t.Errorf("variants = %+v, want %+v", got.Variants, want)
+	}
 	if len(got.Shared) != 1 || got.Shared[0].Entry != "kit/seed/seed.go#Load" || len(got.Registries) != 1 || got.Registries[0].Var != "registry" || len(got.Tooling) != 1 {
 		t.Errorf("shared %+v, registries %+v, tooling %+v", got.Shared, got.Registries, got.Tooling)
+	}
+	if want := []testimpact.KeyedEmbed{{Paths: []string{"app/text/messages/"}, Every: []string{"app/text/text.go#Catalog.Keys"}, Why: "the texts by key"}}; !reflect.DeepEqual(got.KeyedEmbeds, want) {
+		t.Errorf("keyedEmbeds = %+v, want %+v", got.KeyedEmbeds, want)
 	}
 	if s := got.Generated.Sqlc; s == nil || s.ConfigOut != "svc/{name}/gen" || s.QueriesPackage.To != "/gen" || got.Generated.Proto.Root != "api" {
 		t.Errorf("generated = %+v", got.Generated)
@@ -111,7 +131,7 @@ record: {maxAutoLanes: 4}
 		t.Errorf("database = %+v", d)
 	}
 	want := &testimpact.Kit{
-		Protocol: "use-v1", UseVar: "TESTIMPACT_DB_USE", CatalogVar: "TESTIMPACT_DB_CATALOG", DirVar: "SHOP_TEST_DIR",
+		Protocol: "use-v1", UseVar: "TESTIMPACT_DB_USE", CatalogVar: "TESTIMPACT_DB_CATALOG", CatalogsVar: "TESTIMPACT_DB_CATALOGS", DirVar: "SHOP_TEST_DIR",
 		Copy:        &testimpact.KitCopy{From: "sql", Dirs: []string{"migrations"}, Files: []string{"roles.sql"}, Requires: "migrations"},
 		SeedFailure: &testimpact.SeedFailure{Prefix: "kit: seed ", Keep: 2}, SeedSource: "the test kit",
 	}
@@ -151,6 +171,19 @@ nx:
 	}
 }
 
+// The proto files lie below the workspace: "." is no root of theirs, and
+// every one of them stays a file code is generated from, as without the key.
+func TestTheWorkspaceIsNoRootOfTheProtoFiles(t *testing.T) {
+	t.Parallel()
+	cfg, err := config.Parse([]byte("version: 1\ngenerated: {proto: {root: .}}\n"), "x.yaml")
+	if err != nil {
+		t.Fatalf("a root of the proto files that is the workspace: %v", err)
+	}
+	if root := cfg.Generated.Proto.Root; root != "" || !cfg.ProtoSource("services/orders/orders.proto") {
+		t.Errorf("the root of the proto files is %q, and services/orders/orders.proto counts as a source: %t; want none, and true", root, cfg.ProtoSource("services/orders/orders.proto"))
+	}
+}
+
 // A config is refused, as a usage error that names the key, for anything
 // it does not take.
 func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
@@ -177,7 +210,30 @@ func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
 		{"a star outside shared paths", "version: 1\nfullRun: [{path: \"ci*\", why: x}]\n", "fullRun[0].path"},
 		{"a workflow that is a directory", "version: 1\ngithub: {mapWorkflow: .github/}\n", "github.mapWorkflow"},
 		{"no why in fullRun", "version: 1\nfullRun: [{path: a}]\n", "fullRun[0].why"},
+		{"an except of a file's rule", "version: 1\nfullRun: [{path: a.sh, why: x, except: [b]}]\n", "fullRun[0].except is set on \"a.sh\""},
+		{"an except of a rule of a name", "version: 1\nfullRun: [{path: \"**/a.sh\", why: x, except: [b]}]\n", "fullRun[0].except is set on \"**/a.sh\""},
+		{"an empty except", "version: 1\nfullRun: [{path: a/, why: x, except: [\"\"]}]\n", "fullRun[0].except[0] is empty"},
+		{"an except that is no glob", "version: 1\nfullRun: [{path: a/, why: x, except: [\"[doc.go\"]}]\n", "fullRun[0].except[0] is \"[doc.go\": syntax error in pattern"},
+		{"an except of **", "version: 1\nfullRun: [{path: a/, why: x, except: [\"**/doc.go\"]}]\n", "fullRun[0].except[0]"},
+		{"an absolute except", "version: 1\nfullRun: [{path: a/, why: x, except: [/doc.go]}]\n", "fullRun[0].except[0]"},
+		{"an except of a directory", "version: 1\nfullRun: [{path: a/, why: x, except: [b/]}]\n", "fullRun[0].except[0]"},
+		{"an except with ..", "version: 1\nfullRun: [{path: a/, why: x, except: [../b.go]}]\n", "fullRun[0].except[0]"},
+		{"an except with a backslash", "version: 1\nfullRun: [{path: a/, why: x, except: ['b\\*.go']}]\n", "fullRun[0].except[0]"},
+		{"an except that is no list", "version: 1\nfullRun: [{path: a/, why: x, except: doc.go}]\n", "fullRun[0].except"},
+		{"once beside recordingOnly", "version: 1\nfullRun: [{path: a, why: x, once: true, recordingOnly: true}]\n", "fullRun[0].once is true beside recordingOnly"},
+		{"once on the workspace file", "version: 1\nfullRun: [{path: go.work, why: x, once: true}]\n", "fullRun[0].once is true on go.work,"},
+		{"once on the workspace's sums", "version: 1\nfullRun: [{path: go.work.sum, why: x, once: true}]\n", "fullRun[0].once is true on go.work.sum,"},
+		{"gateOnly beside recordingOnly", "version: 1\nfullRun: [{path: a, why: x, gateOnly: true, recordingOnly: true}]\n", "fullRun[0].gateOnly is true beside recordingOnly"},
+		{"gateOnly beside selector", "version: 1\nfullRun: [{path: a, why: x, gateOnly: true, selector: true}]\n", "fullRun[0].gateOnly is true beside selector"},
+		{"gateOnly on the workspace file", "version: 1\nfullRun: [{path: go.work, why: x, gateOnly: true}]\n", "fullRun[0].gateOnly is true on go.work,"},
+		{"gateOnly on the modules' files", "version: 1\nfullRun: [{path: \"**/go.mod\", why: x, gateOnly: true}]\n", "fullRun[0].gateOnly is true on **/go.mod,"},
+		{"gateOnly on the config", "version: 1\nfullRun: [{path: .testimpact.yaml, why: x, gateOnly: true}]\n", "fullRun[0].gateOnly is true on .testimpact.yaml,"},
+		{"gateOnly on the recording's workflow", "version: 1\nfullRun: [{path: ci/gate.yml, why: x, gateOnly: true}, {path: ci/map.yml, why: x, gateOnly: true}]\ngithub: {mapWorkflow: ci/map.yml}\n", "fullRun[1].gateOnly is true on ci/map.yml, which takes the recording's own workflow (github.mapWorkflow, ci/map.yml)"},
+		{"gateOnly on a directory that holds the recording's workflow", "version: 1\nfullRun: [{path: ci/, why: x, gateOnly: true}, {path: ci/map.yml, why: x, gateOnly: true}]\ngithub: {mapWorkflow: ci/map.yml}\n", "fullRun[0].gateOnly is true on ci/, which takes the recording's own workflow"},
 		{"no why in tooling", "version: 1\ntooling: [{path: a, package: a}]\n", "tooling[0].why"},
+		{"keyed files without paths", "version: 1\nkeyedEmbeds: [{why: x}]\n", "keyedEmbeds[0].paths is empty"},
+		{"no why in keyed files", "version: 1\nkeyedEmbeds: [{paths: [a/]}]\n", "keyedEmbeds[0].why"},
+		{"a keyed file's reader that is no function", "version: 1\nkeyedEmbeds: [{paths: [a/], every: [\"a/a.go\"], why: x}]\n", "keyedEmbeds[0].every[0]"},
 		{"no why in shared", "version: 1\nshared: [{paths: [a], package: a, entry: \"a/a.go#F\"}]\n", "shared[0].why"},
 		{"no why in registries", "version: 1\nregistries: [{package: a, var: r, writers: [W], readers: [\"a/a.go#R\"]}]\n", "registries[0].why"},
 		{"no why in nx.jobInputs", "version: 1\nnx: {projectFile: project.json, jobInputs: [{path: a}]}\n", "nx.jobInputs[0].why"},
@@ -190,6 +246,14 @@ func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
 		{"a variable that is no identifier", "version: 1\nregistries: [{package: a, var: 1r, writers: [W], readers: [\"a/a.go#R\"], why: x}]\n", "registries[0].var"},
 		{"a digest of upper case", "version: 1\ndatabase: {argumentFunctions: {app.f: 0123456789AB}}\n", "database.argumentFunctions.app.f"},
 		{"a short digest", "version: 1\ndatabase: {argumentFunctions: {app.f: abc}}\n", "database.argumentFunctions.app.f"},
+		{"a kind of upper case", "version: 1\ndatabase: {kinds: {Accounts: {migrations: [db/accounts/]}}}\n", "database.kinds.Accounts"},
+		{"a kind with a slash", "version: 1\ndatabase: {kinds: {\"a/b\": {migrations: [db/accounts/]}}}\n", "database.kinds.a/b"},
+		{"a kind without files", "version: 1\ndatabase: {kinds: {accounts: {fixturesDir: db/fixtures}}}\n", "database.kinds.accounts"},
+		{"a kind's setup code", "version: 1\ndatabase: {kinds: {accounts: {migrations: [db/accounts/], setupCode: [kit/]}}}\n", "database.kinds.accounts.setupCode"},
+		{"a kind's digest", "version: 1\ndatabase: {kinds: {accounts: {migrations: [db/accounts/], argumentFunctions: {f: abc}}}}\n", "database.kinds.accounts.argumentFunctions.f"},
+		{"a kind's directory where a file is meant", "version: 1\ndatabase: {kinds: {accounts: {roles: [db/]}}}\n", "database.kinds.accounts.roles[0]"},
+		{"a catalogs variable of lower case", "version: 1\nkit: {protocol: use-v1, catalogsVar: cats}\n", "kit.catalogsVar"},
+		{"a hold on the catalogs variable", "version: 1\nkit: {protocol: use-v1, hold: {var: TESTIMPACT_DB_CATALOGS, value: hold, linePrefix: \"held \"}}\n", "kit.hold.var"},
 		{"a variable of lower case", "version: 1\nkit: {protocol: use-v1, useVar: test_use}\n", "kit.useVar"},
 		{"a variable that starts with a digit", "version: 1\nkit: {protocol: use-v1, catalogVar: 1CAT}\n", "kit.catalogVar"},
 		{"a copy without its variable", "version: 1\nkit: {protocol: use-v1, copy: {from: sql}}\n", "kit.copy"},
@@ -197,6 +261,13 @@ func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
 		{"a kit without a protocol", "version: 1\nkit: {useVar: USE}\n", "kit.protocol"},
 		{"another otherFiles", "version: 1\notherFiles: some\n", "otherFiles"},
 		{"other constraints", "version: 1\nbuild: {constraints: none}\n", "build.constraints"},
+		{"a variant without a name", "version: 1\nvariants: [{tags: [x]}]\n", "variants[0].name"},
+		{"a variant's name of upper case", "version: 1\nvariants: [{name: Proxy, tags: [x]}]\n", "variants[0].name"},
+		{"a variant's name twice", "version: 1\nvariants: [{name: proxy, tags: [x]}, {name: proxy, env: [X]}]\n", "variants[1].name"},
+		{"a variant without tags or env", "version: 1\nvariants: [{name: proxy}]\n", "variants[0] has no tags and no env"},
+		{"a variant's tag with a comma", "version: 1\nvariants: [{name: proxy, tags: [\"a,b\"]}]\n", "variants[0].tags[0]"},
+		{"a variant's variable of lower case", "version: 1\nvariants: [{name: proxy, env: [proxy_url]}]\n", "variants[0].env[0]"},
+		{"an unknown key of a variant", "version: 1\nvariants: [{name: proxy, tags: [x], values: [y]}]\n", "variants[0].values"},
 		{"no lane", "version: 1\nrecord: {maxAutoLanes: 0}\n", "record.maxAutoLanes"},
 		{"a job without its target", "version: 1\nnx: {projectFile: project.json, testsOnly: [e2e]}\n", "nx.testsOnly[0]"},
 		{"a prefix without its slash", "version: 1\nmodule: {prefix: example.com/shop}\n", "module.prefix"},
@@ -204,6 +275,21 @@ func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
 		_, err := config.Parse([]byte(c.file), "x.yaml")
 		if !fail.Has(err, entry.CodeUsage) || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v, want %s saying %q", c.name, err, entry.CodeUsage, c.says)
+		}
+	}
+}
+
+// A directory of the gate's may hold the recording's workflow where the mark
+// gateOnly does not count for it: the rule excepts the file, or a rule without
+// the mark takes it too.
+func TestAMarkedDirectoryMayHoldTheRecordingsWorkflow(t *testing.T) {
+	t.Parallel()
+	for _, rules := range []string{
+		"{path: ci/, why: x, gateOnly: true, except: [map.yml]}",
+		"{path: ci/, why: x, gateOnly: true}, {path: ci/map.yml, why: x, recordingOnly: true}",
+	} {
+		if _, err := config.Parse([]byte("version: 1\nfullRun: ["+rules+"]\ngithub: {mapWorkflow: ci/map.yml}\n"), "x.yaml"); err != nil {
+			t.Errorf("%s: %v, want it taken", rules, err)
 		}
 	}
 }
@@ -217,7 +303,7 @@ func TestTheExampleConfigIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load %s: %v", file, err)
 	}
-	if cfg.ModulePrefix != "example.com/repo/" || cfg.Kit == nil || cfg.Nx == nil || cfg.Generated.Sqlc == nil || cfg.Database.FilesMap == nil || cfg.Database.LegacySeed == nil || len(cfg.Registries) != 1 || len(cfg.Shared) != 1 {
+	if cfg.ModulePrefix != "example.com/repo/" || cfg.Kit == nil || cfg.Nx == nil || cfg.Generated.Sqlc == nil || cfg.Database.FilesMap == nil || cfg.Database.LegacySeed == nil || len(cfg.Registries) != 1 || len(cfg.Shared) != 1 || len(cfg.Variants) != 1 {
 		t.Errorf("the example config = %+v, want every section set", cfg)
 	}
 }
@@ -480,5 +566,75 @@ func TestATrustSectionIsRefusedNamingTheKey(t *testing.T) {
 		if !fail.Has(err, entry.CodeUsage) || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v, want %s saying %q", c.name, err, entry.CodeUsage, c.says)
 		}
+	}
+}
+
+// A database kind holds the keys of one database, with its defaults; the
+// section's setup code and legacy seed are the whole section's.
+func TestADatabaseKindHoldsItsOwnFiles(t *testing.T) {
+	t.Parallel()
+	const file = `version: 1
+database:
+  migrations: [db/main/]
+  fixtures: [db/fixtures/main/]
+  fixturesDir: db/fixtures/main
+  setupCode: [kit/db/]
+  kinds:
+    accounts:
+      migrations: [db/accounts/]
+      fixtures: [db/fixtures/accounts/]
+      fixturesDir: db/fixtures/accounts
+      defaultSchema: members
+      argumentFunctions: {create_x: 0123456789ab}
+kit: {protocol: use-v1, catalogsVar: EXAMPLE_TEST_DB_CATALOGS}
+`
+	got, err := config.Parse([]byte(file), "x.yaml")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	d := got.Database
+	if !slices.Equal(d.KindNames(), []string{"accounts"}) || d.DefaultSchema != testimpact.NeutralSchema || !slices.Equal(d.Migrations, []string{"db/main/"}) {
+		t.Fatalf("database = %+v, want the unnamed database and the kind accounts", d)
+	}
+	want := &testimpact.Database{
+		Migrations: []string{"db/accounts/"}, Fixtures: []string{"db/fixtures/accounts/"}, FixturesDir: "db/fixtures/accounts",
+		DefaultSchema: "members", ArgumentFunctions: map[string]string{"create_x": "0123456789ab"},
+	}
+	if !reflect.DeepEqual(d.Kinds["accounts"], want) {
+		t.Errorf("the kind accounts = %+v, want %+v", d.Kinds["accounts"], want)
+	}
+	if got.Kit == nil || got.Kit.CatalogsVar != "EXAMPLE_TEST_DB_CATALOGS" {
+		t.Errorf("kit = %+v, want the catalogs variable EXAMPLE_TEST_DB_CATALOGS", got.Kit)
+	}
+	neutral, err := config.Parse([]byte("version: 1\nkit: {protocol: use-v1}\n"), "x.yaml")
+	if err != nil || neutral.Kit.CatalogsVar != testimpact.NeutralCatalogsVar || neutral.Database.Kinds != nil {
+		t.Errorf("a kit without the variable: %+v, %v; want %s and no kinds", neutral.Kit, err, testimpact.NeutralCatalogsVar)
+	}
+}
+
+// A files map may say its functions are the only readers of the embedded
+// files, for the unnamed database and for a kind alone; it says so only
+// where it is set.
+func TestAFilesMapMayBeExclusive(t *testing.T) {
+	t.Parallel()
+	const file = `version: 1
+database:
+  migrations: [db/main/]
+  filesMap: {embeddedOpen: "db/embed.go#files.Open", embeddedRoles: "db/embed.go#Roles", migrate: "kit/db/migrate.go#Migrate"}
+  kinds:
+    accounts:
+      migrations: [db/accounts/]
+      filesMap: {embeddedOpen: "db/embed.go#accounts.Open", embeddedRoles: "db/embed.go#Roles", migrate: "kit/db/migrate.go#Migrate", exclusive: true}
+`
+	got, err := config.Parse([]byte(file), "x.yaml")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if fm := got.Database.FilesMap; fm == nil || fm.Exclusive {
+		t.Errorf("the unnamed database's files map = %+v, want one that is not exclusive", fm)
+	}
+	want := &testimpact.FilesMap{EmbeddedOpen: "db/embed.go#accounts.Open", EmbeddedRoles: "db/embed.go#Roles", Migrate: "kit/db/migrate.go#Migrate", Exclusive: true}
+	if fm := got.Database.Kinds["accounts"].FilesMap; !reflect.DeepEqual(fm, want) {
+		t.Errorf("the kind accounts' files map = %+v, want %+v", fm, want)
 	}
 }

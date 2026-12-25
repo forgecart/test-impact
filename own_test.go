@@ -46,8 +46,9 @@ func TestTheOwnLevelReplaysThePullRequestsRuns(t *testing.T) {
 		{"an own red resets", ownTrust(testimpact.MoveReset, 1, testimpact.MoveStay), []testimpact.OwnOutcome{red}, []string{""}},
 		{"step with steps 1", ownTrust(testimpact.MoveStep, 1, testimpact.MoveStay), []testimpact.OwnOutcome{red}, []string{""}},
 		{"step with steps 2", ownTrust(testimpact.MoveStep, 2, testimpact.MoveStay), []testimpact.OwnOutcome{red, red}, []string{"", ""}},
-		// A flake, an inherited or nontest failure, a cancelled run and a
-		// missing verdict are each OwnNothing (prlevels classes them).
+		// A flake, an inherited, nontest or unjudged failure, a cancelled
+		// run and a missing verdict are each OwnNothing (prlevels classes
+		// them).
 		{"what is no own red moves nothing", ownTrust(testimpact.MoveReset, 1, testimpact.MoveStep), []testimpact.OwnOutcome{nothing, nothing}, []string{shared, shared}},
 		{"what is no own red leaves a widened level", ownTrust(testimpact.MoveReset, 1, testimpact.MoveStep), []testimpact.OwnOutcome{red, nothing}, []string{"", ""}},
 		{"onGreen step goes one level toward shared", ownTrust(testimpact.MoveReset, 1, testimpact.MoveStep), []testimpact.OwnOutcome{red, green, green}, []string{"", shared, shared}},

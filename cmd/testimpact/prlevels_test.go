@@ -285,9 +285,9 @@ func eventsOf(own *ownFile) []string {
 
 // The replay of a pull request's own gate runs, oldest first, one attempt
 // at a time: an own red resets, or steps by steps; a flake, an inherited
-// or nontest failure, a cancelled run and a missing verdict move nothing;
-// onGreen step, shared and stay each do what they say; and a merge-queue
-// run counts as the pull request's own.
+// or nontest failure, one that is not judged, a cancelled run and a missing
+// verdict move nothing; onGreen step, shared and stay each do what they
+// say; and a merge-queue run counts as the pull request's own.
 func TestPrLevelsReplaysThePullRequestsOwnRuns(t *testing.T) {
 	t.Parallel()
 	const atFloor = "sometimes=function,stale=came"
@@ -303,7 +303,9 @@ func TestPrLevelsReplaysThePullRequestsOwnRuns(t *testing.T) {
 			[]fakeGateRun{pullRun(101, "failure", ownRed)}, "widest", []string{"101/1 pull_request own"}},
 		{"step with steps 2", "{onRed: step, steps: 2}",
 			[]fakeGateRun{pullRun(101, "failure", ownRed)}, "widest", []string{"101/1 pull_request own"}},
-		{"flake, inherited, nontest, unpicked, cancelled and a missing verdict move nothing", "{onRed: reset}",
+		{"an own red counts beside failures that are not judged", "{onRed: reset}",
+			[]fakeGateRun{pullRun(101, "failure", planned("unjudged", "own", "unjudged"))}, "widest", []string{"101/1 pull_request own"}},
+		{"flake, inherited, nontest, unjudged, unpicked, cancelled and a missing verdict move nothing", "{onRed: reset}",
 			[]fakeGateRun{
 				pullRun(101, "failure", planned("flake")),
 				pullRun(102, "failure", planned("inherited", "flake")),
@@ -312,8 +314,9 @@ func TestPrLevelsReplaysThePullRequestsOwnRuns(t *testing.T) {
 				pullRun(105, "cancelled", planned()),
 				pullRun(106, "failure", keptArtifact{attempt: 1}),
 				pullRun(107, "failure"),
+				pullRun(108, "failure", planned("flake", "nontest", "own unpicked", "unjudged")),
 			}, atFloor,
-			[]string{"101/1 pull_request flake", "102/1 pull_request inherited", "103/1 pull_request nontest", "104/1 pull_request unpicked", "105/1 pull_request cancelled", "106/1 pull_request none", "107/1 pull_request none"}},
+			[]string{"101/1 pull_request flake", "102/1 pull_request inherited", "103/1 pull_request nontest", "104/1 pull_request unpicked", "105/1 pull_request cancelled", "106/1 pull_request none", "107/1 pull_request none", "108/1 pull_request unjudged"}},
 		{"onGreen step goes one level back toward shared", "{onRed: reset, onGreen: step}",
 			[]fakeGateRun{pullRun(101, "failure", ownRed), pullRun(102, "success", planned())}, atFloor,
 			[]string{"101/1 pull_request own", "102/1 pull_request green"}},
@@ -552,8 +555,10 @@ func TestPrLevelsFallsBackToTheSharedLevel(t *testing.T) {
 }
 
 // prlevels needs its flags, a token and the trust mode; without a shared
-// level file, or with one of another format, it writes none and plan -own
-// takes the shared level; one that does not read fails.
+// level file, with one of another format, or with one it sets aside as
+// fetch -levels-out does (not JSON, or naming a rule or a level this
+// version does not know), it writes none and plan -own takes the shared
+// level.
 func TestPrLevelsTakesItsInputs(t *testing.T) {
 	t.Parallel()
 	g := &gateGitHub{t: t}
@@ -565,7 +570,11 @@ func TestPrLevelsTakesItsInputs(t *testing.T) {
 	}{
 		{"no pull request", "", sharedAtFloor, []string{"-pr", "0"}, entry.CodeUsage, ""},
 		{"no limit", "", sharedAtFloor, []string{"-requests", "0"}, entry.CodeUsage, ""},
-		{"a shared file that is not JSON", "", "not json", nil, testimpact.CodeLevels, ""},
+		{"a shared file that is not JSON", "", "not json", nil, "", "e2e.levels.json is set aside: testimpact.levels: read the level file "},
+		{"a shared file of a rule this version does not know", "", strings.Replace(sharedAtFloor, `"stale"`, `"flaky"`, 1), nil, "",
+			`e2e.levels.json names the rule "flaky" under "e2e": the rules are sometimes, stale, registration, startup, declUses: no own level file is written`},
+		{"a shared file of a level this version does not know", "", strings.Replace(sharedAtFloor, `"came"`, `"block"`, 1), nil, "",
+			`e2e.levels.json gives stale under "e2e" the level "block": its levels are db+came, came: no own level file is written`},
 		{"no shared file", "", "", nil, "", "the shared level file "},
 		{"a shared file of another format", "", `{"format": 2}`, nil, "", "is of format 2"},
 		{"mode off", "{mode: off}", sharedAtFloor, nil, "", "trust.mode is off: no own level file is written"},
@@ -682,7 +691,8 @@ func TestPlanWithOwnJudgesEachRuleAtTheWiderOfSharedAndOwn(t *testing.T) {
 
 // An own file the plan cannot take leaves the own level at the shared one
 // and says why; one that fell back says why it did; one that is not JSON,
-// or names a level no rule has, fails the plan.
+// or that names a rule or a level this version does not know, is set aside
+// and says why.
 func TestPlanWithOwnTakesOnlyAnOwnFileOfItsModule(t *testing.T) {
 	t.Parallel()
 	shared := `{"format": 1, "module": "e2e", "mapCommit": "` + firstCommit + `", "levels": {"e2e": {"sometimes": {"level": "function"}}}}`
@@ -731,14 +741,24 @@ func TestPlanWithOwnTakesOnlyAnOwnFileOfItsModule(t *testing.T) {
 			}
 		})
 	}
-	for _, bad := range []string{"not json", `{"format": 1, "pr": 12, "module": "e2e", "levels": {"e2e": {"sometimes": "block"}}}`, `{"format": 1, "pr": 12, "module": "e2e", "levels": {"e2e": {"flaky": "all"}}}`} {
-		t.Run(bad, func(t *testing.T) {
+	for _, bad := range []struct{ text, why string }{
+		{"not json", "read the own level file %s: "},
+		{`{"format": 1, "pr": 12, "module": "e2e", "levels": {"e2e": {"sometimes": "block"}}}`, `the own level file %s gives sometimes under "e2e" the level "block": its levels are package, function`},
+		{`{"format": 1, "pr": 12, "module": "e2e", "levels": {"e2e": {"flaky": "all"}}}`, `the own level file %s names the rule "flaky" under "e2e"`},
+	} {
+		t.Run(bad.text, func(t *testing.T) {
 			t.Parallel()
 			cl, file := sometimesClone(t)
-			cl.config = shadowConfig(t, "{mode: shadow}")
-			err := cl.do(io.Discard, "plan", "-root", cl.root, "-module", "e2e", "-map", file, "-trunk", "trunk", "-base", secondCommit, "-levels", levelFile(t, shared), "-own", levelFile(t, bad))
-			if !fail.Has(err, testimpact.CodeLevels) || strings.Count(err.Error(), string(testimpact.CodeLevels)) != 1 {
-				t.Errorf("the own file %q: %v, want %s once", bad, err, testimpact.CodeLevels)
+			cl.config = shadowConfig(t, "{mode: shadow, ladders: {sometimes: [package, function]}}")
+			own := levelFile(t, bad.text)
+			p, _ := cl.plan("-module", "e2e", "-map", file, "-trunk", "trunk", "-base", secondCommit, "-levels", levelFile(t, shared), "-own", own)
+			l := p.Levels
+			want := "the own level file " + own + " is set aside: " + string(testimpact.CodeLevels) + ": " + fmt.Sprintf(bad.why, own)
+			if l == nil || l.OwnFrom == nil || !strings.HasPrefix(l.OwnFrom.Problem, want) || strings.Count(l.OwnFrom.Problem, string(testimpact.CodeLevels)) != 1 || l.OwnFrom.SHA256 != "" {
+				t.Fatalf("levels %+v, want the own problem %q, its code once, and no file read from", l, want)
+			}
+			if l.Problem != "" || l.Own[testimpact.RuleSometimes] != "function" || l.Effective[testimpact.RuleSometimes] != "function" {
+				t.Errorf("problem %q, own %v, effective %v; want sometimes at the shared level, function", l.Problem, l.Own, l.Effective)
 			}
 		})
 	}
@@ -766,10 +786,12 @@ func TestPrLevelsWritesWhatPlanOwnReads(t *testing.T) {
 }
 
 // What moves nothing never brings a widened level back either: after an
-// own red, a flake, an inherited, nontest or unpicked failure, a cancelled
-// run and a missing verdict each leave it at the widest, with onGreen
-// shared. A success whose verdict holds a flake is green; a cancelled run
-// whose verdict holds an own red widens, for that red was found.
+// own red, a flake, an inherited, nontest or unpicked failure, one that is
+// not judged, a cancelled run and a missing verdict each leave it at the
+// widest, with onGreen shared. A success whose verdict holds a flake is
+// green, and one that holds a picked test that is not judged is not: that
+// test may be the pull request's own red. A cancelled run whose verdict
+// holds an own red widens, for that red was found.
 func TestPrLevelsMovesNothingButOnAnOwnRedOrASuccess(t *testing.T) {
 	t.Parallel()
 	const atFloor = "sometimes=function,stale=came"
@@ -786,6 +808,9 @@ func TestPrLevelsMovesNothingButOnAnOwnRedOrASuccess(t *testing.T) {
 		{"a missing verdict", pullRun(102, "failure", keptArtifact{attempt: 1}), "widest"},
 		{"a run still going", pullRun(102, "", planned()), "widest"},
 		{"a success with a flake", pullRun(102, "success", planned("flake")), atFloor},
+		{"a failure that is not judged", pullRun(102, "failure", planned("unjudged")), "widest"},
+		{"a success with a failure that is not judged", pullRun(102, "success", planned("flake", "unjudged")), "widest"},
+		{"a success with one that is not judged and the plan did not pick", pullRun(102, "success", planned("unjudged unpicked")), atFloor},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -800,6 +825,29 @@ func TestPrLevelsMovesNothingButOnAnOwnRedOrASuccess(t *testing.T) {
 	_, own, err := prLevelsRun(t, g, ownTrust(t, "{onRed: reset}"), sharedAtFloor)
 	if err != nil || ownOf(t, own) != "widest" || !slices.Equal(eventsOf(own), []string{"101/1 pull_request own"}) {
 		t.Errorf("a cancelled run with an own red: %v, own %q, events %q; want it widened", err, ownOf(t, own), eventsOf(own))
+	}
+}
+
+// What prlevels says of an attempt counts the failures that are not judged,
+// where there are some.
+func TestPrLevelsCountsTheFailuresThatAreNotJudged(t *testing.T) {
+	t.Parallel()
+	g := &gateGitHub{t: t, runs: []fakeGateRun{
+		pullRun(101, "failure", planned("flake", "unjudged", "unjudged")), pullRun(102, "success", planned("unjudged")), pullRun(103, "failure", planned("flake")),
+	}}
+	printed, _, err := prLevelsRun(t, g, ownTrust(t, "{onRed: reset}"), sharedAtFloor)
+	if err != nil {
+		t.Fatalf("prlevels: %v", err)
+	}
+	const holds = "its verdict holds no failed test of the pull request's own that the plan picked "
+	for _, says := range []string{
+		"run 101 attempt 1 (pull_request): unjudged: " + holds + "(0 unpicked, 0 inherited, 1 flake, 0 nontest, 2 unjudged); it ended as failure: ",
+		"run 102 attempt 1 (pull_request): unjudged: " + holds + "(0 unpicked, 0 inherited, 0 flake, 0 nontest, 1 unjudged); it ended as success: ",
+		"run 103 attempt 1 (pull_request): flake: " + holds + "(0 unpicked, 0 inherited, 1 flake, 0 nontest); it ended as failure: ",
+	} {
+		if !strings.Contains(printed, says) {
+			t.Errorf("printed\n%s\nwant %q in it", printed, says)
+		}
 	}
 }
 

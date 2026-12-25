@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/module"
+
 	"github.com/forgecart/test-impact"
 	"github.com/forgecart/test-impact/internal/entry"
 	"github.com/forgecart/test-impact/internal/fail"
@@ -75,6 +77,87 @@ func (v *validator) pattern(key string, p text, kind patternKind) string {
 		v.refuse(key, "is %q, not a clean path", s)
 	}
 	return s
+}
+
+// excepts checks the except list of a fullRun rule: globs of path.Match,
+// each matched against a file's name where it holds no /, else against
+// the file's path under the rule's directory. Only a rule of a directory
+// has files to leave out.
+func (v *validator) excepts(key string, r fullRunKeys) []string {
+	if len(r.Except) == 0 {
+		return nil
+	}
+	if !strings.HasSuffix(string(r.Path), "/") || strings.HasPrefix(string(r.Path), "**/") {
+		v.refuse(key+".except", "is set on %q: only a rule of a directory (<dir>/) has files to leave out", string(r.Path))
+	}
+	for i, p := range r.Except {
+		at := fmt.Sprintf("%s.except[%d]", key, i)
+		s := string(p)
+		_, err := path.Match(s, "")
+		switch {
+		case s == "":
+			v.refuse(at, "is empty")
+		case strings.HasPrefix(s, "/") || strings.HasSuffix(s, "/"):
+			v.refuse(at, "is %q: a glob of a file under the rule's directory, without a leading or a closing /", s)
+		case strings.Contains(s, `\`):
+			v.refuse(at, "is %q: a glob separates its elements by /, never by a backslash", s)
+		case strings.Contains(s, "**"):
+			v.refuse(at, "is %q: ** is no glob here; a glob without a / matches a file's name in any directory under the rule's", s)
+		case err != nil:
+			v.refuse(at, "is %q: %v", s, err)
+		case hasDotDot(s) || s == "." || path.Clean(s) != s:
+			v.refuse(at, "is %q, not a clean path", s)
+		}
+	}
+	return texts(r.Except)
+}
+
+// once checks the once of a fullRun rule: it is refused where it could never
+// spare a run.
+func (v *validator) once(key string, r fullRunKeys) bool {
+	switch {
+	case r.Once && r.RecordingOnly:
+		v.refuse(key+".once", "is true beside recordingOnly: only the plan of a recording reads such a rule, and a recording rests on no earlier run")
+	case r.Once && (r.Path == "go.work" || r.Path == "go.work.sum"):
+		v.refuse(key+".once", "is true on %s, for which a built-in rule runs every test each time: the file decides what the tests are built from", string(r.Path))
+	}
+	return r.Once
+}
+
+// gateOnly checks the mark of a rule whose path the gate alone reads. A
+// recording reads what a built-in rule names, and the selector's own code
+// is the recorder's too.
+func (v *validator) gateOnly(key string, r fullRunKeys) bool {
+	switch {
+	case !r.GateOnly:
+	case r.RecordingOnly:
+		v.refuse(key+".gateOnly", "is true beside recordingOnly: a path is read by the gate alone or by the recording alone")
+	case r.Selector:
+		v.refuse(key+".gateOnly", "is true beside selector: the recorder is built from the selector's own code")
+	case slices.ContainsFunc(testimpact.BuiltinFullRun(), func(rule testimpact.Rule) bool { return rule.Pattern == string(r.Path) }):
+		v.refuse(key+".gateOnly", "is true on %s, for which a built-in rule runs every test: a recording reads it too", string(r.Path))
+	}
+	return r.GateOnly
+}
+
+// marksTheRecording refuses a mark gateOnly that says of the recording's own
+// workflow that the gate alone reads it: a marked rule takes the file, and
+// none without the mark does. It runs after the github section, which names
+// the workflow.
+func (v *validator) marksTheRecording(cfg *testimpact.Config) {
+	workflow, marked := cfg.GitHub.MapWorkflow, -1
+	for i, rule := range cfg.FullRun {
+		switch {
+		case !rule.Takes(workflow):
+		case !rule.GateOnly:
+			return
+		case marked < 0:
+			marked = i
+		}
+	}
+	if marked >= 0 {
+		v.refuse(fmt.Sprintf("fullRun[%d].gateOnly", marked), "is true on %s, which takes the recording's own workflow (github.mapWorkflow, %s): the recording reads it", cfg.FullRun[marked].Pattern, workflow)
+	}
 }
 
 // patterns checks a list of patterns.
@@ -220,11 +303,24 @@ func (v *validator) config(f *fileKeys) testimpact.Config {
 		}
 		cfg.ModulePrefix = p
 	}
+	if len(f.Module.Paths) > 0 {
+		cfg.ModulePaths = map[string]string{}
+		// In the order of the directories, so that the first refusal is the
+		// same each time. Resolve holds each to the module's go.mod.
+		for _, dir := range slices.Sorted(maps.Keys(f.Module.Paths)) {
+			key := "module.paths." + string(dir)
+			p := string(f.Module.Paths[dir])
+			if err := module.CheckImportPath(p); err != nil {
+				v.refuse(key, "is not the module's import path: %v", err)
+			}
+			cfg.ModulePaths[v.dir(key, dir)] = p
+		}
+	}
 	for i, r := range f.FullRun {
 		key := fmt.Sprintf("fullRun[%d]", i)
 		cfg.FullRun = append(cfg.FullRun, testimpact.Rule{
 			Pattern: v.pattern(key+".path", r.Path, anyPattern), Why: v.why(key+".why", r.Why),
-			Selector: r.Selector, RecordingOnly: r.RecordingOnly,
+			Selector: r.Selector, RecordingOnly: r.RecordingOnly, GateOnly: v.gateOnly(key, r), Except: v.excepts(key, r), Once: v.once(key, r),
 		})
 	}
 	for i, t := range f.Tooling {
@@ -241,10 +337,23 @@ func (v *validator) config(f *fileKeys) testimpact.Config {
 		cfg.Shared = append(cfg.Shared, testimpact.Share{
 			Paths: v.patterns(key+".paths", s.Paths, prefixPattern), Package: v.dir(key+".package", s.Package),
 			Entry: v.funcKey(key+".entry", s.Entry), Builders: v.funcKeys(key+".builders", s.Builders), Why: v.why(key+".why", s.Why),
+			Held: s.Held,
 		})
+		if s.Held && (f.Kit == nil || f.Kit.Hold == nil) {
+			v.refuse(key+".held", "is true without kit.hold: only the kit's holder builds a held fixture")
+		}
 	}
 	for i, r := range f.Registries {
 		cfg.Registries = append(cfg.Registries, v.registry(fmt.Sprintf("registries[%d]", i), r))
+	}
+	for i, k := range f.Keyed {
+		key := fmt.Sprintf("keyedEmbeds[%d]", i)
+		if len(k.Paths) == 0 {
+			v.refuse(key+".paths", "is empty: name the embedded files whose keys the code names")
+		}
+		cfg.KeyedEmbeds = append(cfg.KeyedEmbeds, testimpact.KeyedEmbed{
+			Paths: v.patterns(key+".paths", k.Paths, anyPattern), Every: v.funcKeys(key+".every", k.Every), Why: v.why(key+".why", k.Why),
+		})
 	}
 	switch testimpact.OtherFiles(f.OtherFiles) {
 	case "":
@@ -255,6 +364,7 @@ func (v *validator) config(f *fileKeys) testimpact.Config {
 	}
 	cfg.Quiet = v.patterns("quiet", f.Quiet, anyPattern)
 	v.build(f, &cfg)
+	v.variants(f, &cfg)
 	v.generated(f, &cfg)
 	v.database(f, &cfg)
 	if f.Kit != nil {
@@ -264,6 +374,7 @@ func (v *validator) config(f *fileKeys) testimpact.Config {
 		cfg.Nx = v.nx(f.Nx)
 	}
 	v.gitHub(f, &cfg)
+	v.marksTheRecording(&cfg)
 	if f.Names.Gate != "" {
 		cfg.Names.Gate = v.nonEmpty("names.gate", f.Names.Gate)
 	}
@@ -324,6 +435,41 @@ func (v *validator) build(f *fileKeys, cfg *testimpact.Config) {
 	cfg.Build.Tags = texts(f.Build.Tags)
 }
 
+// variants checks the variants: each a name of its own, and the build tags
+// or the environment variables that make its pass another than the plain
+// one.
+func (v *validator) variants(f *fileKeys, cfg *testimpact.Config) {
+	names := map[string]bool{}
+	for i, variant := range f.Variants {
+		key := fmt.Sprintf("variants[%d]", i)
+		name := string(variant.Name)
+		valid := name != "" && name[0] >= 'a' && name[0] <= 'z'
+		for _, c := range name {
+			valid = valid && (c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-')
+		}
+		switch {
+		case !valid:
+			v.refuse(key+".name", "is %q: a variant's name is lower-case letters, digits and -, and starts with a letter", name)
+		case names[name]:
+			v.refuse(key+".name", "is %q, which an earlier variant has", name)
+		}
+		names[name] = true
+		if len(variant.Tags) == 0 && len(variant.Env) == 0 {
+			v.refuse(key, "has no tags and no env: a variant without either is the plain pass")
+		}
+		for j, tag := range variant.Tags {
+			if tag == "" || strings.ContainsAny(string(tag), " \t,") {
+				v.refuse(fmt.Sprintf("%s.tags[%d]", key, j), "is %q: one build tag, with no space or comma", string(tag))
+			}
+		}
+		var env []string
+		for j, name := range variant.Env {
+			env = append(env, v.envName(fmt.Sprintf("%s.env[%d]", key, j), name))
+		}
+		cfg.Variants = append(cfg.Variants, testimpact.Variant{Name: name, Tags: texts(variant.Tags), Env: env})
+	}
+}
+
 // generated checks the generated section.
 func (v *validator) generated(f *fileKeys, cfg *testimpact.Config) {
 	g := f.Generated
@@ -333,57 +479,83 @@ func (v *validator) generated(f *fileKeys, cfg *testimpact.Config) {
 		v.nonEmpty(fmt.Sprintf("generated.fromContaining[%d]", i), part)
 	}
 	cfg.Generated.FromContaining = texts(g.FromContaining)
-	if g.Proto.Root != "" {
+	// "." names no directory the .proto files lie in: it says no more than a
+	// config without the key, and no file's path begins with "./".
+	if g.Proto.Root != "" && g.Proto.Root != "." {
 		cfg.Generated.Proto.Root = v.dir("generated.proto.root", g.Proto.Root)
 	}
 	cfg.Generated.Proto.ImportsEvery = v.dirs("generated.proto.importsEvery", g.Proto.ImportsEvery)
 	if g.Sqlc != nil {
-		s := g.Sqlc
-		if !strings.Contains(string(s.ConfigOut), "{name}") {
-			v.refuse("generated.sqlc.configOut", "is %q: it names the package a generator's file writes, {name} standing for the file's name", string(s.ConfigOut))
-		}
-		cfg.Generated.Sqlc = &testimpact.Sqlc{
-			Queries: v.element("generated.sqlc.queries", s.Queries), Gen: v.element("generated.sqlc.gen", s.Gen),
-			Configs: v.dir("generated.sqlc.configs", s.Configs), ConfigOut: string(s.ConfigOut),
-			QueriesPackage: testimpact.Replace{
-				From: v.nonEmpty("generated.sqlc.queriesPackage.from", s.QueriesPackage.From),
-				To:   v.nonEmpty("generated.sqlc.queriesPackage.to", s.QueriesPackage.To),
-			},
+		cfg.Generated.Sqlc = v.sqlc(g.Sqlc)
+	}
+}
+
+// sqlc checks the generated.sqlc section: sqlc's config files, and the
+// keys of a fixed layout, each pair given whole or left out.
+func (v *validator) sqlc(s *sqlcKeys) *testimpact.Sqlc {
+	const key = "generated.sqlc"
+	out := &testimpact.Sqlc{ConfigFiles: v.patterns(key+".configFiles", s.ConfigFiles, anyPattern)}
+	for i, p := range out.ConfigFiles {
+		if !strings.HasSuffix(p, "/") && !testimpact.SqlcConfigName(p) {
+			v.refuse(fmt.Sprintf("%s.configFiles[%d]", key, i), "is %q: a config of sqlc is a .yaml, .yml or .json file", p)
 		}
 	}
+	// pair checks two keys that are given together or not at all.
+	pair := func(first, second string, a, b text) bool {
+		if (a == "") != (b == "") {
+			v.refuse(key, "sets one of %s and %s: set both, or neither", first, second)
+		}
+		return a != "" && b != ""
+	}
+	if pair("queries", "gen", s.Queries, s.Gen) {
+		out.Queries, out.Gen = v.element(key+".queries", s.Queries), v.element(key+".gen", s.Gen)
+	}
+	if pair("configs", "configOut", s.Configs, s.ConfigOut) {
+		if !strings.Contains(string(s.ConfigOut), "{name}") {
+			v.refuse(key+".configOut", "is %q: it names the package a generator's file writes, {name} standing for the file's name", string(s.ConfigOut))
+		}
+		out.Configs, out.ConfigOut = v.dir(key+".configs", s.Configs), string(s.ConfigOut)
+	}
+	if pair("queriesPackage.from", "queriesPackage.to", s.QueriesPackage.From, s.QueriesPackage.To) {
+		out.QueriesPackage = testimpact.Replace{
+			From: v.nonEmpty(key+".queriesPackage.from", s.QueriesPackage.From),
+			To:   v.nonEmpty(key+".queriesPackage.to", s.QueriesPackage.To),
+		}
+	}
+	if len(out.ConfigFiles) == 0 && out.Queries == "" && out.Configs == "" && out.QueriesPackage.From == "" {
+		v.refuse(key, "sets nothing: name sqlc's config files (configFiles), or the layout of the typed queries")
+	}
+	return out
 }
 
 // database checks the database section.
 func (v *validator) database(f *fileKeys, cfg *testimpact.Config) {
 	d := f.Database
-	cfg.Database.Roles = v.patterns("database.roles", d.Roles, filePattern)
-	cfg.Database.Migrations = v.patterns("database.migrations", d.Migrations, anyPattern)
-	cfg.Database.Fixtures = v.patterns("database.fixtures", d.Fixtures, anyPattern)
-	if d.FixturesDir != "" {
-		cfg.Database.FixturesDir = v.dir("database.fixturesDir", d.FixturesDir)
-	}
-	if d.DefaultSchema != "" {
-		if strings.ContainsAny(string(d.DefaultSchema), ". \t\"") {
-			v.refuse("database.defaultSchema", "is %q: one schema's name", string(d.DefaultSchema))
-		}
-		cfg.Database.DefaultSchema = string(d.DefaultSchema)
-	}
-	if d.FilesMap != nil {
-		cfg.Database.FilesMap = &testimpact.FilesMap{
-			EmbeddedOpen:  v.funcKey("database.filesMap.embeddedOpen", d.FilesMap.EmbeddedOpen),
-			EmbeddedRoles: v.funcKey("database.filesMap.embeddedRoles", d.FilesMap.EmbeddedRoles),
-			Migrate:       v.funcKey("database.filesMap.migrate", d.FilesMap.Migrate),
-		}
+	schema := cfg.Database.DefaultSchema
+	cfg.Database = v.oneDatabase("database", databaseKindKeys{
+		Roles: d.Roles, Migrations: d.Migrations, Fixtures: d.Fixtures, FixturesDir: d.FixturesDir,
+		DefaultSchema: d.DefaultSchema, FilesMap: d.FilesMap, ArgumentFunctions: d.ArgumentFunctions,
+	})
+	if cfg.Database.DefaultSchema == "" {
+		cfg.Database.DefaultSchema = schema
 	}
 	cfg.Database.SetupCode = v.patterns("database.setupCode", d.SetupCode, anyPattern)
-	if len(d.ArgumentFunctions) > 0 {
-		cfg.Database.ArgumentFunctions = map[string]string{}
-		// In the order of the names, so that the first refusal is the
-		// same each time.
-		for _, fn := range slices.Sorted(maps.Keys(d.ArgumentFunctions)) {
-			key := "database.argumentFunctions." + string(fn)
-			v.nonEmpty("database.argumentFunctions", fn)
-			cfg.Database.ArgumentFunctions[string(fn)] = v.digest(key, d.ArgumentFunctions[fn])
+	if len(d.Kinds) > 0 {
+		cfg.Database.Kinds = map[string]*testimpact.Database{}
+		for _, name := range slices.Sorted(maps.Keys(d.Kinds)) {
+			key := "database.kinds." + string(name)
+			if !kindName(string(name)) {
+				v.refuse(key, "is %q: a kind's name matches [a-z0-9][a-z0-9_-]*, at most 64 characters, as the kit writes its catalog to <name>.json", string(name))
+			}
+			kind := databaseKindKeys{}
+			if d.Kinds[name] != nil {
+				kind = *d.Kinds[name]
+			}
+			one := v.oneDatabase(key, kind)
+			if len(one.Migrations)+len(one.Fixtures)+len(one.Roles) == 0 {
+				v.refuse(key, "names no migrations, fixtures or roles: a kind is known by its files")
+			}
+			cfg.Database.Kinds[string(name)] = &one
 		}
 	}
 	if l := d.LegacySeed; l != nil {
@@ -408,17 +580,76 @@ func (v *validator) database(f *fileKeys, cfg *testimpact.Config) {
 	}
 }
 
+// oneDatabase checks the keys of one database, under key: the section's
+// own, or a kind's.
+func (v *validator) oneDatabase(key string, d databaseKindKeys) testimpact.Database {
+	var out testimpact.Database
+	out.Roles = v.patterns(key+".roles", d.Roles, filePattern)
+	out.Migrations = v.patterns(key+".migrations", d.Migrations, anyPattern)
+	out.Fixtures = v.patterns(key+".fixtures", d.Fixtures, anyPattern)
+	if d.FixturesDir != "" {
+		out.FixturesDir = v.dir(key+".fixturesDir", d.FixturesDir)
+	}
+	if d.DefaultSchema != "" {
+		if strings.ContainsAny(string(d.DefaultSchema), ". \t\"") {
+			v.refuse(key+".defaultSchema", "is %q: one schema's name", string(d.DefaultSchema))
+		}
+		out.DefaultSchema = string(d.DefaultSchema)
+	}
+	if d.FilesMap != nil {
+		out.FilesMap = &testimpact.FilesMap{
+			EmbeddedOpen:  v.funcKey(key+".filesMap.embeddedOpen", d.FilesMap.EmbeddedOpen),
+			EmbeddedRoles: v.funcKey(key+".filesMap.embeddedRoles", d.FilesMap.EmbeddedRoles),
+			Migrate:       v.funcKey(key+".filesMap.migrate", d.FilesMap.Migrate),
+			Exclusive:     d.FilesMap.Exclusive,
+		}
+	}
+	if len(d.ArgumentFunctions) > 0 {
+		out.ArgumentFunctions = map[string]string{}
+		// In the order of the names, so that the first refusal is the
+		// same each time.
+		for _, fn := range slices.Sorted(maps.Keys(d.ArgumentFunctions)) {
+			v.nonEmpty(key+".argumentFunctions", fn)
+			out.ArgumentFunctions[string(fn)] = v.digest(key+".argumentFunctions."+string(fn), d.ArgumentFunctions[fn])
+		}
+	}
+	return out
+}
+
+// kindName reports whether a database kind's name is one: lower-case
+// letters, digits, _ and -, starting with a letter or a digit, at most 64.
+func kindName(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		case i > 0 && (c == '_' || c == '-'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // kit checks the kit section.
 func (v *validator) kit(k *kitKeys) *testimpact.Kit {
 	if string(k.Protocol) != testimpact.KitProtocol {
 		v.refuse("kit.protocol", "is %q: this selector reads the kit protocol %s alone", string(k.Protocol), testimpact.KitProtocol)
 	}
-	kit := &testimpact.Kit{Protocol: string(k.Protocol), UseVar: testimpact.NeutralUseVar, CatalogVar: testimpact.NeutralCatalogVar, SeedSource: string(k.SeedSource)}
+	kit := &testimpact.Kit{
+		Protocol: string(k.Protocol), UseVar: testimpact.NeutralUseVar, CatalogVar: testimpact.NeutralCatalogVar,
+		CatalogsVar: testimpact.NeutralCatalogsVar, SeedSource: string(k.SeedSource),
+	}
 	if k.UseVar != "" {
 		kit.UseVar = v.envName("kit.useVar", k.UseVar)
 	}
 	if k.CatalogVar != "" {
 		kit.CatalogVar = v.envName("kit.catalogVar", k.CatalogVar)
+	}
+	if k.CatalogsVar != "" {
+		kit.CatalogsVar = v.envName("kit.catalogsVar", k.CatalogsVar)
 	}
 	if k.DirVar != "" {
 		kit.DirVar = v.envName("kit.dirVar", k.DirVar)
@@ -440,10 +671,46 @@ func (v *validator) kit(k *kitKeys) *testimpact.Kit {
 		}
 		kit.SeedFailure = &testimpact.SeedFailure{Prefix: v.nonEmpty("kit.seedFailure.prefix", s.Prefix), Keep: s.Keep}
 	}
+	if h := k.Hold; h != nil {
+		kit.Hold = v.kitHold(h, kit)
+	}
 	if kit.SeedSource == "" {
 		kit.SeedSource = testimpact.NeutralSeedSource
 	}
 	return kit
+}
+
+// kitHold checks the kit's hold, beside the kit's own variables: the
+// holder's variable is none of them, its value can stand in an
+// environment, and the start of its line holds no line end.
+func (v *validator) kitHold(h *kitHoldKeys, kit *testimpact.Kit) *testimpact.KitHold {
+	hold := &testimpact.KitHold{
+		Var: v.envName("kit.hold.var", h.Var), Value: v.nonEmpty("kit.hold.value", h.Value), LinePrefix: v.nonEmpty("kit.hold.linePrefix", h.LinePrefix),
+	}
+	others := []struct{ key, name string }{{"kit.useVar", kit.UseVar}, {"kit.catalogVar", kit.CatalogVar}, {"kit.catalogsVar", kit.CatalogsVar}, {"kit.dirVar", kit.DirVar}}
+	for _, other := range others {
+		if hold.Var == other.name {
+			v.refuse("kit.hold.var", "is %q, the variable of %s too: the handover needs a variable of its own", hold.Var, other.key)
+		}
+	}
+	if h.CoverVar != "" {
+		hold.CoverVar = v.envName("kit.hold.coverVar", h.CoverVar)
+		for _, other := range append(others, struct{ key, name string }{"kit.hold.var", hold.Var}) {
+			if hold.CoverVar == other.name {
+				v.refuse("kit.hold.coverVar", "is %q, the variable of %s too: the holder's coverage needs a variable of its own", hold.CoverVar, other.key)
+			}
+		}
+		if hold.CoverVar == "GOCOVERDIR" {
+			v.refuse("kit.hold.coverVar", "is GOCOVERDIR, which the recorder sets itself: name a variable the holder reads only at its end")
+		}
+	}
+	if strings.ContainsRune(hold.Value, 0) {
+		v.refuse("kit.hold.value", "holds a NUL byte, which no environment variable's value can")
+	}
+	if strings.ContainsAny(hold.LinePrefix, "\r\n") {
+		v.refuse("kit.hold.linePrefix", "is %q: the start of one line holds no line end", hold.LinePrefix)
+	}
+	return hold
 }
 
 // nx checks the nx section.

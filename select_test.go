@@ -5,11 +5,14 @@ package testimpact_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -32,10 +35,12 @@ func content(tree map[string]string, file string) []byte {
 	return nil
 }
 
+// GoFiles lists the Go files of a directory, "" for the root as the
+// command's source has it.
 func (s source) GoFiles(dir string) []string {
 	var files []string
 	for file := range s.updated {
-		if filepath.ToSlash(filepath.Dir(file)) == dir && strings.HasSuffix(file, ".go") && !strings.HasSuffix(file, "_test.go") {
+		if filepath.ToSlash(filepath.Dir(file)) == cmp.Or(dir, ".") && strings.HasSuffix(file, ".go") && !strings.HasSuffix(file, "_test.go") {
 			files = append(files, file)
 		}
 	}
@@ -152,7 +157,7 @@ func TestATestRunsOnlyForAReasonThatNamesIt(t *testing.T) {
 			"a proto file: its code beyond the registration", "proto/host.proto", "option go_package = \"example.com/repo/libs/host/api/gen/v1;hostv1\";\nmessage Hold { int64 id = 1; }\n", 'M',
 			testimpact.ModePicked,
 			[]string{"e2e/host TestHold"},
-			"executed libs/host/api/gen/v1/host.pb.go Hold.GetID, generated from proto/host.proto, which changed",
+			"executed libs/host/api/gen/v1/host.pb.go Hold.GetID, generated from proto/host.proto, which changed in Hold",
 		},
 		{
 			"a new embedded file", "db/migrations/0002.sql", "CREATE TABLE t ();", 'A',
@@ -186,7 +191,7 @@ func TestATestRunsOnlyForAReasonThatNamesIt(t *testing.T) {
 			"a helper of a test file", "e2e/host/host_test.go", "package host\n\nfunc helper() { println() }\n\nfunc TestHold(t *testing.T) { helper() }\n", 'M',
 			testimpact.ModePicked,
 			[]string{"e2e/host TestHold"},
-			"the test file e2e/host/host_test.go of its package changed outside its test functions",
+			"references helper of e2e/host/host_test.go, which changed",
 		},
 		{
 			"test data no recorded test opened", "e2e/team/testdata/case.json", "{\"a\": 1}", 'M',
@@ -403,6 +408,185 @@ func TestAChangedFuzzTargetIsPicked(t *testing.T) {
 	}
 }
 
+// go test runs an example's output comment as what the example checks:
+// the last comment of its body, when it starts with "Output:" or
+// "Unordered output:" (go/doc). Comments are no code otherwise, so a change
+// to that comment alone is the only one of the file that runs the example,
+// and it runs that example alone. What go test compares is the output
+// trimmed of the space around it, its lines sorted where their order does
+// not count: a change to neither runs nothing.
+func TestAnExamplesOutputCommentIsWhatItChecks(t *testing.T) {
+	t.Parallel()
+	const file = "libs/p/p_test.go"
+	const old = `package p
+
+import "fmt"
+
+func TestA(t *testing.T) {}
+
+// ExampleOrdered prints two lines.
+func ExampleOrdered() {
+	// Print both.
+	fmt.Println("one")
+	fmt.Println("two")
+	// Output:
+	// one
+	// two
+}
+
+func ExampleUnordered() {
+	fmt.Println("x")
+	fmt.Println("y")
+	// Unordered output:
+	// x
+	// y
+}
+
+func ExampleSilent() {
+	fmt.Println("go test compiles it and does not run it")
+}
+`
+	const checks = "the output its example checks changed in " + file
+	m := testimpact.Build("c0", "libs/p", nil, []testimpact.Recorded{
+		{Test: testimpact.Test{Package: "libs/p", Name: "TestA", Passed: true}},
+		{Test: testimpact.Test{Package: "libs/p", Name: "ExampleOrdered", Passed: true}},
+		{Test: testimpact.Test{Package: "libs/p", Name: "ExampleUnordered", Passed: true}},
+	}, nil)
+	edit := func(src string, pairs ...string) string {
+		t.Helper()
+		for i := 0; i < len(pairs); i += 2 {
+			if strings.Count(src, pairs[i]) != 1 {
+				t.Fatalf("%q is not once in the source", pairs[i])
+			}
+			src = strings.Replace(src, pairs[i], pairs[i+1], 1)
+		}
+		return src
+	}
+	cases := []struct {
+		name string
+		// base is the file at the change's base where a landing changed
+		// it too; "" where none did.
+		base, updated string
+		want          []string
+		wantReason    string
+	}{
+		{
+			name:       "the text of an output",
+			updated:    edit(old, "// one\n\t// two", "// one\n\t// three"),
+			want:       []string{"ExampleOrdered"},
+			wantReason: checks,
+		},
+		{
+			name:       "the order of an output whose order counts",
+			updated:    edit(old, "// one\n\t// two", "// two\n\t// one"),
+			want:       []string{"ExampleOrdered"},
+			wantReason: checks,
+		},
+		{
+			name:    "the order of an unordered output",
+			updated: edit(old, "// x\n\t// y", "// y\n\t// x"),
+		},
+		{
+			name:       "the text of an unordered output",
+			updated:    edit(old, "// x\n\t// y", "// x\n\t// z"),
+			want:       []string{"ExampleUnordered"},
+			wantReason: checks,
+		},
+		{
+			name:       "an output that stops counting its order",
+			updated:    edit(old, "// Output:", "// Unordered output:"),
+			want:       []string{"ExampleOrdered"},
+			wantReason: checks,
+		},
+		{
+			name:       "a space inside a line of an output",
+			updated:    edit(old, "// two\n", "//  two\n"),
+			want:       []string{"ExampleOrdered"},
+			wantReason: checks,
+		},
+		{
+			// The first line of the output starts where the space around
+			// it ends: go test trims it away.
+			name:    "the space around an output",
+			updated: edit(old, "// Output:\n\t// one", "// Output:\n\t//\n\t//  one", "// two\n", "// two   \n\t//\n"),
+		},
+		{
+			name:    "an output that moves to the line of its prefix",
+			updated: edit(old, "// Output:\n\t// one", "// Output: one"),
+		},
+		{
+			name:    "a comment of an example that is not its output",
+			updated: edit(old, "// Print both.", "// Print both lines."),
+		},
+		{
+			name:    "the doc comment of an example",
+			updated: edit(old, "// ExampleOrdered prints two lines.", "// ExampleOrdered prints one line, then another."),
+		},
+		{
+			// It is a test now: the map does not hold it.
+			name:       "an output added to an example that had none",
+			updated:    edit(old, "does not run it\")\n", "does not run it\")\n\t// Output: go test compiles it and does not run it\n"),
+			want:       []string{"ExampleSilent"},
+			wantReason: "the map does not hold it: new, or never recorded",
+		},
+		{
+			// It is no test any more: there is nothing to run.
+			name:    "the output of an example taken away",
+			updated: edit(old, "\t// Unordered output:\n\t// x\n\t// y\n", ""),
+		},
+		{
+			name:       "a new example with an output",
+			updated:    old + "\nfunc ExampleNew() {\n\tfmt.Println(1)\n\t// Output: 1\n}\n",
+			want:       []string{"ExampleNew"},
+			wantReason: "the map does not hold it: new, or never recorded",
+		},
+		{
+			name:       "the output and the code of an example",
+			updated:    edit(old, "\"one\")", "\"three\")", "// one\n\t// two", "// three\n\t// two"),
+			want:       []string{"ExampleOrdered"},
+			wantReason: "its test function changed in " + file,
+		},
+		{
+			// What the change did to the file counts: the landing before
+			// its base answered for the other output.
+			name:       "an output a landing changed, in a test file the change changes too",
+			base:       edit(old, "// one\n\t// two", "// one\n\t// three"),
+			updated:    edit(old, "// one\n\t// two", "// one\n\t// three", "// x\n\t// y", "// x\n\t// z"),
+			want:       []string{"ExampleUnordered"},
+			wantReason: checks,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			base := old
+			var since []testimpact.Change
+			if c.base != "" {
+				base = c.base
+				since = []testimpact.Change{{Path: file, Status: 'M'}}
+			}
+			plan := selectPlan(t, testimpact.Input{Config: fixtureConfig(t),
+				Map: m, Tests: map[string][]string{"libs/p": testimpact.TestsOf([]byte(c.updated))},
+				Since: since, Changes: []testimpact.Change{{Path: file, Status: 'M'}},
+				Source: baseSource{source: source{old: map[string]string{file: old}, updated: map[string]string{file: c.updated}}, base: map[string]string{file: base}},
+			})
+			var got []string
+			for _, pick := range plan.Picks {
+				got = append(got, pick.Name)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("picked %q, want %q (%+v)", got, c.want, plan.Picks)
+			}
+			if len(c.want) > 0 && plan.Picks[0].Reason != c.wantReason {
+				t.Errorf("reason = %q, want %q", plan.Picks[0].Reason, c.wantReason)
+			}
+			if len(c.want) == 0 && !slices.Equal(plan.Unreached, []string{file}) {
+				t.Errorf("unreached = %q, want [%s]", plan.Unreached, file)
+			}
+		})
+	}
+}
+
 // A module without a test has no selection to print: its job's log is not
 // told that all of no tests run.
 func TestAPlanOfAModuleWithoutTestsPrintsNothing(t *testing.T) {
@@ -551,7 +735,7 @@ func TestAnOlderRecordRunsOnlyForTheDatabaseOrAPackageThatCame(t *testing.T) {
 	const (
 		landed    = "executed libs/p/p.go F, which changed"
 		older     = "its record is older than the code it runs (" + landed + ", since the map's commit), and the change touches "
-		byDB      = ", which reaches a test by what its record says it used of its database"
+		byDB      = ", which reaches a test by what its record says it used of its database, and what its code can come to now is not known: the tree under test holds no Go file of the package e2e/a"
 		executedG = "executed libs/q/q.go G, which changed"
 		migration = "db/migrations/team/2.sql"
 	)
@@ -646,6 +830,193 @@ func TestAnOlderRecordRunsOnlyForTheDatabaseOrAPackageThatCame(t *testing.T) {
 				t.Errorf("unreached = %q, want %q", plan.Unreached, c.wantUnreached)
 			}
 		})
+	}
+}
+
+// A package the map does not know came after the map's commit only where
+// the repository held no Go file of it there. The map's packages are those
+// its module's tests build with: a library module's map does not know an
+// application package beside it, however long it stood, and a file added
+// to that package since the map's commit leaves every record of the
+// library's tests trusted for a change to it, at the widest level of the
+// rule and at stale=came. A package that did come still picks them.
+func TestAPackageThatStoodAtTheMapsCommitDidNotComeAfterIt(t *testing.T) {
+	t.Parallel()
+	cfg := exampleConfig(t)
+	// TestLib executed F, which a landing since the map's commit changed;
+	// no test of the library builds with apps/web.
+	m := testimpact.Build("c0", "libs/core", nil, []testimpact.Recorded{
+		{Test: testimpact.Test{Package: "libs/core", Name: "TestLib", Passed: true}, Funcs: []string{"libs/core/core.go#F"}},
+	}, map[string]testimpact.Package{"libs/core": {}})
+	const (
+		landed = "executed libs/core/core.go F, which changed"
+		came   = "its record is older than the code it runs (" + landed + ", since the map's commit), and the change touches apps/web/web.go in apps/web, a package that came after the map's commit"
+	)
+	cases := []struct {
+		name string
+		// old are the files of apps/web at the map's commit; since the
+		// files that landed after it beside libs/core/core.go, each with its
+		// body: one added, or one removed where the body is empty.
+		old   map[string]string
+		since map[string]string
+		// status is that of apps/web/web.go, which the change touches.
+		status byte
+		want   []string
+	}{
+		{
+			name:   "a package that stood at the map's commit",
+			old:    map[string]string{"apps/web/web.go": "package web\n\nfunc Serve() int { return 1 }\n"},
+			since:  map[string]string{"apps/web/routes.go": "package web\n\nfunc Routes() {}\n"},
+			status: 'M',
+		},
+		{
+			name: "a package whose every file at the map's commit went since",
+			old:  map[string]string{"apps/web/main.go": "package web\n\nfunc Main() {}\n"},
+			since: map[string]string{
+				"apps/web/main.go":   "",
+				"apps/web/routes.go": "package web\n\nfunc Routes() {}\n",
+			},
+			status: 'A',
+		},
+		{
+			name: "a package that held only test files at the map's commit",
+			old:  map[string]string{"apps/web/web_test.go": "package web\n\nfunc TestWeb(t *testing.T) {}\n"},
+			since: map[string]string{
+				"apps/web/routes.go": "package web\n\nfunc Routes() {}\n",
+			},
+			status: 'A',
+			want:   []string{"TestLib: " + came},
+		},
+		{
+			name:   "a package that came after the map's commit",
+			since:  map[string]string{"apps/web/routes.go": "package web\n\nfunc Routes() {}\n"},
+			status: 'A',
+			want:   []string{"TestLib: " + came},
+		},
+	}
+	for _, c := range cases {
+		for _, levels := range []testimpact.Levels{{}, {Stale: "came"}} {
+			name := c.name + " at the widest level"
+			if levels.Stale != "" {
+				name = c.name + " at " + levels.String()
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				old := map[string]string{"libs/core/core.go": "package core\n\nfunc F() int { return 1 }\n"}
+				maps.Copy(old, c.old)
+				updated := maps.Clone(old)
+				updated["libs/core/core.go"] = "package core\n\nfunc F() int { return 2 }\n"
+				updated["apps/web/web.go"] = "package web\n\nfunc Serve() int { return 2 }\n"
+				in := testimpact.Input{Config: cfg, Levels: levels,
+					Map: m, Tests: map[string][]string{"libs/core": {"TestLib"}},
+					Changes: []testimpact.Change{{Path: "apps/web/web.go", Status: c.status}},
+					Since:   []testimpact.Change{{Path: "libs/core/core.go", Status: 'M'}},
+				}
+				for file, body := range c.since {
+					status := byte('A')
+					if body == "" {
+						status = 'D'
+						delete(updated, file)
+					} else {
+						updated[file] = body
+					}
+					in.Since = append(in.Since, testimpact.Change{Path: file, Status: status})
+				}
+				in.Source = source{old: old, updated: updated}
+				plan := selectPlan(t, in)
+				var got []string
+				for _, pick := range plan.Picks {
+					got = append(got, pick.Name+": "+pick.Reason)
+				}
+				if !slices.Equal(got, c.want) {
+					t.Errorf("picked %q, want %q", got, c.want)
+				}
+			})
+		}
+	}
+}
+
+// A package comes with its first Go file that is no test file, and that the
+// tests are built with: only then may code of another package run it. So a test
+// file that lands in a directory brings none, whatever the change touches below
+// it; and one that held test files alone, or files no build of the tests takes,
+// holds no package before that, whether the map knows its tests or not.
+func TestAPackageComesWithItsFirstFileThatAnotherMayRun(t *testing.T) {
+	t.Parallel()
+	const (
+		tests  = "package web\n\nfunc TestWeb(t *testing.T) {}\n"
+		routes = "package web\n\nfunc Routes() int { return 1 }\n"
+	)
+	cases := []struct {
+		name string
+		// own is set where the map holds a test of apps/web, which the change
+		// reaches anyhow, and linked where the binary of TestLib links apps/web.
+		own, linked bool
+		// old are files of apps/web at the map's commit, and since those that
+		// landed; touched is what the change touches.
+		old, since map[string]string
+		touched    string
+		came       bool
+	}{
+		{name: "a test file in a directory of test files", old: map[string]string{"web_test.go": tests}, since: map[string]string{"more_test.go": tests}, touched: "testdata/README.md"},
+		{name: "a test file in a directory of test files that the map knows", own: true, old: map[string]string{"web_test.go": tests}, since: map[string]string{"more_test.go": tests}, touched: "testdata/README.md"},
+		{name: "a directory of test files", since: map[string]string{"web_test.go": tests, "testdata/README.md": "a"}, touched: "testdata/README.md"},
+		{name: "a directory of data", since: map[string]string{"web.json": "{}"}, touched: "web.json"},
+		{name: "a file for the tests' system beside test files", old: map[string]string{"web_test.go": tests}, since: map[string]string{"web_" + runtime.GOOS + ".go": routes}, touched: "web_" + runtime.GOOS + ".go", came: true},
+		{name: "the first other file of a directory of test files that the map knows", own: true, old: map[string]string{"web_test.go": tests}, since: map[string]string{"routes.go": routes}, touched: "routes.go", came: true},
+		{name: "the first file that is no program of its own", old: map[string]string{"gen.go": "//go:build ignore\n\npackage main\n"}, since: map[string]string{"routes.go": routes}, touched: "routes.go", came: true},
+		{name: "the first file for the tests' system", old: map[string]string{"web_plan9.go": routes}, since: map[string]string{"routes.go": routes}, touched: "routes.go", came: true},
+		{name: "a second file", old: map[string]string{"web.go": "package web\n"}, since: map[string]string{"routes.go": routes}, touched: "routes.go"},
+		{name: "a second file beside one that a variant alone builds", old: map[string]string{"slow.go": "//go:build gate && slow\n\npackage web\n"}, since: map[string]string{"routes.go": routes}, touched: "routes.go"},
+		{name: "a second file beside one that no variant builds", old: map[string]string{"fast.go": "//go:build gate && !slow\n\npackage web\n"}, since: map[string]string{"routes.go": routes}, touched: "routes.go"},
+		{name: "a second file of a package that the map knows by its own tests", own: true, old: map[string]string{"web.go": "package web\n", "web_test.go": tests}, since: map[string]string{"routes.go": routes}, touched: "routes.go"},
+		{name: "the first file beside generated code that no commit holds, which the test links", linked: true, since: map[string]string{"routes.go": routes}, touched: "routes.go"},
+		{name: "a Go file among the test data, which is no test file of a package", since: map[string]string{"testdata/x_test.go": routes, "testdata/y.txt": "a"}, touched: "testdata/y.txt", came: true},
+	}
+	for _, c := range cases {
+		for _, constraints := range []testimpact.Constraints{testimpact.ConstraintsGate, testimpact.ConstraintsAll} {
+			t.Run(c.name+" with "+string(constraints), func(t *testing.T) {
+				t.Parallel()
+				cfg := fixtureConfig(t)
+				cfg.Build.Constraints, cfg.Build.Tags = constraints, []string{"gate"}
+				cfg.Variants = []testimpact.Variant{{Name: "slow", Tags: []string{"slow"}}}
+				recs := []testimpact.Recorded{{Test: testimpact.Test{Package: "libs/core", Name: "TestLib", Passed: true}, Funcs: []string{"libs/core/core.go#F"}}}
+				packages := map[string]testimpact.Package{"libs/core": {}}
+				if c.linked {
+					packages["libs/core"], packages["apps/web"] = testimpact.Package{Imports: []string{"apps/web"}}, testimpact.Package{}
+				}
+				if c.own {
+					recs = append(recs, testimpact.Recorded{Test: testimpact.Test{Package: "apps/web", Name: "TestWeb", Passed: true}})
+					packages["apps/web"] = testimpact.Package{}
+				}
+				in := testimpact.Input{
+					Config: cfg, Map: testimpact.Build("c0", "libs/core", nil, recs, packages), Tests: map[string][]string{"libs/core": {"TestLib"}, "apps/web": {"TestWeb"}},
+					Changes: []testimpact.Change{{Path: "apps/web/" + c.touched, Status: 'M'}}, Since: []testimpact.Change{{Path: "libs/core/core.go", Status: 'M'}},
+				}
+				old, updated := map[string]string{"libs/core/core.go": "package core\n\nfunc F() int { return 1 }\n"}, map[string]string{"libs/core/core.go": "package core\n\nfunc F() int { return 2 }\n"}
+				for name, text := range c.old {
+					old["apps/web/"+name], updated["apps/web/"+name] = text, text
+				}
+				for name, text := range c.since {
+					updated["apps/web/"+name] = text
+					in.Since = append(in.Since, testimpact.Change{Path: "apps/web/" + name, Status: 'A'})
+				}
+				in.Source = source{old: old, updated: updated}
+				var got []string
+				for _, pick := range selectPlan(t, in).Picks {
+					if pick.Name == "TestLib" {
+						got = append(got, pick.Reason)
+					}
+				}
+				var want []string
+				if dir := path.Dir("apps/web/" + c.touched); c.came {
+					want = []string{"its record is older than the code it runs (executed libs/core/core.go F, which changed, since the map's commit), and the change touches apps/web/" + c.touched + " in " + dir + ", a package that came after the map's commit"}
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("TestLib picked for %q, want %q", got, want)
+				}
+			})
+		}
 	}
 }
 

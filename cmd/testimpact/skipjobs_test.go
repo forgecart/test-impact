@@ -73,8 +73,8 @@ func TestPruneLeavesOutAModulesJobOnlyWhenTheChangeReachesNoneOfItsCode(t *testi
 		jobA    = `{"project":"a","dir":"libs/a","database":true,"envtest":false,"race":false}`
 		burnA   = `{"project":"a:burn","dir":"libs/a","database":true,"envtest":false,"race":true}`
 		jobP    = `{"project":"p","dir":"apps/p","database":false,"envtest":false,"race":false}`
-		leftA   = "a: the change reaches none of its code: no file of libs/a, none of the 6 packages it builds with, and none of its 2 tests"
-		leftP   = "p: the change reaches none of its code: no file of apps/p, and none of the 3 packages it builds with; it has no tests"
+		leftA   = "a: the change reaches none of its code: no file of libs/a, none that goes into the 6 packages it builds with, and none of its 2 tests"
+		leftP   = "p: the change reaches none of its code: no file of apps/p, and none that goes into the 3 packages it builds with; it has no tests"
 		noTests = "none"
 	)
 	empty := testimpact.Plan{Module: "libs/a", Mode: testimpact.ModeEmpty, MapCommit: firstCommit, Tests: 2}
@@ -110,6 +110,31 @@ func TestPruneLeavesOutAModulesJobOnlyWhenTheChangeReachesNoneOfItsCode(t *testi
 		{"another module's project file", "M\x00libs/c/project.json\x00", &empty, nil, []string{leftA, leftP}},
 		{"the project file of a directory the module lies under", "A\x00libs/project.json\x00", &empty, nil, []string{leftP}},
 		{"the project file of the workspace's root", "A\x00project.json\x00", &empty, nil, nil},
+		{
+			"the inputs of a target of a directory the module lies under", "M\x00libs/project.json\x00", &empty,
+			func(c *clone) {
+				c.blobs[firstCommit+":libs/project.json"] = `{"targets": {"test": {"inputs": ["goModule"], "options": {"race": true}}}}`
+				c.blobs[secondCommit+":libs/project.json"] = `{"targets": {"test": {"inputs": ["goModule", "goWorkspace"], "options": {"race": true}}}}`
+			},
+			[]string{leftA, leftP},
+		},
+		{
+			"the inputs of a target that leaves files by nx.json", "M\x00libs/project.json\x00", &empty,
+			func(c *clone) {
+				c.blobs[firstCommit+":libs/project.json"] = `{"targets": {"test": {"inputs": ["goModule"]}}}`
+				c.blobs[secondCommit+":libs/project.json"] = `{"targets": {"test": {"inputs": ["goModule", "goWorkspace"]}}}`
+				c.blobs[secondCommit+":nx.json"] = `{"targetDefaults": {"test": {"outputs": ["{projectRoot}/gen"]}}}`
+			},
+			[]string{leftP},
+		},
+		{
+			"an option of a target of a directory the module lies under", "M\x00libs/project.json\x00", &empty,
+			func(c *clone) {
+				c.blobs[firstCommit+":libs/project.json"] = `{"targets": {"test": {"inputs": ["goModule"], "options": {"race": true}}}}`
+				c.blobs[secondCommit+":libs/project.json"] = `{"targets": {"test": {"inputs": ["goModule", "goWorkspace"], "options": {"race": false}}}}`
+			},
+			[]string{leftP},
+		},
 		{"the project file of the typed queries' code generation", "M\x00db/project.json\x00", &empty, nil, nil},
 		{"the project file of the proto code generation", "M\x00proto/project.json\x00", &empty, nil, nil},
 		{
@@ -319,8 +344,8 @@ func TestAnExcludedProjectIsNoDependencyOfTheJob(t *testing.T) {
 		jobA  = `{"project":"a","dir":"libs/a","database":true,"envtest":false,"race":false}`
 		burnA = `{"project":"a:burn","dir":"libs/a","database":true,"envtest":false,"race":true}`
 		jobP  = `{"project":"p","dir":"apps/p","database":false,"envtest":false,"race":false}`
-		leftA = "a: the change reaches none of its code: no file of libs/a, none of the 6 packages it builds with, and none of its 2 tests"
-		leftP = "p: the change reaches none of its code: no file of apps/p, and none of the 3 packages it builds with; it has no tests"
+		leftA = "a: the change reaches none of its code: no file of libs/a, none that goes into the 6 packages it builds with, and none of its 2 tests"
+		leftP = "p: the change reaches none of its code: no file of apps/p, and none that goes into the 3 packages it builds with; it has no tests"
 	)
 	cases := []struct {
 		name, dependencies, changed, want string
@@ -478,7 +503,7 @@ func pruneForked(t *testing.T, repo forkedRepository, base string) (left, stdout
 
 const (
 	forkedStaysA = "testimpact: stays in the matrix: a: libs/a/a.go changed, a file of the module"
-	forkedLeftB  = "b: the change reaches none of its code: no file of libs/b, and none of the 1 packages it builds with; it has no tests"
+	forkedLeftB  = "b: the change reaches none of its code: no file of libs/b, and none that goes into the 1 packages it builds with; it has no tests"
 )
 
 // A head that does not hold its base (the base branch moved on since the
@@ -527,7 +552,7 @@ func TestPruneKeepsEveryModuleJobWhenBaseAndHeadShareNoCommit(t *testing.T) {
 		t.Errorf("left = %q, want no job left out: base and head share no commit\n%s", left, stdout)
 	}
 	for _, job := range []string{"a", "b"} {
-		if !strings.Contains(stdout, "testimpact: stays in the matrix: "+job+": head does not hold base and the two share no commit: what the branch changed cannot be told\n") {
+		if !strings.Contains(stdout, "testimpact: stays in the matrix: "+job+": head does not hold base, and git names no commit that both hold: what the branch changed cannot be told\n") {
 			t.Errorf("the job %s does not stay for the base without a commit in common with the head:\n%s", job, stdout)
 		}
 	}

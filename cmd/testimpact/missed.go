@@ -57,16 +57,11 @@ type afterMerge struct {
 	Reasons map[string]string `json:"reasons,omitempty"`
 }
 
-// wholeRecording turns the plan of a recording into one of every test and
-// returns what it was: the picks' reasons, and the commit the module's
-// tests were all last recorded on.
-func wholeRecording(g *git, m *testimpact.Map, result *testimpact.Plan) afterMerge {
-	whole := afterMerge{Since: m.Commit}
-	if isCommitID(m.FullCommit) && m.FullCommit != m.Commit && g.isAncestor(m.FullCommit, m.Commit) {
-		// The map before was carried on from a recording of a part: the
-		// tests it did not reach last ran at the whole one before it.
-		whole.Since = m.FullCommit
-	}
+// wholeRecording turns the plan of a recording into one of every test, for
+// the reason given, and returns what it was: the picks' reasons, and the
+// commit the module's tests all last ran on (allRanAt).
+func wholeRecording(g *git, m *testimpact.Map, result *testimpact.Plan, why string) afterMerge {
+	whole := afterMerge{Since: allRanAt(g, m)}
 	if result.Mode == testimpact.ModeFull {
 		return whole
 	}
@@ -75,7 +70,7 @@ func wholeRecording(g *git, m *testimpact.Map, result *testimpact.Plan) afterMer
 		whole.Reasons[pick.Package+" "+pick.Name] = pick.Reason
 	}
 	result.Stead()
-	result.Full = []string{everyTest}
+	result.Full = []string{why}
 	return whole
 }
 
@@ -348,11 +343,6 @@ type gateReader struct {
 	pullRequests bool
 }
 
-// tries is how often one question is put to GitHub: an answer of its
-// servers' own trouble (500 and above) or none at all is asked for again,
-// at once, since such an answer is most often gone with the next request.
-const tries = 3
-
 func (r *gateReader) get(target string) ([]byte, error) {
 	var body []byte
 	var err error
@@ -365,33 +355,16 @@ func (r *gateReader) get(target string) ([]byte, error) {
 	return body, err
 }
 
-// ask puts one question once; again says that the answer was GitHub's own
-// trouble, which another try may not meet.
+// ask puts one question once (askGitHub); again says that the answer was
+// GitHub's own trouble, which another try may not meet.
 func (r *gateReader) ask(target string) (body []byte, again bool, err error) {
 	if r.left <= 0 {
 		r.capped = true
 		return nil, false, fail.New(codeFetch, "the limit of requests to GitHub was reached before this landing")
 	}
 	r.left--
-	req, err := http.NewRequestWithContext(r.ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return nil, false, fail.Wrap(err, codeFetch, "build the request")
-	}
-	req.Header.Set("Authorization", "Bearer "+string(r.token.Reveal()))
-	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := r.client.Do(req)
-	if err != nil {
-		return nil, true, fail.New(codeFetch, "GitHub did not answer")
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, resp.StatusCode >= http.StatusInternalServerError, fail.Newf(codeFetch, "GitHub answered %d", resp.StatusCode)
-	}
-	body, err = io.ReadAll(io.LimitReader(resp.Body, 256<<20))
-	if err != nil {
-		return nil, true, fail.New(codeFetch, "GitHub's answer broke off")
-	}
-	return body, false, nil
+	body, _, again, err = askGitHub(r.ctx, r.client, r.token, target)
+	return body, again, err
 }
 
 // read fills a landing with the plans the gate's merge-queue runs of its
@@ -631,7 +604,12 @@ const (
 	// landed since it last ran: a flake, or a fault of the queue.
 	classSelected = "selected"
 	// classUnjudged: what the newest landing's run selected is not known.
+	// It is a class of verdict's too (verdict.go).
 	classUnjudged = "unjudged"
+	// classRecordedOnly: the newest landings' runs left it out, and it
+	// failed only when recorded: it passed under go test -run and failed
+	// again under the recorder (recordedonly.go). No MISS, and no pass.
+	classRecordedOnly = "recorded-only"
 )
 
 // leftOut is one landing whose run of the gate did not select a test, and
@@ -651,6 +629,9 @@ type verdict struct {
 	// why says, for a test that is no miss, what makes it none; for a
 	// miss, what the plan of every file since the map's commit says of it.
 	why string
+	// only is, for a test that failed only when recorded, how it ran
+	// again.
+	only recordedOnly
 }
 
 // heldAgainst is a module's recording after a merge held against what the
@@ -664,6 +645,9 @@ type heldAgainst struct {
 	landings []landing
 	cut      bool
 	verdicts []verdict
+	// ran says of a run whose rest ran plainly what of it was recorded and
+	// what ran (plan -rest); "" for a recording of every test.
+	ran string
 	// seeds are how the recording's failed tests failed in Seed
 	// (recordedTests.SeedFailures).
 	seeds map[string]string
@@ -688,6 +672,9 @@ func holdAgainst(file string, whole *recordingPlan, done recordedTests, gate str
 		return nil, "the selections are of " + short(read.Head) + ", the recording of " + short(done.Commit)
 	}
 	held := &heldAgainst{module: whole.Module, since: whole.Since, gate: gate, cut: contains(read.Cut, whole.Module), seeds: done.SeedFailures}
+	if done.Rest != nil {
+		held.ran = done.Rest.ranText(len(done.Recorded))
+	}
 	after, known := read.After[whole.Module]
 	if known && after <= len(read.Landings) {
 		held.landings = read.Landings[len(read.Landings)-after:]
@@ -703,6 +690,11 @@ func holdAgainst(file string, whole *recordingPlan, done recordedTests, gate str
 			v.class, v.why = classSelected, "nothing landed since every test of the module was last recorded: a flake, or a test that was red before"
 		default:
 			held.judge(&v, whole)
+		}
+		if done.Rest != nil {
+			if how, plainly := done.Rest.Failed[id]; plainly {
+				v.why = strings.TrimSpace(v.why + " " + how.text(id))
+			}
 		}
 		held.verdicts = append(held.verdicts, v)
 	}
@@ -737,12 +729,12 @@ func (h *heldAgainst) judge(v *verdict, whole *recordingPlan) {
 		break
 	}
 	v.class = classMiss
-	switch reason, picked := whole.Reasons[v.test]; {
+	switch reason, picked := whole.reasonOf(v.test); {
 	case picked:
 		v.why = fmt.Sprintf("The plan of every file since the map's commit %s picks it (%s): the plan from the change's base is what left it out.", short(whole.MapCommit), reason)
 	case whole.Instead != nil && contains(whole.Instead.Picks, v.test):
 		v.why = fmt.Sprintf("The plan of every file since the map's commit %s picks it: the plan from the change's base is what left it out.", short(whole.MapCommit))
-	case whole.Instead != nil:
+	case whole.Instead != nil, whole.Rest != nil && whole.Mode != testimpact.ModeFull:
 		v.why = fmt.Sprintf("The plan of every file since the map's commit %s does not pick it either: no rule of the selection links those changes to this test.", short(whole.MapCommit))
 	}
 	// A stand-in for Seed answers for a test only in the run it ran in: the
@@ -794,6 +786,16 @@ func (h *heldAgainst) missed() []string {
 	return missed
 }
 
+// recordedOnly makes each miss that failed only when recorded (only, by
+// "<package> <name>") no miss.
+func (h *heldAgainst) recordedOnly(only map[string]recordedOnly) {
+	for i, v := range h.verdicts {
+		if o, ok := only[v.test]; ok && v.class == classMiss {
+			h.verdicts[i].class, h.verdicts[i].only = classRecordedOnly, o
+		}
+	}
+}
+
 // rulesNamed is how many landings a miss names with their rule; the others
 // are named alone.
 const rulesNamed = 5
@@ -817,10 +819,14 @@ func (h *heldAgainst) print(text, mark *strings.Builder) {
 	for _, v := range h.verdicts {
 		count[v.class]++
 	}
-	_, _ = fmt.Fprintf(text, "testimpact: %s: backstop: every test was recorded after the merge; every test was last recorded together at %s, %s; held against what the %s's merge-queue runs selected: %d MISS, %d failed though selected, %d not judged\n",
-		h.module, orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged])
-	_, _ = fmt.Fprintf(mark, "Every test was recorded after the merge. Every test was last recorded together at `%s`; %s. Held against what the %s's merge-queue runs selected before the merge: **MISS: %d** (a test that failed and that the newest pull requests' runs had left out), failed though selected: %d, not judged: %d.\n\n",
-		orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged])
+	ran, last := "every test was recorded after the merge", "every test was last recorded together"
+	if h.ran != "" {
+		ran, last = h.ran, "every test last ran together"
+	}
+	_, _ = fmt.Fprintf(text, "testimpact: %s: backstop: %s; %s at %s, %s; held against what the %s's merge-queue runs selected: %d MISS, %d failed though selected, %d not judged%s\n",
+		h.module, ran, last, orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged], onlyCount(count[classRecordedOnly]))
+	_, _ = fmt.Fprintf(mark, "%s. %s at `%s`; %s. Held against what the %s's merge-queue runs selected before the merge: **MISS: %d** (a test that failed and that the newest pull requests' runs had left out), failed though selected: %d, not judged: %d%s.\n\n",
+		upperFirst(ran), upperFirst(last), orNone(short(h.since)), landed, h.gate, count[classMiss], count[classSelected], count[classUnjudged], onlyCount(count[classRecordedOnly]))
 	for _, v := range h.verdicts {
 		class := classTag(h.classes, v.test)
 		switch v.class {
@@ -828,6 +834,12 @@ func (h *heldAgainst) print(text, mark *strings.Builder) {
 			said := h.missText(v)
 			_, _ = fmt.Fprintf(text, "::error title=Missed by the selection::%s\n", commandData(said))
 			_, _ = fmt.Fprintf(mark, "- MISS%s `%s`: %s\n", class, v.test, strings.TrimPrefix(said, "MISS"+class+" "+h.module+": "+v.test+" "))
+		case classRecordedOnly:
+			var requests []string
+			for _, left := range v.left {
+				requests = append(requests, left.landing.name())
+			}
+			printRecordedOnly(text, mark, h.module, v.test, class, "the "+h.gate+" selected it for none of the pull requests of the push: "+strings.Join(requests, ", "), v.only)
 		case classSelected:
 			_, _ = fmt.Fprintf(text, "testimpact: %s: failed though selected, not a miss%s: %s: %s\n", h.module, class, v.test, v.why)
 			_, _ = fmt.Fprintf(mark, "- failed though selected, not a miss%s: `%s`: %s\n", class, v.test, v.why)

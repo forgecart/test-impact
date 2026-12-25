@@ -1,0 +1,10 @@
+# Queries beside the config.
+version: "2"
+sql:
+  - engine: postgresql
+    schema: ../../../db/schema/items
+    queries: items.sql
+    gen:
+      go:
+        package: itemsdb
+        out: gen/itemsdb

@@ -1,0 +1,10 @@
+# A list of query files, and a schema file by name.
+version: "2"
+sql:
+  - engine: postgresql
+    schema: [../../../db/schema/listed.sql]
+    queries: [first.sql, more/second.sql]
+    gen:
+      go:
+        package: listdb
+        out: gen/listdb

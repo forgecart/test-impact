@@ -13,6 +13,8 @@ import (
 
 	"github.com/forgecart/test-impact"
 	"github.com/forgecart/test-impact/config"
+	"github.com/forgecart/test-impact/internal/entry"
+	"github.com/forgecart/test-impact/internal/fail"
 )
 
 // configFlag adds -config to the flags of a subcommand that reads the
@@ -81,4 +83,40 @@ func needPrefix(cfg *testimpact.Config, root string) error {
 		return nil
 	}
 	return config.Resolve(cfg, diskText{root: root}.Read)
+}
+
+// variantFlag adds -variant to the flags of a subcommand that can act for
+// one pass of the config's variants.
+func variantFlag(flags *flag.FlagSet, what string) *string {
+	return flags.String("variant", "", what+" for the pass of this variant of the config (variants): its build tags added; default: the plain pass")
+}
+
+// forVariant returns the config of the pass of the named variant
+// (testimpact.Config.ForVariant): for "", the config itself. A name the
+// config does not list is refused. A subcommand that runs tests (runs)
+// refuses a variant one of whose environment variables getenv does not
+// give: without it the pass would be the plain one under the variant's
+// name.
+func forVariant(cfg *testimpact.Config, name, command string, getenv func(string) string, runs bool) (*testimpact.Config, error) {
+	out, ok := cfg.ForVariant(name)
+	if !ok {
+		known := make([]string, 0, len(cfg.Variants))
+		for _, v := range cfg.Variants {
+			known = append(known, v.Name)
+		}
+		if len(known) == 0 {
+			return nil, fail.Newf(entry.CodeUsage, "%s -variant %s: the config names no variant (variants)", command, name)
+		}
+		return nil, fail.Newf(entry.CodeUsage, "%s -variant %s: the config's variants are %s", command, name, strings.Join(known, ", "))
+	}
+	if !runs || name == "" {
+		return out, nil
+	}
+	v, _ := cfg.Variant(name)
+	for _, variable := range v.Env {
+		if getenv(variable) == "" {
+			return nil, fail.Newf(entry.CodeUsage, "%s -variant %s: %s is not set: the variant's pass runs with it set (variants[].env)", command, name, variable)
+		}
+	}
+	return out, nil
 }
