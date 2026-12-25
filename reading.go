@@ -281,7 +281,12 @@ type fileUses struct {
 
 // usersKey names what the files of the package user say of a batch of changed
 // names (batch.asks).
-type usersKey struct{ user, batch string }
+type usersKey struct {
+	user, batch string
+	// left is set where the files that a build left are passed over
+	// (selection.left).
+	left bool
+}
 
 // asks names what a batch asks of a package: its own package, and the names
 // and members to look for.
@@ -294,7 +299,7 @@ func (b batch) asks() string {
 // members at all, each with what of it names one. names and members are those
 // of the batch b that user can read, and asks is b's (batch.asks).
 func (s *selection) usersIn(user string, b batch, asks string, names, members map[string]bool) []fileUses {
-	return keep(s, s.read.users, usersKey{user: user, batch: asks}, func() []fileUses {
+	return keep(s, s.read.users, usersKey{user: user, batch: asks, left: s.left != nil}, func() []fileUses {
 		files := s.in.Source.GoFiles(user)
 		if len(s.in.Tests[user]) > 0 {
 			files = append(files, s.in.Source.TestFiles(user)...)

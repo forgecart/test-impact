@@ -191,6 +191,7 @@ func (s *selection) meetProtos(plan *Plan) {
 		reached := s.readsGenerated(r.of)
 		if !r.of.same {
 			reached = s.meetWithout(i, of) || reached
+			reached = s.listsRPCs(r.of) || reached
 		}
 		if reached {
 			plan.Unreached = slices.DeleteFunc(plan.Unreached, func(file string) bool { return file == r.of.file })
@@ -203,25 +204,38 @@ func (s *selection) meetProtos(plan *Plan) {
 // what each test has of it (meetProtos).
 func (s *selection) meetWithout(i int, of []map[int]string) (reached bool) {
 	file, declared := s.protoReads[i].of.file, s.asDeclared(s.protoReads[i].of)
-	hand := s.atHand(declared)
-	if declared.whole != "" {
-		for _, at := range slices.Sorted(maps.Keys(hand.how)) {
-			reached = s.pick(at, hand.how[at]+", which leads to what "+file+" declares, and that changed") || reached
+	if len(s.protoSources().tree) == 0 {
+		// Nobody can tell what the code holds.
+		for _, at := range s.ix.linkers[declared.dir] {
+			reached = s.pick(at, "its binary links the package "+declared.dir+", generated from "+file+", which changed, and the files of the tree cannot be listed") || reached
 		}
-		s.withhold(func() bool {
-			for at := range hand.withheld {
-				s.pick(at, file+" changed")
-			}
-			return false
-		})
 		return reached
 	}
+	hand := s.atHand(declared)
 	left, what := map[int]string{}, declared.what()
-	for at := range hand.withheld {
-		left[at] = file + " changed: "
+	// Each test runs that has a file at hand which counts as a whole, or that asks
+	// for an interface which has other methods now. Of the others is asked what they
+	// can meet.
+	for _, at := range slices.Sorted(maps.Keys(hand.how)) {
+		switch {
+		case hand.asks[at]:
+			reached = s.pick(at, hand.how[at]+", which has other methods since "+file+" changed") || reached
+		case declared.whole != "":
+			reached = s.pick(at, hand.how[at]+", which leads to what "+file+" declares, and that changed") || reached
+		default:
+			left[at] = hand.how[at] + ", which leads to what " + file + " declares, and that changed in " + what + ": "
+		}
 	}
-	for at, how := range hand.how {
-		left[at] = how + ", which leads to what " + file + " declares, and that changed in " + what + ": "
+	s.withhold(func() bool {
+		for at := range hand.withheld {
+			if left[at] = file + " changed: "; hand.asks[at] || declared.whole != "" {
+				s.pick(at, file+" changed")
+			}
+		}
+		return false
+	})
+	if declared.whole != "" {
+		return reached
 	}
 	if s.protoReads[i].of.whole != "" {
 		// What the others have of any file, they run for.
@@ -239,7 +253,7 @@ func (s *selection) meetWithout(i int, of []map[int]string) (reached bool) {
 			}
 		}
 	}
-	return s.meetProto(declared, left, hand.withheld)
+	return s.meetProto(declared, left, hand.withheld) || reached
 }
 
 // testsOf returns the tests that executed code generated from a changed proto
