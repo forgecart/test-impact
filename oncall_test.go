@@ -300,6 +300,52 @@ func TestWhatIsNoNewEntryThatActsOnCallReachesTheReadersTests(t *testing.T) {
 	}
 }
 
+// handing is the desk whose writer takes the name of a command and the function
+// that it runs, and handed a file of the package libs/i that registers one so.
+var handing = strings.Replace(deskSource, "func Register(c Command) { commands.add(c, callerFile()) }", "func Register(name string, run func() int) { commands.add(Command{Name: name, Run: run}, callerFile()) }", 1)
+
+func handed(name, run string) string {
+	apart := ""
+	if strings.HasPrefix(run, "apart.") {
+		apart = "\t\"example.com/repo/libs/apart\"\n"
+	}
+	return "package i\n\nimport (\n" + apart + "\t\"example.com/repo/libs/desk\"\n)\n\nfunc init() {\n\tdesk.Register(\"" + name + "\", " + run + ")\n}\n"
+}
+
+// The program may call a function that is an entry as it starts, to add what
+// the entry stands for. One that may do more there, for its package's variables
+// or a goroutine, keeps the readers' tests, and the reason says what it does.
+func TestANewEntryThatMayActAsTheProgramStartsReachesTheReadersTests(t *testing.T) {
+	t.Parallel()
+	const asked = "package i\n\nvar asked int\n\n"
+	for _, c := range []struct{ name, run, answers, more string }{
+		{"a function that makes a value", "answer", "package i\n\nfunc answer() int { return more(1) }\n\nfunc more(n int) int { return n + 1 }\n", ""},
+		{"it holds a function that names a variable", "answer", asked + "func answer() int {\n\tnext := func() int { asked++; return asked }\n\t_ = next\n\treturn 1\n}\n", ""},
+		{"a variable of its own has the name", "answer", asked + "func answer() int {\n\tasked := 1\n\treturn asked\n}\n", ""},
+		{"it names a variable", "answer", asked + "func answer() int { return asked }\n", "answer names asked, a variable of its package"},
+		{"a function that it calls does", "answer", asked + "func answer() int { return next[int](1) }\n\nfunc next[T any](n T) int {\n\tasked++\n\treturn asked\n}\n", "answer calls next, which names asked, a variable of its package"},
+		{"a method that it calls does", "answer", asked + "type teller struct{}\n\nfunc (teller) tell() int { return asked }\n\nfunc answer() int { return teller{}.tell() }\n", "answer calls teller.tell, which names asked, a variable of its package"},
+		{"it starts a goroutine", "answer", "package i\n\nfunc answer() int {\n\tgo println()\n\treturn 1\n}\n", "answer starts a goroutine"},
+		{"a function that is written there", "func() int { return asked }", asked + "func answer() int { return 1 }\n", "its function names asked, a variable of its package"},
+		{"a function of another package", "apart.Apart", "package i\n\nfunc answer() int { return 1 }\n", "Apart names asked, a variable of its package"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			old := deskTree(map[string]string{commandFile: handing, "libs/i/i.go": c.answers, "libs/i/w.go": handed("order", "answer"), "libs/apart/apart.go": "package apart\n\nvar asked int\n\nfunc Apart() int { return asked }\n"})
+			updated := maps.Clone(old)
+			updated["libs/i/v.go"] = handed("total", c.run)
+			want, why := newCommand, "the cheapest test of its binary, which links the package libs/i: the init function of libs/i/v.go, new or changed, runs when the binary starts, and a failure there fails every test of the binary alike"
+			if c.more != "" {
+				want, why = readsDesk, "executed libs/desk/desk.go Open, a reader of commands, into which the init function of libs/i/v.go, new or changed, only registers (what came may act as the program starts: "+c.more+")"
+			}
+			got, plan := plannedPicks(t, onCall(deskInput(t, old, updated)))
+			if all := allOf(plan, "e2e/b TestSame"); !slices.Equal(got, want) || !slices.Contains(all, why) {
+				t.Errorf("picked %q, want %q; e2e/b TestSame for %q, want %q among them", got, want, all, why)
+			}
+		})
+	}
+}
+
 // refusedDesk plans a new command over a desk whose source is changed by the
 // pairs of edits, each a text and what stands for it, and with more files; of
 // them libs/i/v.go is the one that registers the command.
@@ -689,6 +735,8 @@ func TestAPackageLinkedForTheFirstTimeThatDoesMoreThanRegister(t *testing.T) {
 		{"its importer may start later and does nothing at start", nil, map[string]string{"libs/j/j.go": strings.Replace(registers, "package f", "package j", 1), "libs/apart/apart.go": "package apart\n\nimport _ \"example.com/repo/libs/j\"\n\nfunc Apart() int { return 1 }\n"}, nil, append(slices.Clone(newCommand), "e2e/c TestApart"), "e2e/c TestApart: its binary links the package libs/apart, which imports " + mp + "libs/j for the first time in libs/apart/apart.go: libs/j/j.go has an init function"},
 		// In the linker's order libs/j starts after libs/i, which waits for it now.
 		{"it may start later than its importer did", nil, map[string]string{"libs/j/j.go": strings.Replace(registers, "package f", "package j", 1), "libs/i/i.go": strings.Replace(importsF, "libs/f", "libs/j", 1)}, nil, everyDesk, "e2e/a TestTotal: its binary links the package libs/i, which imports " + mp + "libs/j for the first time in libs/i/i.go: libs/j/j.go has an init function"},
+		{"its entry may act as the program starts", map[string]string{commandFile: handing, "libs/i/w.go": handed("order", "answer")},
+			map[string]string{"libs/f/f.go": "package f\n\nimport \"example.com/repo/libs/desk\"\n\nvar asked int\n\nfunc init() { desk.Register(\"first\", func() int { return asked }) }\n", "libs/i/i.go": importsF}, nil, everyDesk, "e2e/a TestTotal: its binary links the package libs/i, which imports " + mp + "libs/f for the first time in libs/i/i.go: libs/f/f.go has an init function"},
 		{"into a registry whose setting is refused", map[string]string{"libs/desk/count.go": "package desk\n\nfunc Count() int { return len(commands.entries) }\n"}, map[string]string{"libs/f/f.go": registers, "libs/i/i.go": importsF}, nil, everyDesk, "e2e/a TestTotal: its binary links the package libs/i, which imports " + mp + "libs/f for the first time in libs/i/i.go: libs/f/f.go has an init function"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -1943,21 +1943,24 @@ func registryArg(e ast.Expr, scope initScope) bool {
 //
 // Of a registry whose entries act on call the tests that look at the entries
 // are picked beside them, at every level (pickLookers). At the level
-// registration=on-call an init function that only gained entries (onlyCame)
+// registration=on-call an init function that only gained entries (cameTo)
 // reaches no reader's test of such a registry for being one: the probes stay
 // for it, and one more for each reader (pickReaderProbes).
 func (s *selection) pickRegistry(c Change, touched []Registry) bool {
 	dir, into := path.Dir(c.Path), "into which the init function of "+c.Path+", new or changed, only registers"
-	onCall, came := s.narrowed(RuleRegistration, levelOnCall), false
-	if onCall {
-		came, _ = s.onlyCame(c)
+	came := cameEntries{}
+	if slices.ContainsFunc(touched, func(r Registry) bool { return r.OnCall }) {
+		if came = s.cameTo(c); came.more != "" {
+			into += " (what came may act as the program starts: " + came.more + ")"
+		}
 	}
+	onCall := s.narrowed(RuleRegistration, levelOnCall)
 	reached, probed := false, !onCall && !s.narrowed(RuleRegistration, levelReaders)
 	for _, r := range touched {
 		if r.OnCall {
 			reached = s.pickLookers(r, into, "") || reached
 		}
-		if r.OnCall && came {
+		if onCall && r.OnCall && came.only && came.more == "" {
 			s.withhold(func() bool { return s.pickReadersOf(r, into, "") })
 			reached, probed = s.pickReaderProbes(r, dir, into) || reached, true
 			continue

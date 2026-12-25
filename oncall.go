@@ -31,7 +31,7 @@ import (
 // and which functions go through all of them for whoever asks
 // (Registry.Enumerators): a list of the commands, or of the names a command
 // may be called by. At the level registration=on-call an entry that is new
-// (onlyCame) then reaches
+// (cameTo) then reaches
 //
 //   - the tests that executed an enumerator, and those whose own test code
 //     names the registry's variable, or a reader that they executed and that
@@ -46,7 +46,9 @@ import (
 //
 // The levels before it pick the readers' tests as for any registry, and the
 // tests of the first list beside them. An entry that changed or went is judged
-// so at every level.
+// so at every level, and so is a new one that is a function which may do more
+// than add what the entry stands for when the program calls it at start
+// (startsMore).
 //
 // What the entries promise is the config's word, but the selector holds it
 // against the source of the registry's package in the tree under test
@@ -64,21 +66,20 @@ import (
 // judged as for a package that does nothing at start (firstLink), or, where
 // that does not show it, as for one that the binary links already (reorders).
 
-// initStatements are the statements of the init functions of a Go file, in
-// their order, each with its tokens as its text, and what the file's names
-// stand for as registryCall reads them. ok is false where the file does not
-// parse; a file that is not there has none.
-func (s *selection) initStatements(src []byte, dir string, old bool) (stmts []ast.Stmt, texts []string, scope initScope, ok bool) {
+// initStatements returns a Go file as parsed, and the statements of its init
+// functions in their order, each with its tokens as its text. ok is false where
+// the file does not parse; one that is not there has none.
+func initStatements(src []byte) (file *ast.File, stmts []ast.Stmt, texts []string, ok bool) {
 	if src == nil {
-		return nil, nil, initScope{}, true
+		return nil, nil, nil, true
 	}
 	fset := token.NewFileSet()
-	parsed, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution|parser.ParseComments)
+	file, err := parser.ParseFile(fset, "", src, parser.ParseComments)
 	if err != nil {
-		return nil, nil, initScope{}, false
+		return nil, nil, nil, false
 	}
 	tokens := scanTokens(src)
-	for _, decl := range parsed.Decls {
+	for _, decl := range file.Decls {
 		if !isInit(decl) {
 			continue
 		}
@@ -87,7 +88,7 @@ func (s *selection) initStatements(src []byte, dir string, old bool) (stmts []as
 			texts = append(texts, tokens.between(fset.Position(stmt.Pos()).Offset, fset.Position(stmt.End()).Offset))
 		}
 	}
-	return stmts, texts, newInitScope(parsed.Imports, s.resolver(dir, old), nilConversions{}), true
+	return file, stmts, texts, true
 }
 
 // isInit reports whether a declaration is an init function with a body.
@@ -96,39 +97,52 @@ func isInit(decl ast.Decl) bool {
 	return ok && fn.Recv == nil && fn.Name.Name == "init" && fn.Body != nil
 }
 
-// onlyCame reports whether the init functions of a changed file gained
-// statements and did nothing else: each one they had, at the map's commit and,
-// where a landing changed the file too, as the change came to it, still stands
-// in the same order. Every other entry of the file is then the one it was. on
-// says that each statement that came writes a registry whose entries act on
-// call. The init functions of every version only register (registryOnly).
-func (s *selection) onlyCame(c Change) (came, on bool) {
-	read := once(s, "what came to its init functions", c, func() [2]bool {
-		stmts, now, scope, ok := s.initStatements(s.judged(c.Path), path.Dir(c.Path), false)
+// cameEntries is what came to the init functions of a changed file.
+type cameEntries struct {
+	// only says that they gained statements and did nothing else: each one they
+	// had, at the map's commit and, where a landing changed the file too, as the
+	// change came to it, still stands in the same order. Every other entry of the
+	// file is then the one it was.
+	only bool
+	// onCall says that each statement that came writes a registry whose entries
+	// act on call, and more what such an entry may do as the program starts
+	// (startsMore), "" for no more than to add what it stands for.
+	onCall bool
+	more   string
+}
+
+// cameTo reads what came to the init functions of a changed file, each
+// version of which only registers (registryOnly).
+func (s *selection) cameTo(c Change) cameEntries {
+	return once(s, "what came to its init functions", c, func() cameEntries {
+		dir, came := path.Dir(c.Path), cameEntries{only: true, onCall: true}
+		file, stmts, now, ok := initStatements(s.judged(c.Path))
 		if !ok {
-			return [2]bool{}
+			return cameEntries{}
 		}
-		on := true
 		for _, src := range s.former(c.Path) {
-			_, was, _, ok := s.initStatements(src, path.Dir(c.Path), true)
+			_, _, was, ok := initStatements(src)
 			if !ok {
-				return [2]bool{}
+				return cameEntries{}
 			}
 			for at, text := range now {
 				if len(was) > 0 && was[0] == text {
 					was = was[1:]
 					continue
 				}
-				registry, ok := registryCall(stmts[at], path.Dir(c.Path), scope, s.in.Config)
-				on = on && ok && s.in.Config.Registries[registry].OnCall
+				registry, ok := registryCall(stmts[at], dir, newInitScope(file.Imports, s.resolver(dir, false), nilConversions{}), s.in.Config)
+				if !ok || !s.in.Config.Registries[registry].OnCall {
+					came.onCall = false
+					continue
+				}
+				came.more = cmp.Or(came.more, s.startsMore(dir, file, stmts[at]))
 			}
 			if len(was) > 0 {
-				return [2]bool{}
+				return cameEntries{}
 			}
 		}
-		return [2]bool{true, on}
+		return came
 	})
-	return read[0], read[1]
 }
 
 // newOnCall reports whether a changed file's init functions only gained
@@ -139,7 +153,7 @@ func (s *selection) newOnCall(c Change, change GoChange) bool {
 	if !s.narrowed(RuleRegistration, levelOnCall) || !change.InitChanged {
 		return false
 	}
-	if came, on := s.onlyCame(c); !came || !on {
+	if came := s.cameTo(c); !came.only || !came.onCall || came.more != "" {
 		return false
 	}
 	_, _, narrow := s.registryOnly(c, change)
@@ -378,7 +392,7 @@ func (s *selection) entriesOf(dir string) entries {
 	parsed, into := map[string]*ast.File{}, map[int]bool{}
 	for _, file := range files {
 		src := s.in.Source.New(file)
-		tree, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution|parser.ParseComments)
+		tree, err := parser.ParseFile(token.NewFileSet(), "", src, parser.ParseComments)
 		if src == nil || err != nil {
 			continue
 		}
@@ -389,7 +403,7 @@ func (s *selection) entriesOf(dir string) entries {
 			}
 			for _, stmt := range decl.(*ast.FuncDecl).Body.List {
 				at, ok := registryCall(stmt, dir, scope, s.in.Config)
-				if !ok {
+				if !ok || s.in.Config.Registries[at].OnCall && s.startsMore(dir, tree, stmt) != "" {
 					return false
 				}
 				into[at] = true

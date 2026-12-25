@@ -462,7 +462,7 @@ registries:
 With `at-start` it acts as soon as a program that reads the registry starts, as a job does that a clock starts: every test that starts such a program runs the new entry, and the readers' tests are the right answer.
 With `on-call` it does nothing until a caller names it, as a command, a route or a handler does. By that word you say of the registry:
 
-- the start of a program only hands the entries on, each under its name, and fails where an entry is wrong or its name is taken: no entry replaces another, and none changes what another does;
+- the start of a program only hands the entries on, each under its name, and fails where an entry is wrong or its name is taken: no entry replaces another, and none changes what another does. A function that stands in a field of an entry runs only when the entry is called;
 - a function that goes through all the entries for whoever asks, or through all the names an entry may be called by, is listed under `enumerators`: a list of the commands for the user, or of the methods of a contract that a test calls one after the other. One that only a test file declares is listed by that file;
 - a test that expects a name to be refused as long as nothing registers it goes through such a function too, or changes together with the entry.
 
@@ -477,10 +477,13 @@ The same level judges a package that a file imports for the first time by its en
 What the source can show, the selector checks in the tree under test, whenever such an entry is new:
 
 - each writer only stores what it is handed. It, and the functions of the package that it calls, may append to the registry's variable or a field of it, set a key of a map there after a look that ends the function where the key is taken, hold a mutex, read what is there, make values, return and panic. It may not call what it is handed, start a goroutine, use a channel, write anything else, or return what it saw;
-- no other function of the package comes to the entries but the listed readers and enumerators. List every function that names the variable and does more than store: a reader where a program calls it as it starts, an enumerator where a caller asks for the entries;
+- no other function of the package comes to the entries but the listed readers and enumerators. List every function that names the variable and does more than store: a reader where a program calls it as it starts, an enumerator where a caller asks for the entries. What a listed function hands on is not followed;
 - the variable is not exported, and each enumerator is declared.
 
 A setting that does not hold is refused, not the plan: the entry reaches every test whose binary links the package, as if the registry were not listed, and the reason names the function and what it does.
+
+An entry may be a function, handed to the writer as it is, that the program calls as it starts to add what the entry stands for.
+A new one that may do more there reaches the readers' tests at every level, and the reason says what it does: it, or a function or a method of its package that it calls, names a variable of the package or starts a goroutine. What it holds in function literals does not count, nor is code of other packages read.
 
 ```yaml
 registries:
