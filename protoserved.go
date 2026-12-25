@@ -150,7 +150,7 @@ func (s *selection) methodsLike(dir string, had map[string][]protofile.Call, nee
 			calls = append(calls, goTypeName([]string{call.Name})+"(")
 		}
 	}
-	files, texts, named := slices.Concat(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)), map[string][]byte{}, false
+	files, texts, named := s.treeFiles(dir), map[string][]byte{}, false
 	for _, file := range files {
 		texts[file] = s.in.Source.New(file)
 		named = named || bytes.Contains(texts[file], needs) && mentionsAny(texts[file], calls...)
@@ -188,6 +188,13 @@ func (s *selection) methodsLike(dir string, had map[string][]protofile.Call, nee
 		}
 	}
 	return slices.Collect(maps.Values(types))
+}
+
+// treeFiles returns the Go files of the package in dir that the tree under test
+// holds, its test files among them, without those that a build left there: the plan
+// is the same behind a build.
+func (s *selection) treeFiles(dir string) []string {
+	return slices.DeleteFunc(slices.Concat(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)), func(file string) bool { return !s.protoSources().tree[file] })
 }
 
 // declared notes what the type's declaration says: the file it stands in, what a

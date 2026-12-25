@@ -110,6 +110,11 @@ func (s *selection) listsRPCs(of *protoChange) (reached bool) {
 	if len(types) == 0 {
 		return false
 	}
+	// Code that a build left in the tree is asked for nothing, as where there is
+	// none.
+	tree, spread, left := s.protoSources().tree, s.spread, s.left
+	s.spread, s.left = map[string]bool{}, func(file string) bool { return !tree[file] }
+	defer func() { s.spread, s.left = spread, left }()
 	origin := of.file + " (another method for each rpc that did, for a test that may list the methods of a type or render a template that names one)"
 	// They stand beside the messages, or where connect's generator puts them. One of
 	// a generator with other names is told by the methods that the map has of it.
@@ -203,7 +208,7 @@ func (s *selection) otherNames(h *inHand) {
 	for more := len(h.services) > 0; more; {
 		more = false
 		for dir := range s.in.Map.Packages {
-			for _, file := range slices.Concat(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)) {
+			for _, file := range s.treeFiles(dir) {
 				src := s.in.Source.New(file)
 				if !mentionsAny(src, h.services...) && !mentionsAny(src, slices.Collect(maps.Keys(h.renamed))...) {
 					continue

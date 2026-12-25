@@ -204,6 +204,13 @@ func (s *selection) meetProtos(plan *Plan) {
 // what each test has of it (meetProtos).
 func (s *selection) meetWithout(i int, of []map[int]string) (reached bool) {
 	file, declared := s.protoReads[i].of.file, s.asDeclared(s.protoReads[i].of)
+	if len(s.protoSources().tree) == 0 {
+		// Nobody can tell what the code holds.
+		for _, at := range s.ix.linkers[declared.dir] {
+			reached = s.pick(at, "its binary links the package "+declared.dir+", generated from "+file+", which changed, and the files of the tree cannot be listed") || reached
+		}
+		return reached
+	}
 	hand := s.atHand(declared)
 	left, what := map[int]string{}, declared.what()
 	// Each test runs that has a file at hand which counts as a whole, or that asks

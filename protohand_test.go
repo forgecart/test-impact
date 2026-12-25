@@ -370,3 +370,20 @@ func TestWhatATestHasAtHandForSureIsNotHeldBackForMore(t *testing.T) {
 		}
 	}
 }
+
+// Where the files of the tree cannot be listed nobody can tell which code has a file
+// at hand: every test runs whose binary links what is generated from it.
+func TestEveryTestHasAFileAtHandWhereTheTreeCannotBeListed(t *testing.T) {
+	t.Parallel()
+	for _, linked := range []bool{true, false} {
+		why := deskCase{desk: tracked, change: func(in *testimpact.Input) {
+			in.Source = unlistedSource{in.Source.(source)}
+			if !linked {
+				in.Map.Packages["e2e/a"] = testimpact.Package{Imports: []string{"libs/names"}}
+			}
+		}}.apart(t)
+		if want := "its binary links the package " + deskGen + ", generated from " + deskFile + ", which changed, and the files of the tree cannot be listed"; linked != (why == want) || !linked && why != "" {
+			t.Errorf("its binary links the code: %t, picked for %q", linked, why)
+		}
+	}
+}
