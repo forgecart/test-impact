@@ -522,7 +522,7 @@ a function that names the variable (one that returns it or hands it to another f
 A function that the variable is handed to, or that calls a reader, needs no name of its own: the recording saw the reader run in the same test.
 Every test that executed the package is picked instead, as before, when any of these holds; where the variable was found, the reason ends with which:
 
-- the file was added or removed, or no `//go:embed` variable of the package's source takes it;
+- the file was removed, or it was added and [`keyedEmbeds`](#a-new-file) does not list it, or no `//go:embed` variable of the package's source takes it;
 - a `//go:embed` directive of a test file of the package takes it as well, or a test file names the variable or one that holds it;
 - the variable, or a variable that holds it, is exported or blank, or is named by a `//go:linkname` directive;
 - an `init` function reads it, or the initialiser of a package-level variable reads it with a call (`var parsed = parse(files)`): each runs when any process that links the package starts;
@@ -584,34 +584,51 @@ Every test that executed a reader is picked instead, as the embedded files rule 
   For a package of another module than the one planned, whose tests the map does not hold, a test in its test files has to name the reader, directly or through other declarations of the package.
   A reader that `every` names needs no such test, for every test that executed it is picked;
 - the map holds the package of a function of `every` and not the function: it was recorded before the function came, moved or was renamed;
-- a Go file that has to be read does not parse.
+- a Go file that has to be read does not parse;
+- [the file is new](#a-new-file) and brings its directory.
 
-A file that was added or removed as a whole picks every test that executed the package, as any embedded file does, whether it is listed here or not: its name came or went with its keys, and a function that lists the files hands that on.
+A file that was removed picks every test that executed the package, as any embedded file does, whether it is listed here or not: a pattern that names it no longer builds.
 
 A change that leaves every key and every value as it was (white space, the order of the keys) picks the tests of the embedding package, and those that executed a function of `every`: one that hands on the file as it is hands on that too.
 
 ```yaml
 keyedEmbeds:
   - paths: [internal/text/messages/]
-    every: ["internal/text/catalog.go#Catalog.Keys"]
+    # Keys lists the messages, and Files the parts of the program that have some.
+    every: ["internal/text/catalog.go#Catalog.Keys", "internal/text/catalog.go#Catalog.Files"]
     why: "the texts of the messages by their identifier: a test sees the text of a message it names, or of all of them through Keys"
 ```
 
-**What an entry promises.** A test sees nothing of the files but the values of the keys that a function it executes names, or that its package's test files name.
+**What an entry promises.** A test sees nothing of the files but the values of the keys that a function it executes names, or that its package's test files name, and whether a file is there that these name.
 The plan cannot check that, so `why` should say why it holds for these files, and `every` has to name each function that sees more, whichever package it is in:
 
 - one that lists or counts the keys, ranges over the values, or hands on a file as it is, its text or a hash of it;
+- one that lists the files, hands on their names or says how many there are ([a new file](#a-new-file));
 - one that picks keys by what their values hold, such as every error of one class;
 - one that takes a key by its number, or by its place among the others;
 - one that follows a value to another key, such as a declaration that takes its text from another one's;
 - one that falls back from the key it is asked for to another, which its caller does not name;
-- one that takes a key that the code makes at run time, with `fmt.Sprintf`, `strings.Join`, a sum with a variable or a number made a text, or that it reads from outside the code;
+- one that takes a key, or the name of a file, that the code makes at run time, with `fmt.Sprintf`, `strings.Join`, a sum with a variable or a number made a text, or that it reads from outside the code;
 - one that names a key where the plan does not look: by a constant of a package outside the workspace, in generated code that the tree under test does not hold, in a struct tag, or as the field of a struct the file is decoded into;
 - a reader whose checks of the file depend on more than the file, such as on what the packages of the binary registered when it started: the tests of the embedding package then do not stand for another binary's.
 
-The first of these matters most for a key that comes or goes: a function that only counts the keys sees no changed value, but it does see a key more or less.
+The first two of these matter most for a key or a file that comes or goes: a function that only counts them sees no changed value, but it does see one more or less.
 Where a reader hands the whole object to its callers, name those of them that do any of this; where test code does it itself, outside a function of the map, do not list the files.
 The tests of the embedding package, for their part, have to read every file through the reader, and to fail where the reader refuses one.
+
+#### A new file
+
+Every key of a new file came, and it picks the tests that may have asked for one, as above.
+A test may also see that there is one more file, in one of two ways:
+
+- **It asked for the file by its name, in vain so far.**
+  A part of the file's path counts as a key that came, where it ends in the file's name or in a word of that: `codes/orders.json`, `orders.json`, `/orders` and `orders` all ask for `internal/text/codes/orders.json`, which `internal/text` embeds.
+- **It comes to a function that hands on the names of the files, or says how many there are.**
+  No name shows that, so `every` has to name each such function.
+  Where it does not, a test that sees a new file through that function alone is left out when the file comes, and fails after the merge: the [backstop](after-merge.md) prints a `MISS` for it.
+
+A new file that brings its directory, from which the package embedded nothing before, picks every test that executed a reader: a function that lists the directories, one for each language say, may hand on the new one.
+Such a function has no need to stand in `every`.
 
 #### A key that came, and an older record
 
