@@ -71,6 +71,19 @@ func TestATestThatAsksForTheInterfaceOfAServiceSeesANewRPC(t *testing.T) {
 	}
 }
 
+// So is one that asks by a name which another package of the workspace has for the
+// interface, in a file that says nothing of the service.
+func TestATestThatAsksByAnotherPackagesNameForTheInterfaceSeesANewRPC(t *testing.T) {
+	t.Parallel()
+	const namesFile, clause = "libs/names/names.go", "package names\n\nimport \"example.com/repo/gen/desk/v1/deskv1connect\"\n\n"
+	for declared, how := range map[string]string{"type Desk = deskv1connect.OrderServiceHandler\n": "asks for Desk", "type Desk = deskv1connect.ReturnServiceHandler\n": ""} {
+		why := deskCase{desk: tracked, more: map[string]string{seeFile: seeing("_, ok := to.(names.Desk); count(ok)"), namesFile: clause + declared}, change: listsNoMethods}.apart(t)
+		if (why != "") != (how != "") || !strings.Contains(why, how) {
+			t.Errorf("%s: picked for %q, want %q", declared, why, how)
+		}
+	}
+}
+
 // A type that embeds the generated one which answers every rpc has a method more:
 // it is found as one that is written by hand is.
 func TestATestThatListsTheMethodsOfAServerSeesANewRPC(t *testing.T) {
