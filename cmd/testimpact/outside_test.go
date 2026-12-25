@@ -61,6 +61,62 @@ func (l *goList) output(ctx context.Context, dir string, both bool, name string,
 	return out, nil
 }
 
+// A plan that works out the order of a binary has the go command list all that the
+// binary links in one call for each build of the tests. A package that the Go at
+// hand does not have costs no call more, and none asks for a package by itself.
+func TestAPlanAsksForThePackagesOfABinaryInOneCallForEachBuild(t *testing.T) {
+	t.Parallel()
+	const (
+		prefix = "example.com/repo/"
+		fees   = "package fees\n\nimport \"errors\"\n\nfunc Of() error { return errors.New(\"none\") }\n"
+	)
+	asked := func(lacks ...string) []string {
+		c := newClone(t)
+		c.commits = []string{firstCommit}
+		files := map[string]string{
+			"go.work": "go 1.27\n", "libs/money/money.go": "package money\n\nimport \"strconv\"\n\nfunc Text(cents int) string { return strconv.Itoa(cents) }\n", "libs/fees/fees.go": fees,
+			"e2e/a/a_test.go": "package a\n\nimport (\n\t\"testing\"\n\n\t_ \"" + prefix + "libs/fees\"\n\t_ \"" + prefix + "libs/money\"\n)\n\nfunc init() { println() }\n\nfunc TestOrder(t *testing.T) {}\n",
+		}
+		for name, text := range files {
+			c.blobs[firstCommit+":"+name], c.tracked = text, c.tracked+name+"\x00"
+			c.write(name, text)
+		}
+		c.write("libs/fees/fees.go", strings.Replace(fees, "import \"errors\"", "import (\n\t\"errors\"\n\n\t_ \""+prefix+"libs/money\"\n)", 1))
+		dir, std := t.TempDir(), []string{"errors", "strconv", "testing"}
+		for _, name := range std {
+			if err := os.WriteFile(filepath.Join(dir, name+".go"), []byte("package "+name+"\n\nfunc init() { println() }\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		list := &goList{clone: c, answer: func(importPath string, _ bool, _ []string) *outsidePackage {
+			if !slices.Contains(std, importPath) {
+				return &outsidePackage{ImportPath: importPath, Incomplete: true}
+			}
+			return &outsidePackage{ImportPath: importPath, Dir: dir, GoFiles: []string{importPath + ".go"}}
+		}}
+		cfg := &testimpact.Config{ModulePrefix: prefix}
+		cfg.Build.Constraints = testimpact.ConstraintsGate
+		m := testimpact.Build(firstCommit, "e2e", nil, []testimpact.Recorded{{Test: testimpact.Test{Package: "e2e/a", Name: "TestOrder", Passed: true, Millis: 10}}}, map[string]testimpact.Package{"libs/fees": {}, "libs/money": {}})
+		m.SetLinked(map[string][]string{"e2e/a": slices.Concat([]string{prefix + "e2e/a", prefix + "libs/fees", prefix + "libs/money"}, std, lacks)})
+		plan := testimpact.Select(testimpact.Input{
+			Module: "e2e", Config: cfg, Map: m, Tests: map[string][]string{"e2e/a": {"TestOrder"}, "e2e/new": {"TestNew"}},
+			Source:  &trees{git: &git{ctx: t.Context(), root: c.root, programs: list}, root: c.root, base: firstCommit, cfg: cfg},
+			Changes: []testimpact.Change{{Path: "libs/fees/fees.go", Status: 'M'}},
+		})
+		if len(plan.Picks) != 1 || plan.Picks[0].Package != "e2e/new" {
+			t.Errorf("without %q the plan picks %v (%q), want the new test alone", lacks, plan.Picks, plan.PickReasons)
+		}
+		return list.asked
+	}
+	whole, lacking := asked(), asked("internal/gone")
+	if want := []string{"[] errors strconv testing", "[race] errors strconv testing"}; !slices.Equal(whole, want) {
+		t.Errorf("go list was asked %q, want %q", whole, want)
+	}
+	if want := []string{"[] errors internal/gone strconv testing", "[race] errors internal/gone strconv testing"}; !slices.Equal(lacking, want) {
+		t.Errorf("without a package go list was asked %q, want %q", lacking, want)
+	}
+}
+
 // Another module's package is read for every build that the tests may be run in:
 // the files of all of them count, and where one cannot be told, none is.
 func TestAnOutsidePackageIsReadForEveryBuildOfTheTests(t *testing.T) {
@@ -119,7 +175,7 @@ func TestAnOutsidePackageIsReadForEveryBuildOfTheTests(t *testing.T) {
 		}, "[gate], [gate,race]", ""},
 		{"no word of it", func(_ *testimpact.Config, list *goList) {
 			list.answer = func(string, bool, []string) *outsidePackage { return nil }
-		}, "[gate]", ""},
+		}, "[gate], [gate,race]", ""},
 		{"a workspace that holds copies of the modules", func(_ *testimpact.Config, list *goList) {
 			list.write("vendor/modules.txt", "## workspace\n")
 		}, "", ""},

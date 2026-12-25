@@ -299,7 +299,7 @@ func (s *selection) changedVars(c Change) (vars []string, fromProto bool) {
 func (s *selection) replaces(at int, dir, when string) string {
 	binary, imported := s.in.Map.Tests[at].Package, s.in.Config.ImportPath(dir)
 	s.outsideAtHand(binary)
-	users := slices.Clone(s.ix.importers[dir])
+	users := slices.Concat(s.ix.importers[dir], s.madeUsers(dir))
 	for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
 		if strings.HasSuffix(c.Path, ".go") {
 			users = append(users, path.Dir(c.Path))

@@ -4,6 +4,8 @@
 package testimpact_test
 
 import (
+	"cmp"
+	"fmt"
 	"go/build"
 	"go/parser"
 	"go/token"
@@ -137,12 +139,13 @@ func notingInput(t *testing.T, old, updated map[string]string) testimpact.Input 
 }
 
 // startedAs returns what the toolchain has a program note as it starts that
-// links what the test file of e2e/a imports.
+// links what the test file of e2e/a imports. A tree with a go.mod of its own is
+// built by that.
 func startedAs(t *testing.T, tree map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	files := treeWith(tree, map[string]string{
-		"go.mod":  "module example.com/repo\n\ngo 1.27\n",
+		"go.mod":  cmp.Or(tree["go.mod"], "module example.com/repo\n\ngo 1.27\n"),
 		"main.go": strings.NewReplacer("package a\n", "package main\n", "\t\"testing\"\n", "", "func TestOrder(t *testing.T) { _ = log.Order }", "func main() {\n\tfor _, name := range log.Order {\n\t\tprint(name, \" \")\n\t}\n}").Replace(tree["e2e/a/a_test.go"]),
 	})
 	for name, text := range files {
@@ -262,22 +265,30 @@ func TestAChangeOfWhatABinaryStartsAndInWhichOrderPicksItsTests(t *testing.T) {
 // schedule the change alters it lets none pass, and of the others nine in ten. In
 // half of them landings came before the change, some packages are generated code
 // that the plan reads in the map alone, and an import may link a package anew.
+//
+// The sources of the generated code change too, and it then imports any part of
+// what it may. No plan is told which, and none may tell an order that is not the
+// program's: neither one that picks no test, nor one that is asked for no order.
+// Where the schedule is the same for every part, it lets nine in ten pass too.
 func TestAQuietChangeOfImportsAndValuesLeavesTheLinkersScheduleAsItWas(t *testing.T) {
 	t.Parallel()
 	const enough = 150
-	moved, kept, quiet := 0, 0, 0
-	for seed := uint64(0); moved < enough || kept < enough; seed++ {
+	moved, told := 0, 0
+	// kept and quiet are the changes that alter no schedule, and those of them that
+	// pass, without a changed source of generated code and with one.
+	var kept, quiet [2]int
+	for seed := uint64(0); moved < enough || kept[0] < enough || kept[1] < enough; seed++ {
 		if seed == 100*enough {
-			t.Fatalf("of %d binaries the change alters the schedule of %d and not that of %d, want %d of each", seed, moved, kept, enough)
+			t.Fatalf("of %d binaries the change alters the schedule of %d and not that of %v, want %d of each", seed, moved, kept, enough)
 		}
 		w := randomWorkspace(rand.New(rand.NewPCG(seed, 31)))
 		old, was := w.files(), w.started()
-		linked, base, recorded, landed := w.graph().links("main"), old, was, 0
+		linked, base, recorded, landed, always := w.graph().links("main"), old, was, 0, true
 		if w.chance(50) {
 			for range 1 + w.rnd.IntN(2) {
 				w.mutate()
 			}
-			base, was, landed = w.files(), w.started(), len(w.did)
+			base, was, landed, always = w.files(), w.started(), len(w.did), w.inAnyCase()
 		}
 		for range 1 + w.rnd.IntN(3) {
 			w.mutate()
@@ -285,48 +296,70 @@ func TestAQuietChangeOfImportsAndValuesLeavesTheLinkersScheduleAsItWas(t *testin
 		if len(w.did) == landed {
 			continue
 		}
-		updated, is := w.files(), w.started()
+		updated, is, before := w.files(), w.started(), was
 		// What takes back all that landed is held against the map's commit, where the
 		// tests passed as they are again (takenback.go).
 		if !slices.ContainsFunc(differing(old, base, old), func(c testimpact.Change) bool { return old[c.Path] != updated[c.Path] }) && slices.Equal(recorded, is) {
 			was = recorded
 		}
-		if slices.Equal(was, is) {
-			if kept == enough {
-				continue
-			}
-			kept++
-		} else {
-			if moved == enough {
-				continue
-			}
+		remakes := func(did string) bool { return strings.HasPrefix(did, "a source of ") }
+		of, remade := 0, slices.ContainsFunc(w.did[landed:], remakes)
+		if slices.ContainsFunc(w.did, remakes) {
+			of = 1
+		}
+		switch same := slices.Equal(was, is); {
+		case !same && (moved < enough || of == 1):
 			moved++
+		case same && kept[of] < enough && (of == 0 || always && w.inAnyCase() && slices.ContainsFunc(w.did[landed:], func(did string) bool { return !remakes(did) })):
+			kept[of]++
+		default:
+			continue
 		}
 		delete(linked, "main")
 		m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{passedTest("e2e/shop", "TestShop", 10, nil)}, importersIn(old))
 		m.SetLinked(map[string][]string{"e2e/shop": slices.Sorted(maps.Keys(linked))})
 		cfg := fixtureConfig(t)
-		cfg.Generated.Dirs = []string{"gen"}
+		cfg.Generated.Dirs, cfg.Generated.From, cfg.Generated.Proto.Root = []string{"gen"}, []string{"db/schema/"}, "proto"
+		cfg.Generated.Sqlc = &testimpact.Sqlc{ConfigFiles: []string{"**/sqlc.yaml"}}
 		recordBuilds(cfg, m, old)
-		// The packages outside the workspace differ in no tree.
+		// The packages outside the workspace differ in no tree, and no tree holds
+		// generated code.
 		between := func(from, to map[string]string) []testimpact.Change {
-			return slices.DeleteFunc(differing(from, to, old), func(c testimpact.Change) bool { return strings.HasPrefix(c.Path, "/") })
+			return slices.DeleteFunc(differing(from, to, old), func(c testimpact.Change) bool {
+				return strings.HasPrefix(c.Path, "/") || cfg.GeneratedDir(dirOf(c.Path))
+			})
 		}
 		in := testimpact.Input{Config: cfg, Map: m, Tests: testsOf(m), Changes: between(base, updated), Since: between(old, base)}
 		in.Source = landedBeyond{beyond{source{old: withoutMade(cfg, old), updated: withoutMade(cfg, updated)}}, withoutMade(cfg, base)}
 		plan := besideNew(t, in)
-		switch {
-		case len(plan.Picks) > 0:
-		case !slices.Equal(was, is):
-			t.Fatalf("seed %d: the change %v is let pass, after the landings %v, and the packages that act start as %q before and as %q after", seed, w.did[landed:], w.did[:landed], was, is)
-		default:
-			quiet++
+		stays := testimpact.OrderStays(in, "e2e/shop")
+		both := func(order, other []string) []string {
+			return slices.DeleteFunc(slices.Clone(order), func(p string) bool { return !slices.Contains(other, p) })
+		}
+		if stays && of == 1 {
+			told++
+		}
+		switch passes := len(plan.Picks) == 0; {
+		case stays && !slices.Equal(both(before, is), both(is, before)):
+			t.Fatalf("seed %d: the plan tells the order for the change %q, after the landings %q, and the packages that act start as %q before and as %q after", seed, w.did[landed:], w.did[:landed], before, is)
+		// A change of sources alone asks for no order: then what the plan tells is held
+		// against the schedule above.
+		case passes && !slices.Equal(was, is) && (stays || !remade):
+			t.Fatalf("seed %d: the change %q is let pass, after the landings %q, and the packages that act start as %q before and as %q after", seed, w.did[landed:], w.did[:landed], was, is)
+		case passes && slices.Equal(was, is):
+			quiet[of]++
 		}
 	}
-	if quiet*100 < kept*90 {
-		t.Errorf("the plan lets %d of %d changes pass that alter no schedule, want 90 percent", quiet, kept)
+	for of, what := range []string{"without a changed source of generated code", "with one"} {
+		if quiet[of]*100 < kept[of]*90 {
+			t.Errorf("%s the plan lets %d of %d changes pass that alter no schedule, want 90 percent", what, quiet[of], kept[of])
+		}
+		t.Logf("%s the plan lets %d of %d changes pass that alter no schedule", what, quiet[of], kept[of])
 	}
-	t.Logf("the plan lets %d of %d changes pass that alter no schedule", quiet, kept)
+	if told < enough {
+		t.Errorf("the plan tells %d orders with a changed source of generated code, want %d at least", told, enough)
+	}
+	t.Logf("the plan tells %d orders with a changed source of generated code", told)
 }
 
 // landedBeyond is beyond that reads the change's base too.
@@ -354,7 +387,28 @@ type workspace struct {
 	tests, outer []string
 	// did says what mutate changed.
 	did []string
+	// sqlc says that sqlc makes madeQueries, and takes are the packages that its
+	// config has it take types from. lines are the packages of the files that the
+	// proto file of madeMessages imports.
+	sqlc         bool
+	takes, lines []string
+	// versions count the changes of each source of generated code. Of a package
+	// that is made from a changed one, sure are the packages it imports in any
+	// case, and free those that it may import beside.
+	versions   map[string]int
+	sure, free map[string][]string
 }
+
+// The generated packages of a workspace made at random: of typed queries, or of
+// something that never changes, of the messages of a proto file, and of its
+// services; and the sources of the first and of the two others.
+const (
+	madeQueries  = "apps/gen/k"
+	madeMessages = "libs/gen/f"
+	madeServices = "libs/gen/f/fconnect"
+	aSchema      = "db/schema/1.sql"
+	aProto       = "proto/libs-gen-f.proto"
+)
 
 // generatedDir reports whether a package of a workspace made at random is
 // generated code.
@@ -373,14 +427,25 @@ func (w *workspace) some(of []string, percent int) []string {
 }
 
 func randomWorkspace(rnd *rand.Rand) *workspace {
-	w := &workspace{rnd: rnd, imports: map[string][]string{}, acts: map[string]string{}, made: map[string]bool{}}
+	w := &workspace{rnd: rnd, imports: map[string][]string{}, acts: map[string]string{}, made: map[string]bool{}, versions: map[string]int{}, sure: map[string][]string{}, free: map[string][]string{}}
 	w.outside = linkGraph{imports: map[string][]string{
 		"errors": nil, "strings": {"errors"}, "os": {"errors"}, "fmt": {"os", "strings"}, "testing": {"errors", "fmt", "os", "strings"},
 		"go/ast": {"strings"}, "text/tabwriter": {"fmt"}, "testing/internal/testdeps": {"go/ast", "text/tabwriter"},
 		"html": {"strings"}, "archive/tar": {"strings"}, "text/template": {"fmt", "html"}, "example.org/z": {"html"}, "example.org/a": nil,
 	}, starts: map[string]bool{"os": true, "strings": w.chance(50), "testing": true, "go/ast": w.chance(50), "html": w.chance(50), "archive/tar": w.chance(50), "text/tabwriter": w.chance(50), "example.org/z": w.chance(50), "example.org/a": w.chance(50)}}
-	w.dirs = []string{"apps/a", "apps/gen/k", "libs/b", "libs/c-d", "libs/c", "libs/gen/f", "libs/m", "libs/x", "tools/t"}
+	// pgx waits for all that sqlc chooses for a type.
+	for _, p := range testimpact.SqlcTyped {
+		if w.outside.imports[p] == nil && p != "errors" {
+			w.outside.imports[p], w.outside.starts[p] = []string{"errors"}, w.chance(50)
+		}
+	}
+	w.outside.imports["context"] = []string{"errors"}
+	w.outside.imports[pgconn], w.outside.imports[pgx] = []string{"context", "errors"}, slices.Concat([]string{"context", pgconn}, testimpact.SqlcTyped)
+	w.outside.starts["context"], w.outside.starts[pgconn], w.outside.starts[pgx] = true, w.chance(50), w.chance(50)
+	w.dirs = []string{"apps/a", madeQueries, "libs/b", "libs/c-d", "libs/c", madeMessages, "libs/m", "libs/x", "tools/t"}
 	rnd.Shuffle(len(w.dirs), func(i, j int) { w.dirs[i], w.dirs[j] = w.dirs[j], w.dirs[i] })
+	// The services import the messages.
+	w.dirs = slices.Insert(w.dirs, 1+slices.Index(w.dirs, madeMessages)+rnd.IntN(len(w.dirs)-slices.Index(w.dirs, madeMessages)), madeServices)
 	std := []string{"archive/tar", "errors", "example.org/a", "example.org/z", "fmt", "html", "strings", "text/template"}
 	for i, dir := range w.dirs {
 		for _, below := range w.some(w.dirs[:i], 35) {
@@ -398,8 +463,23 @@ func randomWorkspace(rnd *rand.Rand) *workspace {
 			w.made[dir] = true
 		}
 	}
+	inside := func(p string) bool { return strings.HasPrefix(p, mp) }
+	if w.sqlc = w.chance(60); w.sqlc {
+		for _, below := range w.some(w.dirs[:slices.Index(w.dirs, madeQueries)], 30) {
+			w.takes = append(w.takes, mp+below)
+		}
+		w.imports[madeQueries] = slices.Concat(testimpact.SqlcAlways, w.some(slices.Concat(testimpact.SqlcTyped, w.takes), 40))
+	}
+	w.lines = slices.DeleteFunc(slices.Clone(w.imports[madeMessages]), func(p string) bool { return !inside(p) })
+	w.imports[madeServices] = slices.Concat([]string{mp + madeMessages, "fmt"}, w.some(w.lines, 50))
 	for _, dir := range w.some(w.dirs, 60) {
 		w.tests = append(w.tests, mp+dir)
+	}
+	// Most of what the queries may take a type from is linked otherwise too.
+	for _, p := range w.some(w.takes, 90) {
+		if !slices.Contains(w.tests, p) {
+			w.tests = append(w.tests, p)
+		}
 	}
 	if w.chance(40) {
 		w.outer = append(w.some(w.tests, 40), mp+"e2e/shop")
@@ -460,14 +540,95 @@ func (w *workspace) files() map[string]string {
 		} else {
 			files[dir+"/made.go"] = "package p\n"
 		}
+		// A proto file says its Go package, whatever stands there.
+		files[protoAt(dir)] = "syntax = \"proto3\";\n\noption go_package = \"" + mp + dir + "\";\n\nmessage M {}\n"
 	}
+	delete(files, protoAt(madeServices))
+	text, sqlc := strings.Replace(files[aProto], "M {}", fmt.Sprintf("M {\n  int64 v%d = 1;\n}", w.versions[aProto]), 1), "version: \"2\"\nsql: []\n"
+	for _, p := range w.lines {
+		text = strings.Replace(text, "\noption", "import \""+strings.TrimPrefix(protoAt(strings.TrimPrefix(p, mp)), "proto/")+"\";\noption", 1)
+	}
+	files[aProto] = text + fmt.Sprintf("\nservice S {\n  rpc Get(M) returns (M);\n  rpc V%d(M) returns (M);\n}\n", w.versions[aProto])
+	if w.sqlc {
+		sqlc = "version: \"2\"\nsql:\n  - queries: queries\n    gen: {go: {out: ../../" + madeQueries + ", overrides: ["
+		for _, p := range w.takes {
+			sqlc += "{db_type: uuid, go_type: " + p + ".ID}, "
+		}
+		sqlc += "]}}\n"
+	}
+	files["libs/store/sqlc.yaml"], files[aSchema] = sqlc, fmt.Sprintf("-- %d\n", w.versions[aSchema])
 	return files
+}
+
+// protoAt is the proto file whose Go code goes to a directory of the workspace.
+func protoAt(dir string) string { return "proto/" + strings.ReplaceAll(dir, "/", "-") + ".proto" }
+
+// remake changes a source of generated code that the binary links, and has what
+// is made from it import some of what it may by then: no plan is told which. It
+// reports whether there is one.
+func (w *workspace) remake() bool {
+	linked, remade := w.graph().links("main"), madeServices
+	switch queries, messages := w.sqlc && linked[mp+madeQueries], linked[mp+madeMessages]; {
+	case queries && (!messages || w.chance(50)):
+		remade = madeQueries
+		w.sure[remade], w.free[remade] = testimpact.SqlcAlways, slices.Concat(testimpact.SqlcTyped, w.takes)
+		w.versions[aSchema]++
+	case messages:
+		var may []string
+		for _, below := range w.dirs[:slices.Index(w.dirs, madeMessages)] {
+			if p := mp + below; (linked[p] || w.chance(20)) && !slices.Contains(w.lines, p) {
+				may = append(may, p)
+			}
+		}
+		beside := slices.DeleteFunc(slices.Clone(w.imports[madeMessages]), func(p string) bool { return slices.Contains(w.lines, p) })
+		if n := len(w.lines); n > 0 && (len(may) == 0 || w.chance(50)) {
+			w.lines = slices.Delete(slices.Clone(w.lines), n-1, n)
+		} else if len(may) > 0 {
+			w.lines = append(slices.Clone(w.lines), may[w.rnd.IntN(len(may))])
+		}
+		w.imports[madeMessages] = slices.Concat(beside, w.lines)
+		w.sure[remade], w.free[remade] = []string{mp + madeMessages, "fmt"}, w.lines
+		w.versions[aProto]++
+	default:
+		return false
+	}
+	w.imports[remade] = slices.Concat(w.sure[remade], w.some(w.free[remade], 50))
+	w.did = append(w.did, fmt.Sprintf("a source of %s: it imports %q", remade, w.imports[remade]))
+	return true
+}
+
+// inAnyCase reports whether the packages that act start in one order whatever
+// the generated packages import of what they may.
+func (w *workspace) inAnyCase() bool {
+	really, order := w.imports, w.started()
+	defer func() { w.imports = really }()
+	same := func(more func(dir string) []string) bool {
+		w.imports = maps.Clone(really)
+		for dir, sure := range w.sure {
+			w.imports[dir] = slices.Concat(sure, more(dir))
+		}
+		return slices.Equal(w.started(), order)
+	}
+	if !same(func(string) []string { return nil }) || !same(func(dir string) []string { return w.free[dir] }) {
+		return false
+	}
+	for of, free := range w.free {
+		for _, p := range free {
+			if !same(func(dir string) []string { return map[bool][]string{true: {p}}[dir == of] }) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // mutate has a package that the binary linked gain an import of another that it
 // may not have linked, or lose one, or gain or lose a value that is made at start.
-// Generated code changes with its source alone, and none does here.
+// Generated code changes with its source alone (remake).
 func (w *workspace) mutate() {
+	if w.chance(25) && w.remake() {
+		return
+	}
 	linked := w.graph().links("main")
 	var held []int
 	for i, dir := range w.dirs {

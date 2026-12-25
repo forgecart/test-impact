@@ -42,7 +42,24 @@ import (
 // and what is in doubt can only have started sooner. So the order is told where
 // nothing in doubt acts at start.
 //
-// It is not told, and movers judges the change, where nothing shows what a
+// What a generated package imports is known in part where something that it is
+// generated from changed: what it surely does, and what it may import beside
+// (generatedstart.go). The order is worked out by the first alone, and holds
+// whichever of the others it imports, as long as each of these that has a place
+// starts before the package there (maySettle). For give the package one more
+// import, of one that starts before it. It is ready later than it was, but by the
+// step at which it was taken it is ready, for the new import has started by then,
+// and in no step before that was it the one taken, ready or not. So each step
+// takes the package that it took, and what was asked still holds for the next
+// import and for the next package. One that is in doubt may start earlier than
+// that step, and then nothing is told.
+//
+// Such a package may bring another to the binary by what the change made of its
+// sources, or be all that linked it. No file of the tree shows that, so that no
+// rule judges what that one does at start. Where it acts, nothing is told either
+// (madeOtherwise).
+//
+// The order is not told, and movers judges the change, where nothing shows what a
 // package imports: a file does not parse, the source reads nothing outside the
 // workspace or has a package of another module not at hand, or the package is
 // generated code of which the map does not say it (generatedStarter). Nor is it
@@ -141,13 +158,17 @@ type starter struct {
 	// alike.
 	builds []*builtStarter
 	why    string
+	// sources are the files that a package of generated code is made from and that
+	// are others in the tree than at the map's commit (madeCode).
+	sources []string
 }
 
 // builtStarter is a package as one build has it: its files, what they import,
 // and whether what they hold themselves gives it a place, read at the first
-// question.
+// question. maybe is what one of generated code may import beside.
 type builtStarter struct {
 	files, imports []string
+	maybe          []string
 	own            placing
 	read           bool
 }
@@ -163,7 +184,8 @@ func (p *starter) in(at int) *builtStarter {
 // starterOf reads the package of the files part of dir, in the tree before the
 // change where old is set.
 func (s *selection) starterOf(dir string, part testPart, old bool) *starter {
-	old = old && s.goChanged(dir)
+	// What generated code imports hangs on files that are no Go files.
+	old = old && (s.goChanged(dir) || s.in.Config.GeneratedDir(dir))
 	key := starterKey{tree: s.treeName(old), dir: dir, part: part}
 	if p, ok := s.start.starters[key]; ok {
 		return p
@@ -692,9 +714,9 @@ func (p *starter) held() bool {
 //
 // Before the change a package may import what the list does not hold. A landing
 // since the map's commit had it do so where it changed a Go file of the package,
-// or where the package is not on the list itself, for a landing brought it. The
-// binary then links what it imports. Any other package does so in a build that
-// nobody recorded (broken).
+// or a source that it is generated from, or where the package is not on the list
+// itself, for a landing brought it. The binary then links what it imports. Any
+// other package does so in a build that nobody recorded (broken).
 func (s *selection) linkedIn(binary string, was *linkedPackages) linkedPackages {
 	own, listed, old := s.in.Config.ImportPath(binary), s.ix.linked[binary], was == nil
 	out := linkedPackages{packages: map[string]*starter{}, broken: make([]bool, len(s.testBuilds()))}
@@ -737,7 +759,7 @@ func (s *selection) linkedIn(binary string, was *linkedPackages) linkedPackages 
 			}
 		}
 		out.packages[importPath] = p
-		follows := !old || outsidePath(p.dir) || !tested && !listed[importPath] || s.landedGo(p.dir, tested)
+		follows := !old || outsidePath(p.dir) || !tested && !listed[importPath] || len(p.sources) > 0 || s.landedGo(p.dir, tested)
 		for at, built := range p.builds {
 			for _, imported := range built.imports {
 				if !follows && !listed[imported] {
@@ -843,6 +865,75 @@ func (s *selection) schedule(linked linkedPackages, at int) (order []*node, ok b
 	return order, true
 }
 
+// maySettle reports whether the order of the packages of a binary in the build at
+// place at stays as worked out whichever of the packages that generated code may
+// import it does: each that has a place starts before that code there, and the
+// binary links every one of them.
+func maySettle(linked linkedPackages, order []*node, at int) bool {
+	var starts map[string]*node
+	for _, n := range order {
+		maybe := n.in(at).maybe
+		if len(maybe) > 0 && starts == nil {
+			starts = map[string]*node{}
+			for _, other := range order {
+				starts[other.importPath] = other
+			}
+		}
+		for _, importPath := range maybe {
+			p, on := linked.packages[importPath], starts[importPath]
+			if p == nil || len(p.in(at).files) == 0 || on != nil && (n.doubt || on.at > n.at) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// madeOtherwise reports whether a package that acts at start may be in the test
+// binary of the package binary in one of the trees before the change (was) and
+// after it (is) alone, in the build at place at, by what the change made of the
+// sources of generated code that both link: that code may import it in the one
+// tree, and nothing is sure to link it in the other.
+func (s *selection) madeOtherwise(was, is linkedPackages, binary string, at int) bool {
+	trees := [2]linkedPackages{was, is}
+	var links [2]map[string]bool
+	for importPath, after := range is.packages {
+		before := was.packages[importPath]
+		if before == nil || !s.changedByIt(slices.Concat(before.sources, after.sources)) {
+			continue
+		}
+		if links[0] == nil {
+			for i, linked := range trees {
+				links[i] = linked.linksIn(at, s.in.Config.ImportPath(binary))
+			}
+		}
+		for i, p := range []*starter{before, after} {
+			if s.actsBeyond(trees[i], p, links[1-i], at) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// actsBeyond reports whether a package that acts at start is among those that a
+// package of a tree may import, directly or through others, without those of but.
+func (s *selection) actsBeyond(linked linkedPackages, p *starter, but map[string]bool, at int) bool {
+	seen := map[string]bool{}
+	for queue := slices.Concat(p.in(at).imports, p.in(at).maybe); len(queue) > 0; queue = queue[1:] {
+		q := linked.packages[queue[0]]
+		if seen[queue[0]] || but[queue[0]] || q == nil || len(q.in(at).files) == 0 {
+			continue
+		}
+		seen[queue[0]] = true
+		if s.ownPlace(q, at) != unplaced && s.actsAtStart(q).why != "" {
+			return true
+		}
+		queue = slices.Concat(queue, q.in(at).imports, q.in(at).maybe)
+	}
+	return false
+}
+
 // readyNodes is the heap of the packages that may start next, the first by its
 // key on top.
 type readyNodes []*node
@@ -877,12 +968,11 @@ func (s *selection) inOrder(binary, when string, today func() string) string {
 		order = s.startsTold(binary)
 		s.start.orders[key] = order
 	}
-	if order.told && order.later == nil {
+	switch {
+	case !order.told:
+		return today()
+	case order.later == nil:
 		return ""
-	}
-	why := today()
-	if why == "" || !order.told {
-		return why
 	}
 	mover, other := s.actsAtStart(order.later), s.actsAtStart(order.earlier)
 	if when == earlier {
@@ -919,11 +1009,14 @@ func (s *selection) startsTold(binary string) startsTold {
 			continue
 		}
 		after, ok := s.schedule(is, at)
-		if !ok {
+		if !ok || !maySettle(was, before, at) || !maySettle(is, after, at) {
 			return startsTold{}
 		}
 		if out = s.turned(before, after, at); !out.told || out.later != nil {
 			return out
+		}
+		if s.madeOtherwise(was, is, binary, at) {
+			return startsTold{}
 		}
 	}
 	return out

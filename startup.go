@@ -169,9 +169,18 @@ type startState struct {
 	laid     map[string]*laidNames
 	acting   map[starterKey]startAct
 	orders   map[string]startsTold
-	// remade are the generated packages that may import something else than the
-	// map says, nil until one is asked about (remade).
-	remade *remadeCode
+	// sources are the files that code is generated from and that each tree has
+	// otherwise than the map's commit (changedSources), and protos and typed what
+	// its proto files and its configs of sqlc say of the code generated from them
+	// (protoTree, sqlcPackages), by "<tree>". made is what each generated package
+	// imports there, by "<tree> <directory>" (madeCode), and madeUsers are those
+	// that a changed source may have import a package, by its import path, for the
+	// tree before the change and the one after it (madeUsers).
+	sources   map[string]*changedSources
+	protos    map[string]*protoTree
+	typed     map[string]*sqlcPackages
+	made      map[string]*madeCode
+	madeUsers map[string]map[string][]string
 	// modulesLanded says whether a landing since the map's commit may have moved
 	// what the tests are built from (listTold), nil until it is asked for.
 	// landings are what the landings did to the imports of the packages
@@ -201,6 +210,7 @@ func newStartState() *startState {
 		former: map[string]*startFacts{}, steady: map[string]steadyFiles{}, surely: map[string]startWalk{}, places: map[string]startPlace{}, versions: map[string][]countedVersion{},
 		gathered: map[string]bool{}, asked: map[string]bool{}, atHand: map[string]bool{}, hasGo: map[string]bool{}, keys: map[string]string{}, bases: map[string]*baseLinks{},
 		starters: map[starterKey]*starter{}, starts: map[string]startAt{}, laid: map[string]*laidNames{}, acting: map[starterKey]startAct{}, orders: map[string]startsTold{},
+		sources: map[string]*changedSources{}, protos: map[string]*protoTree{}, typed: map[string]*sqlcPackages{}, made: map[string]*madeCode{}, madeUsers: map[string]map[string][]string{},
 		refused: map[string]string{}, entries: map[string]entries{}, files: map[string][]parsedFile{}, code: map[string]*entryCode{},
 	}
 }

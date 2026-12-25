@@ -4,6 +4,7 @@
 package testimpact
 
 import (
+	"cmp"
 	"go/ast"
 	"go/build"
 	"go/parser"
@@ -13,8 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/forgecart/test-impact/internal/protofile"
 )
 
 // What generated code that the repository does not hold imports (Generated.Dirs
@@ -24,20 +23,28 @@ import (
 // it imports in each build of the tests (Package.Builds), and a plan takes it
 // from there for the tree before the change and for the one after it.
 //
-// It takes it only where neither the change nor a landing since the map's
-// commit changed what the package is generated from (remade):
+// It takes that as it is for a tree in which nothing that the package is
+// generated from (changedSources) is another than at the map's commit. Where a
+// source is, what the generator made of it is bounded all the same. For each
+// tree two sets of packages are worked out (madeCode): what the package surely
+// imports, and what it may import beside. The order is that of the first set
+// alone where each of the second that has a place in it starts before the
+// package there (maySettle, schedule.go):
 //
-//   - a proto file, for the package its go_package names, those below it, where
-//     the code of its services goes, and those of proto.importsEvery. One that
-//     keeps what its package imports (protofile.KeepsImports) is let pass, where
-//     no recorded function shows that a generator nobody knows wrote code for
-//     it. What a file hands on (import public), or a go_package that is another
-//     now, may change what the code of the files that import it does, and then
-//     no generated package is told;
-//   - a file of the typed queries, for the packages sqlc generates from it;
+//   - a proto file, for the package its go_package names and those below it,
+//     where the code of its services goes: its import lines say what their code
+//     imports (generatedproto.go);
+//   - a file of the typed queries, for the packages sqlc generates from it, and
+//     a .sql file that no rule places, such as a migration, for each package
+//     that sqlc makes: what sqlc writes for every query, for a type and for an
+//     override of its config is known (generatedsql.go);
 //   - any other file the config names (from, fromContaining), a go.mod that
 //     decides what the tests are built from, which pins the generators too, and
-//     a file of these that cannot be read: for every generated package.
+//     a file of these that cannot be read, for every generated package, and a
+//     config of sqlc for those it names: nothing bounds what these change, and
+//     the order is not told for a binary that links such a package.
+//
+// Whether the package has an init function does not hang on its sources.
 
 // BuildImports is what a package imports in some builds of the tests.
 type BuildImports struct {
@@ -150,22 +157,26 @@ func joinBuilds(a, b []BuildImports) []BuildImports {
 }
 
 // ForgetBuilds takes from the map what it says of the imports of the generated
-// packages (Package.Builds) of which a source is among changes. It is for the
-// map that a landing carries of which nothing was recorded: nobody read the code
-// generated since, and the map of the landing's commit no longer tells that the
-// source changed. Where nothing says which packages are the workspace's (cfg is
-// nil), it forgets those of every package.
+// packages (Package.Builds) that may be others with a source among changes. It is
+// for the map that a landing carries of which nothing was recorded: nobody read
+// the code generated since, and the map of the landing's commit no longer tells
+// that the source changed. Where nothing says which packages are the workspace's
+// (cfg is nil), it forgets those of every package.
 func (m *Map) ForgetBuilds(cfg *Config, changes []Change, src Source) {
-	remade := func(string) string { return "" }
-	if cfg == nil {
-		remade = func(dir string) string { return "nothing says what " + dir + " is generated from" }
-	} else if slices.ContainsFunc(slices.Collect(maps.Values(m.Packages)), func(p Package) bool { return len(p.Builds) > 0 }) {
+	stands := func(string, []BuildImports) bool { return false }
+	if cfg != nil && slices.ContainsFunc(slices.Collect(maps.Values(m.Packages)), func(p Package) bool { return len(p.Builds) > 0 }) {
 		in := Input{Module: m.Module, Config: cfg, Map: m, Source: src, Changes: changes}
-		remade = newReading(in).selection(in).remade
+		s := newReading(in).selection(in)
+		stands = func(dir string, recorded []BuildImports) bool {
+			made := s.madeCode(dir, false)
+			return made.why == "" && slices.EqualFunc(made.builds, recorded, func(is madeBuild, was BuildImports) bool {
+				return len(is.maybe) == 0 && slices.Equal(is.surely, was.Imports)
+			})
+		}
 	}
 	packages := maps.Clone(m.Packages)
 	for dir, p := range packages {
-		if len(p.Builds) > 0 && remade(dir) != "" {
+		if len(p.Builds) > 0 && !stands(dir, p.Builds) {
 			p.Builds = nil
 			packages[dir] = p
 		}
@@ -183,9 +194,11 @@ func (s *selection) generatedStarter(p *starter) {
 		p.why = p.dir + " is generated code, which the tree does not hold"
 		return
 	}
-	if p.why = s.remade(p.dir); p.why != "" {
+	made := s.madeCode(p.dir, p.old)
+	if p.why = made.why; p.why != "" {
 		return
 	}
+	p.sources = made.sources
 	builds := s.in.Config.testBuilds()
 	if recorded[0].Builds == nil {
 		builds = builds[:1]
@@ -198,7 +211,7 @@ func (s *selection) generatedStarter(p *starter) {
 			return
 		}
 		// The place in the map stands for the files, which nobody reads again.
-		held := &builtStarter{files: []string{p.dir + " " + strconv.Itoa(at)}, imports: recorded[at].Imports, own: mayPlace, read: true}
+		held := &builtStarter{files: []string{p.dir + " " + strconv.Itoa(at)}, imports: made.builds[at].surely, maybe: made.builds[at].maybe, own: mayPlace, read: true}
 		if recorded[at].Starts {
 			held.own = placed
 		}
@@ -206,28 +219,90 @@ func (s *selection) generatedStarter(p *starter) {
 	}
 }
 
-// remadeCode says which generated packages may import something else than the
-// map says, each with why: every one of them, those in a directory or below it,
-// and those in one.
-type remadeCode struct {
-	every     string
-	below, in map[string]string
+// madeCode is what a package of generated code imports in one tree: that of each
+// build the map tells apart (Package.Builds), or why it cannot be told. sources
+// are the files it is generated from that are others there than at the map's
+// commit, nil where none is and the map says what it imports.
+type madeCode struct {
+	why     string
+	sources []string
+	builds  []madeBuild
 }
 
-// remade says why the package of generated code in dir may import something else
-// than the map says, "" where it does not.
-func (s *selection) remade(dir string) string {
-	if s.start.remade == nil {
-		s.start.remade = s.readRemade()
+// madeBuild are the import paths of the packages that a generated package surely
+// imports in a build, whatever its generator made of a changed source, and of
+// those that it may import beside, each sorted.
+type madeBuild struct {
+	surely, maybe []string
+}
+
+// madeCode returns the madeCode of the generated package in dir, which the map
+// knows, in the tree before the change where old is set, and in the one under
+// test where it is not. It is worked out once for each, however many binaries
+// link the package.
+func (s *selection) madeCode(dir string, old bool) *madeCode {
+	key := s.treeName(old) + " " + dir
+	made, ok := s.start.made[key]
+	if !ok {
+		made = s.readMadeCode(dir, old)
+		s.start.made[key] = made
 	}
-	r := s.start.remade
-	if r.every != "" {
-		return r.every
+	return made
+}
+
+// readMadeCode is madeCode's reading.
+func (s *selection) readMadeCode(dir string, old bool) *madeCode {
+	r := s.changedSources(old)
+	made := &madeCode{why: r.doubt(dir)}
+	if made.why == "" && s.goChanged(dir) {
+		made.why = "a Go file of " + dir + ", which is generated code, changed"
 	}
-	if s.goChanged(dir) {
-		return "a Go file of " + dir + ", which is generated code, changed"
+	if made.why != "" {
+		return made
 	}
-	if why := r.in[dir]; why != "" {
+	for _, b := range s.in.Map.Packages[dir].Builds {
+		made.builds = append(made.builds, madeBuild{surely: b.Imports})
+	}
+	queries := r.queries[dir]
+	if len(r.schemas) > 0 && s.sqlcPackages(old).holds(s.in.Config, dir) {
+		queries = slices.Concat(queries, r.schemas)
+	}
+	s.madeOfProtos(made, dir, old, r)
+	switch {
+	case made.why != "" || len(queries) == 0:
+	case len(made.sources) > 0:
+		made.why = dir + " is generated from proto files and from typed queries"
+	default:
+		s.madeOfQueries(made, dir, old, queries)
+	}
+	if made.why != "" {
+		made.builds = nil
+	}
+	return made
+}
+
+// changedSources are the files that code is generated from and that are others in
+// one tree than at the map's commit.
+type changedSources struct {
+	// every says why no generated package can be told what it imports by now, ""
+	// where that is not so. below says it of those in a directory or below it, and
+	// in of those in one.
+	every     string
+	below, in map[string]string
+	// protos are the proto files that have the code generated from them import
+	// other packages (protofile.ImportsMoved), by the directory it goes to.
+	protos map[string][]movedProto
+	// queries are the changed files of the typed queries, by the directory of each
+	// package that is generated from them, and schemas the .sql files of which
+	// nothing says which packages they reach: each that sqlc makes.
+	queries map[string][]string
+	schemas []string
+}
+
+// doubt says why it cannot be told what the package in dir imports, "" where the
+// sources do not say so.
+func (r *changedSources) doubt(dir string) string {
+	if why := cmp.Or(r.every, r.in[dir]); why != "" {
 		return why
 	}
 	for at := dir; at != "." && at != "/"; at = path.Dir(at) {
@@ -238,30 +313,57 @@ func (s *selection) remade(dir string) string {
 	return ""
 }
 
-// readRemade is remade's reading of the files that differ since the map's commit.
-func (s *selection) readRemade() *remadeCode {
-	cfg, r := s.in.Config, &remadeCode{below: map[string]string{}, in: map[string]string{}}
-	for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
+// changedSources returns the changedSources of the tree before the change where
+// old is set, and of the one under test where it is not.
+func (s *selection) changedSources(old bool) *changedSources {
+	key := s.treeName(old)
+	r, ok := s.start.sources[key]
+	if !ok {
+		r = s.readChangedSources(old)
+		s.start.sources[key] = r
+	}
+	return r
+}
+
+// readChangedSources is changedSources' reading.
+func (s *selection) readChangedSources(old bool) *changedSources {
+	cfg := s.in.Config
+	r := &changedSources{below: map[string]string{}, in: map[string]string{}, protos: map[string][]movedProto{}, queries: map[string][]string{}}
+	for _, file := range s.differsIn(old) {
 		if r.every != "" {
 			break
 		}
-		why := "code is generated from " + c.Path + ", which changed"
-		switch sql := strings.HasSuffix(c.Path, ".sql"); {
-		case cfg.ProtoSource(c.Path):
-			s.remadeByProto(r, c.Path, why)
-		case s.decidesLinks(c.Path), cfg.sqlcFile(c.Path) && s.typed().broken[c.Path] != "", sql && cfg.Generated.Sqlc != nil && s.typed().problem != "":
+		why := "code is generated from " + file + ", which changed"
+		sqlc, sql := cfg.Generated.Sqlc, strings.HasSuffix(file, ".sql")
+		switch {
+		case old && s.unreadBase(file) && (cfg.GeneratedFrom(file) || len(s.generatedInto(file)) > 0):
+			r.every = why + ", and the change's base cannot be read"
+		case cfg.ProtoSource(file):
+			s.changedProto(r, file, why, old)
+		case s.decidesLinks(file), cfg.sqlcFile(file) && s.typed().broken[file] != "", sql && sqlc != nil && s.typed().problem != "":
 			r.every = why
 		default:
-			dirs := s.generatedInto(c.Path)
-			if sqlc := cfg.Generated.Sqlc; sqlc != nil && sqlc.QueriesPackage.From != "" && sql {
-				if at := strings.Index(c.Path, sqlc.QueriesPackage.From); at >= 0 {
-					dirs = append(dirs, c.Path[:at]+sqlc.QueriesPackage.To)
+			dirs, models := s.generatedInto(file), s.modelsOf(file)
+			if sql && sqlc != nil && sqlc.QueriesPackage.From != "" {
+				if at := strings.Index(file, sqlc.QueriesPackage.From); at >= 0 {
+					dirs = append(dirs, file[:at]+sqlc.QueriesPackage.To)
 				}
 			}
-			for _, dir := range dirs {
+			for _, dir := range models {
 				r.in[dir] = why
 			}
-			if len(dirs) == 0 && cfg.GeneratedFrom(c.Path) {
+			for _, dir := range sortedSet(dirs) {
+				if sql {
+					r.queries[dir] = append(r.queries[dir], file)
+				} else {
+					r.in[dir] = why
+				}
+			}
+			switch {
+			case len(dirs) > 0 || !cfg.GeneratedFrom(file):
+			case sql && sqlc != nil:
+				r.schemas = append(r.schemas, file)
+			default:
 				r.every = why
 			}
 		}
@@ -269,54 +371,65 @@ func (s *selection) readRemade() *remadeCode {
 	return r
 }
 
-// remadeByProto notes in r what a changed proto file has imported otherwise.
-func (s *selection) remadeByProto(r *remadeCode, file, why string) {
-	cfg := s.in.Config
+// madeUsers returns the directories of the packages of generated code that may
+// import the one in dir, before the change or after it, by what was made of a
+// changed source: the map does not list them among its importers.
+func (s *selection) madeUsers(dir string) []string {
+	key := s.treeName(true)
+	users, ok := s.start.madeUsers[key]
+	if !ok {
+		users = map[string][]string{}
+		s.start.madeUsers[key] = users
+		for user, p := range s.in.Map.Packages {
+			if len(p.Builds) == 0 || !s.in.Config.GeneratedDir(user) {
+				continue
+			}
+			for _, old := range []bool{true, false} {
+				// One of which it cannot be told has no builds here.
+				made := s.madeCode(user, old)
+				for i, b := range made.builds {
+					for _, importPath := range without(slices.Concat(b.surely, b.maybe), p.Builds[i].Imports) {
+						users[importPath] = append(users[importPath], user)
+					}
+				}
+			}
+		}
+	}
+	return users[s.in.Config.ImportPath(dir)]
+}
+
+// differsIn returns the files that are others in a tree than at the map's
+// commit, sorted: for the one before the change those that a landing changed,
+// and for the one under test those of the change too, but for what it took back.
+func (s *selection) differsIn(old bool) []string {
+	changes := s.in.Since
+	switch {
+	case !old:
+		changes = slices.Concat(changes, s.in.Changes)
+	case s.sinceBase:
+		return nil
+	}
+	var files []string
+	for _, c := range changes {
+		if old || !s.wholeBack(c.Path) {
+			files = append(files, c.Path)
+		}
+	}
+	return sortedSet(files)
+}
+
+// unreadBase reports whether both a landing and the change changed a file, and
+// the source does not read the change's base, so that nothing shows the file as
+// the change comes to it.
+func (s *selection) unreadBase(file string) bool {
 	in := func(changes []Change) bool {
 		return slices.ContainsFunc(changes, func(c Change) bool { return c.Path == file })
 	}
-	versions, both := [][]byte{s.in.Source.Old(file), s.in.Source.New(file)}, in(s.in.Since) && in(s.in.Changes)
-	if both && s.twice[file] {
-		versions = append(versions, s.in.Source.(BaseSource).Base(file))
-	}
-	// A version that is not there keeps nothing, and nor does one that cannot be
-	// read: the tree before the change is then neither of the two.
-	keeps, public := !both || s.twice[file], false
-	var read []protofile.File
-	var dirs []string
-	for _, src := range versions {
-		if src == nil {
-			keeps = false
-			continue
-		}
-		f, parses := protofile.Parse(src)
-		dir, _, ok := goPackage(src, cfg)
-		if !parses || !ok {
-			r.every = why
-			return
-		}
-		read, dirs, public = append(read, f), append(dirs, dir), public || f.Public()
-		keeps = keeps && protofile.KeepsImports(read[0], f)
-	}
-	if dirs = sortedSet(dirs); keeps && !s.byAnother(dirs[0], file) {
-		return
-	}
-	if public || len(dirs) > 1 {
-		r.every = why
-		return
-	}
-	for _, dir := range slices.Concat(dirs, cfg.Generated.Proto.ImportsEvery) {
-		r.below[dir] = why
-	}
+	return !s.twice[file] && in(s.in.Since) && in(s.in.Changes)
 }
 
-// byAnother reports whether a recorded function shows that a generator nobody
-// knows wrote code for a proto file, whose Go code goes to dir.
-func (s *selection) byAnother(dir, file string) bool {
-	for name := range s.ix.byFile {
-		if by, ok := s.generatedFrom(name, dir, file); ok && by == anotherGenerator {
-			return true
-		}
-	}
-	return false
+// changedByIt reports whether the change is among what made one of some files
+// another: while the landings are judged themselves (sinceBase), all of it is.
+func (s *selection) changedByIt(files []string) bool {
+	return len(files) > 0 && (s.sinceBase || slices.ContainsFunc(s.in.Changes, func(c Change) bool { return slices.Contains(files, c.Path) }))
 }

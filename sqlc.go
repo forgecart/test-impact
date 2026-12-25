@@ -85,6 +85,15 @@ func inTestdata(file string) bool {
 // from the root.
 type sqlcEntry struct {
 	queries, schema, outs []string
+	// made is that of outs which sqlc's own generator of Go code writes, "" for
+	// none, and models the directory it writes the models into where that is
+	// another package (output_models_path). types are the import paths of the
+	// packages that the code may take a type from by the config: those that its
+	// overrides name and those for every entry, and the one of the models. untold
+	// says why these cannot be told.
+	made, models string
+	types        []string
+	untold       string
 }
 
 // sqlcState is what a selection read of the configs of sqlc (typed).
@@ -366,20 +375,49 @@ func readSqlcConfig(file string, data []byte) ([]sqlcEntry, error) {
 		return nil, fmt.Errorf("its version is %v: sqlc reads 1 and 2", version)
 	}
 	r := &sqlcReader{dir: path.Dir(file)}
+	// What the config says of types has a reader of its own: only the order in
+	// which a binary starts hangs on it.
+	shared := &sqlcReader{dir: r.dir}
+	var every []string
+	if list == "packages" {
+		every = shared.goTypes(top["overrides"], "overrides")
+	} else {
+		for _, key := range []string{"overrides", "options"} {
+			of := shared.mapping(shared.mapping(top[key], key)["go"], key+".go")
+			every = append(every, shared.goTypes(of["overrides"], key+".go.overrides")...)
+		}
+	}
 	var entries []sqlcEntry
 	for i, item := range r.list(top[list], list) {
 		at := fmt.Sprintf("%s[%d]", list, i)
 		fields := r.mapping(item, at)
 		e := sqlcEntry{queries: r.paths(fields["queries"], at+".queries"), schema: r.paths(fields["schema"], at+".schema")}
+		settings, in := fields, at
 		if list == "packages" {
 			e.outs = r.out(e.outs, fields["path"], at+".path")
 		} else {
-			gen := r.mapping(fields["gen"], at+".gen")
-			e.outs = r.out(e.outs, r.mapping(gen["go"], at+".gen.go")["out"], at+".gen.go.out")
+			settings, in = r.mapping(r.mapping(fields["gen"], at+".gen")["go"], at+".gen.go"), at+".gen.go"
+			e.outs = r.out(e.outs, settings["out"], in+".out")
+		}
+		if len(e.outs) > 0 {
+			e.made = e.outs[0]
+		}
+		if list != "packages" {
 			for j, plugin := range r.list(fields["codegen"], at+".codegen") {
 				where := fmt.Sprintf("%s.codegen[%d]", at, j)
 				e.outs = r.out(e.outs, r.mapping(plugin, where)["out"], where+".out")
 			}
+		}
+		own := &sqlcReader{dir: r.dir, err: shared.err}
+		e.types = append(slices.Clip(every), own.goTypes(settings["overrides"], in+".overrides")...)
+		if models, ok := settings["output_models_import"].(string); ok && models != "" {
+			e.types = append(e.types, models)
+		}
+		for _, dir := range own.out(nil, settings["output_models_path"], in+".output_models_path") {
+			e.models = dir
+		}
+		if own.err != nil {
+			e.untold = own.err.Error()
 		}
 		entries = append(entries, e)
 	}
@@ -459,6 +497,40 @@ func (r *sqlcReader) out(outs []string, v any, at string) []string {
 		outs = append(outs, resolved)
 	}
 	return outs
+}
+
+// goTypes reads the import paths of the packages that a list of overrides takes
+// types from: the import of a go_type, or in its short form what stands before
+// the type's name ("path/to/pkg.Type", with a "*" before it for a pointer). A
+// type of the language has none, nor has an override of a field's tag alone.
+func (r *sqlcReader) goTypes(v any, at string) []string {
+	var paths []string
+	for i, item := range r.list(v, at) {
+		where := fmt.Sprintf("%s[%d]", at, i)
+		switch of := r.mapping(item, where)["go_type"].(type) {
+		case nil:
+		case string:
+			spec := strings.TrimLeft(of, "*[]")
+			dot, slash := strings.LastIndex(spec, "."), strings.LastIndex(spec, "/")
+			switch {
+			case dot > slash:
+				paths = append(paths, spec[:dot])
+			case slash >= 0:
+				r.wrong(where+".go_type", "type of a package")
+			}
+		case map[string]any:
+			importPath, ok := of["import"].(string)
+			if !ok && of["import"] != nil {
+				r.wrong(where+".go_type.import", "import path")
+			}
+			if importPath != "" {
+				paths = append(paths, importPath)
+			}
+		default:
+			r.wrong(where+".go_type", "type")
+		}
+	}
+	return paths
 }
 
 // resolve takes a path from the config's directory, and reports whether
