@@ -159,7 +159,7 @@ func priorityLabel(urgency int) string { return "priority:p" + strconv.Itoa(urge
 // seen, and the most urgent it becomes by being seen again.
 func urgencyOf(class testimpact.FailureClass) (first, most int) {
 	switch class {
-	case testimpact.ClassLandedRed, testimpact.ClassNarrowingMiss, testimpact.ClassRuleGap:
+	case testimpact.ClassLandedRed, testimpact.ClassMetBy, testimpact.ClassNarrowingMiss, testimpact.ClassRuleGap:
 		return 0, 0
 	case testimpact.ClassFlake, testimpact.ClassRecorderOnly:
 		return 2, 1
@@ -438,6 +438,8 @@ func (t attributed) words() string {
 		return "as it had in the run before"
 	case testimpact.ClassLandedRed:
 		return "as it had in the gate of the change that broke it, which landed all the same"
+	case testimpact.ClassMetBy:
+		return "since a change broke it whose gate left it out of the pass of the variant " + t.Variant + " by metBy"
 	case testimpact.ClassNarrowingMiss:
 		return "since a change broke it whose gate left it out by its impact levels"
 	case testimpact.ClassRuleGap:
@@ -461,6 +463,9 @@ func (t redTest) finding(seen string) finding {
 	see := []string{"go", "test", "-race", "-count=" + count, "-run", "^" + regexp.QuoteMeta(name) + "$", "./" + pkg}
 	if t.Class == testimpact.ClassRecorderOnly {
 		see = []string{"testimpact", "record", "-module", t.module, "-packages", pkg, "-out", "shard.json.gz"}
+		if t.Variant != "" {
+			see = append(see, "-variant", t.Variant)
+		}
 	}
 	why := code(oneLine(t.Why, mostWhy))
 	var body strings.Builder
@@ -479,6 +484,9 @@ func (t redTest) finding(seen string) finding {
 	if len(t.Rules) > 0 {
 		_, _ = fmt.Fprintf(&body, "\nThe rules that left it out: %v. Say so in an issue of forgecart/test-impact too, for the choice missed it. That repository is public: name nothing of this one there.\n", t.Rules)
 	}
+	if t.Class == testimpact.ClassMetBy {
+		body.WriteString("\nThe variant's metBy (.testimpact.yaml) names the functions by which a test meets what the variant changes. This one came to none of them before, and met it all the same: look whether a function is missing there, or whether the change led the test to one for the first time.\n")
+	}
 	if t.plain != "" {
 		_, _ = fmt.Fprintf(&body, "\nHow it ran: %s\n", code(t.plain))
 	}
@@ -487,7 +495,11 @@ func (t redTest) finding(seen string) finding {
 		printed = "\nWhat it printed:\n\n" + fenced(t.output) + "\n"
 	}
 	body.WriteString(printed)
-	_, _ = fmt.Fprintf(&body, "\nTo see it: %s\n", code(shellLine(see)))
+	pass := ""
+	if t.Variant != "" {
+		pass = ", in the pass of the variant " + code(t.Variant) + ": with its build tags, and its variables set"
+	}
+	_, _ = fmt.Fprintf(&body, "\nTo see it: %s%s\n", code(shellLine(see)), pass)
 	if random {
 		body.WriteString("\n**What to do.** Find why it can fail, then make that cause come every time: under it the old form fails in each run and the new one in none, and the pull request shows both. The cause can lie in the code and not in the test; say which. A longer time limit, a skip, a repeat or a weaker check without that proof is no cure." + stuck)
 	} else {

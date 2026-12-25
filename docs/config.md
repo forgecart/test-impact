@@ -731,6 +731,8 @@ Declare each pass here, and record it as a variant of its own.
 | `name` | text | required | empty; anything but lower-case letters, digits and `-`, starting with a letter; a name an earlier variant has |
 | `tags` | list of build tags | `[]` | an empty tag; a tag holding a space, a tab or a comma |
 | `env` | list of environment variable names | `[]` | see names |
+| `metBy` | list of functions, `<file>#<Func>` or `<file>#<Type.Method>` | `[]` | an entry that is no function key; given without `why`; see [below](#metby-the-tests-that-never-meet-the-variant) |
+| `why` | text | required with `metBy` | blank with `metBy`; given without `metBy` |
 
 Default: `[]`. A variant with neither `tags` nor `env` is refused: it would be the plain pass.
 
@@ -781,8 +783,65 @@ SHOP_TEST_PROXY_URL="$PROXY_URL" testimpact record -module services/orders -shar
 testimpact merge -out services-orders.json.gz plain-*.shard.json.gz proxy-*.shard.json.gz
 ```
 
-Each test holds the reach of every pass, so a pass's plan may pick a test for code only another pass runs: it never picks fewer tests than its own pass reaches.
+Each test holds the reach of every pass, so a pass's plan may pick a test for code only another pass runs. It never picks fewer tests than its own pass reaches, but for those that `metBy` leaves out.
 Add a variant with a recording of every test (`plan -every`): until a map holds the variant, its plans are full.
+
+#### `metBy`: the tests that never meet the variant
+
+A variant often changes one thing. This one changes an address that the test kit hands out:
+
+```go
+package testdb
+
+// Direct is the address of the server itself.
+func Direct() string { return server }
+
+// Pool is the address the service uses: the proxy's, where there is one.
+func Pool() string {
+	if proxy := os.Getenv("SHOP_TEST_PROXY_URL"); proxy != "" {
+		return proxy
+	}
+	return server
+}
+```
+
+A test that connects with `Direct` alone does in the proxy's pass what it did in the plain one, and can find nothing new there. No record says so by itself.
+So name the functions by which a test meets what the variant changes, and say why no test meets it otherwise:
+
+```yaml
+variants:
+  - name: proxy
+    env: [SHOP_TEST_PROXY_URL]
+    metBy: [testdb/testdb.go#Pool]
+    why: "the variable changes the address that Pool returns, and nothing else"
+```
+
+A plan of the variant made with `-base` then leaves out a picked test where all of this holds. In doubt the test runs.
+
+1. **Its record can be trusted.** The map holds the test, it passed and did not skip itself, its record is whole, and no landing since the map's commit reached the code it runs. A landing in a file of [`fullRun`](#fullrun), such as the kit itself, counts here too.
+2. **It came to none of the functions, and its code names none.** Nothing that it ever executed in any pass, also in some recordings alone, and nothing that its package's holder ([`kit.hold`](#kit)) executed is a function of `metBy` or names one: in a call, as a value, or by a variable, a constant or a type whose declaration names one. A method counts by its name after a dot, in any package.
+   The code of test files is in no record, so it is read: a test counts by its own function and by all that this names in the test files of its package. `TestMain`, an `init` function and a variable that is made by a call count for every test of the package.
+3. **No reason that it is picked for can bring it there.** None of its reasons, not only the first, is a change of a test file, of a package that declares one of the functions, or of a package that imports such a one, directly or through others, before the change or after it. Imports of test files do not count here. Nor does its binary link a function that changed and names one of them.
+4. **Both passes build it the same code.** Neither its test file, nor a file that it executed code of, nor a constant, a variable or a type that this code names is of a file that one pass alone builds.
+
+A test that a rule picked to stand for others stays too: the cheapest test of a binary, or the one that answers for `Seed`.
+
+What stays as it is:
+
+- a plan without `-base`, and one with `-every` or `-rest`: the recording keeps each test's record of both passes;
+- the plans of the plain pass;
+- a plan that runs every test, for whatever reason;
+- a plan whose map holds one of the functions for no test, or whose tree declares it no more under that name. A function that was renamed would else leave out every test. The plan does not use the key then, and a note names the function.
+
+The plan says how many tests were left out and how long they took when they were recorded. Its JSON names them (`metBy.tests`):
+
+```
+testimpact: services/orders: metBy of the variant proxy: 212 tests that the change reaches are left out of this pass (904 s as recorded), for they come to none of testdb/testdb.go#Pool: the variable changes the address that Pool returns, and nothing else
+```
+
+**What is missed.** A change elsewhere may have a test come to one of the functions for the first time, over a function that the test did not execute before and that did not change itself: a method behind an interface, for example. No record and no name tells of that before the merge.
+The recording after the merge finds it, for it runs both passes whole. `merge -recorded` keeps which failed tests failed in a variant's pass alone. `backstop`, `attribute` and `tell` then say that this key left the test out, and no level of a rule moves for it ([after-merge.md](after-merge.md#a-test-that-metby-left-out)).
+What the key cannot see is whether `why` is true: a test that reads the variable itself, or meets the variant by a function that `metBy` does not name, is left out as well.
 
 ### `generated`
 
@@ -1363,14 +1422,14 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
   - `testimpact levels` moves the shared level after a recording of every test (`plan -every`), from the level file before, the gate plans of the landings since (`selections`), the recording's failed tests and the maps before and after it. It writes the next level file of the new map's commit; `fetch -levels-out` hands it to the gate with the map.
     An exposure of a rule is a landing whose plan, judged at the rule's current shared level, its next level would have narrowed. A reach miss is a test that next level left out whose record in the new map runs a function the landing changed or added that its record before did not run and that fewer than `fewRunners` tests of the new map run.
     Times are the new map's `recordedAt`, never the clock. Any step of a level starts its window empty.
-    With `-attribution <file>`, what `testimpact attribute` wrote of the recording, each failed test moves the level by its class: only a `narrowing-miss` widens, and only the rules that left the test out (a test under `combined` widens each rule `combinedBy` names, or each rule the plan was judged narrower at); a `rule-gap` moves by `ruleGap`; `flake`, `recorder-only`, `inherited`, `landed-red` and `unknown` move nothing; and a landing that an `unknown` failure may be of is no exposure.
-    Without `-attribution`, a failed test of the recording that a landing's levels left out (`levels.dropped`) widens that rule by `onMiss`, whatever made it fail.
+    With `-attribution <file>`, what `testimpact attribute` wrote of the recording, each failed test moves the level by its class: only a `narrowing-miss` widens, and only the rules that left the test out (a test under `combined` widens each rule `combinedBy` names, or each rule the plan was judged narrower at); a `rule-gap` moves by `ruleGap`; `flake`, `recorder-only`, `inherited`, `landed-red`, `met-by` and `unknown` move nothing; and a landing that an `unknown` failure may be of is no exposure.
+    Without `-attribution`, a failed test of the recording that a landing's levels left out (`levels.dropped`) widens that rule by `onMiss`, whatever made it fail. But for one that failed in a variant's pass alone, and that `metBy` left out of the landing's plan of that pass.
   - `testimpact attribute` gives each failed test of a recording of every test one class, checked in this order:
     `flake`, when a run of it again under the recorder (`record -plan` of that test alone, up to `-reruns`, default `checks.rerun`) at the recording's commit passes;
     `recorder-only`, when those fail and `go test -run` passes;
     `inherited`, when the map before holds it as failed or skipped;
     then the landing that broke it is searched for among the landings since the module's recording of every test before: one is that landing; among two or three the test runs at each landing's commit, in a worktree, from the oldest; among more it is bisected, at most 4 runs for 14 landings.
-    By that landing's gate run: `landed-red` when the run ran the test and it failed there; `narrowing-miss` when its plan's levels left it out (`levels.dropped`); `rule-gap` when even the widest levels left it out.
+    By that landing's gate run: `landed-red` when the run ran the test and it failed there; `met-by` when the test failed in a variant's pass alone and the plan of that pass left it out by `metBy`; `narrowing-miss` when its plan's levels left it out (`levels.dropped`); `rule-gap` when even the widest levels left it out.
     `unknown` when no landing can be found, the runs pass `-budget`, what its gate ran cannot be read, or the gate ran the test and it passed there.
     The search takes the test to be red under `go test -run` at the recording's commit (with `-reruns 0` it runs there once for that); where it is not, the class is `unknown`. The runs at the landings need a clone at the recording's commit that holds the landings' history (`git worktree add`).
     In `shadow` the gate runs the widest plan, so it ran every test its levels would leave out: a failure that broke there is `landed-red` or `unknown`, and a `narrowing-miss` comes only from a gate in `on`, which runs the plan at its levels.

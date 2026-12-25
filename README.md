@@ -96,7 +96,7 @@ The rule for an exported method that a type gains ([below](#what-it-understands)
 - **Narrowing needs evidence.** An exposure of a rule is a landing whose gate plan the rule's next narrower level would have reduced.
   A reach miss is a test that level left out whose new record runs a function the landing changed or added, which its old record did not run and few tests run.
   A rule narrows one step when its last `narrow.window` exposures (30 by default) hold no narrowing miss and at most `narrow.maxReachMisses` reach misses (0 by default), at most once each `narrow.every` (24h), not within `cooldown` (7d) after a widen, and never past its floor.
-- **A miss widens it back.** `testimpact attribute` gives each failed test of the recording a class: `flake`, `recorder-only`, `inherited`, `landed-red`, `unknown`, `narrowing-miss` or `rule-gap`.
+- **A miss widens it back.** `testimpact attribute` gives each failed test of the recording a class: `flake`, `recorder-only`, `inherited`, `landed-red`, `unknown`, `met-by`, `narrowing-miss` or `rule-gap`.
   With that attribution (`levels -attribution`), only a `narrowing-miss`, a test the levels left out that then failed, widens the rule that left it out: to its widest, by default.
   Without it, any failed test a landing's levels left out widens that rule.
   A `rule-gap`, a failure even the widest levels left out, moves the rules only as `ruleGap` says, and by default not at all.
@@ -251,6 +251,7 @@ Exit codes: 0 on success, 1 on a failure (failed tests included), 64 on a wrong 
 
 A CI job that runs the same tests more than once, such as once plain and once with a build tag and a variable that sends them through a connection proxy, declares each further pass as a variant (`variants` in the config).
 Each pass is recorded into shards of its own, and `merge` gives each test one record of what it did in every pass. See [docs/config.md](docs/config.md#variants).
+Where the config names the functions by which a test meets what such a pass changes (`metBy`), a plan of the pass leaves out the picked tests that surely come to none of them: they would only repeat the first pass.
 
 ## Configuration
 
@@ -412,6 +413,7 @@ Notes:
   A change that has two of them change places, or that has such a function, a table of functions or a literal in a `sync.OnceValue` name another variable, may have two made the other way round. A test that tells the order of the two, as by what each registers, is not picked for it.
 - State that one test process builds and others use, such as a template database, must be declared in the config (`shared`). No default can know it.
 - A pass with other build tags or environment variables is seen only where the config declares it as a variant.
+- A test that a variant's `metBy` leaves out of its pass may come to what the variant changes for the first time over a function that it did not execute before and that did not change itself. The recording after the merge finds it ([docs/config.md](docs/config.md#metby-the-tests-that-never-meet-the-variant)).
 - Generated code must be in place before `record`. `record` refuses `-race` and coverage flags in `GOFLAGS`, since it sets the coverage of the test binaries itself.
 - The order the packages start in is judged for tests built without `-coverpkg` and `-asan`: with either, the compiler makes a package run code at start that it does not run otherwise.
 - The database rules are shaped for PostgreSQL, and need a test kit that writes use lines ([docs/kit.md](docs/kit.md)).

@@ -2032,6 +2032,7 @@ func (s *selection) cheapest(tests []int) int {
 			}
 		}
 		if best >= 0 {
+			s.standsForOthers(best)
 			return best
 		}
 	}

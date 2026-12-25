@@ -446,7 +446,8 @@ func (v *validator) build(f *fileKeys, cfg *testimpact.Config) {
 
 // variants checks the variants: each a name of its own, and the build tags
 // or the environment variables that make its pass another than the plain
-// one.
+// one. The functions by which a test meets that (metBy) come with why no test
+// meets it otherwise.
 func (v *validator) variants(f *fileKeys, cfg *testimpact.Config) {
 	names := map[string]bool{}
 	for i, variant := range f.Variants {
@@ -475,7 +476,14 @@ func (v *validator) variants(f *fileKeys, cfg *testimpact.Config) {
 		for j, name := range variant.Env {
 			env = append(env, v.envName(fmt.Sprintf("%s.env[%d]", key, j), name))
 		}
-		cfg.Variants = append(cfg.Variants, testimpact.Variant{Name: name, Tags: texts(variant.Tags), Env: env})
+		metBy := v.funcKeys(key+".metBy", variant.MetBy)
+		switch said := strings.TrimSpace(string(variant.Why)) != ""; {
+		case len(metBy) > 0 && !said:
+			v.refuse(key+".why", "is empty: say why a test meets what the variant changes by the functions of metBy alone")
+		case len(metBy) == 0 && said:
+			v.refuse(key+".metBy", "is empty, and why is given: name the functions by which a test meets what the variant changes")
+		}
+		cfg.Variants = append(cfg.Variants, testimpact.Variant{Name: name, Tags: texts(variant.Tags), Env: env, MetBy: metBy, Why: string(variant.Why)})
 	}
 }
 

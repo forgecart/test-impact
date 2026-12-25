@@ -379,7 +379,8 @@ func (r *attributionRun) one(args ...string) attributed {
 	return a.Tests[0]
 }
 
-// One fixture for each of the seven classes, each checked in its order: a
+// One fixture for each class but that of metBy (passes_test.go), each checked in
+// its order: a
 // run again under the recorder that passes is a flake; one that does not
 // while go test -run passes fails under the recorder alone; a test the map
 // before holds as failed is inherited; and the landing that broke it,

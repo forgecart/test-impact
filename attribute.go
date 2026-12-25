@@ -40,6 +40,10 @@ const (
 	// ClassUnknown: no landing that broke it was found, or what its gate
 	// ran cannot be read: that landing is no evidence for narrowing.
 	ClassUnknown FailureClass = "unknown"
+	// ClassMetBy: it failed in a variant's pass alone, and the gate's plan of that
+	// pass, of the landing that broke it, left it out by the variant's metBy: no
+	// evidence for or against a level of a rule.
+	ClassMetBy FailureClass = "met-by"
 	// ClassNarrowingMiss: the gate's plan of the landing that broke it left
 	// it out, and a wider level of a rule picks it: that rule widens.
 	ClassNarrowingMiss FailureClass = "narrowing-miss"
@@ -52,7 +56,7 @@ const (
 // them: a run again (flake), the recorder, the map before, the landing that
 // broke it, then its plans.
 func FailureClasses() []FailureClass {
-	return []FailureClass{ClassFlake, ClassRecorderOnly, ClassInherited, ClassLandedRed, ClassUnknown, ClassNarrowingMiss, ClassRuleGap}
+	return []FailureClass{ClassFlake, ClassRecorderOnly, ClassInherited, ClassLandedRed, ClassUnknown, ClassMetBy, ClassNarrowingMiss, ClassRuleGap}
 }
 
 // LinearMost is the most landings the search for the one that broke a test
@@ -111,6 +115,9 @@ type GuiltyPlan struct {
 	Effective  map[RuleID]string
 	Dropped    map[string][]string
 	CombinedBy map[string][]RuleID
+	// MetBy says how the plan left the test out by the metBy of its variant
+	// (MetByLeft.Said); "" where it did not.
+	MetBy string
 }
 
 // Attribute gives the class of a failed test, "<package> <name>", by the
@@ -120,6 +127,7 @@ type GuiltyPlan struct {
 //   - the run ran it and it failed there: landed red;
 //   - the run ran it and it passed there: unknown, for the runs again and
 //     the gate do not agree;
+//   - the plan left it out by the metBy of its variant (MetBy): no rule's;
 //   - the plan's levels left it out (Dropped): a narrowing miss of each
 //     rule that left it out (DroppedRules);
 //   - else a rule gap: even the widest levels leave it out. The rules are
@@ -136,6 +144,8 @@ func (p GuiltyPlan) Attribute(id string) (FailureClass, []RuleID, string) {
 		return ClassLandedRed, nil, "its gate ran it and it failed there, and the pull request landed all the same" + wouldLeave
 	case p.Ran:
 		return ClassUnknown, nil, "its gate ran it and it passed there: the runs again and the gate do not agree" + wouldLeave
+	case p.MetBy != "":
+		return ClassMetBy, nil, "its gate's plan did not run it: " + p.MetBy
 	case len(dropped) > 0:
 		return ClassNarrowingMiss, dropped, "its gate's plan left it out, and the wider level of " + ruleList(dropped) + " picks it"
 	}

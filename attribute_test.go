@@ -124,7 +124,7 @@ func TestTheGuiltyLandingsPlanGivesTheClass(t *testing.T) {
 			}
 		})
 	}
-	if got := testimpact.FailureClasses(); len(got) != 7 || got[0] != testimpact.ClassFlake || got[6] != testimpact.ClassRuleGap {
+	if got := testimpact.FailureClasses(); len(got) != 8 || got[0] != testimpact.ClassFlake || got[7] != testimpact.ClassRuleGap {
 		t.Errorf("the classes = %v, want the seven in the order they are checked", got)
 	}
 }

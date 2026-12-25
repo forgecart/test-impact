@@ -181,6 +181,10 @@ type Shadow struct {
 	Failed   []Failure  `json:"failed,omitempty"`
 	Missed   []Failure  `json:"missed,omitempty"`
 	Answered []Answered `json:"answered,omitempty"`
+	// LeftByMetBy are those of Missed that the plan, of a variant's pass, left out
+	// by the variant's metBy (Plan.MetBy), and metBy says so.
+	LeftByMetBy []Failure `json:"leftByMetBy,omitempty"`
+	metBy       string
 	// LevelsMissed are the failed tests the plan picked and the impact
 	// levels would have left out (PlanLevels.Dropped): no MISS of the plan
 	// that ran, and a narrowing miss of the levels.
@@ -306,6 +310,9 @@ func Compare(p Plan, failures []Failure) Shadow {
 				continue
 			}
 			s.Missed = append(s.Missed, f)
+			if p.MetBy.leftOf(f) {
+				s.LeftByMetBy, s.metBy = append(s.LeftByMetBy, f), p.MetBy.Said(p.Variant)
+			}
 		}
 	}
 	return s
@@ -318,6 +325,14 @@ func (f Failure) String() string {
 	return f.Package + " " + f.Name
 }
 
+// leftBy ends the line of a missed test that metBy left out; "" for any other.
+func (s Shadow) leftBy(f Failure) string {
+	if !slices.Contains(s.LeftByMetBy, f) {
+		return ""
+	}
+	return ": " + s.metBy
+}
+
 // Print writes the comparison as the job's log shows it: one MISS line for
 // each failed test the plan had not picked.
 func (s Shadow) Print(w io.Writer) {
@@ -325,7 +340,7 @@ func (s Shadow) Print(w io.Writer) {
 	line("testimpact: %s: shadow: every test ran; the plan (%s) would have run %d of %d tests, %.0f s of %.0f s as recorded, each in a process of its own",
 		s.Module, s.Mode, s.Picked, s.Tests, float64(s.PickedMillis)/1000, float64(s.Millis)/1000)
 	for _, f := range s.Missed {
-		line("testimpact: MISS %s: it failed, and the plan had not picked it", f)
+		line("testimpact: MISS %s: it failed, and the plan had not picked it%s", f, s.leftBy(f))
 	}
 	for _, a := range s.Answered {
 		line("testimpact: ANSWERED %s: it failed in Seed as the stand-in %s did: %s", a.Failure, a.StandIn, a.Seed)
@@ -349,7 +364,7 @@ func (s Shadow) Markdown(w io.Writer) {
 	line("")
 	line("Failed: %d. **MISS: %d** (a failed test the plan had not picked).", len(s.Failed), len(s.Missed))
 	for _, f := range s.Missed {
-		line("- MISS `%s`", f)
+		line("- MISS `%s`%s", f, s.leftBy(f))
 	}
 	if len(s.Answered) > 0 {
 		line("")

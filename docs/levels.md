@@ -111,7 +111,7 @@ Times are the new map's `recordedAt`, never the clock.
   A rule gap moves the rules the landing's plan was judged narrower at by `ruleGap` (`none`, `step` or `reset`).
 - Any step of a level starts its window empty.
 
-### The seven classes
+### The eight classes
 
 `testimpact attribute` gives each failed test of a recording of every test one class, checked in this order.
 `levels -attribution <file>` then moves the shared level by it.
@@ -122,6 +122,7 @@ Times are the new map's `recordedAt`, never the clock.
 | `recorder-only` | those fail, and `go test -run` passes | nothing |
 | `inherited` | the map before holds it as failed or skipped | nothing |
 | `landed-red` | the landing's gate ran it, and it failed there | nothing |
+| `met-by` | it failed in the pass of a [variant](config.md#variants) alone, and the landing's gate plan of that pass left it out by [`metBy`](config.md#metby-the-tests-that-never-meet-the-variant) | nothing |
 | `narrowing-miss` | the landing's gate plan left it out by its levels (`levels.dropped`) | widens the rules that left it out, by `onMiss` |
 | `rule-gap` | even the widest levels left it out | moves the rules the plan was judged narrower at, by `ruleGap` |
 | `unknown` | no landing can be found, the runs pass `-budget`, the gate run cannot be read, or the gate ran it and it passed | nothing; and a landing it may be of is no exposure |

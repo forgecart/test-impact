@@ -299,6 +299,9 @@ func evidence(ctx context.Context, w world, root string, cfg *testimpact.Config,
 	}
 	for _, l := range read.Landings[len(read.Landings)-after:] {
 		selection, planned := l.Selections[module]
+		// A test that metBy left out of the pass it failed in tells nothing of a level.
+		failed := maps.Clone(failed)
+		maps.DeleteFunc(failed, func(id string, _ bool) bool { return l.leftByMetBy(module, id, done.passesOf(id)) != "" })
 		test, isUnknown := unknown[l.Commit]
 		switch {
 		case isUnknown:

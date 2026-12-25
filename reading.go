@@ -352,7 +352,7 @@ func (s *selection) readSince(changes []Change, landings map[string]*landing) *s
 	if r := s.read.since; r != nil && maps.Equal(r.reached, s.codeReached) && maps.Equal(r.landed, landed) {
 		return r.old
 	}
-	r := &sinceRead{old: s.selectSince(changes, landings), reached: maps.Clone(s.codeReached), landed: landed}
+	r := &sinceRead{old: s.selectSince(changes, landings, false), reached: maps.Clone(s.codeReached), landed: landed}
 	// Its picks, and what they say, are all that is asked of it from now on.
 	r.old.spread, r.old.reasons = nil, nil
 	s.read.since = r
