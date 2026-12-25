@@ -64,7 +64,7 @@ quiet: [docs/, "**/README.md"]
 build: {constraints: gate, cgo: true, tags: [integration]}
 variants:
   - {name: proxy, tags: [viaproxy], env: [SHOP_TEST_PROXY_URL]}
-  - {name: replica-2, env: [SHOP_TEST_REPLICA]}
+  - {name: replica-2, env: [SHOP_TEST_REPLICA], metBy: ["kit/db/db.go#Replica", "kit/db/db.go#Kit.Read"], why: "it is read there alone"}
 generated:
   dirs: [gen]
   from: [api/]
@@ -116,7 +116,7 @@ record: {maxAutoLanes: 4}
 	}
 	if want := []testimpact.Variant{
 		{Name: "proxy", Tags: []string{"viaproxy"}, Env: []string{"SHOP_TEST_PROXY_URL"}},
-		{Name: "replica-2", Env: []string{"SHOP_TEST_REPLICA"}},
+		{Name: "replica-2", Env: []string{"SHOP_TEST_REPLICA"}, MetBy: []string{"kit/db/db.go#Replica", "kit/db/db.go#Kit.Read"}, Why: "it is read there alone"},
 	}; !reflect.DeepEqual(got.Variants, want) {
 		t.Errorf("variants = %+v, want %+v", got.Variants, want)
 	}
@@ -280,6 +280,10 @@ func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
 		{"a variant's tag with a comma", "version: 1\nvariants: [{name: proxy, tags: [\"a,b\"]}]\n", "variants[0].tags[0]"},
 		{"a variant's variable of lower case", "version: 1\nvariants: [{name: proxy, env: [proxy_url]}]\n", "variants[0].env[0]"},
 		{"an unknown key of a variant", "version: 1\nvariants: [{name: proxy, tags: [x], values: [y]}]\n", "variants[0].values"},
+		{"a variant's metBy with a file alone", "version: 1\nvariants: [{name: proxy, env: [X], metBy: [kit/db.go], why: y}]\n", "variants[0].metBy[0]"},
+		{"a variant's metBy without a why", "version: 1\nvariants: [{name: proxy, env: [X], metBy: [\"kit/db.go#Pool\"]}]\n", "variants[0].why"},
+		{"a variant's metBy with a blank why", "version: 1\nvariants: [{name: proxy, env: [X], metBy: [\"kit/db.go#Pool\"], why: \" \"}]\n", "variants[0].why"},
+		{"a variant's why without a metBy", "version: 1\nvariants: [{name: proxy, env: [X], why: y}]\n", "variants[0].metBy"},
 		{"no lane", "version: 1\nrecord: {maxAutoLanes: 0}\n", "record.maxAutoLanes"},
 		{"a job without its target", "version: 1\nnx: {projectFile: project.json, testsOnly: [e2e]}\n", "nx.testsOnly[0]"},
 		{"a prefix without its slash", "version: 1\nmodule: {prefix: example.com/shop}\n", "module.prefix"},

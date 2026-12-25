@@ -120,6 +120,15 @@ type gateSelection struct {
 	// later attempt's takes the place of an earlier one's: a verdict of an
 	// earlier attempt is not kept.
 	Verdict *verdictFile `json:"verdict,omitempty"`
+	// Variant is the variant whose pass the plan is of; "" for the plain pass, and
+	// MetBy what its metBy left out of it (testimpact.Plan.MetBy).
+	Variant string                `json:"variant,omitempty"`
+	MetBy   *testimpact.MetByLeft `json:"metBy,omitempty"`
+	// Variants are the plans of the variants' passes that the run kept beside the
+	// plain pass's, by variant: a test that failed in one of these passes alone is
+	// judged by the plan of it (of). Where a run kept none of the plain pass, one of
+	// them stands in its place too.
+	Variants map[string]gateSelection `json:"variants,omitempty"`
 }
 
 // gateLevels is what a gate plan's levels block said (testimpact.PlanLevels)
@@ -587,7 +596,8 @@ func (r *gateReader) archive(run int64, a runArtifact, selections map[string]gat
 	// the same artifact, in whichever order the archive holds them; an
 	// artifact without one reads as before. A verdict that does not read,
 	// or is of another format, is passed over: it costs no plan.
-	planned, verdicts := map[string]bool{}, map[string]verdictFile{}
+	type pass struct{ module, variant string }
+	planned, verdicts := map[pass]bool{}, map[pass]verdictFile{}
 	for _, file := range unzipped.File {
 		isVerdict := strings.HasSuffix(file.Name, ".verdict.json")
 		if !isVerdict && !strings.HasSuffix(file.Name, ".plan.json") {
@@ -605,7 +615,7 @@ func (r *gateReader) archive(run int64, a runArtifact, selections map[string]gat
 		if isVerdict {
 			var v verdictFile
 			if err := json.Unmarshal(data, &v); err == nil && v.Format == verdictFormat && v.Module != "" {
-				verdicts[v.Module] = v
+				verdicts[pass{v.Module, v.Variant}] = v
 			}
 			continue
 		}
@@ -613,14 +623,22 @@ func (r *gateReader) archive(run int64, a runArtifact, selections map[string]gat
 		if err := json.Unmarshal(data, &p); err != nil || p.Module == "" {
 			return fail.Newf(codeFetch, "%s of the artifact %s is no plan", file.Name, a.Name)
 		}
-		selections[p.Module] = selectionOf(run, p)
-		planned[p.Module] = true
+		keepSelection(selections, p.Module, selectionOf(run, p))
+		planned[pass{p.Module, p.Variant}] = true
 	}
-	for module, v := range verdicts {
-		if s := selections[module]; planned[module] && v.MapCommit == s.MapCommit {
-			s.Verdict = &v
-			selections[module] = s
+	for at, v := range verdicts {
+		if _, any := selections[at.module]; !any {
+			continue
 		}
+		s := selections[at.module]
+		if of, kept := s.Variants[at.variant]; kept && planned[at] && v.MapCommit == of.MapCommit {
+			of.Verdict = &v
+			s.Variants[at.variant] = of
+		}
+		if s.Variant == at.variant && planned[at] && v.MapCommit == s.MapCommit {
+			s.Verdict = &v
+		}
+		selections[at.module] = s
 	}
 	return nil
 }
@@ -629,7 +647,7 @@ func (r *gateReader) archive(run int64, a runArtifact, selections map[string]gat
 const unreachedKept = 5
 
 func selectionOf(run int64, p testimpact.Plan) gateSelection {
-	s := gateSelection{Run: run, Mode: p.Mode, MapCommit: p.MapCommit, Changed: p.Changed, Tests: p.Tests, SeedStandIns: p.SeedStandIns}
+	s := gateSelection{Run: run, Mode: p.Mode, MapCommit: p.MapCommit, Changed: p.Changed, Tests: p.Tests, SeedStandIns: p.SeedStandIns, Variant: p.Variant, MetBy: p.MetBy}
 	for _, pick := range p.Picks {
 		s.Picks = append(s.Picks, pick.Package+" "+pick.Name)
 	}
@@ -701,6 +719,9 @@ type heldAgainst struct {
 	// seeds are how the recording's failed tests failed in Seed
 	// (recordedTests.SeedFailures).
 	seeds map[string]string
+	// passes returns the variants in whose passes alone a test failed
+	// (recordedTests.passesOf).
+	passes func(id string) []string
 	// classes are what attribute said of the failed tests, printed beside
 	// each verdict (backstop -attribution); nil without it. They change no
 	// verdict.
@@ -721,7 +742,7 @@ func holdAgainst(file string, whole *recordingPlan, done recordedTests, gate str
 	if read.Head != done.Commit {
 		return nil, "the selections are of " + short(read.Head) + ", the recording of " + short(done.Commit)
 	}
-	held := &heldAgainst{module: whole.Module, since: whole.Since, gate: gate, cut: contains(read.Cut, whole.Module), seeds: done.SeedFailures}
+	held := &heldAgainst{module: whole.Module, since: whole.Since, gate: gate, cut: contains(read.Cut, whole.Module), seeds: done.SeedFailures, passes: done.passesOf}
 	if done.Rest != nil {
 		held.ran = done.Rest.ranText(len(done.Recorded))
 	}
@@ -761,6 +782,9 @@ func (h *heldAgainst) judge(v *verdict, whole *recordingPlan) {
 	for i := len(h.landings) - 1; i >= 0; i-- {
 		l := h.landings[i]
 		selection, planned := l.Selections[h.module]
+		if h.passes != nil {
+			selection = selection.of(v.test, h.passes(v.test))
+		}
 		switch {
 		case l.Problem != "":
 			if len(v.left) == 0 {
@@ -773,7 +797,7 @@ func (h *heldAgainst) judge(v *verdict, whole *recordingPlan) {
 				return
 			}
 		default:
-			v.left = append(v.left, leftOut{landing: l, rule: ruleOf(h.module, l, selection, planned)})
+			v.left = append(v.left, leftOut{landing: l, rule: ruleOf(h.module, v.test, l, selection, planned)})
 			continue
 		}
 		break
@@ -802,14 +826,18 @@ func (h *heldAgainst) judge(v *verdict, whole *recordingPlan) {
 	}
 }
 
-// ruleOf says in words why a landing's run of the gate did not run a test.
-func ruleOf(module string, l landing, selection gateSelection, planned bool) string {
+// ruleOf says in words why a landing's run of the gate did not run a test: of one
+// that failed in a variant's pass alone, by the plan of that pass.
+func ruleOf(module, id string, l landing, selection gateSelection, planned bool) string {
 	if !planned {
 		ended := ""
 		if l.Conclusion != "" && l.Conclusion != "success" {
 			ended = ", which ended as " + l.Conclusion + ","
 		}
 		return fmt.Sprintf("run %s%s kept no plan of %s: no job planned the module's tests for the change", runNames(l.Runs), ended, module)
+	}
+	if said := selection.leftByMetBy(id); said != "" {
+		return fmt.Sprintf("run %d: %s, and no level of a rule did", selection.Run, said)
 	}
 	rule := fmt.Sprintf("run %d picked %d of %d tests of %s for %d changed files, and not this one", selection.Run, len(selection.Picks), selection.Tests, module, selection.Changed)
 	if selection.Mode == testimpact.ModeEmpty {

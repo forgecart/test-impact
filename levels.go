@@ -553,6 +553,10 @@ func judgeLevels(in Input, widest Plan, shared Levels, own *OwnLevels, problem s
 	}
 	plans := map[Levels]Plan{{}: widest}
 	in.read = widest.read
+	if left := widest.MetBy; left != nil {
+		// What metBy leaves out is no level's, and the same at each.
+		in.unmet = nameSet(left.Tests...)
+	}
 	at := func(l Levels) Plan {
 		if p, ok := plans[l]; ok {
 			return p

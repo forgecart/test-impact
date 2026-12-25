@@ -2259,6 +2259,7 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 				best = at
 			}
 		}
+		s.standsForOthers(best)
 		return best
 	}
 	// stands returns the tests that answer for what the setup does alike

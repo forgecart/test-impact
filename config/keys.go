@@ -89,9 +89,11 @@ type buildKeys struct {
 }
 
 type variantKeys struct {
-	Name text   `yaml:"name"`
-	Tags []text `yaml:"tags"`
-	Env  []text `yaml:"env"`
+	Name  text   `yaml:"name"`
+	Tags  []text `yaml:"tags"`
+	Env   []text `yaml:"env"`
+	MetBy []text `yaml:"metBy"`
+	Why   text   `yaml:"why"`
 }
 
 type generatedKeys struct {

@@ -187,7 +187,9 @@ func (s *selection) meetProtos(plan *Plan) {
 			}
 		}
 	}
+	defer func() { s.origin = "" }()
 	for i, r := range s.protoReads {
+		s.origin = r.of.file
 		reached := s.readsGenerated(r.of)
 		if !r.of.same {
 			reached = s.meetWithout(i, of) || reached

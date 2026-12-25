@@ -72,6 +72,9 @@ type verdictFile struct {
 	// Module and MapCommit are the plan's.
 	Module    string `json:"module"`
 	MapCommit string `json:"mapCommit"`
+	// Variant is the plan's: the variant whose pass the job ran; "" for the plain
+	// one.
+	Variant string `json:"variant,omitempty"`
 	// Effective are the levels the plan was judged at (its
 	// levels.effective); nil for a plan without levels.
 	Effective map[testimpact.RuleID]string `json:"effective,omitempty"`
@@ -176,7 +179,7 @@ func gateVerdict(ctx context.Context, args []string, w world, stdout, stderr io.
 	if err != nil {
 		return fail.Wrap(err, codeRead, "read the log "+*logFile)
 	}
-	v := verdictFile{Format: verdictFormat, Module: p.Module, MapCommit: p.MapCommit, Rerun: runs, Base: cfg.Trust.Checks.Base}
+	v := verdictFile{Format: verdictFormat, Module: p.Module, MapCommit: p.MapCommit, Variant: p.Variant, Rerun: runs, Base: cfg.Trust.Checks.Base}
 	if p.Levels != nil {
 		v.Effective = p.Levels.Effective
 	}
