@@ -622,9 +622,11 @@ type selection struct {
 	wholly func() *selection
 	// origins are, for each pick, the changed files its reasons come from, ""
 	// for one that comes from no one file, and origin is the file that is judged
-	// now. standsFor are the tests that a rule may have picked for others too, as
-	// the cheapest of some. The first and the last are nil where the plan leaves
-	// out no test by metBy (metby.go).
+	// now. Of the stale pass they are the files that landed and make the record of
+	// a test older than its code, for those of dropped too. standsFor are the tests
+	// that a rule may have picked for others too, as the cheapest of some. The
+	// first and the last are nil where the plan leaves out no test by metBy
+	// (metby.go).
 	origins   map[int]map[string]bool
 	origin    string
 	standsFor map[int]bool
@@ -736,6 +738,11 @@ func (s *selection) resolveSeeds(code func(at int) bool, plan *Plan) {
 	did := map[string]string{}
 	answeredBy := map[string]int{}
 	for _, call := range s.seedCalls {
+		if s.sinceBase {
+			// Which landed file makes a record old is asked of each (metby.go).
+			// The change's own picks for Seed come from no one file.
+			s.origin = call.file
+		}
 		standIn := standInOf(call.database)
 		used := slices.Sorted(maps.Keys(call.used))
 		if len(call.left) == 0 {
@@ -758,9 +765,14 @@ func (s *selection) resolveSeeds(code func(at int) bool, plan *Plan) {
 			s.pick(at, call.used[at])
 		}
 		s.pick(standIn, s.in.Config.standInReason()+call.why)
+		s.standsForOthers(standIn)
 		for _, at := range call.left {
-			if at != standIn {
-				s.dropped[at] = true
+			if at == standIn {
+				continue
+			}
+			s.dropped[at] = true
+			if s.sinceBase {
+				s.noteOrigin(at)
 			}
 		}
 		if objects[call.file] == nil {
@@ -1109,7 +1121,7 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	// than the database's picked a test there is in its own record
 	// (codeReached), so these picks are none such here.
 	s.inDB = true
-	defer func() { s.inDB = false }()
+	defer func() { s.inDB, s.origin = false, "" }()
 	reached := map[string]bool{}
 	// pickStale picks the test at place at and, the first time it does,
 	// keeps with the pick every reason the files since the map's commit
@@ -1123,6 +1135,10 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 		if !merged[at] {
 			merged[at] = true
 			p, old := s.picks[at], s.older()
+			if old.standsFor[at] {
+				// It runs for those too that it answered for there.
+				s.standsForOthers(at)
+			}
 			for _, inner := range old.picks[at].All {
 				p.Stale = append(p.Stale, s.intern(old.texts[inner]))
 			}
@@ -1138,6 +1154,9 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 			return
 		}
 		old := s.older()
+		// The pick is for this file of the change. What landed is asked of what
+		// the stale pass notes (metby.go).
+		s.origin = file
 		for _, at := range stale() {
 			if does := does(at); does != "" {
 				reached[file] = pickStale(at, "its record is older than the code it runs ("+old.picks[at].Reason+", since the map's commit), and the change "+does) || reached[file]
@@ -1270,9 +1289,11 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 	if named := append(s.changedSince(changes), s.gone...); len(named)+len(s.gainers) > 0 && len(stale()) > 0 {
 		s.only = s.older().picks
 		for _, n := range named {
+			s.origin = n.file
 			reached[n.file] = s.users(n.dir, n.pkg, n.names, n.members, n.file) || reached[n.file]
 		}
 		for _, n := range s.gainers {
+			s.origin = n.file
 			reached[n.file] = s.users(n.dir, n.pkg, n.names, nil, n.file+" (a new method, which a test whose record is older than its code may see by now)") || reached[n.file]
 		}
 		s.only = nil
@@ -1345,11 +1366,15 @@ func (s *selection) selectSince(changes []Change, landings map[string]*landing, 
 	old.in.Blocks = false
 	old.in.Levels = Levels{}
 	old.in.MetBy = false
+	if s.origins != nil {
+		old.origins, old.standsFor = map[int]map[string]bool{}, map[int]bool{}
+	}
 	since := s.stillLanded()
 	sort.Slice(since, func(i, j int) bool { return since[i].Path < since[j].Path })
 	var scratch Plan
 	back := every || slices.ContainsFunc(changes, s.takesBack)
 	for _, c := range since {
+		old.origin = c.Path
 		if touched[c.Path] && landings[c.Path] == nil && s.takenBack(c.Path) == "" && (!s.twice[c.Path] || s.keyedEntry(c.Path) == nil) {
 			// The change's own file, judged from the map's commit already,
 			// what landed in it with the change. One the change judged by

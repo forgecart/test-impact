@@ -23,21 +23,23 @@ import (
 // (Input.MetBy) leaves a picked test out where all of this holds:
 //
 //   - its record says what it does: the map holds it, it passed and did not skip
-//     itself, the record is whole, and it is no older than the code it runs. That
-//     is asked of what landed in any Go file since the map's commit, of one that
-//     decides how every test runs too, as the kit itself often does
-//     (selection.wholly);
+//     itself, and the record is whole. It may be older than the code it runs: each
+//     file that landed since the map's commit and makes it so (selection.wholly) is
+//     asked as a file of the change is (below), one that decides how every test
+//     runs too, as the kit itself often does;
 //   - nothing that it or its package's holder ever executed is one of the
 //     functions or names one, in any version the plan knows: by a call, as a value,
 //     by a variable, a constant or a type whose declaration names one, and, of a
 //     method, by its name after a dot. The code of test files is in no record: what
 //     a test comes to of it by name is read (testRefs), and TestMain, an init
 //     function or an initialiser that acts counts for every test of the package;
-//   - each changed file that any of its reasons comes from (selection.origins) is no
-//     test file and of no package that declares one of the functions, or imports one
-//     that does, directly or through others, in any version. A reason that comes
-//     from no one file counts as one that is. And its binary links no function that
-//     changed and names one: the change may have led it there;
+//   - each file that any of its reasons comes from (selection.origins), changed or
+//     landed, is no test file and of no package that declares one of the functions,
+//     or imports one that does, directly or through others, in any version: that of
+//     the map's commit, of the change's base or of the tree under test. A reason
+//     that comes from no one file counts as one that is. And its binary links no
+//     function that changed and names one: the change, or a landing, may have led it
+//     there;
 //   - both passes build it the same code (Config.everyPass): its test file, each
 //     file it executed a function of, and what these name of the constants,
 //     variables and types that a file of one pass alone declares.
@@ -132,16 +134,21 @@ func (s *selection) leaveUnmet(plan *Plan) map[int]bool {
 	return out
 }
 
-// unasked says why no test can be left out by the functions of metBy: the map
-// holds one for no test, or the tree under test has it no more under that name. A
-// function that was renamed would else leave out every test.
+// unasked says why no test can be left out by the functions of metBy: the tree
+// under test does not declare one under that name, or the map does not list one
+// though a test binary links its package. A function that was renamed would else
+// leave out every test. The map lists every function of a package that a test
+// binary links, executed or not (Map.Funcs): one that it lists for no test is one
+// that none came to. So is one of a package that no test binary links: a change
+// that brings the package there is found by its import (leadsThere).
 func (s *selection) unasked(v Variant) string {
 	for _, key := range v.MetBy {
-		if at, ok := s.ix.place[key]; !ok || len(s.ix.byFunc[at]) == 0 {
-			return "the map holds no test that came to " + key
-		}
-		if file, fn := splitKey(key); !slices.Contains(ParseFuncs(s.in.Source.New(file)).Names(), fn) {
+		file, fn := splitKey(key)
+		if !slices.Contains(ParseFuncs(s.in.Source.New(file)).Names(), fn) {
 			return "the tree under test declares no " + key
+		}
+		if _, listed := s.ix.place[key]; !listed && len(s.ix.linkers[path.Dir(file)]) > 0 {
+			return "the map does not list " + key + ", though a test binary links its package: it was renamed or came after the map's commit"
 		}
 	}
 	return ""
@@ -259,6 +266,20 @@ func (m *meeting) versions(file string) [][]byte {
 	return out
 }
 
+// files returns the Go files of the package in dir, test files left out, of which
+// a plan knows a version (versions): those of the tree under test, those that went,
+// and one that a landing brought and the change took away.
+func (m *meeting) files(dir string) []string {
+	files := m.s.filesAtMap(dir, false)
+	for file := range m.changed {
+		if path.Dir(file) == dir && !strings.HasSuffix(file, "_test.go") {
+			files = append(files, file)
+		}
+	}
+	slices.Sort(files)
+	return slices.Compact(files)
+}
+
 // packages are the packages that the module's tests build with, by the map, and
 // those with a Go file that differs.
 func (m *meeting) packages() []string {
@@ -279,7 +300,7 @@ func (m *meeting) ofOnePass() []batch {
 	var out []batch
 	for _, dir := range m.packages() {
 		b := batch{dir: dir, names: map[string]bool{}}
-		for _, file := range m.s.filesAtMap(dir, false) {
+		for _, file := range m.files(dir) {
 			if m.builtAlike(file) {
 				continue
 			}
@@ -351,7 +372,7 @@ func (m *meeting) follow(first []batch) {
 		}
 		for _, user := range users {
 			next := batch{dir: user, names: map[string]bool{}, origin: b.origin}
-			for _, file := range m.s.filesAtMap(user, false) {
+			for _, file := range m.files(user) {
 				for i, src := range m.versions(file) {
 					uses, ok := m.uses(b, user, src)
 					if !ok {
@@ -416,17 +437,23 @@ func (m *meeting) leaves(at int) bool {
 	if !t.Passed || t.Skipped || t.Plain || t.ReadsLost || t.ChildLost || len(t.Lost) > 0 || s.standsFor[at] {
 		return false
 	}
-	for origin := range s.origins[at] {
-		if m.leadsThere(origin) {
-			return false
-		}
-	}
-	if len(s.origins[at]) == 0 || m.ran(t.Executed) || m.linksLed(at) || m.holderMet(at) || m.testCodeMeets(t) {
+	if len(s.origins[at]) == 0 || m.anyLeads(s.origins[at]) || m.ran(t.Executed) || m.linksLed(at) || m.holderMet(at) || m.testCodeMeets(t) {
 		return false
 	}
-	// Asked last, for it reads every file that landed since the map's commit.
-	old := s.wholly()
-	return old.picks[at] == nil && !old.dropped[at]
+	// Asked last, for it reads every file that landed since the map's commit:
+	// those by which the record is older than the code the test runs.
+	return !m.anyLeads(s.wholly().origins[at])
+}
+
+// anyLeads reports whether one of the files that reasons come from may bring a
+// test to the variant.
+func (m *meeting) anyLeads(origins map[string]bool) bool {
+	for origin := range origins {
+		if m.leadsThere(origin) {
+			return true
+		}
+	}
+	return false
 }
 
 // ran reports whether one of the functions executed, by their places, meets the
@@ -471,27 +498,17 @@ func (m *meeting) holderMet(at int) bool {
 	})
 }
 
-// leadsThere reports whether a change of the file, the origin of a reason, may
-// bring a test to the variant: one that is not known, a test file, a file that a
-// landing changed too and whose change is not told from the landing's, and one of a
-// package that declares a function of metBy or imports one that does.
+// leadsThere reports whether what the change or a landing did to the file, the
+// origin of a reason, may bring a test to the variant: one that is not known, a
+// test file, and one of a package that declares a function of metBy or imports one
+// that does, in any version. So one that both changed is asked once for the two.
 func (m *meeting) leadsThere(file string) bool {
 	if leads, ok := m.origins[file]; ok {
 		return leads
 	}
-	leads := file == "" || strings.HasSuffix(file, "_test.go") || m.landedInIt(file) ||
-		slices.ContainsFunc(m.packagesOf(file), m.reaches)
+	leads := file == "" || strings.HasSuffix(file, "_test.go") || slices.ContainsFunc(m.packagesOf(file), m.reaches)
 	m.origins[file] = leads
 	return leads
-}
-
-// landedInIt reports whether a landing changed a file of the change too, and what
-// it did is judged with the change (landedOf): the record of a test that executes
-// it is older than its code, which the stale pass does not say of such a file.
-func (m *meeting) landedInIt(file string) bool {
-	s := m.s
-	return !s.read.undone && s.landings[file] == nil &&
-		slices.ContainsFunc(s.in.Since, func(c Change) bool { return c.Path == file })
 }
 
 // packagesOf returns the packages that a changed file is a part of: its own, each
@@ -503,7 +520,7 @@ func (m *meeting) packagesOf(file string) []string {
 	}
 	s := m.s
 	var dirs []string
-	if own := path.Dir(file); strings.HasSuffix(file, ".go") || len(s.filesAtMap(own, false)) > 0 {
+	if own := path.Dir(file); strings.HasSuffix(file, ".go") || len(m.files(own)) > 0 {
 		dirs = append(dirs, own)
 	}
 	for dir := range m.dirs {
@@ -551,7 +568,7 @@ func (m *meeting) importsOf(dir string) packageImports {
 		return read
 	}
 	read := packageImports{dirs: map[string]bool{}}
-	files := m.s.filesAtMap(dir, false)
+	files := m.files(dir)
 	if len(files) == 0 {
 		pkg, ok := m.s.in.Map.Packages[dir]
 		read.unknown = !ok
@@ -637,7 +654,7 @@ func (m *meeting) readTests(dir string) *meetingTests {
 // a proto file or one of the typed queries.
 func (s *selection) generatedInto(file string) (dirs []string) {
 	if s.in.Config.ProtoSource(file) {
-		for _, src := range [][]byte{s.in.Source.New(file), s.in.Source.Old(file)} {
+		for _, src := range append(s.former(file), s.in.Source.New(file)) {
 			if dir, _, ok := goPackage(src, s.in.Config); ok {
 				dirs = append(dirs, dir)
 			}

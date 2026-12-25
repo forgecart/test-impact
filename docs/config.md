@@ -818,7 +818,8 @@ variants:
 
 A plan of the variant made with `-base` then leaves out a picked test where all of this holds. In doubt the test runs.
 
-1. **Its record can be trusted.** The map holds the test, it passed and did not skip itself, its record is whole, and no landing since the map's commit reached the code it runs. A landing in a file of [`fullRun`](#fullrun), such as the kit itself, counts here too.
+1. **Its record can be trusted.** The map holds the test, it passed and did not skip itself, and its record is whole. A landing since the map's commit may have changed the code it runs. Each file by which one did is then asked what rule 3 asks of a file of the change: can it bring the test to one of the functions?
+   A landing in a list of texts, or in a migration, keeps no test. One in a test file, in the package of one of the functions, or in a package that imports such a one before or after the landing keeps each test that it reaches until the next recording. A file of [`fullRun`](#fullrun), such as the kit itself, is asked too. So is a file that a landing and the change both touched, in each of its versions.
 2. **It came to none of the functions, and its code names none.** Nothing that it ever executed in any pass, also in some recordings alone, and nothing that its package's holder ([`kit.hold`](#kit)) executed is a function of `metBy` or names one: in a call, as a value, or by a variable, a constant or a type whose declaration names one. A method counts by its name after a dot, in any package.
    The code of test files is in no record, so it is read: a test counts by its own function and by all that this names in the test files of its package. `TestMain`, an `init` function and a variable that is made by a call count for every test of the package.
 3. **No reason that it is picked for can bring it there.** None of its reasons, not only the first, is a change of a test file, of a package that declares one of the functions, or of a package that imports such a one, directly or through others, before the change or after it. Imports of test files do not count here. Nor does its binary link a function that changed and names one of them.
@@ -831,7 +832,9 @@ What stays as it is:
 - a plan without `-base`, and one with `-every` or `-rest`: the recording keeps each test's record of both passes;
 - the plans of the plain pass;
 - a plan that runs every test, for whatever reason;
-- a plan whose map holds one of the functions for no test, or whose tree declares it no more under that name. A function that was renamed would else leave out every test. The plan does not use the key then, and a note names the function.
+- a plan whose tree does not declare one of the functions under that name, or whose map does not list one though a test binary of the module links its package: it was renamed, or came after the map's commit. Such a function would else leave out every test. The plan does not use the key then, and a note names the function.
+
+A function that no test of the module came to does not stop the key. The map lists every function of the packages that the module's test binaries link, executed or not, and a package that none links is one that no test came to. So one list of `metBy` serves every module, also one whose tests use some of the functions alone.
 
 The plan says how many tests were left out and how long they took when they were recorded. Its JSON names them (`metBy.tests`):
 
