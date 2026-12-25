@@ -352,3 +352,61 @@ func TestADamagedFileIsComparedToo(t *testing.T) {
 		t.Errorf("%d of the files were read, want more", parsed)
 	}
 }
+
+func TestTheRPCsOfAServiceAreNamedWithWhatTheyTakeAndReturn(t *testing.T) {
+	t.Parallel()
+	f := parse(t, "syntax = \"proto3\";\npackage desk.v1;\nservice Desk {\n  option deprecated = true;\n  rpc Place(PlaceRequest) returns (.desk.v1.PlaceResponse);\n  rpc Watch(stream Order.Line) returns (stream google.protobuf.Empty) { option deprecated = true; }\n}\nservice Shelf {}\nmessage Order { message Line {} }\n")
+	want := map[string][]protofile.Call{
+		"Desk":  {{Name: "Place", Request: "PlaceRequest", Response: "PlaceResponse"}, {Name: "Watch", Request: "Line", Response: "Empty"}},
+		"Shelf": {},
+	}
+	if got := f.Calls(); !maps.EqualFunc(got, want, slices.Equal[[]protofile.Call]) {
+		t.Errorf("the rpcs are %v, want %v", got, want)
+	}
+}
+
+// replaced is the file with one place changed, which it holds once.
+func replaced(t *testing.T, was, is string) string {
+	t.Helper()
+	if strings.Count(ordersFile, was) != 1 {
+		t.Fatalf("the file does not hold %q once", was)
+	}
+	return strings.Replace(ordersFile, was, is, 1)
+}
+
+// What a file declares is told apart from what it imports, and a new file from one
+// that declares nothing.
+func TestAFileIsComparedWithoutItsImportsAndWithoutItsDeclarations(t *testing.T) {
+	t.Parallel()
+	const imported = "import \"money/v1/money.proto\";"
+	was, is := parse(t, ordersFile), parse(t, replaced(t, imported, imported+"\nimport \"desk/v1/desk.proto\";"))
+	if c := protofile.Compare(was, is); c.Whole == "" {
+		t.Errorf("a file that came to import another is told by its declarations")
+	}
+	if c := protofile.Compare(was.WithoutImports(), is.WithoutImports()); !c.Same() {
+		t.Errorf("without its imports the file changed: %q %q", c.Whole, sorted(c.Changed))
+	}
+	if was.WithoutImports(); len(was.Imports) != 1 || len(is.Imports) != 2 {
+		t.Errorf("the files themselves lost their imports: %q, %q", was.Imports, is.Imports)
+	}
+	c := protofile.Compare(is.Undeclared().WithoutImports(), is.WithoutImports())
+	if got, want := sorted(c.Changed), "CancelRequest CancelResponse Orders PlaceRequest PlaceRequest.Line PlaceRequest.Way PlaceResponse Status"; c.Whole != "" || got != want {
+		t.Errorf("of a new file %q changed (%q), want %q", got, c.Whole, want)
+	}
+	// What a file says of itself is no declaration.
+	if c := protofile.Compare(is.Undeclared(), is); c.Whole != "" {
+		t.Errorf("a new file is another as a whole: %q", c.Whole)
+	}
+}
+
+func TestTheExtensionsOfAFileAreNamedWithWhatTheyStandIn(t *testing.T) {
+	t.Parallel()
+	f := parse(t, "syntax = \"proto2\";\npackage desk.v1;\nextend Card { optional string scope = 100; repeated group Line = 101 { optional string id = 1; } }\nmessage Shelf { optional string extend = 1; message Row { extend Card { optional Shelf deep_shelf = 102; } } }\nservice Desk { rpc extend(Card) returns (Shelf); }\n")
+	var got []string
+	for _, at := range f.Extensions() {
+		got = append(got, strings.Join(at, "."))
+	}
+	if want := []string{"scope", "Line", "Shelf.Row.deep_shelf"}; !slices.Equal(got, want) {
+		t.Errorf("the extensions are %q, want %q", got, want)
+	}
+}

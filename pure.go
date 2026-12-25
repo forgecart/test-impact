@@ -27,12 +27,12 @@ import (
 // a function literal, the names of a type that pureTypeReads reads, and
 // calls of a function of the workspace that returns such a value (below).
 // No function value but the literal that one of onceCalls holds, no
-// method, no value of a variable reaches a call of the standard library it
-// makes, and a function of the workspace it calls does nothing with its
-// arguments but make the value it returns of them, so it can register
-// nothing and change no state that a test reads elsewhere: what changed is
-// the variable's value alone, which the tests read that executed a
-// function that names it (the rule of changed declarations). A call of
+// method, no value of a variable but time.UTC reaches a call of the standard
+// library it makes, and a function of the workspace it calls does nothing
+// with its arguments but make the value it returns of them, so it can
+// register nothing and change no state that a test reads elsewhere: what
+// changed is the variable's value alone, which the tests read that executed
+// a function that names it (the rule of changed declarations). A call of
 // pureCalls may still panic (a pattern that does not compile), alike in
 // every test of a binary, since its arguments are constants, and so may a
 // function of the workspace whose result makes such a call: the cheapest
@@ -121,15 +121,55 @@ import (
 
 // pureCalls are the functions of the standard library, by import path and
 // name, that a pure initialiser may call with constant arguments, each with
-// whether it may panic. Each reads its string argument and nothing else,
-// returns a new value, writes no package-level state, takes no function and
-// calls no method of a value: regexp.MustCompile and MustCompilePOSIX panic
-// on a pattern that does not compile; errors.New does not fail, nor does
+// what says whether a call with these arguments may panic. Each reads its
+// arguments and nothing else, returns a new value, writes no package-level
+// state, takes no function and calls no method of a value: regexp.MustCompile
+// and MustCompilePOSIX panic on a pattern that does not compile;
+// strings.NewReplacer, which copies its arguments, on an odd number of them;
+// strings.Repeat on a count below zero and on a text too long. errors.New and
+// strconv.Itoa do not fail, nor does time.Date in UTC (pureValues), nor
 // godebug.New, which the standard library alone can call (outside.go).
-var pureCalls = map[string]map[string]bool{
-	"regexp":           {"MustCompile": true, "MustCompilePOSIX": true},
-	"errors":           {"New": false},
-	"internal/godebug": {"New": false},
+var pureCalls = map[string]map[string]func(args []ast.Expr) (panics bool){
+	"errors":           {"New": neverFails},
+	"internal/godebug": {"New": neverFails},
+	"regexp":           {"MustCompile": mayFail, "MustCompilePOSIX": mayFail},
+	"strconv":          {"Itoa": neverFails},
+	"strings":          {"NewReplacer": oddArgs, "Repeat": longRepeat},
+	"time":             {"Date": neverFails},
+}
+
+func mayFail([]ast.Expr) bool      { return true }
+func neverFails([]ast.Expr) bool   { return false }
+func oddArgs(args []ast.Expr) bool { return len(args)%2 != 0 }
+
+// longRepeat reports whether the text and the count of a strings.Repeat may
+// be more than it can make: only two small literals show that they are not.
+func longRepeat(args []ast.Expr) bool {
+	if len(args) != 2 {
+		return true
+	}
+	text, isText := args[0].(*ast.BasicLit)
+	count, isCount := args[1].(*ast.BasicLit)
+	if !isText || !isCount || len(text.Value) > 1<<10 {
+		return true
+	}
+	_, err := strconv.ParseUint(count.Value, 0, 16)
+	return err != nil
+}
+
+// pureValues are the names of the standard library, by import path, that a
+// call of pureCalls may take where it takes a constant. The months are
+// constants, of a package whose source the judgement does not read. time.UTC
+// is a variable that nothing sets anew, and its location has no zone to look
+// up, so that time.Date makes its value of the other arguments alone. No
+// other location is listed: time.Local reads the environment and the files
+// of the system the test runs on, and what a variable or a call holds the
+// text does not show.
+var pureValues = map[string]map[string]bool{
+	"time": {
+		"UTC": true, "January": true, "February": true, "March": true, "April": true, "May": true, "June": true, "July": true,
+		"August": true, "September": true, "October": true, "November": true, "December": true,
+	},
 }
 
 // onceCalls are the functions of the standard library's package sync that
@@ -388,11 +428,11 @@ func (sc initScope) pureCall(call *ast.CallExpr) (why string, fails bool) {
 		}
 		if panics, known := pureCalls[sc.stdImport(q.Name)][fun.Sel.Name]; known {
 			for _, arg := range call.Args {
-				if !sc.constant(arg) {
+				if !sc.constant(arg) && !sc.pureValue(arg) {
 					return "it calls " + name + " with " + types.ExprString(arg) + ", which is no constant", false
 				}
 			}
-			return "", panics
+			return "", panics(call.Args)
 		}
 		if len(call.Args) == 1 && onceCalls[fun.Sel.Name] && sc.stdImport(q.Name) == "sync" {
 			if _, literal := ast.Unparen(call.Args[0]).(*ast.FuncLit); literal {
@@ -689,6 +729,17 @@ func (sc initScope) nilPointer(call *ast.CallExpr) bool {
 		return importPath != "" && sc.types.importedTypeNames(importPath, t.Sel.Name)
 	}
 	return false
+}
+
+// pureValue reports whether an argument of a call of pureCalls is a name of
+// pureValues, read through the file's import of its package.
+func (sc initScope) pureValue(arg ast.Expr) bool {
+	name, ok := ast.Unparen(arg).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	q, ok := name.X.(*ast.Ident)
+	return ok && sc.packageName(q.Name) && pureValues[sc.stdImport(q.Name)][name.Sel.Name]
 }
 
 // stdImport returns the path of the standard library package of pureCalls,

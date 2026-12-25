@@ -522,7 +522,7 @@ a function that names the variable (one that returns it or hands it to another f
 A function that the variable is handed to, or that calls a reader, needs no name of its own: the recording saw the reader run in the same test.
 Every test that executed the package is picked instead, as before, when any of these holds; where the variable was found, the reason ends with which:
 
-- the file was added or removed, or no `//go:embed` variable of the package's source takes it;
+- the file was removed, or it was added and [`keyedEmbeds`](#a-new-file) does not list it, or no `//go:embed` variable of the package's source takes it;
 - a `//go:embed` directive of a test file of the package takes it as well, or a test file names the variable or one that holds it;
 - the variable, or a variable that holds it, is exported or blank, or is named by a `//go:linkname` directive;
 - an `init` function reads it, or the initialiser of a package-level variable reads it with a call (`var parsed = parse(files)`): each runs when any process that links the package starts;
@@ -570,8 +570,9 @@ A function that names a key and that the map does not hold stands for every func
 So does one that names a key, or one of `every`, that a test executes in one run and not in another, unless the level is `sometimes=function` ([levels](levels.md)).
 Where the map holds no function of its package at all, it stands for every test whose binary links the package.
 A test that executed a function of its package under a name the tree no longer has is picked too: this may be the function it executes now.
-Where code that came after the map's commit names a changed key, a package or a function that a landing brought, the tests whose record is older than the code they run are picked, as for a change of a package that came since.
-Where a key went, so are those of them that executed a reader, whatever names the key, unless the level is `stale=came` ([levels](levels.md)): a landing may have brought such a test to a function that stood already, which its record does not hold.
+Where code that came after the map's commit names a changed key, a package or a function that a landing brought, the tests whose record is older than the code they run are picked, as for a change of a package that came since, where they may run that code: their test binary may hold it, by what it linked when it was recorded and by what the tree under test has it import, or a program may that they, or the holder of their package, started when they were recorded.
+A test that starts such a program only since a landing is missed.
+Where a key went, of the tests with an older record those that executed a reader are picked too, whatever names the key, unless the level is `stale=came` ([levels](levels.md)): a landing may have brought such a test to a function that stood already, which its record does not hold.
 Where the change only adds keys to the file, of these tests only [those whose binary may hold code that sees one](#a-key-that-came-and-an-older-record) are.
 What a landing did to the file counts too: a key that it brought and that the change takes back went, though the file is then as the map knows it.
 An `init` function that names one, or a package-level initialiser that names one and calls, stands for every test whose binary links the package, also where the package holds nothing else.
@@ -584,34 +585,51 @@ Every test that executed a reader is picked instead, as the embedded files rule 
   For a package of another module than the one planned, whose tests the map does not hold, a test in its test files has to name the reader, directly or through other declarations of the package.
   A reader that `every` names needs no such test, for every test that executed it is picked;
 - the map holds the package of a function of `every` and not the function: it was recorded before the function came, moved or was renamed;
-- a Go file that has to be read does not parse.
+- a Go file that has to be read does not parse;
+- [the file is new](#a-new-file) and brings its directory.
 
-A file that was added or removed as a whole picks every test that executed the package, as any embedded file does, whether it is listed here or not: its name came or went with its keys, and a function that lists the files hands that on.
+A file that was removed picks every test that executed the package, as any embedded file does, whether it is listed here or not: a pattern that names it no longer builds.
 
 A change that leaves every key and every value as it was (white space, the order of the keys) picks the tests of the embedding package, and those that executed a function of `every`: one that hands on the file as it is hands on that too.
 
 ```yaml
 keyedEmbeds:
   - paths: [internal/text/messages/]
-    every: ["internal/text/catalog.go#Catalog.Keys"]
+    # Keys lists the messages, and Files the parts of the program that have some.
+    every: ["internal/text/catalog.go#Catalog.Keys", "internal/text/catalog.go#Catalog.Files"]
     why: "the texts of the messages by their identifier: a test sees the text of a message it names, or of all of them through Keys"
 ```
 
-**What an entry promises.** A test sees nothing of the files but the values of the keys that a function it executes names, or that its package's test files name.
+**What an entry promises.** A test sees nothing of the files but the values of the keys that a function it executes names, or that its package's test files name, and whether a file is there that these name.
 The plan cannot check that, so `why` should say why it holds for these files, and `every` has to name each function that sees more, whichever package it is in:
 
 - one that lists or counts the keys, ranges over the values, or hands on a file as it is, its text or a hash of it;
+- one that lists the files, hands on their names or says how many there are ([a new file](#a-new-file));
 - one that picks keys by what their values hold, such as every error of one class;
 - one that takes a key by its number, or by its place among the others;
 - one that follows a value to another key, such as a declaration that takes its text from another one's;
 - one that falls back from the key it is asked for to another, which its caller does not name;
-- one that takes a key that the code makes at run time, with `fmt.Sprintf`, `strings.Join`, a sum with a variable or a number made a text, or that it reads from outside the code;
+- one that takes a key, or the name of a file, that the code makes at run time, with `fmt.Sprintf`, `strings.Join`, a sum with a variable or a number made a text, or that it reads from outside the code;
 - one that names a key where the plan does not look: by a constant of a package outside the workspace, in generated code that the tree under test does not hold, in a struct tag, or as the field of a struct the file is decoded into;
 - a reader whose checks of the file depend on more than the file, such as on what the packages of the binary registered when it started: the tests of the embedding package then do not stand for another binary's.
 
-The first of these matters most for a key that comes or goes: a function that only counts the keys sees no changed value, but it does see a key more or less.
+The first two of these matter most for a key or a file that comes or goes: a function that only counts them sees no changed value, but it does see one more or less.
 Where a reader hands the whole object to its callers, name those of them that do any of this; where test code does it itself, outside a function of the map, do not list the files.
 The tests of the embedding package, for their part, have to read every file through the reader, and to fail where the reader refuses one.
+
+#### A new file
+
+Every key of a new file came, and it picks the tests that may have asked for one, as above.
+A test may also see that there is one more file, in one of two ways:
+
+- **It asked for the file by its name, in vain so far.**
+  A part of the file's path counts as a key that came, where it ends in the file's name or in a word of that: `codes/orders.json`, `orders.json`, `/orders` and `orders` all ask for `internal/text/codes/orders.json`, which `internal/text` embeds.
+- **It comes to a function that hands on the names of the files, or says how many there are.**
+  No name shows that, so `every` has to name each such function.
+  Where it does not, a test that sees a new file through that function alone is left out when the file comes, and fails after the merge: the [backstop](after-merge.md) prints a `MISS` for it.
+
+A new file that brings its directory, from which the package embedded nothing before, picks every test that executed a reader: a function that lists the directories, one for each language say, may hand on the new one.
+Such a function has no need to stand in `every`.
 
 #### A key that came, and an older record
 
@@ -733,7 +751,7 @@ Generated code and what it is generated from.
 
 - `dirs`: a package with one of these path elements, such as `gen`, is generated code that the tree under test does not hold.
   `plan` then assumes it may act when a process starts.
-  Generated code must be in place before `record`.
+  Generated code must be in place before `record`. The recording watches these directories, where they stand in one that holds a tracked file: the record of a test that opened a file there, itself or by the go command, says in which (`gen/shop/v1/*`).
 - `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file code is generated from always counts.
   When a module version moves in the same change, such a file makes the plan full: code generated from it may link a module no recording has seen.
 
@@ -750,7 +768,9 @@ Generated code and what it is generated from.
 - the tests that executed the code generated for a message, an enum or a service that changed, came or went, or for what holds one, directly or through others, in this file or in one that imports it: a message by a field, a `oneof`, a map or a declaration within it, an rpc by its request or its response, and either by the text of an option that names it, as a rule of a validator does (`this != shop.v1.Way.WAY_SEA`);
 - the tests that name the variable the generated code declares for the file's descriptor, directly or through a helper of their test files;
 - of the other tests that executed code generated from the file, or from another `.proto` file that the change touches (the package its `go_package` names, the registration every process runs left out), and of the others of a package with such a helper, those that can meet what changed without executing its code;
-- one test more where code may not compile and none runs that would show it: one that links the generated code; and one of each package of which a test executed code of the file, where something of the file went or is another, or a service has other rpcs.
+- of the tests that executed none of the code generated from the file, those that have what it declares at hand and can meet by that what changed, and those that opened what is generated from it (both below);
+- one test more where code may not compile and none runs that would show it: one that links the generated code; one of each package of which a test executed code of the file, where something of the file went or is another, or a service has other rpcs; and one of each binary that holds a type written by hand which served one of its services, or stood in for it in a test, and lacks a method since an rpc came, or takes or returns another message.
+  Such a type is told by its methods: it has one for each rpc that the service had, by itself or with what it embeds, and does not embed a type or an interface that was generated for the service.
 
 A test can meet what changed without executing its code where it executed a function, or its test files hold one, that
 
@@ -764,10 +784,24 @@ A test can meet what changed without executing its code where it executed a func
 
 and where it opened a `go.mod` file, a file or a directory the tree does not hold, or executed generated code the plan cannot read.
 
+A test that executed none of the code generated from the file holds no message of it. Yet a process that links the generated package has all that the file declares from its start on. So where its binary links that package, such a test is asked the same if it executed a function, or its test files hold one, that
+
+- lists or counts what the registry of descriptors holds (`protoregistry.GlobalFiles.RangeFiles`);
+- names the variable of the file's descriptor, or of that of a file that imports it, or gRPC's description of one of its services (`OrderService_ServiceDesc`);
+- has the full name of what changed in a text (`shop.v1.OrderService`), a call's path only where its rpc changed, or the name of the file;
+- asks a message for the file it stands in (`ParentFile`), where the test executed code generated from one that imports the changed file.
+
+And a test runs that read as a file what may be generated from the changed one. By its record it
+
+- opened a file in the directory of its Go code, in one below that or in one above it, as the go command does to build a program that uses the code, whatever started it;
+- did so in another directory of generated code (`dirs`) that is not known to hold the code of other `.proto` files or of typed queries: a published set of descriptors, say;
+- listed such a directory, where the file is judged as a whole or a message, an enum or a service came or went, for which a generator may write a file of its own; or for any change of what the file declares, where the test was recorded by a version that did not watch the files of these directories;
+- executed a package that embeds a file of such a directory.
+
 All of this is read off the test's record. Where a landing since the map's commit changed the code that the test runs, the test may come to what changed through a function that its record does not hold.
 So where one of these tests has such a record, it runs too, unless the level is `stale=came` ([levels](levels.md)).
 
-A change of comments and spacing picks only the tests that read files: those that opened the `.proto` file, and of those that executed code generated from it the ones that opened a file the tree does not hold, or executed or used what another generator wrote, which may copy a comment into a text.
+A change of comments and spacing picks only the tests that read files: those that opened the `.proto` file, or by their record a file that may be generated from it, and of those that executed code generated from it the ones that opened a file the tree does not hold, or executed or used what another generator wrote, which may copy a comment into a text.
 
 Every test that executed code generated from the file runs, and every test of a package with a helper that names the variable, and the plan's notes say why, where
 
@@ -778,13 +812,15 @@ Every test that executed code generated from the file runs, and every test of a 
 - the generated code is [shared](#shared), or some of it that a generator nobody knows wrote runs as the process starts;
 - the map is imported.
 
+Of the tests that executed none of its code, those run then that have the file at hand, whatever they do with it. For a file that is new, or that imports other files than it did and is told by its declarations but for that, such a test is asked what it can meet, as above.
+
 Where the repository commits the generated code, its Go files change with the `.proto` file and are judged as any others.
 The raw descriptor in them is read as a process starts, so every test whose binary links the package runs, as [`startup`](levels.md) has it.
 
 A test that meets what changed in a way no text shows is left out:
 
 - through another library that reads the registry, or the file of a message it is handed, of its own accord;
-- by a name that is read from a file or put together from parts;
+- by a name that is read from a file or put together from parts, and, in a test that executed none of the code generated from the file, by one that the code was handed: a server looks up so whatever it serves, and each of its tests executes that;
 - by reflection on a Go value of which no function it executed names the type, or on a type that holds one only as a pointer, a list or a map in a field that is not exported;
 - by a method of a library that has the name of one of the workspace's, where the text does not show whose it is;
 - in a program that no recording follows, such as a container.

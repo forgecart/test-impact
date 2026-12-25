@@ -569,6 +569,10 @@ type selection struct {
 	// names as values (valuesIn), nil for one whose file does not parse.
 	builders map[string]*builderReach
 	values   map[string]map[string]bool
+	// keeps is set where names are followed to who has what they stand for at
+	// hand (atHand): a variable that is set to it keeps it, and does no more as
+	// the process starts.
+	keeps bool
 	// protoReads are the changed proto files as they were read, for what is
 	// asked of all of them (meetProtos, compileProtos), and protoLeft, by the
 	// file, the tests that were asked whether they can meet what changed in one,
@@ -1027,7 +1031,7 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 // file that the tests are built with but test files at the map's commit
 // (heldGo), and holds one now; and a keyed file of which such a
 // package, or a function that a landing added to another, names a changed
-// key (namedSince), or of which a key came or went, or which a landing changed
+// key (namedSince), for the tests that may run that code (mayRun), or of which a key came or went, or which a landing changed
 // too, for the tests that read it and may ask for that (keysSince; but at the level stale=came). A file of the
 // change that picks one is reached. Which records are old is judged at every rule's
 // widest level. For any other file of the change an older record is trusted
@@ -1108,7 +1112,6 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 			return does
 		})
 	}
-	every := func(int) bool { return true }
 	for _, c := range changes {
 		if s.takesBack(c) {
 			// An older record says what the test executed before the landing
@@ -1164,9 +1167,16 @@ func (s *selection) stale(changes []Change, plan *Plan) {
 			}
 		}
 		// So may such a package, or a function that landed since, ask for a
-		// changed key of a keyed file.
-		if asks := once(s, "asked for since", c, func() string { return s.namedSince(c.Path, came) }); asks != "" {
-			ask(c.Path, ", "+asks, every)
+		// changed key of a keyed file, in a test that may run its code.
+		if asks := once(s, "asked for since", c, func() []landedAsk { return s.namedSince(c.Path, came) }); len(asks) > 0 {
+			pickOlder(c.Path, func(at int) string {
+				for _, landed := range asks {
+					if s.mayRun(at, landed.in) {
+						return "touches " + c.Path + ", " + landed.why
+					}
+				}
+				return ""
+			})
 		}
 		// Which test asks for a key is read off what its record says it
 		// executed, as what a test uses of its database is: at the same
@@ -2288,7 +2298,7 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 					reached = vars() || reached
 				}
 			}
-			if uses.Live {
+			if uses.Live && !s.keeps {
 				live := func() bool {
 					return s.pickLive(user, "its binary links the package "+user+", and the initialiser of a variable of "+file+" uses "+what+", changed in "+b.origin, uses.Impure, uses.Probe, uses.FromProto, protos)
 				}

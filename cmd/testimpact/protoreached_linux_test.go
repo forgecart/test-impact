@@ -68,7 +68,13 @@ type FullName string
 
 type FileDescriptor struct{ raw string }
 
-func FileOf(raw string) FileDescriptor { return FileDescriptor{raw} }
+// Files are the ones that generated code has made.
+var Files []FileDescriptor
+
+func FileOf(raw string) FileDescriptor {
+	Files = append(Files, FileDescriptor{raw})
+	return FileDescriptor{raw}
+}
 
 type MessageDescriptors struct{ all []MessageDescriptor }
 
@@ -135,6 +141,171 @@ func (m Message) Text() string {
 	return strings.Join(out, " ")
 }
 `,
+}
+
+// A test may meet what a proto file declares and execute none of the code that is
+// generated from it: by the registry, by the variable of the file's descriptor, by
+// a file that a build wrote, by a program that it has the go command build, or by a
+// type written by hand that serves the file's service. A change of the file breaks
+// these too, and they are picked.
+func TestAChangedProtoFilePicksTheTestsThatExecutedNoneOfItsCode(t *testing.T) {
+	t.Parallel()
+	const gen = fixturePrefix + "libs/gen/desk/v1"
+	files := reachedModule("generated:\n  dirs: [gen]\n  proto: {root: proto}\n")
+	maps.Copy(files, protobufModule)
+	maps.Copy(files, map[string]string{
+		".gitignore":  "gen/\n",
+		"libs/go.mod": files["libs/go.mod"] + "\nrequire google.golang.org/protobuf v1.36.0\n\nreplace google.golang.org/protobuf => ../protobuf\n",
+		"protobuf/reflect/protoregistry/protoregistry.go": `package protoregistry
+
+import "google.golang.org/protobuf/reflect/protoreflect"
+
+type Files struct{}
+
+var GlobalFiles Files
+
+func (Files) RangeFiles(yield func(protoreflect.FileDescriptor) bool) {
+	for _, file := range protoreflect.Files {
+		if !yield(file) {
+			return
+		}
+	}
+}
+`,
+		"libs/site/site.go": `package site
+
+import (
+	"strings"
+
+	deskv1 "` + gen + `"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
+)
+
+func Title() string { return "the desk" }
+
+func Calls() (names []string) {
+	protoregistry.GlobalFiles.RangeFiles(func(file protoreflect.FileDescriptor) bool {
+		for _, method := range file.Methods() {
+			names = append(names, string(method.Name()))
+		}
+		return true
+	})
+	return names
+}
+
+func Page() string {
+	var page []string
+	messages := deskv1.File_desk_v1_desk_proto.Messages()
+	for i := range messages.Len() {
+		page = append(page, messages.Get(i).Fields())
+	}
+	return strings.Join(page, "; ")
+}
+`,
+		"libs/calls/main.go": "package main\n\nimport (\n\t\"fmt\"\n\n\tdeskv1 \"" + gen + "\"\n)\n\nfunc main() { fmt.Println(len(deskv1.File_desk_v1_desk_proto.Methods())) }\n",
+		"libs/site/site_test.go": `package site
+
+import (
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func same(t *testing.T, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestTitle(t *testing.T) { same(t, Title(), "the desk") }
+
+func TestCalls(t *testing.T) { same(t, strings.Join(Calls(), " "), "Place") }
+
+func TestPage(t *testing.T) { same(t, Page(), "sku 1; id 1") }
+
+func TestPublished(t *testing.T) {
+	calls, err := os.ReadFile("../gen/api.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(t, string(calls), "Takes orders. Place")
+}
+
+func TestListed(t *testing.T) {
+	files, err := os.ReadDir("../gen/desk/v1")
+	if err != nil || len(files) != 2 {
+		t.Fatal(files, err)
+	}
+}
+
+func TestProgram(t *testing.T) {
+	calls, err := exec.Command("go", "run", "` + fixturePrefix + `libs/calls").CombinedOutput()
+	if err != nil {
+		t.Fatal(string(calls), err)
+	}
+	same(t, string(calls), "1\n")
+}
+`,
+		"libs/till/till.go": "package till\n\nfunc Sell() int { return 1 }\n",
+		"libs/till/till_test.go": `package till
+
+import (
+	"testing"
+
+	deskv1 "` + gen + `"
+	"` + gen + `/deskv1connect"
+)
+
+type desk struct{}
+
+func (desk) Place(*deskv1.PlaceRequest) *deskv1.PlaceResponse { return nil }
+
+var _ deskv1connect.DeskServiceHandler = desk{}
+
+func TestSell(t *testing.T) {
+	if Sell() != 1 {
+		t.Fatal(Sell())
+	}
+}
+`,
+	})
+	// generated is the proto file with what a build makes of it: the code of its
+	// messages, the interface of its service, and the names of its rpcs.
+	generated := func(comment string, rpcs []string, messages ...deskMessage) map[string]string {
+		out := deskFiles(comment, rpcs, messages...)
+		served := "package deskv1connect\n\nimport deskv1 \"" + gen + "\"\n\ntype DeskServiceHandler interface {\n"
+		for _, rpc := range rpcs {
+			served += fmt.Sprintf("\t%s(*deskv1.%sRequest) *deskv1.%sResponse\n", rpc, rpc, rpc)
+		}
+		out["libs/gen/desk/v1/deskv1connect/desk.connect.go"] = served + "}\n"
+		out["libs/gen/api.txt"] = comment + " " + strings.Join(rpcs, " ")
+		return out
+	}
+	place, placed := deskMessage{"PlaceRequest", []string{"sku 1"}}, deskMessage{"PlaceResponse", []string{"id 1"}}
+	maps.Copy(files, generated("Takes orders.", []string{"Place"}, place, placed))
+	w := newRealWorkspace(t, files)
+	base := w.git("rev-parse", "HEAD")
+	recorded, before := w.record(), w.results()
+	if before["libs/till TestSell"] != "pass" {
+		t.Fatalf("the tests end as %q before any change", before)
+	}
+	w.holds("a comment", generated("Takes an order.", []string{"Place"}, place, placed), before, recorded, base,
+		[]string{"libs/site TestPublished"}, []string{"libs/site TestProgram", "libs/site TestPublished"})
+	w.holds("a field that came", generated("Takes orders.", []string{"Place"}, place, deskMessage{"PlaceResponse", []string{"id 1", "note 2"}}), before, recorded, base,
+		[]string{"libs/site TestPage"}, []string{"libs/site TestPage", "libs/site TestProgram", "libs/site TestPublished"})
+	// The tests of libs/till are not built with this one, and none of them fails:
+	// that one of them is picked shows it.
+	came := generated("Takes orders.", []string{"Place", "Cancel"}, place, placed, deskMessage{"CancelRequest", []string{"id 1"}}, deskMessage{"CancelResponse", nil})
+	w.holds("an rpc that came", came, before, recorded, base,
+		[]string{"libs/site TestCalls", "libs/site TestPage", "libs/site TestProgram", "libs/site TestPublished"},
+		// A message came too, for which a generator may write a file.
+		[]string{"libs/site TestCalls", "libs/site TestListed", "libs/site TestPage", "libs/site TestProgram", "libs/site TestPublished", "libs/till TestSell"})
+	if ended := w.results()["libs/till TestSell"]; ended != "" {
+		t.Errorf("beside the code of the rpc that came the test of libs/till ends as %q, want it not built", ended)
+	}
 }
 
 // A change of one message of a proto file breaks tests that ran its code, or

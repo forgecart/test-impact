@@ -180,6 +180,54 @@ func TestPlanRestAsksForARecordingOfEveryTestInTime(t *testing.T) {
 	}
 }
 
+// plan -rest -instead=false asks the rules nothing where every test is
+// recorded anyway: no changed file is read, and the plan is the same but for
+// what the rules would have picked. A plan that is not of every test stays as
+// it is.
+func TestAPlanOfEveryTestNeedNotAskTheRules(t *testing.T) {
+	t.Parallel()
+	due := []string{"-rest", "-full-after", "30m", "-full-landings", "10", "-shards", "12"}
+	planned := func(broken string, args ...string) (*recordingPlan, error) {
+		t.Helper()
+		r, m := twoTests(t)
+		m.CoverVersion, r.brokenFile = testimpact.CoverVersion, broken
+		file := filepath.Join(t.TempDir(), "plan.json")
+		if err := r.do(io.Discard, append([]string{"plan", "-root", r.root, "-map", r.writeMap("map", m), "-out", file}, args...)...); err != nil {
+			return nil, err
+		}
+		return recordingOf(t, file), nil
+	}
+	whole := func(broken string, args ...string) *recordingPlan {
+		t.Helper()
+		p, err := planned(broken, args...)
+		if err != nil {
+			t.Fatalf("plan %q: %v", args, err)
+		}
+		return p
+	}
+	asked := whole("", due...)
+	if asked.Mode != testimpact.ModeFull || asked.Instead == nil || !slices.Equal(asked.Instead.Picks, []string{"e2e/a TestF"}) {
+		t.Fatalf("a recording that is due is %s in place of %+v, want every test in place of TestF", asked.Mode, asked.Instead)
+	}
+	// Git hands over no text of the changed file: who asks the rules fails.
+	const changed = "libs/p/p.go"
+	if _, err := planned(changed, due...); err == nil {
+		t.Error("a plan that asks the rules is made without the changed file, want git's failure")
+	}
+	unasked := whole(changed, append(slices.Clone(due), "-instead=false")...)
+	if unasked.Instead != nil || unasked.Reasons != nil {
+		t.Errorf("with -instead=false the plan says %+v for %q, want nothing of what the rules would have picked", unasked.Instead, unasked.Reasons)
+	}
+	asked.Instead, asked.Reasons = nil, nil
+	if got, want := string(must(json.Marshal(unasked))), string(must(json.Marshal(asked))); got != want {
+		t.Errorf("with -instead=false the plan is\n%s\nwant the one without it, but for what the rules would have picked:\n%s", got, want)
+	}
+	picked, still := whole("", restFlagsOf...), whole("", append(slices.Clone(restFlagsOf), "-instead=false")...)
+	if got, want := string(must(json.Marshal(still))), string(must(json.Marshal(picked))); got != want || still.Mode != testimpact.ModePicked {
+		t.Errorf("where not every test is due, -instead=false plans\n%s\nwant what the rules pick:\n%s", got, want)
+	}
+}
+
 // A landing that changes the gate's workflow asks for no recording of every
 // test where the config says that the gate alone reads it: every test runs,
 // recorded or plainly. Without the mark it does, and so does any plan that
@@ -254,6 +302,7 @@ func TestPlanRestRefusesWhatItCannotAnswer(t *testing.T) {
 		{append(slices.Clone(restFlagsOf), "-variant", "proxy"), "-rest and -variant"},
 		{append(slices.Clone(restFlagsOf), "-tests", "tests.json"), "-rest and -tests"},
 		{[]string{"-full-landings", "-1"}, "-full-landings takes a number"},
+		{[]string{"-instead=false"}, "-instead=false with -rest alone"},
 	} {
 		err := r.do(io.Discard, append([]string{"plan", "-root", r.root, "-map", file}, c.args...)...)
 		if !fail.Has(err, entry.CodeUsage) || !strings.Contains(err.Error(), c.words) {

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/forgecart/test-impact"
@@ -300,6 +301,57 @@ func TestSelectionsReadsWhatTheGatesMergeQueueRunsKeptForEachLanding(t *testing.
 	asked = nil
 	if err := r.do(io.Discard, "selections", "-root", r.root, "-repo", "owner/repo", "-api", server.URL, "-dir", dir, "-out", out); !fail.Has(err, entry.CodeUsage) || len(asked) != 0 {
 		t.Errorf("without a token: %v, asked %q, want %s and no request", err, asked, entry.CodeUsage)
+	}
+}
+
+// With -at-once the landings are read side by side: here GitHub answers for
+// the newest only once the one before it is read whole. What is written and
+// what is said, the newest first, are the same as of one after the other.
+func TestSelectionsReadsLandingsSideBySide(t *testing.T) {
+	t.Parallel()
+	var asked []string
+	plain := gitHubOfLanding(t, &asked)
+	older := make(chan struct{})
+	var turn sync.Mutex
+	held := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("head_sha") == landedHead {
+			select {
+			case <-older:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		turn.Lock()
+		defer turn.Unlock()
+		plain.Config.Handler.ServeHTTP(w, r)
+		if strings.HasSuffix(r.URL.Path, "/"+artifactOfFirst+"/zip") {
+			close(older)
+		}
+	}))
+	t.Cleanup(held.Close)
+	r := newClone(t)
+	r.log = trunkLog
+	dir := t.TempDir()
+	planOfEveryTest(t, dir, recordingPlan{Plan: testimpact.Plan{Module: "e2e", Tests: 240}, afterMerge: afterMerge{Since: landedBefore}})
+	read := func(server *httptest.Server, more ...string) (string, string) {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), "selections.json")
+		var stdout bytes.Buffer
+		if err := r.withGitHub(&stdout, append([]string{"selections", "-root", r.root, "-repo", "owner/repo", "-api", server.URL, "-dir", dir, "-out", out}, more...)...); err != nil {
+			t.Fatalf("selections %q: %v", more, err)
+		}
+		return string(mustRead(t, out)), stdout.String()
+	}
+	file, said := read(plain)
+	fileOfTwo, saidOfTwo := read(held, "-at-once", "2")
+	if fileOfTwo != file || !strings.Contains(file, `"run": `+runOfFirst) {
+		t.Errorf("two landings read side by side are written as\n%s\nwant what one after the other gives, with the run of #22:\n%s", fileOfTwo, file)
+	}
+	if saidOfTwo != said || strings.Index(said, "#23") > strings.Index(said, "#22") {
+		t.Errorf("two landings read side by side are said as\n%s\nwant the newest first, as one after the other are:\n%s", saidOfTwo, said)
+	}
+	if err := r.withGitHub(io.Discard, "selections", "-root", r.root, "-repo", "owner/repo", "-api", plain.URL, "-dir", dir, "-out", filepath.Join(dir, "none.json"), "-at-once", "0"); !fail.Has(err, entry.CodeUsage) {
+		t.Errorf("-at-once 0: %v, want %s", err, entry.CodeUsage)
 	}
 }
 
