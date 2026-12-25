@@ -168,3 +168,30 @@ func TestMetByLeavesOutOfAVariantsRunWhatNeverMeetsIt(t *testing.T) {
 		t.Errorf("the plan over the new map picks %q, want TestMigrates among them", names(p.Picks))
 	}
 }
+
+// A landing since the recording changes a text that every test executes, and the
+// next change is in the migrations. The variant's pass leaves out the test that
+// never meets the proxy all the same, though metBy names a function too that no test
+// of the module came to. A landing in the kit keeps it until the next recording.
+func TestMetByLeavesATestOutAfterALanding(t *testing.T) {
+	const say, kit, migrate = "libs/say/say.go", "libs/testdb/testdb.go", "libs/migrate/migrate.go"
+	files := metByModule()
+	files[reachedConfig] = strings.Replace(files[reachedConfig], "metBy: [", "metBy: [libs/testdb/testdb.go#Replica, ", 1)
+	files[say] = "package say\n\nfunc Text() string { return \"one\" }\n"
+	files[kit] += "\nfunc Replica() string { return Pool() }\n"
+	files["libs/a/a_test.go"] = strings.NewReplacer("import (\n", "import (\n\t\""+fixturePrefix+"libs/say\"\n", "(t *testing.T) {\n", "(t *testing.T) {\n\t_ = say.Text()\n").Replace(files["libs/a/a_test.go"])
+	w := newRealWorkspace(t, files)
+	recorded, _, _ := w.passes("before", "")
+
+	base := w.commit(map[string]string{say: strings.Replace(files[say], "one", "two", 1)})
+	w.commit(map[string]string{migrate: strings.Replace(files[migrate], "return s.Direct()", "return s.Direct() + \"\"", 1)})
+	if p := w.plan(recorded, base, "-variant", "proxy"); !slices.Equal(names(p.Picks), []string{"TestServes"}) || p.MetBy == nil || !slices.Equal(p.MetBy.Tests, []string{metByMigrates}) {
+		t.Errorf("after a text landed the variant's plan picks %q, %+v (%q); want TestServes alone", names(p.Picks), p.MetBy, p.Notes)
+	}
+
+	base = w.commit(map[string]string{kit: strings.Replace(files[kit], "return \"server\" }", "return \"server\" + \"\" }", 1)})
+	w.commit(map[string]string{migrate: strings.Replace(files[migrate], "return s.Direct()", "return \"\" + s.Direct()", 1)})
+	if p := w.plan(recorded, base, "-variant", "proxy"); !slices.Equal(names(p.Picks), []string{"TestMigrates", "TestServes"}) {
+		t.Errorf("after the kit landed the variant's plan picks %q, %+v; want both tests", names(p.Picks), p.MetBy)
+	}
+}

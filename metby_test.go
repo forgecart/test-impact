@@ -218,9 +218,9 @@ func TestAReasonThatMayLeadToTheVariantKeepsATest(t *testing.T) {
 	}
 }
 
-// The record of a test that a landing since the map's commit reaches is older than
-// the code it runs, though the file decides how every test runs, as a kit often
-// does; and one that is not whole says nothing. The test stays.
+// The record of a test that a landing of the kit reaches is older than the code it
+// runs, though the kit decides how every test runs, as one often does; and one that
+// is not whole says nothing. The test stays.
 func TestARecordThatCannotBeTrustedKeepsATest(t *testing.T) {
 	t.Parallel()
 	landed := strings.Replace(metKit, "string { return server }", "string { return server + \"\" }", 1)
@@ -340,12 +340,12 @@ func TestAPlanThatMetByDoesNotTouch(t *testing.T) {
 	cfg.Variants = plain.Config.Variants
 	plain.Config = &cfg
 	same("the plain pass", plain, "")
-	unheld := metInput(t, nil, edits)
-	unheld.Config.Variants[0].MetBy = []string{metPool, "libs/testdb/testdb.go#Kit.Address"}
-	same("a function no test came to", unheld, "the map holds no test that came to libs/testdb/testdb.go#Kit.Address")
 	renamed := maps.Clone(edits)
 	renamed["libs/testdb/testdb.go"] = strings.ReplaceAll(metKit, "Pool", "Proxied")
 	same("a function that was renamed", metInput(t, nil, renamed), "the tree under test declares no "+metPool)
+	named := metInput(t, nil, renamed)
+	named.Config.Variants[0].MetBy = []string{"libs/testdb/testdb.go#Proxied"}
+	same("a function that got its name since", named, "the map does not list libs/testdb/testdb.go#Proxied")
 
 	whole := maps.Clone(edits)
 	whole["libs/other/other.go"] = "package other\n\nfunc Other() {}\n"
