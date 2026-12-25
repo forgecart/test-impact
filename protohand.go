@@ -347,7 +347,7 @@ func (s *selection) readsGenerated(of *protoChange) bool {
 		if !listed {
 			dir = strings.TrimSuffix(file, "/*")
 		}
-		if dir == file || listed && !lists || p.tree[file] || inTestdata(file) {
+		if dir == file || listed && !lists || inTestdata(file) {
 			continue
 		}
 		if stands := why(dir); stands != "" {

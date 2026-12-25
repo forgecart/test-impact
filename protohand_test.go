@@ -119,6 +119,25 @@ func TestAMessageLeadsToWhatItsFileImports(t *testing.T) {
 	}
 }
 
+// A variable that is made of a descriptor as the process starts keeps it for those
+// that name the variable, and for no other test of the binary.
+func TestAVariableKeepsADescriptorForThoseThatNameIt(t *testing.T) {
+	t.Parallel()
+	c := deskCase{desk: tracked, more: map[string]string{seeFile: seeing("count(first.Methods())",
+		"var orders = deskv1.File_desk_v1_desk_proto.Services().Get(0)", "var first = wanted(orders)", "func More(d protoreflect.ServiceDescriptor) { count(d.Methods()) }")}}
+	if why := c.apart(t); !strings.Contains(why, "names File_desk_v1_desk_proto") {
+		t.Errorf("one that names it is picked for %q", why)
+	}
+	c.change = func(in *testimpact.Input) {
+		in.Map.Funcs = append(in.Map.Funcs, seeFile+"#More")
+		at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestApart" })
+		in.Map.Tests[at].Executed = []int{len(in.Map.Funcs) - 1}
+	}
+	if why := c.apart(t); why != "" {
+		t.Errorf("one that lists the descriptor it is handed is picked for %q", why)
+	}
+}
+
 // What a file declares is registered in the processes that hold its code.
 func TestABinaryThatDoesNotLinkTheCodeHasNothingAtHand(t *testing.T) {
 	t.Parallel()
@@ -256,7 +275,7 @@ func TestATestThatOpenedWhatIsGeneratedRunsForAChangedProtoFile(t *testing.T) {
 	const some, listed, stands, may = "opened a generated file of ", "opened the directory ", ", where code generated from " + deskFile + " stands, which changed", ", where what is generated from " + deskFile + ", which changed, may stand"
 	shelf, parcel := deskEdit("string name = 1;", "string name = 1;\n  string row = 2;"), deskEdit("message Rest {}", "message Rest {}\n\nmessage Parcel {}")
 	comment, broken := deskEdit("// Place places one.", "// Place."), deskProto+"?\n"
-	configs := map[string]string{"db/sqlc/orders.yaml": "version: \"2\"\n", "libs/stock/sqlc.yaml": "version: \"2\"\nsql:\n  - engine: postgresql\n    queries: queries\n    schema: schema\n    gen:\n      go: {package: gen, out: gen}\n"}
+	more := map[string]string{"gen/kept.json": "{}\n", "db/sqlc/orders.yaml": "version: \"2\"\n", "libs/stock/sqlc.yaml": "version: \"2\"\nsql:\n  - engine: postgresql\n    queries: queries\n    schema: schema\n    gen:\n      go: {package: gen, out: gen}\n"}
 	for _, c := range []struct {
 		name, desk, read, embeds string
 		// older is set where the record is one that says nothing of files.
@@ -280,14 +299,14 @@ func TestATestThatOpenedWhatIsGeneratedRunsForAChangedProtoFile(t *testing.T) {
 		{name: "the directory alone, and a message came, which may have a file of its own", desk: parcel, read: "gen/", want: listed + "gen/" + stands},
 		{name: "the directory alone, and the proto file cannot be read", desk: broken, read: "gen/", want: listed + "gen/" + stands},
 		{name: "the directory alone, and a comment changed", desk: comment, read: deskGen + "/", older: true},
-		{name: "a directory that git tracks", desk: parcel, read: "libs/web/"},
+		{name: "a directory of no generated code", desk: parcel, read: "libs/web/"},
 
 		{name: "a package embeds one", desk: shelf, embeds: "gen/api.json", want: "executed the package libs/see, which embeds gen/api.json" + stands},
 		{name: "a package embeds one, and a comment changed", desk: comment, embeds: "gen/api.json"},
-		{name: "a package embeds a file that is tracked", desk: shelf, embeds: seeFile},
+		{name: "a package embeds a file that is tracked", desk: shelf, embeds: "gen/kept.json"},
 		{name: "a package embeds one that is of no generator", desk: shelf, embeds: "libs/see/api.json"},
 	} {
-		why := deskCase{desk: c.desk, more: configs, change: func(in *testimpact.Input) {
+		why := deskCase{desk: c.desk, more: more, change: func(in *testimpact.Input) {
 			in.Config.Generated.Dirs = []string{"gen"}
 			in.Config.Generated.Sqlc = &testimpact.Sqlc{ConfigFiles: []string{"**/sqlc.yaml"}, Configs: "db/sqlc", ConfigOut: "libs/{name}/gen"}
 			if in.Map.CoverVersion = testimpact.CoverVersion; c.older {
