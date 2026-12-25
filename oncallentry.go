@@ -22,7 +22,8 @@ import (
 //   - it calls a function that it is handed or holds, by its name or as a field
 //     of a struct (deps.Go), which may do either;
 //   - it sets a field of what it is handed, which the program may hand to every
-//     entry. What it appends to one, or puts under a key, is what it adds.
+//     entry, or takes something out of it. What it appends to a field, or puts
+//     under a key, is what it adds.
 //
 // A function that it calls or names is read as well where it is of the same
 // package, and by its name every method that it calls: it may run at once, as
@@ -254,10 +255,10 @@ func (w entryWalk) body(dir string, file *ast.File, body *ast.BlockStmt) string 
 			called[generic(x.Fun)] = true
 		case *ast.SelectorExpr:
 			selected[x.Sel] = true
-			if !called[x] {
+			if kept[x] {
 				break
 			}
-			if w.isField(dir, file, x) {
+			if called[x] && w.isField(dir, file, x) {
 				why = cmp.Or(why, "calls "+types.ExprString(x)+", a function that it is handed")
 			}
 			reads(x, "."+x.Sel.Name)
@@ -268,6 +269,8 @@ func (w entryWalk) body(dir string, file *ast.File, body *ast.BlockStmt) string 
 				if called[x] && x.Obj.Kind != ast.Typ {
 					why = cmp.Or(why, "calls "+x.Name+", a function that it is handed or holds")
 				}
+			case called[x] && takesAway[x.Name] && len(code.funcs[x.Name]) == 0:
+				why = cmp.Or(why, "calls "+x.Name)
 			case len(code.vars[x.Name]) > 0:
 				why = cmp.Or(why, "names "+x.Name+", a variable of its package")
 			case !kept[x]:
@@ -278,6 +281,9 @@ func (w entryWalk) body(dir string, file *ast.File, body *ast.BlockStmt) string 
 	})
 	return why
 }
+
+// takesAway are the predeclared functions that change what they are handed.
+var takesAway = map[string]bool{"clear": true, "close": true, "copy": true, "delete": true}
 
 // isField reports whether a selector takes a field of a value that a function is
 // handed, by the struct type that its parameter or its receiver is declared of.

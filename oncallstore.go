@@ -128,8 +128,10 @@ func readStore(r Registry, files []parsedFile) (*storeCode, string) {
 			}
 		}
 	}
-	if other := c.otherName(storeFunc{file: of}, value); other != "" {
-		return c, "its initialiser names " + other + ", by which code may come to the entries as well"
+	if value != nil {
+		if other := c.otherName(storeFunc{file: of}, value, map[string]bool{}); other != "" {
+			return c, "its initialiser names " + other + ", by which code may come to the entries as well"
+		}
 	}
 	if shape == nil {
 		shape = c.made(value)
@@ -152,20 +154,20 @@ func readStore(r Registry, files []parsedFile) (*storeCode, string) {
 }
 
 // otherName returns a package-level variable that the initialiser of the
-// registry names, itself or in a function of the package that it calls: what
-// the registry holds may be known by that name too. "" for none.
-func (c *storeCode) otherName(fn storeFunc, value ast.Expr) string {
-	if value == nil {
-		return ""
-	}
-	other := c.namesVariable(fn, value)
-	ast.Inspect(value, func(n ast.Node) bool {
-		if call, ok := n.(*ast.CallExpr); ok {
-			if made, ok := generic(call.Fun).(*ast.Ident); ok {
-				for _, of := range c.funcs[made.Name] {
-					if of.decl.Body != nil {
-						other = cmp.Or(other, c.namesVariable(of, of.decl.Body))
-					}
+// registry names, itself or in a function of the package that it calls, or that
+// one calls: what the registry holds may be known by that name too. "" for none.
+func (c *storeCode) otherName(fn storeFunc, node ast.Node, read map[string]bool) string {
+	other := c.namesVariable(fn, node)
+	ast.Inspect(node, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return other == ""
+		}
+		if made, ok := generic(call.Fun).(*ast.Ident); ok && !read[made.Name] {
+			read[made.Name] = true
+			for _, of := range c.funcs[made.Name] {
+				if of.decl.Body != nil {
+					other = cmp.Or(other, c.otherName(of, of.decl.Body, read))
 				}
 			}
 		}
