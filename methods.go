@@ -5,6 +5,7 @@ package testimpact
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -141,7 +142,7 @@ func (r *MethodReader) Add(importPath string, files, embedded [][]byte, knows bo
 		if err != nil {
 			return fmt.Errorf("a Go file of the package %s does not parse: %w", importPath, err)
 		}
-		asks := readMethodAsks(file, false)
+		asks := readMethodAsks(file, nil)
 		read, texts, delims = append(read, asks), append(texts, asks.texts...), delims || holdsWord(src, "Delims")
 		exported(asks.names)
 		if knows {
@@ -514,6 +515,8 @@ type sharer struct {
 }
 
 // readMethodAsks reads a Go file for what it asks of the methods of a type.
+// clause returns the name of a package of the workspace, "" for any other, and
+// is nil for a file outside the workspace.
 //
 // What finds methods without naming one is reflect's NumMethod, its Method at
 // a place and its Methods, its MethodByName with a name made as the program
@@ -524,31 +527,41 @@ type sharer struct {
 // on anything in a file of the workspace that imports reflect. Elsewhere it is
 // most often a field, as a request has. None of them is
 //
-//   - what is compared with anything but nil, assigned to or switched on: no
-//     function is;
+//   - what is compared with anything but nil, assigned to, appended to or
+//     switched on, and what something is selected of: no function is. Nor is
+//     the type of a literal (rpc.Method{}), nor what goes to a function of
+//     net/http or of its httptest: none takes one of reflect's;
+//   - the Method of what the file declares as a request of net/http: a text;
 //   - a Method of a text: reflect's takes a number;
 //   - a Methods of whose result something is selected, at once or through the
 //     variable that holds it: reflect's returns a function, which has no
 //     member;
-//   - in the code outside the workspace, either as a function of a package, or
-//     in a file that imports go/types and not reflect, whose types have methods
-//     of these names too. What an import is named and what a value comes from
-//     is a guess there, for one file says neither. In a file of the workspace
-//     nothing is guessed: a function that lists methods counts there only for
-//     the tests that executed it, not for all that link its package.
+//   - what a package has (verbs.Methods()): whether it lists methods, its own
+//     code says. In a file of the workspace the name of an import counts for
+//     this where it is no guess: the file gives it, or the package is one of
+//     the workspace, whose clause does;
+//   - in the code outside the workspace, what the name of an import seems to
+//     stand before, and what a file has that imports go/types and not reflect,
+//     whose types have methods of these names too. What an import is named and
+//     what a value comes from is a guess there, for one file says neither. In
+//     a file of the workspace nothing is guessed: a function that lists methods
+//     counts there only for the tests that executed it, not for all that link
+//     its package.
 //
 // A NumMethod compared with 0 asks whether a type has a method at all, as code
 // does before it asserts an interface: readGain sees to it that the answer
 // stays. The file is parsed with its local names resolved.
-func readMethodAsks(file *ast.File, workspace bool) methodAsks {
+func readMethodAsks(file *ast.File, clause func(importPath string) string) methodAsks {
 	asks := methodAsks{
 		names: map[string]bool{}, selected: map[string]bool{}, imports: map[string]string{},
 		types: map[string]ast.Expr{}, aliases: map[string]bool{}, methods: map[string]map[string]bool{}, generic: map[string]bool{},
 	}
 	// packages are the names by which the file means what it imports, and
 	// reflects those by which it means reflect, "." where it imports all of
-	// its names.
-	packages, reflects := map[string]bool{}, map[string]bool{}
+	// its names. certain are those that are no guess, in a file of the
+	// workspace, each with the import path.
+	packages, reflects, certain := map[string]bool{}, map[string]bool{}, map[string]string{}
+	workspace := clause != nil
 	for _, spec := range file.Imports {
 		at, _ := strconv.Unquote(spec.Path.Value)
 		if asks.imports[at] != "." {
@@ -558,6 +571,9 @@ func readMethodAsks(file *ast.File, workspace bool) methodAsks {
 		if spec.Name != nil {
 			local = spec.Name.Name
 		}
+		if workspace {
+			certain[cmp.Or(local, clause(at), certainNames[at])] = at
+		}
 		for _, name := range importNames(local, at, nil) {
 			packages[name] = true
 			if at == "reflect" {
@@ -566,12 +582,25 @@ func readMethodAsks(file *ast.File, workspace bool) methodAsks {
 		}
 	}
 	_, ofSource := asks.imports["go/types"]
+	// packageOf returns the import path of the package that an expression
+	// certainly names, "" for any other.
+	packageOf := func(e ast.Expr) string {
+		if x, named := e.(*ast.Ident); named && x.Obj == nil {
+			return certain[x.Name]
+		}
+		return ""
+	}
 	// reflected reports whether an expression may be a type or a value as
-	// reflect has them: in the code outside the workspace no package, and
-	// nothing in a file that may only mean a type of go/types.
+	// reflect has them: no package is, nor what the file declares as a request
+	// of net/http; and in the code outside the workspace nothing is in a file
+	// that may only mean a type of go/types.
 	reflected := func(e ast.Expr) bool {
-		x, named := e.(*ast.Ident)
-		return workspace || (len(reflects) > 0 || !ofSource) && !(named && x.Obj == nil && packages[x.Name])
+		if !workspace {
+			x, named := e.(*ast.Ident)
+			return (len(reflects) > 0 || !ofSource) && !(named && x.Obj == nil && packages[x.Name])
+		}
+		of, qualified := declaredType(e).(*ast.SelectorExpr)
+		return packageOf(e) == "" && !(qualified && of.Sel.Name == "Request" && packageOf(of.X) == "net/http")
 	}
 	// isReflect reports whether an expression is the name reflect has in the
 	// file, and ofReflect whether one is its Type or its Value, or a pointer of
@@ -650,7 +679,15 @@ func readMethodAsks(file *ast.File, workspace bool) methodAsks {
 					if fun.Name == "StructOf" {
 						lists[fun] = fun.Name
 					}
+					if fun.Name == "append" && len(e.Args) > 0 {
+						taken[e.Args[0]] = true
+					}
 				case *ast.SelectorExpr:
+					if at := packageOf(fun.X); at == "net/http" || at == "net/http/httptest" {
+						for _, arg := range e.Args {
+							taken[arg] = true
+						}
+					}
 					switch fun.Sel.Name {
 					case "MethodByName":
 						if len(e.Args) > 0 {
@@ -694,7 +731,10 @@ func readMethodAsks(file *ast.File, workspace bool) methodAsks {
 				if len(by.types) > 0 {
 					asks.sharers = append(asks.sharers, by)
 				}
+			case *ast.CompositeLit:
+				taken[e.Type] = true
 			case *ast.SelectorExpr:
+				taken[e.X] = true
 				asks.selected[e.Sel.Name] = true
 				other[selectorOf(e.X, "Methods")] = true
 				if of, ok := e.X.(*ast.Ident); ok {
@@ -705,7 +745,7 @@ func readMethodAsks(file *ast.File, workspace bool) methodAsks {
 					lists[e] = e.Sel.Name
 				case "Method", "Methods":
 					// Taken as a value. reflect.Method is a type.
-					if !taken[e] && (ofReflect(e.X) || workspace && len(reflects) > 0 && !isReflect(e.X)) {
+					if !taken[e] && (ofReflect(e.X) || workspace && len(reflects) > 0 && reflected(e.X)) {
 						lists[e] = e.Sel.Name
 					}
 				}
@@ -733,6 +773,10 @@ func readMethodAsks(file *ast.File, workspace bool) methodAsks {
 	}
 	return asks
 }
+
+// certainNames are the names of the packages of the standard library that
+// readMethodAsks asks for.
+var certainNames = map[string]string{"net/http": "http", "net/http/httptest": "httptest", "reflect": "reflect"}
 
 // has reports whether the file declares a method of a name, on whatever type.
 func (a *methodAsks) has(method string) bool {
@@ -823,6 +867,24 @@ func isText(e ast.Expr) bool {
 		}
 	}
 	return false
+}
+
+// declaredType returns the type with which the file declares the parameter or
+// the variable that an expression names, without its pointer; nil where it says
+// none, and for any other expression.
+func declaredType(e ast.Expr) (of ast.Expr) {
+	if x, ok := e.(*ast.Ident); ok && x.Obj != nil {
+		switch by := x.Obj.Decl.(type) {
+		case *ast.Field:
+			of = by.Type
+		case *ast.ValueSpec:
+			of = by.Type
+		}
+	}
+	if pointer, ok := of.(*ast.StarExpr); ok {
+		return pointer.X
+	}
+	return of
 }
 
 // onlyGained reports whether a method, "Type.Method", that only the new

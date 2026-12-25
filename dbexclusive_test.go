@@ -174,3 +174,137 @@ func TestAnExclusiveFilesMapIsADatabaseKindsOwn(t *testing.T) {
 		t.Errorf("the unnamed database's migration picked %q, want %q", got, every)
 	}
 }
+
+// A map that holds the catalog of one database and none of another says that
+// no test of the recording held the second: the kit writes the catalog of each
+// database it hands to a test. Where only the functions of that one's filesMap
+// read its files (exclusive), a changed one runs those who read them, and not
+// every test that executed the package that embeds them. Where any of this is
+// not known, all of these run, as in a map without a catalog.
+func TestAFileOfADatabaseThatNoTestHeldReachesWhoReadIt(t *testing.T) {
+	t.Parallel()
+	const (
+		accounts = "db/accounts/team/2.sql"
+		trees    = "db/embed.go#Trees"
+		open     = "db/embed.go#accounts.Open"
+		migrate  = "libs/pkg/db/migrate.go#Migrate"
+	)
+	every := []string{"TestCheap", "TestNoDatabase", "TestOrders", "TestOther", "TestUsers"}
+	// executed adds a function to what a test executed.
+	executed := func(name, fn string) func(*testimpact.Map) {
+		return func(m *testimpact.Map) {
+			at := slices.IndexFunc(m.Tests, func(t testimpact.Test) bool { return t.Name == name })
+			m.Tests[at].Executed = append(m.Tests[at].Executed, slices.Index(m.Funcs, fn))
+			slices.Sort(m.Tests[at].Executed)
+		}
+	}
+	used := func(name string, set func(*testimpact.Test)) func(*testimpact.Map) {
+		return func(m *testimpact.Map) {
+			set(&m.Tests[slices.IndexFunc(m.Tests, func(t testimpact.Test) bool { return t.Name == name })])
+		}
+	}
+	holds := func(cfg *testimpact.Config) { cfg.Kit = &testimpact.Kit{Hold: &testimpact.KitHold{}} }
+	holder := func(version int, fns ...string) func(*testimpact.Map) {
+		return func(m *testimpact.Map) {
+			h := testimpact.Holder{Version: version, Package: "e2e/db"}
+			for _, fn := range fns {
+				h.Executed = append(h.Executed, slices.Index(m.Funcs, fn))
+			}
+			slices.Sort(h.Executed)
+			m.Holders = []testimpact.Holder{h}
+		}
+	}
+	for _, c := range []struct {
+		name string
+		// file came with the change where status is empty.
+		file   string
+		status byte
+		with   func(*testimpact.Map)
+		config func(*testimpact.Config)
+		want   []string
+		// reason is part of what the plan says of the first test it wants, or
+		// of its notes where it wants none.
+		reason string
+	}{
+		{name: "no test held it or read its files", file: accounts, reason: accounts + " was added: the map holds the catalog of another database and not of its own"},
+		{name: "a migration changed", file: accounts, status: 'M', reason: accounts + " changed: the map holds the catalog of another database"},
+		{name: "a fixture came", file: "db/fixtures/accounts/team/2.sql", reason: "db/fixtures/accounts/team/2.sql was added: the map holds the catalog of another database"},
+		{name: "the roles changed", file: "db/accounts-roles.sql", status: 'M', reason: "db/accounts-roles.sql changed: the map holds the catalog of another database"},
+		{name: "a test read its migrations", file: accounts, with: executed("TestOther", open), want: []string{"TestOther"}, reason: "read the embedded migrations (db/embed.go accounts.Open), where " + accounts + " was added"},
+		{name: "a test applied them", file: accounts, with: executed("TestOther", migrate), want: []string{"TestOther"}, reason: "applied migrations itself (libs/pkg/db Migrate), and " + accounts + " was added"},
+		{name: "a test read its roles", file: "db/accounts-roles.sql", status: 'M', with: executed("TestOther", "db/embed.go#Roles"), want: []string{"TestOther"}, reason: "read the embedded roles (db/embed.go Roles)"},
+		{name: "a test listed a folder above it", file: accounts, with: used("TestOther", func(t *testimpact.Test) { t.Read = []string{"db/"} }), want: []string{"TestOther"}, reason: "under which " + accounts + " was added"},
+		{name: "a test held one, and the kit wrote no catalog of it", file: accounts, with: used("TestOther", func(t *testimpact.Test) { t.DBs = map[string]*testimpact.DBUse{"accounts": {}} }), want: []string{"TestOther"}, reason: "holds a database, and " + accounts + " was added: the map holds no catalog"},
+		{name: "a test held one of a kind that the config did not name then", file: accounts, with: used("TestOther", func(t *testimpact.Test) {
+			t.DB, _ = testimpact.FoldUses([]testimpact.UseLine{{Database: "x", Kind: "accounts"}}, nil)
+		}), want: []string{"TestOther"}, reason: `may hold a database of the kind accounts (the kit wrote a use line for the database kind "accounts"`},
+		{name: "its package's holder read them", file: accounts, config: holds, with: holder(testimpact.HolderVersion, trees, open), want: []string{"TestCheap"}, reason: "the cheapest test of e2e/db, whose holder may make a database of it, and " + accounts + " was added"},
+		{name: "the holder did not", file: accounts, config: holds, with: holder(testimpact.HolderVersion, trees), reason: accounts + " was added: the map holds the catalog of another database"},
+		{name: "another version of the recorder says what the holder did", file: accounts, config: holds, with: holder(testimpact.HolderVersion+1, trees), want: []string{"TestCheap"}, reason: "whose holder may make a database of it"},
+		{name: "the map does not say what a holder did", file: accounts, config: holds, want: every, reason: "executed the package db"},
+		{name: "its filesMap is not exclusive", file: accounts, config: func(cfg *testimpact.Config) { cfg.Database.Kinds["accounts"].FilesMap.Exclusive = false }, want: every, reason: "executed the package db"},
+		{name: "it has no filesMap", file: accounts, config: func(cfg *testimpact.Config) { cfg.Database.Kinds["accounts"].FilesMap = nil }, want: every, reason: "executed the package db"},
+		{name: "the map holds no catalog at all", file: accounts, with: func(m *testimpact.Map) { m.Catalog = nil }, want: every, reason: "executed the package db"},
+		{name: "another file lies beside it", file: "db/accounts/README.md", want: every, reason: "executed the package db"},
+		{name: "it is the unnamed one, whose tests stand on the shared database", file: "db/main/team/2.sql", config: func(cfg *testimpact.Config) { cfg.Database.FilesMap = cfg.Database.Kinds["accounts"].FilesMap }, with: func(m *testimpact.Map) {
+			m.Catalog, m.Catalogs = nil, map[string]*testimpact.Catalog{"accounts": {}}
+		}, want: []string{"TestCheap", "TestOrders", "TestUsers"}, reason: "holds a database, and db/main/team/2.sql was added: the map holds no catalog"},
+		{name: "it is the unnamed one, whose filesMap is not exclusive", file: "db/main/team/2.sql", with: func(m *testimpact.Map) {
+			m.Catalog, m.Catalogs = nil, map[string]*testimpact.Catalog{"accounts": {}}
+		}, want: every, reason: "holds a database, and db/main/team/2.sql was added: the map holds no catalog"},
+		{name: "every file that no rule lists runs every test", file: accounts, config: func(cfg *testimpact.Config) { cfg.OtherFiles = testimpact.OtherFilesFull }, with: func(m *testimpact.Map) {
+			m.Packages = nil
+		}, reason: accounts + " was added: the map holds the catalog of another database"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := kindsConfig(t)
+			kind := cfg.Database.Kinds["accounts"]
+			kind.Roles = []string{"db/accounts-roles.sql"}
+			kind.FilesMap = &testimpact.FilesMap{EmbeddedOpen: open, EmbeddedRoles: "db/embed.go#Roles", Migrate: migrate, Exclusive: true}
+			if c.config != nil {
+				c.config(cfg)
+			}
+			rec := func(name string, millis int64, use *testimpact.DBUse) testimpact.Recorded {
+				return testimpact.Recorded{Test: testimpact.Test{Package: "e2e/db", Name: name, Passed: true, Millis: millis, DB: use}, Funcs: []string{trees}}
+			}
+			m := testimpact.Build("c0", "e2e", []string{open, "db/embed.go#Roles", migrate}, []testimpact.Recorded{
+				rec("TestOrders", 1000, &testimpact.DBUse{Seeded: true, Scanned: []string{"public.orders"}}),
+				rec("TestUsers", 1000, &testimpact.DBUse{Seeded: true, Scanned: []string{"public.users"}}),
+				rec("TestCheap", 10, &testimpact.DBUse{Seeded: true}),
+				rec("TestOther", 1000, nil),
+				rec("TestNoDatabase", 1000, nil),
+			}, map[string]testimpact.Package{"db": {Patterns: []string{"main", "accounts", "fixtures", "accounts-roles.sql"}}})
+			m.Catalog = &testimpact.Catalog{Tables: []string{"public.orders", "public.users"}}
+			var names []string
+			for _, test := range m.Tests {
+				names = append(names, test.Name)
+			}
+			if c.with != nil {
+				c.with(m)
+			}
+			tree := source{old: map[string]string{}, updated: map[string]string{c.file: "ALTER TABLE users ADD COLUMN note text;\n"}}
+			if c.status == 0 {
+				c.status = 'A'
+			}
+			if c.status == 'M' {
+				tree.old[c.file] = "ALTER TABLE users ADD COLUMN remark text;\n"
+			}
+			plan := selectPlan(t, testimpact.Input{Config: cfg, Map: m, Tests: map[string][]string{"e2e/db": names}, Changes: []testimpact.Change{{Path: c.file, Status: c.status}}, Source: dirListed{tree}})
+			got, reasons := picked(plan)
+			if plan.Mode == testimpact.ModeFull || !slices.Equal(got, c.want) {
+				t.Fatalf("the plan is %s (%q) and picked %q, want %q", plan.Mode, plan.Full, got, c.want)
+			}
+			said := strings.Join(plan.Notes, "\n")
+			if left := strings.Contains(said, "it runs no test for embedding it"); left == slices.Contains(got, "TestNoDatabase") {
+				t.Errorf("the plan picked %q and notes %q", got, said)
+			}
+			if len(c.want) > 0 {
+				said = reasons[c.want[0]]
+			}
+			if !strings.Contains(said, c.reason) {
+				t.Errorf("the plan says %q, want it to hold %q", said, c.reason)
+			}
+		})
+	}
+}

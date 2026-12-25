@@ -44,6 +44,11 @@ It is of every test for these reasons too, whatever the bounds say:
 - the map does not say when every test was last recorded, or git cannot count the landings.
 
 The plan says which reason it was. Such a plan has an empty rest: the same workflow then records every test.
+
+What the rules would have picked decides nothing then, and working it out takes longer with every landing since the map's commit.
+`plan -rest -instead=false` does not ask them in a plan that is of every test by a bound or by the recorder's version. A failed test is held against the gate's runs all the same (`backstop -selections`).
+Two things are missing: `backstop` does not say of a `MISS` what the rules had said of the test, and without the gate's runs it names none.
+
 `-full-spread` spreads the recordings of every test over the modules, as before.
 
 ### When a test has no result
@@ -54,6 +59,7 @@ A job may die or never start. Its tests have not run, and nothing says that they
 |---|---|
 | a job gave no file, or was stopped before a test ran | `merge` and `backstop` name the tests as *not judged*, with the reason. The map says that not every test ran. The next run counts the landings from the last run in which every test did. `levels` takes the run for no evidence |
 | no job at all gave a file | `merge` fails and writes no map: the map before stays the newest |
+| every test was to be recorded, and one of the jobs gave no file | the same, and the next run records every test again. In a map without the tests of that job, each of them would be new to every plan, which picks new tests |
 | a package does not build, or `go vet` refuses it | each of its tests failed. The other packages run |
 | a test ends the process: a panic, `os.Exit`, the time limit | the test failed, also where another one failed before it started. Those that had not run yet run again without it |
 | a test fails, and the process ends while others run beside it | that test failed. Nothing says which of them ended the process, so the others run again without it, and that run counts |
@@ -409,6 +415,7 @@ Notes:
 - Without impact levels (`trust.mode: off`, the default), `levels` writes no file, and the artifact holds the map alone.
 - `-min-age` keeps its meaning: while every map is younger than that, nothing is recorded, and then the rest does not run either. Leave it out when every test must run after every merge.
   With it, `judge` is red at each landing that comes so early, since no file holds a result. To leave the job out there, add `&& needs.plan.outputs.jobs != '0'` to its `if`.
+- Where the job `plan` takes long, give it `plan -instead=false` ([above](#when-every-test-is-recorded-again)) and `selections -at-once 6`, which reads six landings side by side instead of one after the other.
 - Make the plan in a checkout that has every test file. A test whose file only a later job generates is in no plan. It mostly runs, or is recorded, with the other tests of its package, but nothing promises it before the next recording of every test.
 - Give the plain runs the environment and the `GOFLAGS` that your gate gives its tests. A test that skips itself for want of a database is counted as skipped, and the log says how many are.
   `GOFLAGS=-p=1` in the step runs one package at a time, for packages that share one database.

@@ -421,17 +421,11 @@ func restOf(cfg *testimpact.Config, g *git, root string, m, before, fresh *testi
 	for _, t := range fresh.Tests {
 		recorded[t.ID()] = true
 	}
-	plain := 0
-	for _, shard := range shards {
-		if shard.Variant == "" {
-			plain++
-		}
-	}
 	var lostPasses []string
 	for _, v := range cfg.Variants {
 		lostPasses = append(lostPasses, lostOfPass(v.Name, before, whole.Rest.Tests, len(whole.Rest.Shards), shards, ran)...)
 	}
-	return foldRest(m, before, whole, recorded, plain < len(whole.Rest.Shards), lostPasses, tree, ran), nil
+	return foldRest(m, before, whole, recorded, plainShards(shards) < len(whole.Rest.Shards), lostPasses, tree, ran), nil
 }
 
 // lostOfPass names what is not there of a variant's pass, for a verdict's

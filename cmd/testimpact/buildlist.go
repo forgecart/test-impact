@@ -5,14 +5,17 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 
 	"github.com/forgecart/test-impact"
 	"github.com/forgecart/test-impact/internal/fail"
@@ -29,10 +32,11 @@ var moduleFiles = []string{"go.mod", "go.sum", "go.work", "go.work.sum"}
 //
 // The go command resolves one version of each module for the whole
 // workspace. So the versions of both trees are asked of it, "go list -m
-// all" in a directory that holds the tree's module files and nothing else,
-// without the network (GOPROXY=off): the module cache answers, and when it
-// cannot, or anything else stands in the way, the answer is a Problem and
-// every test runs. What differs between the two answers is what moved.
+// all" in a directory that holds the tree's module files and nothing else.
+// The module cache answers, or else the proxy the job fetches from
+// (resolveFiles). When neither can, or anything else stands in the way, the
+// answer is a Problem and every test runs. What differs between the two
+// answers is what moved.
 //
 // A go.mod also says things no list of versions shows: its go and
 // toolchain lines, a replace, an exclude. A changed go.mod whose text
@@ -96,13 +100,13 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 			return problem("more than its requirements: the go or toolchain line, a replace of anything but a module of the workspace by its own directory, an exclude, a retract, a godebug line, a comment")
 		}
 	}
-	old, err := resolve(g, src, true)
-	if err != nil {
-		return problem("the versions before the change could not be resolved without the network (" + firstLine(err) + ")")
+	old, why := resolve(g, src, true)
+	if why != "" {
+		return problem("the versions before the change could not be resolved " + why)
 	}
-	head, err := resolve(g, src, false)
-	if err != nil {
-		return problem("the versions of the tree under test could not be resolved without the network (" + firstLine(err) + ")")
+	head, why := resolve(g, src, false)
+	if why != "" {
+		return problem("the versions of the tree under test could not be resolved " + why)
 	}
 	build := &testimpact.BuildList{}
 	for module, was := range old {
@@ -195,13 +199,14 @@ type resolved struct {
 // resolve asks the go command for the versions a tree is built from: the
 // map's commit (old) or the tree under test. It writes the tree's module
 // files, and no other file, into a directory of their own and lists the
-// modules there: no source is read, and none is needed.
-func resolve(g *git, src *trees, old bool) (map[string]resolved, error) {
+// modules there: no source is read, and none is needed. why says how that
+// failed, "" where it did not.
+func resolve(g *git, src *trees, old bool) (modules map[string]resolved, why string) {
 	files, err := moduleFilesOf(g, src, old)
 	if err != nil {
-		return nil, err
+		return nil, "(" + firstLine(err) + ")"
 	}
-	return resolveFiles(g.ctx, g.programs, files)
+	return resolveFiles(g.ctx, g.programs, files, proxyLimit)
 }
 
 // moduleFilesOf returns the module files of a tree, the map's commit (old) or
@@ -278,9 +283,25 @@ func otherSum(before, after []byte) string {
 	return differ[0]
 }
 
+// offline are the settings of the go command that answers from the module
+// cache alone: the network off, and no settings or flags of the caller's
+// (GOENV=off, as the release build has it).
+var offline = []string{"GOENV=off", "GOPROXY=off", "GOFLAGS="}
+
+// online are those of the go command that may fetch a module. Where from, with
+// which sign-in and against which sums is the job's to say, in its environment
+// or by go env -w. Its flags are not taken: the go command reads a workspace
+// with this one anyway, and would take those of go env -w for an empty value.
+var online = []string{"GOFLAGS=-mod=readonly"}
+
+// proxyLimit is how long the go command may take where it may fetch. One module
+// takes it a moment, and those of a large workspace some seconds. A proxy that
+// is not there, or never answers, would hold up the plan for much longer.
+const proxyLimit = 2 * time.Minute
+
 // goInModules writes module files, by their path in the repository, into a
-// directory of their own and runs the go command there. env are its settings
-// beyond those below.
+// directory of their own and runs the go command there, with this directory's
+// workspace file. env are its other settings.
 func goInModules(ctx context.Context, programs programs, files map[string][]byte, env []string, arguments ...string) ([]byte, error) {
 	dir, err := os.MkdirTemp("", "testimpact-build-")
 	if err != nil {
@@ -296,19 +317,96 @@ func goInModules(ctx context.Context, programs programs, files map[string][]byte
 			return nil, fail.Wrap(err, codeRead, "write the module files")
 		}
 	}
-	// env: the go command with the network off, this directory's workspace
-	// file and no settings or flags of the caller's (GOENV=off, as the
-	// release build has it).
-	args := append([]string{"GOENV=off", "GOPROXY=off", "GOFLAGS=", "GOWORK=" + filepath.Join(dir, "go.work")}, env...)
+	args := append([]string{"GOWORK=" + filepath.Join(dir, "go.work")}, env...)
 	return programs.output(ctx, dir, false, "env", append(append(args, "go"), arguments...)...)
 }
 
-// resolveFiles asks the go command for the versions the workspace of these
-// module files is built from.
+// resolveFiles returns the versions the workspace of these module files is
+// built from, or why they cannot be told.
 //
-// env are settings of the go command beyond those of goInModules, for a test
-// that brings a proxy of files and a module cache of its own.
-func resolveFiles(ctx context.Context, programs programs, files map[string][]byte, env ...string) (map[string]resolved, error) {
+// The module cache is asked first, without the network. It lacks a module that
+// this machine has not fetched yet, such as one that the change adds, and it
+// lacks part of what is asked here of a module that only a build fetched. So
+// the go command is asked once more, now as the job's own would be: it may
+// fetch, within limit. The go.mod files that this fetches lie in the module
+// cache then, where the job's builds look for them, and the sums it notes go
+// into the directory of the question (goInModules), not into the tree.
+//
+// Not so where the go.mod of a module of the workspace names a branch, or the
+// like, in place of a version (moves). The proxy says which version that is
+// today, for either tree, and nothing says which it was when the map was
+// recorded.
+func resolveFiles(ctx context.Context, programs programs, files map[string][]byte, limit time.Duration) (modules map[string]resolved, why string) {
+	modules, err := listModules(ctx, programs, files, offline)
+	if err == nil {
+		return modules, ""
+	}
+	why = "without the network (" + printed(err) + ")"
+	if file := moves(files); file != "" {
+		return nil, why + ", and the job's own GOPROXY is not asked: " + file + " does not parse, or names in place of a version what may be another by now, such as a branch"
+	}
+	why += ", nor with the job's own GOPROXY ("
+	asked, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	modules, err = listModules(asked, programs, files, online)
+	switch {
+	case err == nil:
+		return modules, ""
+	case asked.Err() != nil && ctx.Err() == nil:
+		return nil, why + "no answer within " + limit.String() + ")"
+	}
+	return nil, why + printed(err) + ")"
+}
+
+// moves returns the go.mod of a module of the workspace that may name a version
+// by something that moves, such as a branch or v1.2, "" where none does. The go
+// command takes that there and in no other module file, not in go.work either.
+func moves(files map[string][]byte) string {
+	work, err := modfile.ParseWork("go.work", files["go.work"], nil)
+	if err != nil {
+		return "go.work"
+	}
+	asItStands := func(_, version string) (string, error) {
+		if module.CanonicalVersion(version) != version {
+			return "", fail.New(codeRead, version+" is no whole version")
+		}
+		return version, nil
+	}
+	for _, use := range work.Use {
+		file := path.Join(filepath.ToSlash(use.Path), "go.mod")
+		if _, err := modfile.Parse(file, files[file], asItStands); err != nil {
+			return file
+		}
+	}
+	return ""
+}
+
+// printed is what the go command printed as it failed, on one line. It prints
+// one thing for each module that it lacks, and a line with a tab before it goes
+// on from the last. Each thing stands here once, and of more than three the
+// rest is counted.
+func printed(err error) string {
+	text := err.Error()
+	// system.output puts the program's name before what it printed, and how it
+	// ended behind.
+	if _, after, found := strings.Cut(text, "env: "); found {
+		text = strings.TrimSuffix(after, ": exit status 1")
+	}
+	var things []string
+	for line := range strings.Lines(strings.ReplaceAll(text, "\n\t", " ")) {
+		if line = strings.TrimSpace(line); line != "" && !slices.Contains(things, line) {
+			things = append(things, line)
+		}
+	}
+	if more := len(things) - 3; more > 0 {
+		things = append(things[:3], fmt.Sprintf("and %d more", more))
+	}
+	return strings.Join(things, "; ")
+}
+
+// listModules asks the go command, with these settings, for the versions the
+// workspace of these module files is built from.
+func listModules(ctx context.Context, programs programs, files map[string][]byte, env []string) (map[string]resolved, error) {
 	// No other toolchain is fetched.
 	out, err := goInModules(ctx, programs, files, append([]string{"GOTOOLCHAIN=local"}, env...), "list", "-m", "-f", "{{.Path}}\t{{.Version}}\t{{with .Replace}}{{.Path}} {{.Version}}{{end}}\t{{.Main}}", "all")
 	if err != nil {

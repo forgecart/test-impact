@@ -100,6 +100,8 @@ type standingFile struct {
 	src       []byte
 	// known says that the change is known to have found the file so (found).
 	known bool
+	// clause returns the name of a package of the workspace (typeResolver).
+	clause func(importPath string) string
 	// read is what asks returns, once it has read it; broken says that the
 	// file does not parse.
 	read   *methodAsks
@@ -117,7 +119,7 @@ func (f *standingFile) asks() (asks *methodAsks, ok bool) {
 		f.read = &methodAsks{}
 		file, err := parser.ParseFile(token.NewFileSet(), "", f.src, 0)
 		if f.broken = err != nil; !f.broken {
-			*f.read = readMethodAsks(file, true)
+			*f.read = readMethodAsks(file, f.clause)
 		}
 	}
 	return f.read, !f.broken
@@ -194,7 +196,7 @@ func (s *selection) readStanding() (files []*standingFile, why string) {
 			}
 		}
 	}
-	paths := map[string]bool{}
+	paths, clause := map[string]bool{}, s.resolver("", false).clause
 	for dir := range linked {
 		for _, file := range append(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)...) {
 			paths[file] = true
@@ -214,7 +216,7 @@ func (s *selection) readStanding() (files []*standingFile, why string) {
 			}
 		}
 		for _, src := range texts {
-			files = append(files, &standingFile{dir: path.Dir(file), path: file, src: src, known: known})
+			files = append(files, &standingFile{dir: path.Dir(file), path: file, src: src, known: known, clause: clause})
 		}
 	}
 	return files, ""
