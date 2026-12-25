@@ -133,6 +133,37 @@ func oldConstraints(src []byte, file *ast.File) (constraints []string, refused b
 	return constraints, refused
 }
 
+// vetMayRefuse reports whether go vet may refuse a Go file for a comment where
+// no build of the tests holds the file: its checks buildtag and directive read
+// such a file too, and go test then runs no test of the package. They find no
+// fault where the build line above the package clause is the one comment that
+// speaks of a constraint or of a directive, and holds no tag that may be meant
+// for a release of Go, nor in a file that does not parse.
+func vetMayRefuse(src []byte) bool {
+	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return false
+	}
+	lines, release := 0, false
+	for _, group := range file.Comments {
+		for _, comment := range group.List {
+			if !strings.Contains(comment.Text, "go:") && !strings.Contains(comment.Text, "+build") {
+				continue
+			}
+			line, err := constraint.Parse(comment.Text)
+			if err != nil || !constraint.IsGoBuild(comment.Text) || comment.Pos() > file.Package {
+				return true
+			}
+			lines++
+			line.Eval(func(tag string) bool {
+				release = release || strings.HasPrefix(tag, "go") || strings.HasPrefix(tag, "g1.")
+				return false
+			})
+		}
+	}
+	return lines > 1 || release
+}
+
 // byteOrderMark may start a Go file. The go command leaves it out; to the
 // compiler what follows it does not start its line.
 var byteOrderMark = []byte("\ufeff")
