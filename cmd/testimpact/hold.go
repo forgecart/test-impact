@@ -278,12 +278,14 @@ func (p *pool) release(h *holding) string {
 // holderCoverage returns what the package's holder executed, as the record
 // of a holder (testimpact.Recorded.Holder), where the hold names a coverVar:
 // the coverage the holder wrote into that variable's directory as its last
-// act, with what the processes it started wrote at their ends into its
-// GOCOVERDIR, folded into a text profile by go tool covdata. A binary built
-// with coverage writes nothing at its end once its testing.M has run (go
-// test's own profile is written then, of the run up to there): only the
-// kit can write what the holder ran after, the hold and the removal of the
-// fixture among it, so a holder that wrote nothing there gives no record.
+// act, with what the processes it started of its binary left in its own
+// coverage directory (processesIn), folded into a text profile by go tool
+// covdata. A binary built with coverage writes nothing at its end once its
+// testing.M has run (go test's own profile is written then, of the run up
+// to there): only the kit can write what the holder ran after, the hold and
+// the removal of the fixture among it, so a holder that wrote nothing there
+// gives no record. Neither does one that started a process of its binary
+// that left no coverage: the record would lack what that one executed.
 // Without one, or where the coverage cannot be read, ok is false and the
 // map says nothing of the holder: a change to what it builds then reaches
 // the package's tests as without a record (held.go of testimpact).
@@ -302,6 +304,15 @@ func (p *pool) holderCoverage(h *holding) (testimpact.Recorded, bool) {
 	inputs := []string{h.atEnd}
 	if entries, err := os.ReadDir(h.cover); err == nil && len(entries) > 0 {
 		inputs = append(inputs, h.cover)
+	}
+	if left := processesIn(h.cover, h.atEnd); left.started > 0 {
+		if left.lost > 0 {
+			return skip(fmt.Sprintf("%d of the processes of its holder's binary left no coverage", left.lost))
+		}
+		if err := gather(left.files, h.cover); err != nil {
+			return skip("the coverage of the processes that its holder started could not be read: " + err.Error())
+		}
+		inputs = []string{h.cover}
 	}
 	for _, dir := range inputs {
 		if strings.Contains(dir, ",") {

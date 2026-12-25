@@ -53,14 +53,10 @@ func namesDescriptor(name string) bool {
 }
 
 // readDescriptorCode reads what the packages of the workspace declare in the
-// tree under test into p, once.
-func (s *selection) readDescriptorCode(p *protoSources) {
-	if p.code != nil {
-		p.newcomers.code = *p.code
-		return
-	}
+// tree under test into p, their test files too where tests says so.
+func (s *selection) readDescriptorCode(p *protoSources, tests func(dir string) bool) {
 	code := descriptorCode{kept: map[string]map[string]bool{}, members: map[string]map[string]bool{}, shown: map[string]bool{}, takers: map[string]bool{}}
-	p.newcomers.code, p.code = code, &code
+	p.newcomers.code = code
 	// vars are the declarations of variables, with the imports of their files.
 	type fileVars struct {
 		imports descriptorImports
@@ -69,7 +65,11 @@ func (s *selection) readDescriptorCode(p *protoSources) {
 	var vars []fileVars
 	for dir := range s.in.Map.Packages {
 		code.kept[dir], code.members[dir] = map[string]bool{}, map[string]bool{}
-		for _, name := range append(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)...) {
+		files := s.in.Source.GoFiles(dir)
+		if tests(dir) {
+			files = append(files, s.in.Source.TestFiles(dir)...)
+		}
+		for _, name := range files {
 			// What a build left in the working tree is not in it.
 			src := s.in.Source.New(name)
 			if !p.tree[name] || !slices.ContainsFunc(descriptorWords, func(word string) bool { return bytes.Contains(src, []byte(word)) }) {

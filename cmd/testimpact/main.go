@@ -49,7 +49,8 @@
 // a launcher, this command as "testimpact launch", which measures it
 // (launch.go), and writes its coverage profile through a pipe (carry.go),
 // with the counters of its processes of the same binary that ended before
-// it folded in (childcover.go).
+// it folded in (childcover.go). A test one of whose processes left no
+// counters is recorded as one whose record is not whole.
 //
 // -variant records the pass of one of the config's variants: the test
 // binaries built with its build tags added, the packages listed as they
@@ -2135,6 +2136,16 @@ func (g *git) isAncestor(old, rev string) bool {
 	return err == nil
 }
 
+// mergeBase returns the best common ancestor of the commits a and b. An
+// error is a pair without one, or git not answering.
+func (g *git) mergeBase(a, b string) (string, error) {
+	out, err := g.output("merge-base", a, b)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 // changes lists the files that differ between base and head, or between
 // base and the working tree with its untracked files when head is empty.
 // git is asked for the names as they are (-z): a name with a tab, a quote
@@ -2259,8 +2270,10 @@ type trees struct {
 	// one to come (-full-later); nil without one. buildList asks it.
 	proven *testimpact.Proven
 	// outside are the packages outside the workspace listed so far, by their
-	// import path, for each build of the tests (Outside).
+	// import path, for each build of the tests (Outside), and links what each
+	// asked for by itself links, by those that are listed.
 	outside []map[string]*outsidePackage
+	links   map[string]outsideLinks
 	// since are the files that landed between the map's commit and the
 	// change's base (testimpact.Input.Since). selectorBuildList asks them.
 	since []testimpact.Change
@@ -2559,7 +2572,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	}
 	r := &recorder{
 		ctx: ctx, root: abs, module: path.Clean(filepath.ToSlash(*module)), programs: w.programs, tests: w.tests, clock: w.clock,
-		stdout: stdout, stderr: stderr, linked: map[string][]string{}, names: map[string]string{}, history: map[string]testimpact.Cost{},
+		stdout: stdout, stderr: stderr, linked: map[string][]string{}, names: map[string]string{}, external: map[string]bool{}, history: map[string]testimpact.Cost{},
 		counts: counts{again: map[string]int{}, waited: map[string]int{}}, config: cfg,
 		coverInit: !goflagNamed(w.getenv("GOFLAGS"), "overlay"), printed: *printed,
 	}
@@ -2678,7 +2691,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	}
 	// Read before the repository is watched, as what the kit copies is.
 	methods := r.methods(splitZero(tracked))
-	watch, err := newWatcher(abs, splitZero(tracked))
+	watch, err := newWatcher(abs, splitZero(tracked), cfg.Generated.Dirs)
 	if err != nil {
 		return err
 	}
@@ -2934,10 +2947,13 @@ type recorder struct {
 	// coverInit says that each test binary is built with the test file
 	// that tells its processes a coverage directory (childcover.go): false
 	// where GOFLAGS holds an -overlay of its own. coverInitDir is where the
-	// file and its overlays are written (coverInitHome), and covers counts
-	// the tests' coverage directories (pool.begin).
+	// file, the one beside it and their overlays are written
+	// (coverInitHome), external are the packages that have an external test
+	// package, by directory, and covers counts the tests' coverage
+	// directories (pool.begin).
 	coverInit    bool
 	coverInitDir string
+	external     map[string]bool
 	covers       int
 	// printed is set where the shard keeps what a failed test printed (kept).
 	printed bool
@@ -3084,6 +3100,9 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 		}
 		if r.names != nil && r.names[dir] == "" && !strings.HasSuffix(p.Name, "_test") {
 			r.names[dir] = p.Name
+		}
+		if r.external != nil && len(p.XTestGoFiles) > 0 {
+			r.external[dir] = true
 		}
 		pkg := packages[dir]
 		for _, imported := range append(append(p.Imports, p.TestImports...), p.XTestImports...) {
@@ -3248,9 +3267,9 @@ func (r *recorder) recordPart(ctx context.Context, part testimpact.Part, declare
 		build = append(build, "-tags="+strings.Join(tags, ","))
 	}
 	if r.coverInit {
-		// A child the test starts of this binary, with an environment of
-		// its own, is told the test's coverage directory (childcover.go).
-		overlay, err := coverOverlay(r.coverInitDir, pkgDir, r.names[dir])
+		// A child the test starts of this binary is told where to write its
+		// counters, however it ends (childcover.go).
+		overlay, err := coverOverlay(r.coverInitDir, pkgDir, r.names[dir], r.external[dir])
 		if err != nil {
 			return nil, err
 		}
@@ -3803,7 +3822,7 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 	mode := flags.String("mode", "shadow", "the mode the jobs run in (the CI's mode: on or shadow)")
 	root := flags.String("root", ".", "workspace root")
 	configFile := configFlag(flags)
-	base := flags.String("base", "", "with -head: judge the job of each Go module's project by the change from this commit")
+	base := flags.String("base", "", "with -head: judge the job of each Go module's project by the change from this commit, or from its merge base with head when head does not hold it")
 	head := flags.String("head", "", "the commit under test, checked out in the working tree")
 	maps := flags.String("maps", "", "the directory of the modules' maps, for what a module was built with when recorded and how much of that the repository held")
 	candidates := flags.Bool("candidates", false, "print the directories of the Go modules whose job the change may leave out, one a line, and nothing else: the modules a plan is worth making for")
@@ -3884,8 +3903,11 @@ func prune(ctx context.Context, args []string, w world, stdout, stderr io.Writer
 				if err := config.Resolve(cfg, (&trees{git: g, root: *root, head: *head, cfg: cfg}).New); err != nil && g.failed == nil {
 					return err
 				}
-				reached = newReach(cfg, g, *root, *base, *head, *maps, dirs)
-				other := provenBy(g, cfg, *proven, *trunk, *base, *head)
+				reached = newReach(cfg, g, *root, *base, *head, *maps, dirs, stderr)
+				// What an earlier commit answers for is asked of the change
+				// that is judged: a head on an older trunk than that commit
+				// lacks what the commit was tested with.
+				other := provenBy(g, cfg, *proven, cmp.Or(*trunk, *base), reached.src.base, *head)
 				if *later {
 					other = laterBy(*base)
 				}

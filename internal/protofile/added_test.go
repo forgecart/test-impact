@@ -4,7 +4,6 @@
 package protofile_test
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -156,53 +155,4 @@ func TestAProtoFileMentionsTheWordsOfItsStatements(t *testing.T) {
 			t.Errorf("Mentions(%q) = %v, want %v", name, got, want)
 		}
 	}
-}
-
-// What came is told by the names alone, whatever else changed.
-func TestWhatCameToAProtoFileIsToldBesideEveryOtherChange(t *testing.T) {
-	t.Parallel()
-	edit := func(old, updated string) string {
-		if strings.Count(ordersFile, old) != 1 {
-			t.Fatalf("the file does not hold %q once", old)
-		}
-		return strings.Replace(ordersFile, old, updated, 1)
-	}
-	for _, c := range []struct{ name, updated, want string }{
-		{"nothing", ordersFile, ""},
-		{"an rpc beside an import", edit("import \"money/v1/money.proto\";", "import \"money/v1/money.proto\"; import \"tax/v1/tax.proto\";") + "service More { rpc A(B) returns (B); }", "service More"},
-		{"an rpc, and one that changed", edit("rpc Place(PlaceRequest)", "rpc Track(PlaceRequest) returns (PlaceResponse);\n  rpc Place(CancelRequest)"), "rpc Orders.Track"},
-		{"a field with an option", edit("reserved 9;", "string note = 4 [(rules.v1.needed) = true];"), "field PlaceRequest.note"},
-		{"a required field", edit("reserved 9;", "required string note = 4;"), "field PlaceRequest.note"},
-		{"a field of a oneof", edit("string code = 3;", "string code = 3; string token = 4;"), "field PlaceRequest.token"},
-		{"a oneof", edit("reserved 9;", "oneof more { string note = 4; }"), "field PlaceRequest.note"},
-		{"a field of a message within one, that moved", edit("message Line { string sku = 1; }", "message Line { int64 many = 2; string sku = 1; }"), "field PlaceRequest.Line.many"},
-		{"a map", edit("reserved 9;", "map<string, int32> counts = 4;"), "field PlaceRequest.counts, message PlaceRequest.CountsEntry"},
-		{"a message with a new name", edit("message CancelResponse {}", "message CancelAnswer {}"), "message CancelAnswer"},
-		{"a message that became an enum", edit("message PlaceResponse {}", "enum PlaceResponse { NONE = 0; }"), "enum PlaceResponse"},
-		{"a message other files may name", ordersFile + "export message Shown {}", "message Shown"},
-		{"a message that others may name by now", edit("message CancelResponse {}", "export message CancelResponse {}"), ""},
-		{"what is no declaration", edit("reserved 9;", "reserved 9, 10; option deprecated = true; extensions 100 to 200;") + "extend google.protobuf.FieldOptions { bool secret = 51101; } option java_package = \"a\";", ""},
-		{"a value of an enum", edit("STATUS_OPEN = 1;", "STATUS_OPEN = 1; STATUS_SHUT = 2;"), ""},
-		{"a declaration that went", edit("message CancelResponse {}\n", ""), ""},
-	} {
-		if got := named(protofile.Came(parse(t, ordersFile), parse(t, c.updated))); got != c.want {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
-		}
-	}
-	const want = "service Orders, message PlaceRequest, message PlaceResponse, message CancelRequest, message CancelResponse, enum Status"
-	if got := named(protofile.Came(protofile.File{}, parse(t, ordersFile))); got != want {
-		t.Errorf("a new file: %q, want %q", got, want)
-	}
-	if added, why := protofile.Added(parse(t, ordersFile), parse(t, ordersFile+"export message Shown {}")); added != nil || why != `"export message Shown" came or changed` {
-		t.Errorf("a message other files may name is no addition alone: %v, %q", added, why)
-	}
-}
-
-// named are declarations by their kinds and names.
-func named(came []protofile.Addition) string {
-	var names []string
-	for _, a := range came {
-		names = append(names, a.Kind+" "+strings.Join(append(slices.Clone(a.In), a.Name), "."))
-	}
-	return strings.Join(names, ", ")
 }

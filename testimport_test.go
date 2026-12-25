@@ -1743,18 +1743,18 @@ func TestAnImportThatWentFromATestFileALandingChangedTooIsOfTheOneThatTookIt(t *
 	cases := []struct {
 		name string
 		// old, base and updated are the file as the map's commit has it, as
-		// the landing left it and as the change does; the change touches the
-		// database too where migrates is set.
+		// the landing left it and as the change does; the change asks for
+		// every old record too where probes is set (probeOlder).
 		old, base, updated string
-		migrates           bool
+		probes             bool
 		want               []string
 	}{
 		{"the landing took it", with, shopTest, edited(shopTest), false, []string{"TestFour"}},
 		{"the change took it", with, edited(with), edited(shopTest), false, everyShopTest},
 		{"the landing brought it and the change took it", shopTest, with, edited(shopTest), false, everyShopTest},
-		{"the landing took it, and the change touches the database", with, shopTest, edited(shopTest), true, everyShopTest},
+		{"the landing took it, and the change asks for the old records", with, shopTest, edited(shopTest), true, everyShopTest},
 		{"the landing took it, and the change brought it back", with, shopTest, edited(with), false, everyShopTest},
-		{"the landing left it, and the change touches the database", with, edited(with), edited(edit(t, with, "= kit.K", "= kit.K + 1")), true, []string{"TestFive", "TestFour"}},
+		{"the landing left it, and the change asks for the old records", with, edited(with), edited(edit(t, with, "= kit.K", "= kit.K + 1")), true, []string{"TestFive", "TestFour"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1765,12 +1765,13 @@ func TestAnImportThatWentFromATestFileALandingChangedTooIsOfTheOneThatTookIt(t *
 				trees[i]["libs/kit/kit.go"] = "package kit\n\nconst K = 1\n\nfunc init() { println() }\n"
 				trees[i][file] = text
 			}
-			if c.migrates {
-				trees[2][olderProbe] = "ALTER TABLE team ADD COLUMN note text;\n"
-			}
 			in := shopInput(t, append(slices.Clone(shopLinked), kit), trees[0], trees[2])
 			in.Source = baseSource{source{old: trees[0], updated: trees[2]}, trees[1]}
 			in.Changes, in.Since = differing(trees[1], trees[2], trees[0]), differing(trees[0], trees[1], trees[0])
+			if c.probes {
+				probeOlder(&in, trees[2])
+				trees[1][in.Since[len(in.Since)-1].Path] = trees[2][in.Since[len(in.Since)-1].Path]
+			}
 			cfg, err := config.Load(exampleConfigFile)
 			if err != nil {
 				t.Fatalf("read the config %s: %v", exampleConfigFile, err)
@@ -1794,11 +1795,11 @@ func TestALandedImportOfATestFileMakesRecordsOlderOnlyWhereItRunsAtStart(t *test
 		updated["libs/kit/kit.go"] = "package kit\n\nconst K = 1\n" + start
 		in := shopInput(t, shopLinked, old, updated)
 		in.Since = in.Changes
-		updated[olderProbe] = "ALTER TABLE team ADD COLUMN note text;\n"
 		// What the package waited for is asked of the change's base too,
 		// which has the landed import.
 		updated["e2e/shop/more_test.go"] = "package shop\n\nimport _ \"os\"\n"
-		in.Changes = []testimpact.Change{{Path: olderProbe, Status: 'A'}, {Path: "e2e/shop/more_test.go", Status: 'A'}}
+		in.Changes = []testimpact.Change{{Path: "e2e/shop/more_test.go", Status: 'A'}}
+		probeOlder(&in, updated)
 		cfg, err := config.Load(exampleConfigFile)
 		if err != nil {
 			t.Fatalf("read the config %s: %v", exampleConfigFile, err)

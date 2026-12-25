@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"io"
 	"maps"
 	"path"
 	"path/filepath"
@@ -33,7 +34,8 @@ import (
 // module's packages import, directly or through others, and no other.
 //
 // So a module's job is left out of the matrix when the change, from the
-// base commit to the head, reaches none of its code:
+// base commit to the head (from their merge base when the head does not
+// hold the base: the branch's own change), reaches none of its code:
 //
 //  1. no file of the module changed;
 //  2. no Go file changed of a package that the module's packages import, test
@@ -538,15 +540,20 @@ func (p listedPackage) codeLoads() bool {
 	return p.Error == nil && len(p.GoFiles)+len(p.CgoFiles) > 0
 }
 
-// newReach reads the change between base and head, the packages of the
-// workspace as the working tree has them, and the modules' maps in the
-// directory maps, "" before they are at hand. jobs are the directories of the
-// jobs to judge.
-func newReach(cfg *testimpact.Config, g *git, root, base, head, maps string, jobs []string) *reach {
+// newReach reads the change of the branch, from base (changeBase) to head, the
+// packages of the workspace as the working tree has them, and the modules' maps
+// in the directory maps, "" before they are at hand. jobs are the directories of
+// the jobs to judge.
+func newReach(cfg *testimpact.Config, g *git, root, base, head, maps string, jobs []string, stderr io.Writer) *reach {
 	r := &reach{cfg: cfg, git: g, src: &trees{git: g, root: root, base: base, head: head, cfg: cfg}, imports: map[string][]string{}, tests: map[string][]string{}, missing: map[string]bool{}, testFiles: map[string]bool{}, embeds: map[string]embeds{}, moved: map[string]bool{}, jobs: jobs, with: map[string]buildsWith{}}
 	r.generator, r.tooled, r.requirer = sync.OnceValue(r.generatorLine), sync.OnceValue(r.toolBuilds), sync.OnceValue(r.requiredBack)
-	var err error
-	if r.changes, err = g.changes(base, head); err != nil {
+	from, err := changeBase(g, base, head, stderr)
+	if err != nil {
+		r.problem = "head does not hold base, and git names no commit that both hold: what the branch changed cannot be told"
+		return r
+	}
+	r.src.base = from
+	if r.changes, err = g.changes(from, head); err != nil {
 		r.problem = "git did not say what changed"
 		return r
 	}
@@ -599,6 +606,25 @@ func newReach(cfg *testimpact.Config, g *git, root, base, head, maps string, job
 		r.readRecordings(maps)
 	}
 	return r
+}
+
+// changeBase returns the commit the change of head is judged from: base
+// when head holds it, and otherwise their merge base, the commit the branch
+// forked from. What base gained after the fork is no change of the branch:
+// the head under test does not hold it, so no job of the matrix runs it. A
+// two-point diff would list each such file, reversed, and keep the jobs it
+// reaches for nothing. The merge base is said on stderr. A pair with none
+// is an error, and so is a commit that the clone does not hold.
+func changeBase(g *git, base, head string, stderr io.Writer) (string, error) {
+	if g.isAncestor(base, head) {
+		return base, nil
+	}
+	fork, err := g.mergeBase(base, head)
+	if err != nil {
+		return "", err
+	}
+	_, _ = fmt.Fprintf(stderr, "testimpact: head %s does not hold base %s: comparing with their merge base %s, the change of the branch alone\n", head, base, fork)
+	return fork, nil
 }
 
 // inner adds the packages of the workspace among the import paths of the

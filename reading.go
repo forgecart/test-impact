@@ -73,8 +73,28 @@ type reading struct {
 	// selection asked.
 	since *sinceRead
 	came  map[string]bool
-	// syntax keeps the Go files parsed last.
-	syntax *syntaxes
+	// syntax keeps the Go files parsed last, and keySyntax those that were
+	// read for the keys of a keyed file.
+	syntax    *syntaxes
+	keySyntax keySyntax
+	// nameUses are the names of each database as a map of tests that used
+	// them (usesOfNames), and dbReaches what each changed file of a database
+	// reaches a test by (reachOf).
+	nameUses  map[string]*nameUses
+	dbReaches map[string]*dbReach
+	// counted are the uses of each database that the server counted, as an
+	// input of their own (countedUses).
+	counted map[string]Input
+	// oldCode is the code of the tests whose record is older than it
+	// (codeOf), nil until one is asked about, and oldUses what each changed
+	// file of a database can reach them by (usesNow).
+	oldCode *oldCode
+	oldUses map[string]map[int]string
+	// openers is the code of the packages named by its key, by what it says of the
+	// files it opens (openersOf), and oldOpens why the tests with an older record
+	// may open each changed file of the task runner (opensNow).
+	openers  map[string]*openers
+	oldOpens map[string]map[int]string
 }
 
 // newReading reads what every selection of in starts from: the map's index,
@@ -83,13 +103,15 @@ type reading struct {
 func newReading(in Input) *reading {
 	r := &reading{
 		ix: newIndex(in.Map, in.Config), head: map[string]bool{}, held: make([]bool, len(in.Map.Tests)), place: map[string]int{}, twice: map[string]bool{},
-		start: newStartState(), protos: &protoSources{}, syntax: &syntaxes{},
+		start: newStartState(), protos: &protoSources{}, syntax: &syntaxes{}, keySyntax: keySyntax{},
 		dbs: map[string]*dbState{}, bodies: map[string][2]*bodies{},
 		structs: map[string]map[string]bool{}, declared: map[string]map[string]bool{}, interfaces: map[string]map[string]bool{},
 		clauses: map[string]string{}, pure: map[string]pureDecls{}, embedded: map[string]*embedSource{}, testDecls: map[string]*testRefs{},
 		builders: map[string]*builderReach{}, values: map[string]map[string]bool{},
 		changes: map[changeKey]kept[changeRead]{}, users: map[usersKey]kept[[]fileUses]{}, landings: map[string]kept[landingRead]{}, answers: map[question]kept[any]{},
-		grew: map[string]kept[bool]{},
+		grew:     map[string]kept[bool]{},
+		nameUses: map[string]*nameUses{}, dbReaches: map[string]*dbReach{}, oldUses: map[string]map[int]string{}, counted: map[string]Input{},
+		openers: map[string]*openers{}, oldOpens: map[string]map[int]string{},
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {
@@ -124,7 +146,7 @@ func (r *reading) selection(in Input) *selection {
 		dbs: r.dbs, bodies: r.bodies, structs: r.structs, declared: r.declared, clauses: r.clauses, interfaces: r.interfaces, pure: r.pure,
 		embedded: r.embedded, testDecls: r.testDecls, builders: r.builders, values: r.values,
 		picks: map[int]*Pick{}, spread: map[string]bool{}, reasons: map[int]map[string]bool{}, extra: map[string]*Pick{},
-		codeReached: map[int]bool{}, dropped: map[int]bool{}, landings: map[string]*landing{}, testData: map[string]string{},
+		codeReached: map[int]bool{}, dropped: map[int]bool{}, landings: map[string]*landing{}, testData: map[string]string{}, protoLeft: map[string]map[int]string{},
 	}
 }
 

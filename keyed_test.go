@@ -5,6 +5,7 @@ package testimpact_test
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -1533,6 +1534,136 @@ func TestAKeyThatCameOrWentReachesTheReadersWithAnOlderRecord(t *testing.T) {
 			}
 			if level == "" && !strings.Contains(reasons[c.test], c.reason) {
 				t.Errorf("%s: the reasons of %s = %q, want one that holds %q", c.name, c.test, reasons[c.test], c.reason)
+			}
+		}
+	}
+}
+
+// A key that a landing changed after the map's commit, in a file that the change
+// edits too, is the landing's: the change reaches the tests that may ask for its
+// own keys, and the landing's key alone marks the records of those that may ask
+// for that one older than the code they run.
+func TestAKeyThatLandedInAFileOfTheChangeIsNoneOfTheChange(t *testing.T) {
+	t.Parallel()
+	const data, app, web = "libs/text/data/app.json", "libs/app/app.go", "libs/web/web.go"
+	const older = "its record is older than the code it runs (executed libs/text/text.go Load, which can read files of libs/text, whose //go:embed patterns take " + data + ", which changed, and executed " + app + " Early, which names \"app.early\", since the map's commit)"
+	// No test file of libs/web names a key, and names show how TestKeys comes to
+	// Keys. No code names "app.free".
+	tree := keyedTree(appGo)
+	tree["libs/web/web_test.go"] = "package web\n\nfunc TestNamed(t *testing.T) {}\n"
+	tree["libs/app/app_test.go"] = "package app\n\nimport \"example.com/repo/libs/text\"\n\nfunc TestLate(t *testing.T) { Late() }\n\nfunc TestKeys(t *testing.T) { text.Keys() }\n"
+	texts := func(early, late, free, more string) map[string]string {
+		return map[string]string{data: fmt.Sprintf("{\"app.early\": %q, \"app.late\": %q, \"app.free\": %q%s}\n", early, late, free, more)}
+	}
+	maps.Copy(tree, texts("early", "late", "free", ""))
+	const newKey = ", \"app.new\": \"new\""
+	landed := texts("landed", "late", "free", "")
+	withCode := texts("early", "late", "free", newKey)
+	withCode[app] = edit(t, appGo, "func Early()", "func Newer() string { return \"app.new\" }\n\nfunc Early()")
+	withNewest := maps.Clone(landed)
+	withNewest[web] = edit(t, tree[web], "func Other() {}", "func Other() {}\n\nfunc Newest() string { return \"app.late\" }")
+	own := []string{"TestKeys", "TestRules"}
+	with := func(more ...string) []string { return slices.Sorted(slices.Values(append(more, own...))) }
+	late := with("TestLate", "TestShown", "TestTable")
+	const asked = "executed " + app + " Early, which names \"app.early\""
+	for _, c := range []struct {
+		name            string
+		landed, changed map[string]string
+		// want is what the plan picks at each level of stale but the widest, and
+		// wide what that one picks, where it is more.
+		want, wide []string
+		// reason is a part of TestEarly's, where it is picked.
+		reason string
+	}{
+		{"a key landed with the code that names it, and the change adds another", withCode, texts("early", "late", "free", newKey+", \"app.own\": \"own\""), own, nil, ""},
+		{"a value landed, and the change edits one that no code names", landed, texts("landed", "late", "own", ""), own, nil, ""},
+		{
+			// By the value that landed Early may take another way, to Late,
+			// which its record does not hold and its binary does.
+			"a value landed, and the change edits another", landed, texts("landed", "own", "free", ""), late, with("TestEarly", "TestLate", "TestShown", "TestTable"),
+			older + ", and the change touches " + data + ", which it read and of which a key changed its value: its test binary may hold " + app + " Late, which names CodeLate",
+		},
+		{"the change edits the value that landed", landed, texts("own", "late", "free", ""), with("TestEarly"), nil, asked},
+		{"the change takes the value back, and edits another", landed, texts("early", "late", "own", ""), with("TestEarly"), nil, asked},
+		{"code that landed names the key of the change", withNewest, texts("landed", "own", "free", ""), everyReader, nil, older},
+	} {
+		base := maps.Clone(tree)
+		maps.Copy(base, c.landed)
+		updated := maps.Clone(base)
+		maps.Copy(updated, c.changed)
+		for _, level := range []string{"", "came"} {
+			in := landedKeyed(t, keyedMap(nil), tree, base, updated)
+			in.Levels = testimpact.Levels{Stale: level}
+			got, reasons := everyReason(selectPlan(t, in))
+			want := c.want
+			if level == "" && c.wide != nil {
+				want = c.wide
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s, stale=%q: picked %q, want %q (reasons %q)", c.name, level, got, want, reasons)
+			}
+			if slices.Contains(want, "TestEarly") && !strings.Contains(reasons["TestEarly"], c.reason) {
+				t.Errorf("%s, stale=%q: the reasons of TestEarly = %q, want one that holds %q", c.name, level, reasons["TestEarly"], c.reason)
+			}
+		}
+	}
+}
+
+// At the level sometimes=function the plan trusts the record for a function that a
+// test executes in one run and not in another. A record that is older than its code
+// does not tell: what landed may lead its test to that function in every run now, so
+// the level leaves out none that a changed key may reach.
+func TestTheLevelOfWhatRunsSometimesTrustsNoOlderRecordForAKey(t *testing.T) {
+	t.Parallel()
+	const data, app, load, late = "libs/text/data/app.json", "libs/app/app.go", "libs/text/text.go#Load", "libs/app/app.go#Late"
+	tree := keyedTree(appGo)
+	tree["libs/web/web_test.go"] = "package web\n\nfunc TestNamed(t *testing.T) {}\n"
+	tree["libs/app/app_test.go"] = "package app\n\nimport \"example.com/repo/libs/text\"\n\nfunc TestLate(t *testing.T) { Late() }\n\nfunc TestKeys(t *testing.T) { text.Keys() }\n"
+	texts := func(early, late string) map[string]string {
+		return map[string]string{data: fmt.Sprintf("{\"app.early\": %q, \"app.late\": %q}\n", early, late)}
+	}
+	maps.Copy(tree, texts("early", "late"))
+	gone := map[string]string{data: "{\"app.early\": \"early\"}\n"}
+	for _, c := range []struct {
+		name, sometimes string
+		// changed is what the change does over landed, and fresh the same
+		// where nothing landed.
+		landed, changed, fresh map[string]string
+		// funcs are what a test executed where it is not as in keyedMap, and
+		// alone says that the map is of a module without the tests of libs/text.
+		funcs map[string][]string
+		alone bool
+		// test is picked at both levels, and at the narrow one it is not where
+		// nothing landed.
+		test string
+	}{
+		{"a value landed, and the change edits another", late, texts("landed", "late"), texts("landed", "own"), texts("early", "own"), nil, false, "TestEarly"},
+		{"code landed, and a key went", late, map[string]string{app: edit(t, appGo, "return \"app.early\"", "return string(Late())")}, gone, gone, nil, false, "TestEarly"},
+		{
+			"the reader runs sometimes, and a value landed", load, texts("landed", "late"), texts("landed", "own"), texts("early", "own"),
+			map[string][]string{"TestHelper": {"libs/text/text.go#Helper", "libs/app/app.go#Early", late}}, true, "TestHelper",
+		},
+	} {
+		m, tests := keyedMap(c.funcs), keyedTests()
+		m.Sometimes = []int{slices.Index(m.Funcs, c.sometimes)}
+		if c.alone {
+			delete(tests, "libs/text")
+		}
+		for _, since := range []bool{true, false} {
+			base, change := maps.Clone(tree), c.fresh
+			if since {
+				maps.Copy(base, c.landed)
+				change = c.changed
+			}
+			updated := maps.Clone(base)
+			maps.Copy(updated, change)
+			for _, level := range []string{"", "function"} {
+				in := landedKeyed(t, m, tree, base, updated)
+				in.Tests, in.Levels = tests, testimpact.Levels{Sometimes: level}
+				got, reasons := everyReason(selectPlan(t, in))
+				if want := since || level == ""; slices.Contains(got, c.test) != want {
+					t.Errorf("%s (landed: %t), sometimes=%q: picked %q, want %s among them: %t (reasons %q)", c.name, since, level, got, c.test, want, reasons)
+				}
 			}
 		}
 	}

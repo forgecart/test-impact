@@ -86,91 +86,21 @@ func addedIn(kind string, within []string, old, updated []Statement) (added []Ad
 // addition returns what a statement that came to a body of a kind declares,
 // and false for one that is no addition alone (Added).
 func (s Statement) addition(kind string) (Addition, bool) {
-	a, ok := s.declares(kind)
 	first := s.Tokens[0]
-	if first == "export" || first == "local" || a.Kind == "field" && (s.Block || first == "required" || slices.Contains(s.Tokens, "[")) {
-		return Addition{}, false
-	}
-	return a, ok
-}
-
-// Came returns the messages, enums, services, rpcs and fields the updated
-// version of a file declares and the old one does not, told by their kind and
-// their names, whatever else changed: a declaration that moved or changed did
-// not come, and one that has a new name did. What stands within one that came
-// is not named beside it. A field of a oneof is one of its message, and a map
-// field brings the message of its entries (Added). The zero File stands for the
-// old version of a file that is new.
-func Came(old, updated File) []Addition {
-	return cameIn("", nil, old.Statements, updated.Statements)
-}
-
-// cameIn is Came for the statements of one body: of the file (kind ""), or
-// of the message or the service within names.
-func cameIn(kind string, within []string, old, updated []Statement) (came []Addition) {
-	if kind == "message" {
-		old, updated = withOneofs(old), withOneofs(updated)
-	}
-	for _, s := range updated {
-		declared, ok := s.declares(kind)
-		if !ok {
-			continue
-		}
-		at := slices.IndexFunc(old, func(had Statement) bool {
-			was, ok := had.declares(kind)
-			return ok && was.Kind == declared.Kind && was.Name == declared.Name
-		})
-		if at < 0 {
-			declared.In = within
-			came = append(came, declared)
-			if declared.Kind == "field" && s.Tokens[0] == "map" {
-				came = append(came, Addition{Kind: "message", Name: entryName(declared.Name), In: within})
-			}
-			continue
-		}
-		if declared.Kind == "message" || declared.Kind == "service" {
-			came = append(came, cameIn(declared.Kind, append(slices.Clip(within), declared.Name), old[at].Body, s.Body)...)
-		}
-	}
-	return came
-}
-
-// withOneofs returns the statements of a message with those of its oneofs in
-// their place.
-func withOneofs(body []Statement) (out []Statement) {
-	for _, s := range body {
-		if s.Block && s.Tokens[0] == "oneof" {
-			out = append(out, s.Body...)
-			continue
-		}
-		out = append(out, s)
-	}
-	return out
-}
-
-// declares returns what a statement of a body of a kind declares, and false
-// for one that declares nothing an Addition names.
-func (s Statement) declares(kind string) (Addition, bool) {
-	tokens := s.Tokens
-	if len(tokens) == 3 && (tokens[0] == "export" || tokens[0] == "local") {
-		// Which files may name it, as an edition has it.
-		tokens = tokens[1:]
-	}
-	first := tokens[0]
 	switch {
-	case s.Block && len(tokens) == 2 && (first == "message" || first == "enum") && kind != "service",
-		s.Block && len(tokens) == 2 && first == "service" && kind == "":
-		return Addition{Kind: first, Name: tokens[1]}, true
-	case first == "rpc" && kind == "service" && len(tokens) > 2 && tokens[2] == "(":
-		return Addition{Kind: first, Name: tokens[1]}, true
-	case kind == "message":
-		// "[optional|repeated|required] <type> <name> = <number>": the type is
-		// a name or map<...>, which ends in a name or a ">".
-		at := slices.Index(tokens, "=")
-		if at < 2 || !isWord(tokens[at-1]) || !isWord(tokens[at-2]) && tokens[at-2] != ">" || slices.Contains([]string{"option", "reserved", "extensions"}, first) {
+	case s.Block && len(s.Tokens) == 2 && (first == "message" || first == "enum") && kind != "service",
+		s.Block && len(s.Tokens) == 2 && first == "service" && kind == "":
+		return Addition{Kind: first, Name: s.Tokens[1]}, true
+	case first == "rpc" && kind == "service" && len(s.Tokens) > 2 && s.Tokens[2] == "(":
+		return Addition{Kind: first, Name: s.Tokens[1]}, true
+	case kind == "message" && !s.Block:
+		// "[optional|repeated] <type> <name> = <number>": the type is a name
+		// or map<...>, which ends in a name or a ">".
+		at := slices.Index(s.Tokens, "=")
+		if at < 2 || !isWord(s.Tokens[at-1]) || !isWord(s.Tokens[at-2]) && s.Tokens[at-2] != ">" || slices.Contains([]string{"option", "reserved", "extensions", "required"}, first) || slices.Contains(s.Tokens, "[") {
 			return Addition{}, false
 		}
-		return Addition{Kind: "field", Name: tokens[at-1]}, true
+		return Addition{Kind: "field", Name: s.Tokens[at-1]}, true
 	}
 	return Addition{}, false
 }

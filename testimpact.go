@@ -52,10 +52,13 @@
 // than the code they now run, and such a test is picked for that only
 // where a file of the change says what no record can answer: a migration,
 // a fixture or the roles, which reach a test by what its record says it
-// used of its database, a file of the task runner that would run every test did
-// its targets not run as before (SameRuns, onlyGrew; nx.json, or the file of a
-// project the module is none of, only where a recorded test of the module opened
-// it), or a data file that a test file of the test's package embeds
+// used of its database, where the test's code can come to a use of what the
+// file touches now, or does not say whether it can (olduse.go), a file of the
+// task runner that would run every test did its targets not run as before
+// (SameRuns, onlyGrew; nx.json, or the file of a project the module is none of,
+// only where a recorded test of the module opened it), where the test's code may
+// open it (inputuse.go), or a data file that a
+// test file of the test's package embeds
 // (embedreaders.go), which reach one by what its record says it opened,
 // or a file in or under a package that came between
 // M and B: one of which M holds no Go file that the tests are built with but
@@ -153,17 +156,32 @@
 //     cannot fail (besideListed), but for an initialiser of the importing
 //     package, or of one that imports it, that may fail by what the import
 //     brought (mayFail);
+//   - its binary links a package that gained an import of one that the binary
+//     links already, or lost an import, or that a variable's value may give a
+//     place in the order the packages start in, or take it (startOrder,
+//     startorder.go): where the binary may no longer link a package that acted
+//     at start, or where the packages may start in another order and one that
+//     starts at another point for it acts then, or reads what another may have
+//     changed by then (movers);
 //   - it executed generated code whose source changed: the query of a
-//     changed .sql file, the code of a changed .proto file (one under
-//     testdata, or outside Generated.Proto.Root where the config names
-//     one, is a fixture that generates nothing: ProtoSource);
+//     changed .sql file, or the code of what changed in a .proto file or
+//     holds that. One that executed other code of the .proto file, or of
+//     another one of the change, is picked where it can meet the change
+//     without that (protochange.go has the rule and every fallback to all
+//     that executed code of the file). One under testdata, or outside
+//     Generated.Proto.Root where the config names one, is a fixture that
+//     generates nothing (ProtoSource);
+//   - it shows whether what a .proto file generates now, or a package that
+//     uses it, still compiles, where no other test does (compileProtos);
 //   - it reads the descriptor of a changed .proto file: its test function,
-//     or a test file of its package outside the test functions, names the
+//     or a declaration of the test files that it references, names the
 //     variable the generated code declares for it;
-//   - a changed .proto file gained a declaration, and the test executed, or
-//     its test files hold, code that lists what a descriptor holds or hands one
-//     on, or it read generated files; and, for an rpc, it is the cheapest test
-//     of a binary that links the interfaces of its service (protolisters.go);
+//   - it executed, or its test files hold, code that has what a changed .proto
+//     file declares at hand, by the registry of descriptors or by the file's, and
+//     asks for what changed; or it opened a file in a directory of what is
+//     generated from it; or it is the cheapest test of a binary that a type written
+//     by hand, which serves a service with other rpcs now, may keep from being
+//     built (protohand.go);
 //   - it executed a function that names a type which gained an exported
 //     method, as after any change of the type, where code that was there may
 //     see the method: an interface type or a lookup by reflection has its
@@ -205,9 +223,9 @@
 //     of a package whose test files name it (keyed.go);
 //   - it opened a changed file, or the nearest directory above a file that
 //     was added or removed, or the directory of a package a Go file of which,
-//     no test file, imports what it did not: asked what a package imports,
-//     the go command lists the directory and may answer from its index,
-//     without opening a file;
+//     a test file or another, imports what it did not or no longer imports what
+//     it did: asked what a package or its test files import, the go command
+//     lists the directory and may answer from its index, without opening a file;
 //   - a changed migration or fixture touches what it used of its database
 //     (dbuse.go): what its statements scanned, wrote or name, or what
 //     depends on that. Seed is a use of every test that seeds its database,
@@ -217,7 +235,8 @@
 //     in the files since the map's commit (the cheapest test of a binary
 //     that the rule of init functions above picks for its start is none).
 //     Of the others only those run that used what Seed's writes reach
-//     (dbuse.go has every fallback);
+//     (dbuse.go has every fallback). Where the record is older than the code
+//     the test runs, the names in that code count beside it (olduse.go);
 //   - its own test function changed, or that of a test whose name it hands
 //     on in a package whose test files start a test in a child process
 //     (startsTests); it names, directly or through other declarations of its
@@ -248,8 +267,9 @@
 //     every test that executed its package; a changed Go file lies in a
 //     package of which the test executed a function the tree no longer has
 //     under that name (Test.Lost);
-//   - the map does not hold it (a new test), or holds it as failed or as
-//     one that skipped itself.
+//   - the map does not hold it (a new test), or holds it as failed, as one
+//     that skipped itself, or as one whose record is not whole (ReadsLost,
+//     ChildLost).
 //
 // Where the selection cannot tell, the test runs. Everything runs only
 // where no map can know (FullRun): the module files and the workspace, the
@@ -465,13 +485,16 @@ type Map struct {
 }
 
 // CoverVersion is the version of what the recorder records of a test's
-// coverage (Map.CoverVersion) this selector writes: 1, what the test's
+// coverage (Map.CoverVersion) this selector writes: 3, what the test's
 // process executed and what the processes of the test's binary it started
-// wrote out as they ended. A recording at another version than the map
-// before's can show a test executing more than it was seen to before
-// without the test doing anything else: Carry does not read that as a
-// function the test executes only sometimes.
-const CoverVersion = 1
+// did, however each ended, and in Test.Read the directories of generated code
+// that a file was opened in; at version 2 none of these but the outermost,
+// where the test listed it; at version 1, of those processes only what the
+// ones that called os.Exit wrote out. A recording at another version than
+// the map before's can show a test executing more than it was seen to
+// before without the test doing anything else: Carry does not read that as
+// a function the test executes only sometimes.
+const CoverVersion = 3
 
 // HolderVersion is the version of a holder's record (Holder.Version) this
 // selector writes and reads: 1, what the holder executed when it was last
@@ -521,6 +544,10 @@ type Test struct {
 	// ReadsLost is true when the test opened more files than the recorder
 	// could follow; the test is then always selected.
 	ReadsLost bool `json:"readsLost,omitempty"`
+	// ChildLost is true when a process of its test binary that the test
+	// started left no coverage, as one that is killed leaves none: what it
+	// executed is not in Executed, and the test is always selected.
+	ChildLost bool `json:"childLost,omitempty"`
 	// Executed are the places in Map.Funcs of the functions it executed,
 	// ascending.
 	Executed []int `json:"executed"`
@@ -531,7 +558,9 @@ type Test struct {
 	// the function). Empty where it is known of none.
 	Seen []int `json:"seen,omitempty"`
 	// Read are the tracked files it opened, and the directories it opened,
-	// each of those with a closing slash; sorted. A test recorded beside
+	// each of those with a closing slash; sorted. Of generated code, which is
+	// not tracked, it holds the directory of each file that was opened
+	// (generated.dirs). A test recorded beside
 	// other tests also holds here what they opened while it ran: no notice
 	// of an open names the process that made it (cmd/testimpact,
 	// ledger.go), so Read never lacks an open of the test and may hold
@@ -1152,6 +1181,7 @@ func joinPasses(a, b Recorded) Recorded {
 	out.Passed = a.Passed && b.Passed
 	out.Skipped = a.Skipped && b.Skipped
 	out.ReadsLost = a.ReadsLost || b.ReadsLost
+	out.ChildLost = a.ChildLost || b.ChildLost
 	out.Alone = a.Alone || b.Alone
 	out.Millis, out.PeakKiB, out.CPUMillis = max(a.Millis, b.Millis), max(a.PeakKiB, b.PeakKiB), max(a.CPUMillis, b.CPUMillis)
 	out.Share, out.Beside = max(a.Share, b.Share), max(a.Beside, b.Beside)
@@ -1227,8 +1257,9 @@ func joinPackage(a, b Package) Package {
 // Marks are made only where both recordings of the test passed: one that
 // failed, skipped itself, was stopped or ran out of time ended early, and
 // what it executed or did not then is not what the test does from run to
-// run. Its record grows all the same, and the selection picks the test
-// while its record says it did not pass.
+// run. Nor does one say that which lacks what a child executed (ChildLost).
+// Its record grows all the same, and the selection picks the test while its
+// record says it did not pass or is not whole.
 //
 // A function a test executed this time and not before is marked only where
 // it could have been seen before: the map before holds it (Map.Funcs), and
@@ -1401,7 +1432,7 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 			// does from run to run: one that failed, skipped itself, was
 			// stopped or ran out of time ended early, and what it did not
 			// reach, or reached on its way out, is of that end alone.
-			ran := t.Passed && !t.Skipped && was.Passed && !was.Skipped
+			ran := t.Passed && !t.Skipped && !t.ChildLost && was.Passed && !was.Skipped && !was.ChildLost
 			keys, sets, lost := kept(was)
 			then := map[string]bool{}
 			for i, key := range keys {

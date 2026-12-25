@@ -847,6 +847,28 @@ func TestAnEarlierHeadsOwnChangeIsToldFromTheTrunk(t *testing.T) {
 	}
 }
 
+// A branch behind its base is judged from their merge base, and an earlier head
+// is asked of that change: one that lies on what landed since does not answer
+// for a tree that lacks it.
+func TestPruneAsksNoEarlierHeadOnALaterTrunkThanABranchBehindItsBase(t *testing.T) {
+	t.Parallel()
+	h := &provenHistory{realWorkspace: newRealWorkspace(t, provenFiles)}
+	h.fork = h.git("rev-parse", "HEAD")
+	workflow, landed := step{files: map[string]string{provenWorkflow: "jobs: two\n"}}, step{files: map[string]string{"libs/b/b.go": "package b\n"}}
+	h.earlier = h.stack("the change on a landing", h.fork, landed, workflow)
+	h.git("branch", "-f", "trunk", h.earlier+"~1")
+	h.base, h.head = h.earlier+"~1", h.stack("the change before it", h.fork, workflow)
+	want := "testimpact: -proven " + h.earlier + " is not used: it lies on a later trunk than the change, whose base does not hold its merge base with trunk\n"
+	if left, printed := h.prune(); len(left) > 0 || !strings.Contains(printed, want) {
+		t.Errorf("left out %q, want no job and %q\n%s", left, want, printed)
+	}
+	// On the same trunk as the earlier head it answers, as before.
+	h.head = h.stack("the change on the landing again", h.base, workflow)
+	if left, printed := h.prune(); !slices.Equal(left, []string{"p", "libs"}) {
+		t.Errorf("a head that holds its base: left out %q, want both jobs\n%s", left, printed)
+	}
+}
+
 // Without -head the tree under test is the working tree: a file that is as it
 // was at the earlier head in the commit alone runs every test.
 func TestAProvenFileIsComparedWithTheWorkingTree(t *testing.T) {
