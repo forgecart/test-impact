@@ -18,7 +18,7 @@ const rewrittenFile = "libs/p/p.go"
 // goFileWith is a Go file of a package that imports what its text names of these.
 func goFileWith(pkg, text string) string {
 	imports := ""
-	for _, importPath := range []string{"bufio", "embed", "fmt", "maps", "math/rand/v2", "os", "os/exec", "regexp", "slices", "strings", "sync", "testing", "testing/fstest", "time", mp + "libs/p", mp + "libs/q"} {
+	for _, importPath := range []string{"bufio", "embed", "fmt", "maps", "math/rand/v2", "os", "os/exec", "regexp", "slices", "strconv", "strings", "sync", "testing", "testing/fstest", "time", mp + "libs/p", mp + "libs/q"} {
 		name := strings.TrimSuffix(importPath, "/v2")
 		if name = name[strings.LastIndexByte(name, '/')+1:]; strings.Contains(text, name+".") {
 			imports += "\t\"" + importPath + "\"\n"
@@ -187,6 +187,7 @@ func TestAMarkOfARewrittenTestGoesWhereNoOtherRunComesToTheFunction(t *testing.T
 		{name: "a table that holds it", p: "var table = []func(){read}\n\nfunc Load() { table[0]() }\n\nfunc read() {}\n", want: "read"},
 		{name: "a pattern", p: "var one = regexp.MustCompile(\"a\")\n\nfunc Load() {\n\tif one.MatchString(\"a\") {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n"},
 		{name: "a pattern that a function sets", p: "var one = regexp.MustCompile(\"a\")\n\nfunc Set() { one = nil }\n\nfunc Load() {\n\tif one != nil {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", want: "read"},
+		{name: "a text of the process", p: "var one = strconv.Itoa(os.Getpid())\n\nfunc Load() {\n\tif one != \"1\" {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", want: "read"},
 		{name: "embedded files", p: "//go:embed p.go\nvar files embed.FS\n\nfunc Load() {\n\tif _, err := files.ReadFile(\"p.go\"); err == nil {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n"},
 		{name: "a slice in order", p: "func Load() {\n\tfor _, n := range numbers() {\n\t\tif n == 1 {\n\t\t\tread()\n\t\t}\n\t}\n}\n\nfunc numbers() []int { return []int{1} }\n\nfunc read() {}\n", has: "Load numbers read"},
 		{name: "a slice of another package", p: "func Load() {\n\tfor range q.Numbers() {\n\t\tread()\n\t}\n}\n\nfunc read() {}\n", q: "func Numbers() []int { return []int{1} }\n", has: "Load q.Numbers read"},

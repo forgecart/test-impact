@@ -60,7 +60,7 @@ func pureFile(more, decls string) string {
 func pureTree(v string) map[string]string {
 	return map[string]string{
 		"libs/v/v.go": v,
-		"libs/g/g.go": "package g\n\nconst Pattern = `^[a-z]+$`\n\ntype Code string\n\nconst NotFound Code = \"not_found\"\n\nvar Bytes = []byte(\"ab\")\n\n" +
+		"libs/g/g.go": "package g\n\nconst Pattern = `^[a-z]+$`\n\nconst Year = 2020\n\ntype Code string\n\nconst NotFound Code = \"not_found\"\n\nvar Bytes = []byte(\"ab\")\n\n" +
 			"type Member interface{ Hold() }\n\nvar Registry registry\n\ntype registry struct{}\n\nfunc (registry) Add(string) int { return 0 }\n\nfunc Register(func()) int { return 0 }\n\nvar Table = map[string]int{}\n",
 		"libs/g/errors.go": "package g\n\nimport \"regexp\"\n\ntype Error struct {\n\tcode Code\n\tmsg  string\n}\n\nfunc (e *Error) Error() string { return e.msg }\n\n" +
 			"func New(code Code, msg string) *Error { return &Error{code: code, msg: msg} }\n\n" +
@@ -223,6 +223,57 @@ func TestAPureInitialiserReachesItsReadersAndOneTestOfEachBinary(t *testing.T) {
 			note: true,
 		},
 		{
+			name: "a date in UTC, which cannot fail",
+			more: "\t\"time\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new: "var pattern = regexp.MustCompile(digits)\n\nvar first = time.Date(2020, time.March, 1, 12, 0, 0, 0, time.UTC)\n\n" +
+				"var days = []time.Time{time.Date(g.Year, 13, 1, 0, 0, 0, 0, (time.UTC)), time.Date(2020, (time.December), -1, 0, 0, 0, 0, time.UTC)}",
+			note: true,
+		},
+		{
+			name: "a number and a short text, written out, which cannot fail",
+			more: "\t\"strconv\"\n\t\"strings\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new: "var pattern = regexp.MustCompile(digits)\n\nvar year = \"in \" + strconv.Itoa(g.Year)\n\n" +
+				"var lines = []string{strings.Repeat(\"-\", 40), strings.Repeat(\"=\", 0x28) + \"\\n\"}",
+			note: true,
+		},
+		{
+			name: "a replacer of constants, which cannot fail",
+			more: "\t\"strings\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar words = strings.NewReplacer(\"a\", \"b\")",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar words = strings.NewReplacer(\"a\", digits, g.Pattern, \"\")",
+			note: true,
+		},
+		{
+			name: "a replacer of three texts, which fails",
+			more: "\t\"strings\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar words = strings.NewReplacer(\"a\", \"b\")",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar words = strings.NewReplacer(\"a\", \"b\", \"c\")",
+			want: []string{"e2e/a TestFast", "e2e/b TestQuick"}, probes: []string{"e2e/a TestFast", "e2e/b TestQuick"},
+		},
+		{
+			name: "a text repeated a number of times below zero",
+			more: "\t\"strings\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar line = strings.Repeat(\"-\", 40)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar line = strings.Repeat(\"-\", -1)",
+			want: []string{"e2e/a TestFast", "e2e/b TestQuick"}, probes: []string{"e2e/a TestFast", "e2e/b TestQuick"},
+		},
+		{
+			name: "a text repeated too often for any memory",
+			more: "\t\"strings\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar line = strings.Repeat(\"-\", 40)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar line = strings.Repeat(\"-\", 1_000_000_000_000_000)",
+			want: []string{"e2e/a TestFast", "e2e/b TestQuick"}, probes: []string{"e2e/a TestFast", "e2e/b TestQuick"},
+		},
+		{
+			name: "a text repeated as often as a constant says, which only its declaration shows",
+			more: "\t\"strings\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar line = strings.Repeat(\"-\", 40)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar line = strings.Repeat(\"-\", g.Year)",
+			want: []string{"e2e/a TestFast", "e2e/b TestQuick"}, probes: []string{"e2e/a TestFast", "e2e/b TestQuick"},
+		},
+		{
 			name: "functions that run at their first call, which cannot fail",
 			more: "\tonce \"sync\"\n",
 			old:  "var pattern = regexp.MustCompile(digits)\n\nvar table = once.OnceValue(func() int { return g.Register(nil) })",
@@ -357,6 +408,63 @@ func TestAnInitialiserThatIsNotPureReachesEveryLinker(t *testing.T) {
 			old:  "var pattern = regexp.MustCompile(digits)\n\nvar _ = re.MustCompile",
 			new:  "var pattern = regexp.MustCompile(digits)\n\nvar _ = re.MustCompile(digits)",
 			why:  "the initialiser of _ is not pure: it calls re.MustCompile, which is not known to act on its arguments alone",
+		},
+		{
+			// What the system says of its zone is no part of the change.
+			name: "a date in the zone of the system",
+			more: "\t\"time\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar first = time.Date(2020, time.March, 1, 12, 0, 0, 0, time.Local)",
+			why:  "the initialiser of first is not pure: it calls time.Date with time.Local, which is no constant",
+		},
+		{
+			name: "a date in the zone a variable holds",
+			more: "\t\"time\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar zone = time.UTC",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar zone = time.UTC\n\nvar first = time.Date(2020, time.March, 1, 12, 0, 0, 0, zone)",
+			why:  "the initialiser of first is not pure: it calls time.Date with zone, which is no constant",
+		},
+		{
+			name: "a date in a zone a call makes",
+			more: "\t\"time\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar first = time.Date(2020, time.March, 1, 12, 0, 0, 0, time.FixedZone(\"\", 3600))",
+			why:  "the initialiser of first is not pure: it calls time.Date with time.FixedZone(\"\", 3600), which is no constant",
+		},
+		{
+			name: "the time of the start",
+			more: "\t\"time\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar first = time.Now()",
+			why:  "the initialiser of first is not pure: it calls time.Now, which is not known to act on its arguments alone",
+		},
+		{
+			name: "a workspace package named time",
+			more: "\t\"example.com/repo/libs/time\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar _ = time.Date",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar first = time.Date(2020, 3, 1, 12, 0, 0, 0, time.UTC)",
+			why:  "the initialiser of first is not pure: it calls time.Date, which is not known to act on its arguments alone",
+		},
+		{
+			name: "the number of the process, written out",
+			more: "\t\"os\"\n\t\"strconv\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar process = strconv.Itoa(os.Getpid())",
+			why:  "the initialiser of process is not pure: it calls strconv.Itoa with os.Getpid(), which is no constant",
+		},
+		{
+			name: "a text repeated as often as a variable says",
+			more: "\t\"strings\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar times = 40",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar times = 40\n\nvar line = strings.Repeat(\"-\", times)",
+			why:  "the initialiser of line is not pure: it calls strings.Repeat with times, which is no constant",
+		},
+		{
+			name: "a replacer of a slice",
+			more: "\t\"strings\"\n",
+			old:  "var pattern = regexp.MustCompile(digits)\n\nvar pairs = []string{\"a\", \"b\"}",
+			new:  "var pattern = regexp.MustCompile(digits)\n\nvar pairs = []string{\"a\", \"b\"}\n\nvar words = strings.NewReplacer(pairs...)",
+			why:  "the initialiser of words is not pure: it calls strings.NewReplacer with pairs, which is no constant",
 		},
 		{
 			name: "a function of the workspace of two statements",
