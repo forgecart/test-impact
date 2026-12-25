@@ -31,8 +31,7 @@ type watcher struct {
 	fd      int
 	dirs    map[int32]string
 	tracked map[string]bool
-	// generated are those of dirs that hold generated code and no tracked
-	// file.
+	// generated are those of dirs that hold generated code.
 	generated map[string]bool
 }
 
@@ -61,7 +60,7 @@ func newWatcher(root string, tracked, generated []string) (*watcher, error) {
 		for _, name := range generated {
 			// What is not there, or cannot be read, holds nothing to watch.
 			_ = filepath.WalkDir(filepath.Join(root, filepath.FromSlash(dir), name), func(at string, entry fs.DirEntry, err error) error {
-				if below, _ := filepath.Rel(root, at); err == nil && entry.IsDir() && !dirs[filepath.ToSlash(below)] {
+				if below, _ := filepath.Rel(root, at); err == nil && entry.IsDir() {
 					w.generated[filepath.ToSlash(below)] = true
 				}
 				return nil
@@ -83,9 +82,10 @@ func newWatcher(root string, tracked, generated []string) (*watcher, error) {
 // drain reads the kernel's queue to its end, in the order the kernel
 // queued the notices: opened is called for each tracked file and each
 // directory (with a closing slash) that was opened since the last call, and
-// for the directory of each file of generated code that was, which one of its
-// files stands for; lost when the kernel says it dropped notices. The kernel folds an opening
-// into the one before it when both are of one file and the first is unread.
+// for the directory of each file that was and that a build put beside the
+// generated code; lost when the kernel says it dropped notices. The kernel folds
+// an opening into the one before it when both are of one file and the first is
+// unread.
 func (w *watcher) drain(opened func(file string), lost func()) {
 	buf := make([]byte, 1<<16)
 	for {

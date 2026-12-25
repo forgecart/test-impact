@@ -352,3 +352,65 @@ func TestADamagedFileIsComparedToo(t *testing.T) {
 		t.Errorf("%d of the files were read, want more", parsed)
 	}
 }
+
+func TestWhoServesAServiceHasToBeWrittenAnewWhereItsCallsChanged(t *testing.T) {
+	t.Parallel()
+	const place, cancel = "rpc Place(PlaceRequest) returns (PlaceResponse);", "rpc Cancel(CancelRequest) returns (CancelResponse) { option idempotency_level = IDEMPOTENT; }"
+	for _, c := range []struct {
+		name, updated string
+		want          bool
+	}{
+		{"nothing", ordersFile, false},
+		{"an rpc came", replaced(t, place, place+" rpc Track(CancelRequest) returns (CancelResponse);"), true},
+		{"one went", replaced(t, place, ""), true},
+		{"one has another name", replaced(t, "rpc Place(", "rpc Put("), true},
+		{"one takes another message", replaced(t, "Cancel(CancelRequest)", "Cancel(PlaceRequest)"), true},
+		{"one returns another", replaced(t, "returns (CancelResponse)", "returns (PlaceResponse)"), true},
+		{"one returns many", replaced(t, "returns (CancelResponse)", "returns (stream CancelResponse)"), true},
+		{"the service has another name", replaced(t, "service Orders {", "service Desk {"), true},
+		{"the service went", replaced(t, "service Orders {\n  option deprecated = false;\n  "+place+"\n  "+cancel+"\n}\n", ""), true},
+		{"the rpcs changed places", replaced(t, place+"\n  "+cancel, cancel+"\n  "+place), false},
+		{"an rpc has another option", replaced(t, "IDEMPOTENT", "NO_SIDE_EFFECTS"), false},
+		{"the service has another option", replaced(t, "deprecated = false", "deprecated = true"), false},
+		{"another service came", ordersFile + "service Returns { rpc Return(CancelRequest) returns (CancelResponse); }\n", false},
+		{"a message changed", replaced(t, "string id = 1;", "string key = 1;"), false},
+	} {
+		if got := protofile.Unserved(parse(t, ordersFile), parse(t, c.updated)); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// replaced is the file with one place changed, which it holds once.
+func replaced(t *testing.T, was, is string) string {
+	t.Helper()
+	if strings.Count(ordersFile, was) != 1 {
+		t.Fatalf("the file does not hold %q once", was)
+	}
+	return strings.Replace(ordersFile, was, is, 1)
+}
+
+// What a file declares is told apart from what it imports, and a new file from one
+// that declares nothing.
+func TestAFileIsComparedWithoutItsImportsAndWithoutItsDeclarations(t *testing.T) {
+	t.Parallel()
+	const imported = "import \"money/v1/money.proto\";"
+	was, is := parse(t, ordersFile), parse(t, replaced(t, imported, imported+"\nimport \"desk/v1/desk.proto\";"))
+	if c := protofile.Compare(was, is); c.Whole == "" {
+		t.Errorf("a file that came to import another is told by its declarations")
+	}
+	if c := protofile.Compare(was.WithoutImports(), is.WithoutImports()); !c.Same() {
+		t.Errorf("without its imports the file changed: %q %q", c.Whole, sorted(c.Changed))
+	}
+	if was.WithoutImports(); len(was.Imports) != 1 || len(is.Imports) != 2 {
+		t.Errorf("the files themselves lost their imports: %q, %q", was.Imports, is.Imports)
+	}
+	c := protofile.Compare(is.Undeclared().WithoutImports(), is.WithoutImports())
+	if got, want := sorted(c.Changed), "CancelRequest CancelResponse Orders PlaceRequest PlaceRequest.Line PlaceRequest.Way PlaceResponse Status"; c.Whole != "" || got != want {
+		t.Errorf("of a new file %q changed (%q), want %q", got, c.Whole, want)
+	}
+	// What a file says of itself is no declaration.
+	if c := protofile.Compare(is.Undeclared(), is); c.Whole != "" {
+		t.Errorf("a new file is another as a whole: %q", c.Whole)
+	}
+}
