@@ -87,21 +87,23 @@ trust: {mode: on, ladders: {registration: [readers+probe, readers, on-call]}}
 // their names, but for one that lists them, one that runs each of them, and
 // one whose own code opens the desk. Five tests of each package that asks take
 // part, so that the few cheapest that show that the program starts are not
-// all of them.
-func commandModule() map[string]string {
-	files := reachedModule(commandConfig)
-	imports := libsImport("desk") + "\t_" + libsImport("orders")[len("\t"):]
+// all of them. The pairs of edits, each a text and what stands for it, change
+// the desk and its config.
+func commandModule(edits ...string) map[string]string {
+	edited := strings.NewReplacer(edits...)
+	files := reachedModule(edited.Replace(commandConfig))
+	imports := "\t_" + libsImport("orders")[len("\t"):] + libsImport("serve")
 	asks := func(pkg string) string {
-		body := "package " + pkg + "\n\nimport (\n" + imports + "\t\"testing\"\n)\n\nfunc ask(t *testing.T, name string) int {\n\ttable, err := desk.Serve()\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\treturn table(name)\n}\n"
+		body := "package " + pkg + "\n\nimport (\n" + imports + "\t\"testing\"\n)\n\nfunc ask(t *testing.T, name string) int {\n\ttable, err := serve.Desk()\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\treturn table(name)\n}\n"
 		for at := range 5 {
 			body += fmt.Sprintf("\nfunc TestAsk%d(t *testing.T) {\n\tif got := ask(t, \"order\"); got != 1 {\n\t\tt.Fatal(got)\n\t}\n}\n", at)
 		}
 		return body
 	}
 	maps.Copy(files, map[string]string{
-		"libs/desk/desk.go": commandDesk,
-		// Serve is what a program does with the desk: it asks for one command.
-		"libs/desk/serve.go":     "package desk\n\nfunc Serve() (func(name string) int, error) {\n\ttable, err := Open()\n\treturn func(name string) int { return table[name].Run() }, err\n}\n",
+		"libs/desk/desk.go": edited.Replace(commandDesk),
+		// A program puts the commands on the desk and asks for one by its name.
+		"libs/serve/serve.go":    "package serve\n\nimport \"" + fixturePrefix + "libs/desk\"\n\nfunc Desk() (func(name string) int, error) {\n\ttable, err := desk.Open()\n\treturn func(name string) int { return table[name].Run() }, err\n}\n",
 		"libs/orders/orders.go":  "package orders\n\nimport \"" + fixturePrefix + "libs/desk\"\n\nfunc init() { desk.Register(desk.Command{Name: \"order\", Run: order}) }\n\nfunc order() int { return 1 }\n",
 		"libs/orders/total.go":   "package orders\n\nimport \"" + fixturePrefix + "libs/desk\"\n\nfunc init() { desk.Register(desk.Command{Name: \"total\", Run: total}) }\n\nfunc total() int { return 2 }\n",
 		"libs/shop/shop_test.go": asks("shop"),
@@ -114,6 +116,50 @@ func commandModule() map[string]string {
 	return files
 }
 
+// askingTests are the tests of commandModule that ask for the command order.
+func askingTests() []string {
+	var asks []string
+	for _, pkg := range []string{"shop", "till"} {
+		for at := range 5 {
+			asks = append(asks, fmt.Sprintf("libs/%s TestAsk%d", pkg, at))
+		}
+	}
+	return asks
+}
+
+// registering is a file of a package that registers a command.
+func registering(pkg, name, run string) string {
+	return "package " + pkg + "\n\nimport \"" + fixturePrefix + "libs/desk\"\n\nfunc init() { desk.Register(desk.Command{Name: \"" + name + "\", Run: " + run + "}) }\n"
+}
+
+// recordedDesk records the tests of a commandModule, and returns its commit, the
+// map and a level file that says registration=on-call.
+func recordedDesk(t *testing.T, w *realWorkspace) (base, recorded, levels string) {
+	t.Helper()
+	base = w.git("rev-parse", "HEAD")
+	before := w.results()
+	if len(before) != 13 || slices.Contains(slices.Collect(maps.Values(before)), "fail") {
+		t.Fatalf("the tests end so before any change: %v", before)
+	}
+	levels = filepath.Join(w.dir, "levels.json")
+	if err := os.WriteFile(levels, []byte(`{"format": 1, "module": "libs", "mapCommit": "`+base+`", "levels": {"libs": {"registration": {"level": "on-call"}}}}`), 0o600); err != nil {
+		t.Fatalf("write the levels: %v", err)
+	}
+	return base, w.record(), levels
+}
+
+// brokenTests are the tests that fail in the workspace as it is.
+func brokenTests(w *realWorkspace) []string {
+	var broke []string
+	for test, ended := range w.results() {
+		if ended == "fail" {
+			broke = append(broke, test)
+		}
+	}
+	slices.Sort(broke)
+	return broke
+}
+
 // A new command reaches the tests that go through the commands, and of the
 // others a few that show that a program still starts. Each plan at
 // registration=on-call is held against the go command: a test that the change
@@ -122,25 +168,8 @@ func commandModule() map[string]string {
 func TestANewCommandRunsNoTestThatAsksForAnother(t *testing.T) {
 	t.Parallel()
 	w := newRealWorkspace(t, commandModule())
-	base := w.git("rev-parse", "HEAD")
-	before, recorded := w.results(), w.record()
-	if len(before) != 13 || slices.Contains(slices.Collect(maps.Values(before)), "fail") {
-		t.Fatalf("the tests end so before any change: %v", before)
-	}
-	levels := filepath.Join(w.dir, "levels.json")
-	if err := os.WriteFile(levels, []byte(`{"format": 1, "module": "libs", "mapCommit": "`+base+`", "levels": {"libs": {"registration": {"level": "on-call"}}}}`), 0o600); err != nil {
-		t.Fatalf("write the levels: %v", err)
-	}
-	registers := func(pkg, name, run string) string {
-		return "package " + pkg + "\n\nimport \"" + fixturePrefix + "libs/desk\"\n\nfunc init() { desk.Register(desk.Command{Name: \"" + name + "\", Run: " + run + "}) }\n"
-	}
+	base, recorded, levels := recordedDesk(t, w)
 	looks := []string{"libs/till TestList", "libs/till TestOpen", "libs/walk TestEach"}
-	var asks []string
-	for _, pkg := range []string{"shop", "till"} {
-		for at := range 5 {
-			asks = append(asks, fmt.Sprintf("libs/%s TestAsk%d", pkg, at))
-		}
-	}
 	for _, c := range []struct {
 		name   string
 		change map[string]string
@@ -151,23 +180,17 @@ func TestANewCommandRunsNoTestThatAsksForAnother(t *testing.T) {
 		alike  bool
 		picks  int
 	}{
-		{"a new command", map[string]string{"libs/orders/refund.go": registers("orders", "refund", "refund") + "\nfunc refund() int { return 3 }\n"}, []string{"libs/till TestList", "libs/till TestOpen"}, false, 9},
-		{"a new command that answers less than any other", map[string]string{"libs/orders/refund.go": registers("orders", "refund", "refund") + "\nfunc refund() int { return 0 }\n"}, looks, false, 9},
+		{"a new command", map[string]string{"libs/orders/refund.go": registering("orders", "refund", "refund") + "\nfunc refund() int { return 3 }\n"}, []string{"libs/till TestList", "libs/till TestOpen"}, false, 9},
+		{"a new command that answers less than any other", map[string]string{"libs/orders/refund.go": registering("orders", "refund", "refund") + "\nfunc refund() int { return 0 }\n"}, looks, false, 9},
 		{"a second command of an init function", map[string]string{"libs/orders/total.go": "package orders\n\nimport \"" + fixturePrefix + "libs/desk\"\n\nfunc init() {\n\tdesk.Register(desk.Command{Name: \"total\", Run: total})\n\tdesk.Register(desk.Command{Name: \"refund\", Run: total})\n}\n\nfunc total() int { return 2 }\n"}, []string{"libs/till TestList", "libs/till TestOpen"}, false, 9},
-		{"a package that nothing linked brings one", map[string]string{"libs/extra/extra.go": registers("extra", "extra", "func() int { return 0 }"), "libs/orders/orders.go": "package orders\n\nimport (\n\t\"" + fixturePrefix + "libs/desk\"\n\t_ \"" + fixturePrefix + "libs/extra\"\n)\n\nfunc init() { desk.Register(desk.Command{Name: \"order\", Run: order}) }\n\nfunc order() int { return 1 }\n"}, looks, false, 9},
-		{"a new command whose name is taken", map[string]string{"libs/orders/again.go": registers("orders", "order", "total")}, slices.Concat(asks, looks[:1], looks[2:]), true, 9},
-		{"a new command that runs nothing", map[string]string{"libs/orders/none.go": registers("orders", "none", "nil")}, slices.Concat(asks, looks[:1], looks[2:]), true, 9},
-		{"a command that answers something else", map[string]string{"libs/orders/orders.go": "package orders\n\nimport \"" + fixturePrefix + "libs/desk\"\n\nfunc init() { desk.Register(desk.Command{Name: \"order\", Run: total}) }\n"}, slices.Concat(asks, looks[2:]), false, 13},
+		{"a package that nothing linked brings one", map[string]string{"libs/extra/extra.go": registering("extra", "extra", "func() int { return 0 }"), "libs/orders/orders.go": "package orders\n\nimport (\n\t\"" + fixturePrefix + "libs/desk\"\n\t_ \"" + fixturePrefix + "libs/extra\"\n)\n\nfunc init() { desk.Register(desk.Command{Name: \"order\", Run: order}) }\n\nfunc order() int { return 1 }\n"}, looks, false, 9},
+		{"a new command whose name is taken", map[string]string{"libs/orders/again.go": registering("orders", "order", "total")}, slices.Concat(askingTests(), looks[:1], looks[2:]), true, 9},
+		{"a new command that runs nothing", map[string]string{"libs/orders/none.go": registering("orders", "none", "nil")}, slices.Concat(askingTests(), looks[:1], looks[2:]), true, 9},
+		{"a command that answers something else", map[string]string{"libs/orders/orders.go": "package orders\n\nimport \"" + fixturePrefix + "libs/desk\"\n\nfunc init() { desk.Register(desk.Command{Name: \"order\", Run: total}) }\n"}, slices.Concat(askingTests(), looks[2:]), false, 13},
 		{"a command that goes", map[string]string{"libs/orders/total.go": ""}, []string{"libs/till TestList"}, false, 13},
 	} {
 		w.commit(c.change)
-		var broke []string
-		for test, ended := range w.results() {
-			if ended == "fail" {
-				broke = append(broke, test)
-			}
-		}
-		slices.Sort(broke)
+		broke := brokenTests(w)
 		if want := slices.Sorted(slices.Values(c.breaks)); !slices.Equal(broke, want) {
 			t.Errorf("%s: the change breaks %q, want %q", c.name, broke, want)
 		}
@@ -195,5 +218,43 @@ func TestANewCommandRunsNoTestThatAsksForAnother(t *testing.T) {
 			t.Errorf("%s: at the widest levels the plan picks %q, want every test", c.name, wide)
 		}
 		w.git("reset", "-q", "--hard", base)
+	}
+}
+
+// A desk whose code does not keep what its setting says: the new command breaks
+// tests that ask for another or list them all, which the few picked at
+// registration=on-call would not be. The setting is refused, by the name of the
+// function that breaks it, and every test runs.
+func TestANewCommandOfADeskThatBreaksItsPromiseRunsEveryTest(t *testing.T) {
+	t.Parallel()
+	const stores = "\tcommands.list = append(commands.list, c)\n"
+	for _, c := range []struct {
+		name   string
+		edits  []string
+		change map[string]string
+		breaks []string
+		why    string
+	}{
+		// The go command starts the files of a package in the order of their
+		// names: the new one is the first.
+		{"the first of two commands of one name stays", []string{stores, "\tfor _, one := range commands.list {\n\t\tif one.Name == c.Name {\n\t\t\treturn\n\t\t}\n\t}\n" + stores},
+			map[string]string{"libs/orders/again.go": registering("orders", "order", "total")}, append(askingTests(), "libs/walk TestEach"), "its writer Register does more than store what it is handed"},
+		{"no enumerator is listed", []string{"[libs/desk/desk.go#Names]", "[]"},
+			map[string]string{"libs/orders/refund.go": registering("orders", "refund", "refund") + "\nfunc refund() int { return 0 }\n"}, []string{"libs/till TestList", "libs/till TestOpen", "libs/walk TestEach"}, "its entries are read by libs/desk/desk.go Names, which it lists neither as a reader nor as an enumerator"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w := newRealWorkspace(t, commandModule(c.edits...))
+			base, recorded, levels := recordedDesk(t, w)
+			w.commit(c.change)
+			broke := brokenTests(w)
+			if want := slices.Sorted(slices.Values(c.breaks)); !slices.Equal(broke, want) {
+				t.Errorf("the change breaks %q, want %q", broke, want)
+			}
+			plan := w.plan(recorded, base, "-levels", levels)
+			if len(plan.Picks) != 13 || slices.ContainsFunc(plan.Picks, func(pick testimpact.Pick) bool { return !strings.Contains(pick.Reason, c.why) }) {
+				t.Errorf("the plan picks %+v, want all 13 tests, each since %s", plan.Picks, c.why)
+			}
+		})
 	}
 }

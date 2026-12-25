@@ -44,10 +44,11 @@ type storeCode struct {
 	// known is set.
 	into  map[string]bool
 	known bool
-	// stored and touched keep the answers of stores and touches, and puts are
-	// the functions that store an entry, themselves or by another.
-	stored        map[string]string
-	touched, puts map[string]bool
+	// stored and touched keep the answers of stores and touches, puts are the
+	// functions that store an entry, themselves or by another, and giving those
+	// that hand on what they read (findGiving).
+	stored                map[string]string
+	touched, puts, giving map[string]bool
 }
 
 // storeFunc is a function of the package with the file that declares it, and
@@ -63,7 +64,7 @@ type storeFunc struct {
 func readStore(r Registry, files []parsedFile) (*storeCode, string) {
 	c := &storeCode{
 		registry: r, names: map[string]token.Token{}, mutexes: map[string]bool{}, funcs: map[string][]storeFunc{},
-		into: map[string]bool{}, stored: map[string]string{}, touched: map[string]bool{}, puts: map[string]bool{},
+		into: map[string]bool{}, stored: map[string]string{}, touched: map[string]bool{}, puts: map[string]bool{}, giving: map[string]bool{},
 	}
 	var shape, value ast.Expr
 	var of parsedFile
@@ -287,6 +288,7 @@ func (c *storeCode) refused() string {
 		}
 	}
 	c.known = true
+	c.findGiving()
 	var unlisted []string
 	for name, list := range c.funcs {
 		for _, fn := range list {
@@ -359,9 +361,9 @@ func (c *storeCode) touches(name string) bool {
 
 // touching is touches for one declaration: it names the registry as a whole,
 // or a part of it that the writers store into or that is not known, or calls a
-// method that comes there, or a function that returns what it reads there
-// (gives). A method that it names without a call, to hand it on, answers for
-// itself.
+// method that comes there, or a function that hands on what it reads there
+// (findGiving). A method that it names without a call, to hand it on, answers
+// for itself.
 func (c *storeCode) touching(fn storeFunc) bool {
 	if fn.decl.Body == nil {
 		return false
@@ -373,7 +375,7 @@ func (c *storeCode) touching(fn storeFunc) bool {
 		case *ast.CallExpr:
 			called[ast.Unparen(x.Fun)] = true
 			name, ok := generic(x.Fun).(*ast.Ident)
-			answer = answer || ok && ofPackage(fn, name) && slices.ContainsFunc(c.funcs[name.Name], c.gives)
+			answer = answer || ok && ofPackage(fn, name) && c.giving[name.Name]
 		case *ast.SelectorExpr:
 			selected[x.Sel] = true
 			if !c.root(fn, x.X) {
@@ -398,15 +400,29 @@ func (c *storeCode) touching(fn storeFunc) bool {
 	return answer
 }
 
-// gives reports whether a function of the package that is no method may return
-// entries: it is listed as a reader, names the registry and has a result that is
-// no error. The one that calls it comes to them as by a method of the registry.
-// The tests that executed an enumerator are picked whoever calls it.
+// findGiving finds the functions of the package that are no method and may
+// hand entries to who calls them: each is listed as a reader, comes to them
+// (touching), and has a result that is no error or takes what it could hand
+// something on by. Whoever calls one comes to them as by a method of the
+// registry, and may be such a function in its turn. The tests that executed an
+// enumerator are picked whoever calls it.
+func (c *storeCode) findGiving() {
+	for grown := true; grown; {
+		grown = false
+		for name, list := range c.funcs {
+			if !c.giving[name] && slices.ContainsFunc(list, c.gives) {
+				c.giving[name], grown = true, true
+				// Who calls it comes to the entries now.
+				clear(c.touched)
+			}
+		}
+	}
+}
+
+// gives is findGiving for one declaration.
 func (c *storeCode) gives(fn storeFunc) bool {
-	results := fn.decl.Type.Results
-	return fn.decl.Recv == nil && results != nil && slices.Contains(c.registry.Readers, FuncKey(fn.file.path, fn.decl.Name.Name)) &&
-		fn.decl.Body != nil && c.comes(fn, fn.decl.Body) &&
-		slices.ContainsFunc(results.List, func(result *ast.Field) bool { return types.ExprString(result.Type) != "error" })
+	return fn.decl.Recv == nil && slices.Contains(c.registry.Readers, FuncKey(fn.file.path, fn.decl.Name.Name)) &&
+		(returnsMore(fn.decl.Type) || takesMore(fn.decl.Type)) && c.touching(fn)
 }
 
 // stores says what a function of the package, by its name, does beside storing

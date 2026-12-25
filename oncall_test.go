@@ -320,18 +320,32 @@ func TestANewEntryThatMayActAsTheProgramStartsReachesTheReadersTests(t *testing.
 	const asked = "package i\n\nvar asked int\n\n"
 	for _, c := range []struct{ name, run, answers, more string }{
 		{"a function that makes a value", "answer", "package i\n\nfunc answer() int { return more(1) }\n\nfunc more(n int) int { return n + 1 }\n", ""},
-		{"it holds a function that names a variable", "answer", asked + "func answer() int {\n\tnext := func() int { asked++; return asked }\n\t_ = next\n\treturn 1\n}\n", ""},
+		{"what it adds names a variable once it is called", "answer", asked + "type route struct{ serve func() int }\n\nvar _ = route{}\n\nfunc answer() int {\n\tadd(route{serve: func() int { asked++; return asked }}, map[string]func() int{\"next\": next})\n\treturn 1\n}\n\nfunc next() int { return asked }\n\nfunc add(route, map[string]func() int) {}\n", ""},
+		{"it adds to what it makes", "answer", "package i\n\ntype list struct{ names []string }\n\nfunc answer() int {\n\tl := list{}\n\tl.names = append(l.names, \"total\")\n\tkeep(&l, map[string]int{})\n\treturn len(l.names)\n}\n\nfunc keep(l *list, places map[string]int) {\n\tl.names = append(l.names, \"refund\")\n\tplaces[\"refund\"] = 1\n}\n", ""},
+		{"a variable that holds a function", "reply", "package i\n\nvar reply = answer\n\nfunc answer() int { return 1 }\n", ""},
 		{"a variable of its own has the name", "answer", asked + "func answer() int {\n\tasked := 1\n\treturn asked\n}\n", ""},
 		{"it names a variable", "answer", asked + "func answer() int { return asked }\n", "answer names asked, a variable of its package"},
 		{"a function that it calls does", "answer", asked + "func answer() int { return next[int](1) }\n\nfunc next[T any](n T) int {\n\tasked++\n\treturn asked\n}\n", "answer calls next, which names asked, a variable of its package"},
 		{"a method that it calls does", "answer", asked + "type teller struct{}\n\nfunc (teller) tell() int { return asked }\n\nfunc answer() int { return teller{}.tell() }\n", "answer calls teller.tell, which names asked, a variable of its package"},
 		{"it starts a goroutine", "answer", "package i\n\nfunc answer() int {\n\tgo println()\n\treturn 1\n}\n", "answer starts a goroutine"},
+		{"a function that it runs at once does", "answer", asked + "func answer() int { return func() int { asked++; return asked }() }\n", "answer names asked, a variable of its package"},
+		{"a function that it holds does", "answer", asked + "func answer() int {\n\tnext := func() int { return asked }\n\treturn next()\n}\n", "answer names asked, a variable of its package"},
+		{"it defers one that does", "answer", asked + "func answer() int {\n\tdefer func() { asked++ }()\n\treturn 1\n}\n", "answer names asked, a variable of its package"},
+		{"it hands one that does to another", "answer", asked + "func answer() int { return run(func() int { return asked }) }\n\nfunc run(f func() int) int { return 1 }\n", "answer names asked, a variable of its package"},
+		{"it calls what a function of its package gives", "answer", "package i\n\nfunc answer() int {\n\tnext := made()\n\treturn next()\n}\n\nfunc made() func() int { return nil }\n", "answer calls next, a function that it is handed or holds"},
+		{"it calls a function in a field of what it is handed", "answer", "package i\n\ntype deps struct{ Go func() }\n\nfunc answer() int { return start(deps{}) }\n\nfunc start(d deps) int {\n\td.Go()\n\treturn 1\n}\n", "answer calls start, which calls d.Go, a function that it is handed"},
+		{"it changes what it is handed", "answer", "package i\n\ntype deps struct{ limit int }\n\nfunc answer() int { return start(&deps{}) }\n\nfunc start(d *deps) int {\n\td.limit = 9\n\treturn d.limit\n}\n", "answer calls start, which sets d.limit"},
+		{"it sends", "answer", "package i\n\nfunc answer() int {\n\ttold := make(chan int, 1)\n\ttold <- 1\n\treturn 1\n}\n", "answer sends to a channel"},
+		{"a variable that holds a function that does", "reply", asked + "var reply = answer\n\nfunc answer() int { return asked }\n", "answer, which the variable reply holds, names asked, a variable of its package"},
+		{"a variable that holds one that is written there", "reply", asked + "var reply = func() int { return asked }\n\nfunc answer() int { return 1 }\n", "the function that the variable reply holds names asked, a variable of its package"},
+		{"a variable that other code gives a function", "reply", "package i\n\nvar reply func() int\n\nfunc answer() int { return 1 }\n", "the variable reply holds what other code gives it"},
+		{"a variable of another package that holds what a call gives", "apart.Reply", "package i\n\nfunc answer() int { return 1 }\n", "the variable Reply holds what made() gives"},
 		{"a function that is written there", "func() int { return asked }", asked + "func answer() int { return 1 }\n", "its function names asked, a variable of its package"},
 		{"a function of another package", "apart.Apart", "package i\n\nfunc answer() int { return 1 }\n", "Apart names asked, a variable of its package"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			old := deskTree(map[string]string{commandFile: handing, "libs/i/i.go": c.answers, "libs/i/w.go": handed("order", "answer"), "libs/apart/apart.go": "package apart\n\nvar asked int\n\nfunc Apart() int { return asked }\n"})
+			old := deskTree(map[string]string{commandFile: handing, "libs/i/i.go": c.answers, "libs/i/w.go": handed("order", "answer"), "libs/apart/apart.go": "package apart\n\nvar asked int\n\nfunc Apart() int { return asked }\n\nvar Reply = made()\n\nfunc made() func() int { return Apart }\n"})
 			updated := maps.Clone(old)
 			updated["libs/i/v.go"] = handed("total", c.run)
 			want, why := newCommand, "the cheapest test of its binary, which links the package libs/i: the init function of libs/i/v.go, new or changed, runs when the binary starts, and a failure there fails every test of the binary alike"
@@ -418,6 +432,11 @@ func TestASettingThatTheRegistrysCodeDoesNotKeepIsRefusedByName(t *testing.T) {
 		{"a writer looks up another key", keyed("\tif _, taken := byName.m[c.Name+\"s\"]; taken {\n\t\tpanic(c.Name)\n\t}\n\tbyName.m[c.Name] = c\n"), nil, onKeys, "without a look that ends where the key is taken"},
 		{"a writer changes the key after the look", keyed("\tname := c.Name\n\tif _, taken := byName.m[name]; taken {\n\t\tpanic(name)\n\t}\n\tname = \"all\"\n\tbyName.m[name] = c\n"), nil, onKeys, "without a look that ends where the key is taken"},
 		{"a writer looks only sometimes", keyed("\tif c.Run != nil {\n\t\tif _, taken := byName.m[c.Name]; taken {\n\t\t\tpanic(c.Name)\n\t\t}\n\t}\n\tbyName.m[c.Name] = c\n"), nil, onKeys, "without a look that ends where the key is taken"},
+		{"a writer keeps the first of two entries", keyed("\tif _, taken := byName.m[c.Name]; taken {\n\t\treturn\n\t}\n\tbyName.m[c.Name] = c\n"), nil, onKeys, more + "returns, and does not fail, by what byName holds: of two entries of one name the first stays, and that may be the new one"},
+		{"a writer keeps the first of two that a loop finds", adds("for _, e := range l.entries {\n\t\tif e.Name == c.Name {\n\t\t\treturn\n\t\t}\n\t}\n\t" + append_), nil, nil, more + "calls commands.add, which returns, and does not fail, by what commands holds"},
+		{"a writer stores where a name it kept is free", adds("free := true\n\tfor _, e := range l.entries {\n\t\tfree = free && e.Name != c.Name\n\t}\n\tif free {\n\t\t" + append_ + "\t}\n"), nil, nil, more + "calls commands.add, which stores into l.entries only where what commands holds allows it: of two entries of one name the first stays"},
+		{"a writer calls the one that stores only sometimes", writer("\tif len(commands.entries) < 9 {\n\t\tcommands.add(c, callerFile())\n\t}\n"), nil, nil, more + "calls commands.add only where what commands holds allows it"},
+		{"a writer numbers the entries", adds("l.entries = append(l.entries, entry{Command: c, file: fmt.Sprint(len(l.entries))})\n"), nil, nil, more + "calls commands.add, which stores into l.entries with what commands holds, which a new entry changes for those after it"},
 		{"a writer hands the entries out", []string{register, "func Register(c Command) []entry {\n\tcommands.add(c, callerFile())\n\treturn commands.entries\n}"}, nil, nil, more + "returns a value, which may say what commands holds"},
 		{"a writer puts a function away that reads the entries", writer("\tcommands.add(Command{Name: c.Name, Run: func() int { return len(commands.entries) }}, callerFile())\n"), nil, nil, more + "makes a function that names commands"},
 		{"a writer says whether the name was free", of([]string{register, "func Register(c Command) bool {\n\tif _, taken := byName[c.Name]; taken {\n\t\treturn false\n\t}\n\tbyName[c.Name] = c\n\treturn true\n}"}, "var byName = map[string]Command{}"), nil, onKeys, more + "returns a value, which may say what byName holds"},
@@ -426,9 +445,17 @@ func TestASettingThatTheRegistrysCodeDoesNotKeepIsRefusedByName(t *testing.T) {
 		{"writers that call each other", of(writer("\tagain(c)\n"), "func again(c Command) {\n\tcommands.add(c, \"\")\n\tif c.Name == \"\" {\n\t\tRegister(c)\n\t}\n}"), nil, nil, more + "calls again, which calls Register, which calls itself"},
 		{"a function that is not listed reads the variable", nil, map[string]string{"libs/desk/count.go": "package desk\n\nfunc Count() int { return len(commands.entries) }\n"}, nil, "its entries are read by libs/desk/count.go Count, which it lists neither as a reader nor as an enumerator"},
 		{"functions that are not listed call a reader", nil, map[string]string{"libs/desk/count.go": "package desk\n\nfunc Count() int { return len(commands.all()) }\n\nfunc (l *commandList) first() string { return l.all()[0].Name }\n"}, nil, "its entries are read by libs/desk/count.go Count, libs/desk/count.go commandList.first, which it lists"},
+		{"a function that is not listed calls one that hands the entries on", nil, map[string]string{"libs/desk/count.go": "package desk\n\nfunc list() []entry { return commands.all() }\n\nfunc sorted() []entry { return list() }\n\nfunc Count() int { return len(sorted()) }\n"}, func(r *testimpact.Registry) {
+			r.Readers = append(r.Readers, "libs/desk/count.go#list", "libs/desk/count.go#sorted")
+		}, "its entries are read by libs/desk/count.go Count, which it lists"},
+		{"a function that is not listed is told each entry", nil, map[string]string{"libs/desk/count.go": "package desk\n\nfunc each(tell func(entry)) {\n\tfor _, e := range commands.all() {\n\t\ttell(e)\n\t}\n}\n\nfunc Count() (n int) {\n\teach(func(entry) { n++ })\n\treturn n\n}\n"}, func(r *testimpact.Registry) {
+			r.Readers = append(r.Readers, "libs/desk/count.go#each")
+		}, "its entries are read by libs/desk/count.go Count, which it lists"},
 		{"a function takes the variable by another name", nil, map[string]string{"libs/desk/count.go": "package desk\n\nfunc Count() int {\n\tlist := &commands\n\treturn len(list.entries)\n}\n"}, nil, "its entries are read by libs/desk/count.go Count, which it lists"},
 		{"an init function reads the entries", nil, map[string]string{"libs/desk/count.go": "package desk\n\nvar counted int\n\nfunc init() { counted = len(commands.entries) }\n", "libs/desk/kinds.go": "package desk\n\nfunc init() { println() }\n"}, nil, "its entries are read by libs/desk/count.go init, which it lists"},
 		{"an initialiser names the variable", nil, map[string]string{"libs/desk/count.go": "package desk\n\nvar every = commands.all\n"}, nil, "the initialiser of every in libs/desk/count.go names the variable"},
+		{"another variable holds the entries too", []string{"var commands commandList", "var every commandList\n\nvar commands = &every"}, nil, nil, "its initialiser names every, by which code may come to the entries as well"},
+		{"a function that makes the registry keeps it", []string{"var commands commandList", "var every *commandList\n\nfunc made() *commandList {\n\tevery = &commandList{}\n\treturn every\n}\n\nvar commands = made()"}, nil, nil, "its initialiser names every, by which code may come to the entries as well"},
 		{"a link directive", nil, map[string]string{"libs/desk/link.go": "package desk\n\nimport _ \"unsafe\"\n\n//go:linkname now runtime.nanotime\nfunc now() int64\n"}, nil, "libs/desk/link.go of the package has a //go:linkname directive"},
 		{"a file that does not parse", nil, map[string]string{"libs/desk/half.go": "package desk\n\nfunc {\n"}, nil, "libs/desk/half.go of its package does not parse"},
 		{"a variable the package does not declare", nil, nil, func(r *testimpact.Registry) { r.Var = "orders" }, "its package declares the variable 0 times"},
@@ -472,7 +499,11 @@ func TestARegistryThatOnlyStoresKeepsItsSetting(t *testing.T) {
 	}{
 		{"a duplicate that a loop finds", []string{"l.entries = append(", "for _, e := range l.entries {\n\t\tif e.Name == c.Name {\n\t\t\tpanic(fmt.Sprintf(\"%s registers %s again\", file, c.Name))\n\t\t}\n\t}\n\tl.entries = append("}, nil, nil},
 		{"a map whose key is looked up", slices.Concat(writer("\tif _, taken := byName[c.Name]; taken || c.Name == \"\" {\n\t\tpanic(\"taken: \" + c.Name)\n\t}\n\tbyName[c.Name] = c\n", entriesOf+"var byName = map[string]Command{}"), reads), nil, with},
-		{"a look in a statement of its own", slices.Concat(writer("\tregisterMu.Lock()\n\tdefer registerMu.Unlock()\n\tname := c.Name\n\t_, taken := byName[name]\n\tif taken {\n\t\treturn\n\t}\n\tbyName[name] = Command{Name: name, Run: c.Run}\n", entriesOf+"var (\n\tregisterMu sync.RWMutex\n\tbyName     = make(map[string]Command)\n)"), reads), nil, with},
+		{"a look in a statement of its own", slices.Concat(writer("\tregisterMu.Lock()\n\tdefer registerMu.Unlock()\n\tname := c.Name\n\t_, taken := byName[name]\n\tif taken {\n\t\tpanic(name)\n\t}\n\tbyName[name] = Command{Name: name, Run: c.Run}\n", entriesOf+"var (\n\tregisterMu sync.RWMutex\n\tbyName     = make(map[string]Command)\n)"), reads), nil, with},
+		{"a writer that ends by what it is handed", writer("\tif c.Run == nil {\n\t\treturn\n\t}\n\tcommands.add(c, callerFile())\n", ""), nil, nil},
+		{"a function that hands nothing on ends the chain", nil, map[string]string{"libs/desk/count.go": "package desk\n\nfunc checked() error {\n\t_, err := Open()\n\treturn err\n}\n\nfunc Ready() bool { return checked() == nil }\n"}, func(r *testimpact.Registry) {
+			r.Enumerators = append(r.Enumerators, "libs/desk/count.go#checked")
+		}},
 		{"lists under a key", slices.Concat(writer("\tbyName[c.Name] = append(byName[c.Name], c)\n", "func entriesOf(m map[string][]Command) []entry { return nil }\n\nvar byName = map[string][]Command{}"), reads), nil, with},
 		{"a mutex that the type embeds, by a pointer that a function makes", []string{"mu        sync.Mutex\n", "sync.Mutex\n", "var commands commandList", "func newList() *commandList { return &commandList{} }\n\nvar commands = newList()",
 			"l.mu.Lock()\n\tdefer l.mu.Unlock()\n\tl.entries = ", "l.Lock()\n\tdefer l.Unlock()\n\tl.entries = ", "l.mu.Lock()\n\tdefer l.mu.Unlock()\n\treturn", "l.Lock()\n\tdefer l.Unlock()\n\treturn"}, nil, nil},
@@ -498,9 +529,13 @@ func TestARegistryThatOnlyStoresKeepsItsSetting(t *testing.T) {
 	}
 }
 
+// ownShop is the test file of libs/shop in ownTests.
+const ownShop = "package shop_test\n\nimport (\n\t\"context\"\n\t\"testing\"\n\n\t\"example.com/repo/libs/desk\"\n)\n\nfunc TestCheck(t *testing.T) { desk.Check(context.Background(), 1) }\n\nfunc TestOpen(t *testing.T) { desk.Open() }\n\nfunc TestSell(t *testing.T) { desk.Serve(\"order\") }\n\nfunc TestShow(t *testing.T) { desk.Serve(\"kinds\") }\n"
+
 // ownTests is a module whose tests lie beside the desk: libs/desk and libs/shop,
 // whose binaries both link the file that registers the new command. Serve runs
-// the command it is asked for, after Check, a reader that hands nothing on.
+// the command it is asked for, after two readers that hand nothing on: Check, and
+// fill, which keeps what Open returns.
 //
 //	libs/desk TestCheap     1 ms: comes to no command
 //	libs/desk TestCheck    25 ms: its code calls Check
@@ -514,14 +549,14 @@ func TestARegistryThatOnlyStoresKeepsItsSetting(t *testing.T) {
 //	libs/shop TestShow     30 ms: serves a command
 func ownTests(t *testing.T, more map[string]string) testimpact.Input {
 	t.Helper()
-	const check = "libs/desk/serve.go#Check"
+	const check, fill = "libs/desk/serve.go#Check", "libs/desk/serve.go#fill"
 	open := commandOpen
 	for _, receiver := range []string{"Desk", "table"} {
 		if strings.Contains(more[commandFile], "func ("+receiver+") Open(") {
 			open = commandFile + "#" + receiver + ".Open"
 		}
 	}
-	served := []string{commandAll, open, check, "libs/desk/serve.go#Serve"}
+	served := []string{commandAll, open, check, fill, "libs/desk/serve.go#Serve"}
 	m := testimpact.Build("c0", "libs", nil, []testimpact.Recorded{
 		passedTest("libs/desk", "TestCheap", 1, []string{"libs/desk/kinds.go#init"}),
 		passedTest("libs/desk", "TestCheck", 25, []string{commandAll, check}),
@@ -540,17 +575,17 @@ func ownTests(t *testing.T, more map[string]string) testimpact.Input {
 		commandFile:          deskSource,
 		"libs/desk/kinds.go": "package desk\n\nfunc init() { Register(Command{Name: \"kinds\"}) }\n",
 		"libs/desk/serve.go": "package desk\n\nimport \"context\"\n\nfunc Check(_ context.Context, max int) error {\n\tfor range commands.all() {\n\t}\n\treturn nil\n}\n\n" +
-			"func Serve(name string) int {\n\t_ = Check(context.Background(), 9)\n\ttable, _ := Open()\n\treturn table[name].Run()\n}\n",
+			"var table map[string]Command\n\nfunc fill() (err error) {\n\ttable, err = Open()\n\treturn err\n}\n\nfunc Serve(name string) int {\n\t_, _ = Check(context.Background(), 9), fill()\n\treturn table[name].Run()\n}\n",
 		"libs/desk/desk_test.go": "package desk\n\nimport (\n\t\"context\"\n\t\"testing\"\n)\n\nfunc held(name string) bool {\n\tfor _, e := range commands.all() {\n\t\tif e.Name == name {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n\n" +
 			"func TestCheap(t *testing.T) {}\n\nfunc TestCheck(t *testing.T) { Check(context.Background(), 1) }\n\nfunc TestEntries(t *testing.T) {\n\tif len(commands.entries) != 1 {\n\t\tt.Fatal()\n\t}\n}\n\nfunc TestHeld(t *testing.T) {\n\tif held(\"total\") {\n\t\tt.Fatal()\n\t}\n}\n\n" +
 			"func TestOrder(t *testing.T) { Serve(\"order\") }\n\nfunc TestTotal(t *testing.T) { Serve(\"kinds\") }\n",
-		"libs/shop/shop_test.go": "package shop_test\n\nimport (\n\t\"context\"\n\t\"testing\"\n\n\t\"example.com/repo/libs/desk\"\n)\n\nfunc TestCheck(t *testing.T) { desk.Check(context.Background(), 1) }\n\nfunc TestOpen(t *testing.T) { desk.Open() }\n\nfunc TestSell(t *testing.T) { desk.Serve(\"order\") }\n\nfunc TestShow(t *testing.T) { desk.Serve(\"kinds\") }\n",
+		"libs/shop/shop_test.go": ownShop,
 	}
 	maps.Copy(old, more)
 	updated := maps.Clone(old)
 	updated["libs/desk/total.go"] = "package desk\n\nfunc init() { Register(Command{Name: \"total\"}) }\n"
 	in := testimpact.Input{Config: deskConfig(t), Map: m, Tests: testsOf(m), Source: source{old: old, updated: updated}, Changes: changesBetween(old, updated)}
-	in.Config.Registries[0].Readers = []string{commandAll, open, check}
+	in.Config.Registries[0].Readers = []string{commandAll, open, check, fill}
 	return onCall(in)
 }
 
@@ -570,7 +605,7 @@ func TestATestWhoseOwnCodeLooksAtTheEntriesIsReached(t *testing.T) {
 	}
 	// The desk's own tests may see what a reader leaves behind, another
 	// package's what it hands on.
-	const serve = "package desk\n\nfunc Check(CHECK {\n\tfor range commands.all() {\n\t}\n\treturn nil\n}\n\nfunc Serve(name string) int {\n\ttable, _ := Open()\n\treturn table[name].Run()\n}\n"
+	const serve = "package desk\n\nvar table map[string]Command\n\nfunc Check(CHECK {\n\tfor range commands.all() {\n\t}\n\treturn nil\n}\n\nfunc fill() (err error) {\n\ttable, err = Open()\n\treturn err\n}\n\nfunc Serve(name string) int {\n\t_ = fill()\n\treturn table[name].Run()\n}\n"
 	check := func(as string) map[string]string {
 		return map[string]string{"libs/desk/serve.go": strings.Replace(serve, "CHECK", as, 1)}
 	}
@@ -584,7 +619,7 @@ func TestATestWhoseOwnCodeLooksAtTheEntriesIsReached(t *testing.T) {
 	method := func(of, results string) map[string]string {
 		files := shop("_ ", "desked().Open(nil)")
 		files[commandFile] = strings.NewReplacer("func Open() (map[string]Command, error)", "type "+of+" struct{}\n\nfunc ("+of+") Open(each func(Command)) "+results, "nil, fmt", "fmt", "return table, nil", "return nil").Replace(deskSource)
-		files["libs/desk/serve.go"] = "package desk\n\nfunc Check() error { return nil }\n\nfunc Serve(name string) int {\n\t" + of + "{}.Open(nil)\n\treturn 0\n}\n"
+		files["libs/desk/serve.go"] = "package desk\n\nfunc Check() error { return nil }\n\nfunc fill() error {\n\t" + of + "{}.Open(nil)\n\treturn nil\n}\n\nfunc Serve(name string) int {\n\t_ = fill()\n\treturn 0\n}\n"
 		return files
 	}
 	for _, c := range []struct {
@@ -609,6 +644,12 @@ func TestATestWhoseOwnCodeLooksAtTheEntriesIsReached(t *testing.T) {
 			func(r *testimpact.Registry) { r.Enumerators = append(r.Enumerators, "libs/desk/list_test.go#read") },
 			but("", "libs/desk TestTotal"), map[string]string{"libs/desk TestTotal": "its test code names read of libs/desk/list_test.go, which goes through the entries of commands" + into},
 		},
+		{
+			"a test that registers an entry itself", map[string]string{"libs/shop/own_test.go": "package shop_test\n\nimport \"example.com/repo/libs/desk\"\n\nfunc own(name string) { desk.Register(desk.Command{Name: name}) }\n", "libs/shop/shop_test.go": strings.Replace(ownShop, "{ desk.Serve(\"kinds\") }", "{ own(\"total\") }", 1)},
+			nil, but("", "libs/shop TestShow"), map[string]string{"libs/shop TestShow": "its test code names Register, by which it may register an entry of the same name in commands" + into},
+		},
+		// Whether one of them has the new one's name every test of the binary shows.
+		{"test files that register as the test process starts", map[string]string{"libs/shop/own_test.go": "package shop_test\n\nimport \"example.com/repo/libs/desk\"\n\nfunc init() { desk.Register(desk.Command{Name: \"own\"}) }\n", "libs/desk/own_test.go": "package desk\n\nfunc init() { Register(Command{Name: \"own\"}) }\n"}, nil, but(""), nil},
 		// By the record TestCheck opens no desk, whatever names Open for it.
 		{
 			"what looks at them as the test process starts", map[string]string{"libs/shop/main_test.go": "package shop_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/repo/libs/desk\"\n)\n\nfunc TestMain(m *testing.M) {\n\tdesk.Open()\n\tm.Run()\n}\n"},

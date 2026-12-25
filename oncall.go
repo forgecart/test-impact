@@ -261,10 +261,21 @@ func (s *selection) handsOut(file, fn string) bool {
 		return true
 	}
 	of := parsed.Decls[at].(*ast.FuncDecl).Type
+	return returnsMore(of) || ast.IsExported(fn) && takesMore(of)
+}
+
+// returnsMore reports whether a function has a result that is no error.
+func returnsMore(of *ast.FuncType) bool {
 	return of.Results != nil && slices.ContainsFunc(of.Results.List, func(result *ast.Field) bool {
 		name, ok := result.Type.(*ast.Ident)
 		return !ok || name.Name != "error"
-	}) || ast.IsExported(fn) && slices.ContainsFunc(of.Params.List, func(param *ast.Field) bool {
+	})
+}
+
+// takesMore reports whether a function takes what it could hand something on
+// by: anything but a context and values of the basic types.
+func takesMore(of *ast.FuncType) bool {
+	return slices.ContainsFunc(of.Params.List, func(param *ast.Field) bool {
 		return !basicType(param.Type) && types.ExprString(param.Type) != "context.Context"
 	})
 }

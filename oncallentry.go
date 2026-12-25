@@ -123,7 +123,7 @@ func (s *selection) startsMore(dir string, file *ast.File, stmt ast.Stmt) string
 	w := entryWalk{s: s, seen: map[string]bool{}}
 	why := ""
 	for _, arg := range stmt.(*ast.ExprStmt).X.(*ast.CallExpr).Args {
-		why = cmp.Or(why, w.value(dir, file, arg))
+		why = cmp.Or(why, w.value(dir, file, arg, ""))
 	}
 	return why
 }
@@ -131,43 +131,47 @@ func (s *selection) startsMore(dir string, file *ast.File, stmt ast.Stmt) string
 // value reads what is handed to a writer in a file of the package in dir, where
 // it is a function: a literal, or by its name one of the package or of another of
 // the workspace. A variable stands for its initialiser, and holds any function
-// where that is a call, an element or nothing.
-func (w entryWalk) value(dir string, file *ast.File, e ast.Expr) string {
-	name := ""
+// where that is a call, an element or nothing. held is the variable that e is the
+// initialiser of, "" for what is handed itself.
+func (w entryWalk) value(dir string, file *ast.File, e ast.Expr, held string) string {
+	name, gives := "", "what "+types.ExprString(e)+" gives"
+	of, by := "its function ", " "
+	if held != "" {
+		gives = "the variable " + held + " holds " + gives
+		of, by = "the function that the variable "+held+" holds ", ", which the variable "+held+" holds, "
+	}
 	switch x := ast.Unparen(e).(type) {
 	case *ast.FuncLit:
 		if does := w.body(dir, file, x.Body); does != "" {
-			return "its function " + does
+			return of + does
 		}
 	case *ast.Ident:
 		name = x.Name
 	case *ast.SelectorExpr:
-		of, ok := x.X.(*ast.Ident)
+		q, ok := x.X.(*ast.Ident)
 		if !ok {
-			return "what " + types.ExprString(e) + " gives"
+			return gives
 		}
-		if inner, ok := w.imported(dir, file, of.Name); ok {
+		if inner, ok := w.imported(dir, file, q.Name); ok {
 			dir, name = inner, x.Sel.Name
-		} else if importNamed(file.Imports, of.Name) == "" {
-			return "what " + types.ExprString(e) + " gives"
+		} else if importNamed(file.Imports, q.Name) == "" {
+			return gives
 		}
 	case *ast.CallExpr, *ast.IndexExpr, *ast.StarExpr, *ast.TypeAssertExpr:
-		return "what " + types.ExprString(e) + " gives"
+		return gives
 	}
 	if name == "" {
 		return ""
 	}
-	why := w.function(dir, name, " ")
+	why := w.function(dir, name, by)
 	if key := dir + " var " + name; !w.seen[key] {
 		w.seen[key] = true
 		for _, v := range w.s.entryCodeOf(dir).vars[name] {
-			does := "what other code gives it"
-			if v.value != nil {
-				does = w.value(dir, v.file, v.value)
+			if v.value == nil {
+				why = cmp.Or(why, "the variable "+name+" holds what other code gives it")
+				continue
 			}
-			if does != "" {
-				why = cmp.Or(why, "the variable "+name+" holds "+does)
-			}
+			why = cmp.Or(why, w.value(dir, v.file, v.value, name))
 		}
 	}
 	return why
