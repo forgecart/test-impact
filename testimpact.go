@@ -176,6 +176,11 @@
 //   - it reads the descriptor of a changed .proto file: its test function,
 //     or a declaration of the test files that it references, names the
 //     variable the generated code declares for it;
+//   - it executed, or its test files hold, code that has what a changed .proto
+//     file declares at hand, by the registry of descriptors or by the file's, and
+//     asks for what changed; or it opened a file that may be generated from it;
+//     or it is the cheapest test of a binary with a type written by hand that
+//     serves a service and lacks the method of a new rpc (protohand.go);
 //   - it executed a function that names a type which gained an exported
 //     method, as after any change of the type, where code that was there may
 //     see the method: an interface type or a lookup by reflection has its
@@ -479,14 +484,16 @@ type Map struct {
 }
 
 // CoverVersion is the version of what the recorder records of a test's
-// coverage (Map.CoverVersion) this selector writes: 2, what the test's
+// coverage (Map.CoverVersion) this selector writes: 3, what the test's
 // process executed and what the processes of the test's binary it started
-// did, however each ended; at version 1, of those processes only what the
-// ones that called os.Exit wrote out. A recording at another version than
+// did, however each ended, and in Test.Read what was opened below a directory of
+// generated code; at version 2 nothing of that but the outermost of these
+// directories, where the test listed it; at version 1, of those processes only
+// what the ones that called os.Exit wrote out. A recording at another version than
 // the map before's can show a test executing more than it was seen to
 // before without the test doing anything else: Carry does not read that as
 // a function the test executes only sometimes.
-const CoverVersion = 2
+const CoverVersion = 3
 
 // HolderVersion is the version of a holder's record (Holder.Version) this
 // selector writes and reads: 1, what the holder executed when it was last
@@ -550,7 +557,9 @@ type Test struct {
 	// the function). Empty where it is known of none.
 	Seen []int `json:"seen,omitempty"`
 	// Read are the tracked files it opened, and the directories it opened,
-	// each of those with a closing slash; sorted. A test recorded beside
+	// each of those with a closing slash; sorted. A file that a build put into
+	// a directory of generated code (generated.dirs) is not tracked, and "*"
+	// stands in the place of its name. A test recorded beside
 	// other tests also holds here what they opened while it ran: no notice
 	// of an open names the process that made it (cmd/testimpact,
 	// ledger.go), so Read never lacks an open of the test and may hold
@@ -2136,6 +2145,8 @@ func (ix *index) opened(at int, file string) string {
 	what := file
 	if strings.HasSuffix(file, "/") {
 		what = "the directory " + file
+	} else if dir, some := strings.CutSuffix(file, "*"); some {
+		what = "a generated file of " + dir
 	}
 	if slices.Contains(ix.m.Tests[at].ReadBeside, file) {
 		return "ran beside other tests while " + what + " was opened, by it or by one of them"

@@ -6,6 +6,8 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"io/fs"
+	"maps"
 	"path"
 	"path/filepath"
 	"syscall"
@@ -29,19 +31,23 @@ type watcher struct {
 	fd      int
 	dirs    map[int32]string
 	tracked map[string]bool
+	// generated are those of dirs that hold generated code.
+	generated map[string]bool
 }
 
 // overflow is the notice the kernel leaves when its queue was full and
 // notices were dropped (IN_Q_OVERFLOW).
 const overflow = 0x4000
 
-// newWatcher watches every directory under root that holds a tracked file.
-func newWatcher(root string, tracked []string) (*watcher, error) {
+// newWatcher watches every directory under root that holds a tracked file, and
+// where one of the names of generated stands in such a one, a directory of
+// generated code (generated.dirs), that and all below it.
+func newWatcher(root string, tracked, generated []string) (*watcher, error) {
 	fd, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)
 	if err != nil {
 		return nil, fail.Wrap(err, codeWatch, "start watching the repository's files (inotify)")
 	}
-	w := &watcher{fd: fd, dirs: map[int32]string{}, tracked: map[string]bool{}}
+	w := &watcher{fd: fd, dirs: map[int32]string{}, tracked: map[string]bool{}, generated: map[string]bool{}}
 	dirs := map[string]bool{}
 	for _, file := range tracked {
 		w.tracked[file] = true
@@ -50,6 +56,18 @@ func newWatcher(root string, tracked []string) (*watcher, error) {
 		}
 	}
 	dirs["."] = true
+	for dir := range dirs {
+		for _, name := range generated {
+			// What is not there, or cannot be read, holds nothing to watch.
+			_ = filepath.WalkDir(filepath.Join(root, filepath.FromSlash(dir), name), func(at string, entry fs.DirEntry, err error) error {
+				if below, _ := filepath.Rel(root, at); err == nil && entry.IsDir() {
+					w.generated[filepath.ToSlash(below)] = true
+				}
+				return nil
+			})
+		}
+	}
+	maps.Copy(dirs, w.generated)
 	for dir := range dirs {
 		wd, err := syscall.InotifyAddWatch(fd, filepath.Join(root, filepath.FromSlash(dir)), syscall.IN_OPEN)
 		if err != nil {
@@ -63,9 +81,11 @@ func newWatcher(root string, tracked []string) (*watcher, error) {
 
 // drain reads the kernel's queue to its end, in the order the kernel
 // queued the notices: opened is called for each tracked file and each
-// directory (with a closing slash) that was opened since the last call,
-// lost when the kernel says it dropped notices. The kernel folds an opening
-// into the one before it when both are of one file and the first is unread.
+// directory (with a closing slash) that was opened since the last call, and
+// with a "*" in the place of its name for each file that a build put into a
+// directory of generated code; lost when the kernel says it dropped notices. The
+// kernel folds an opening into the one before it when both are of one file and
+// the first is unread.
 func (w *watcher) drain(opened func(file string), lost func()) {
 	buf := make([]byte, 1<<16)
 	for {
@@ -99,6 +119,8 @@ func (w *watcher) drain(opened func(file string), lost func()) {
 				}
 			case w.tracked[file]:
 				opened(file)
+			case w.generated[dir]:
+				opened(dir + "/*")
 			}
 		}
 	}

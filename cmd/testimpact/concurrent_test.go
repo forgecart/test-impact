@@ -816,7 +816,7 @@ func TestAProfileCutShortOpensThePoolForNoOtherTest(t *testing.T) {
 // was over before the other began.
 func TestATestThatHasEndedLeavesBeforeTheNextBegins(t *testing.T) {
 	t.Parallel()
-	watch, err := newWatcher(t.TempDir(), nil)
+	watch, err := newWatcher(t.TempDir(), nil, nil)
 	if err != nil {
 		t.Fatalf("watch a directory: %v", err)
 	}

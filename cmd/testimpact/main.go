@@ -2691,7 +2691,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	}
 	// Read before the repository is watched, as what the kit copies is.
 	methods := r.methods(splitZero(tracked))
-	watch, err := newWatcher(abs, splitZero(tracked))
+	watch, err := newWatcher(abs, splitZero(tracked), cfg.Generated.Dirs)
 	if err != nil {
 		return err
 	}

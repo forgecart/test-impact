@@ -730,7 +730,7 @@ Generated code and what it is generated from.
 
 - `dirs`: a package with one of these path elements, such as `gen`, is generated code that the tree under test does not hold.
   `plan` then assumes it may act when a process starts.
-  Generated code must be in place before `record`.
+  Generated code must be in place before `record`. The recording watches these directories, where they stand in one that holds a tracked file: the record of a test that opened a file there, itself or by the go command, says in which (`gen/shop/v1/*`).
 - `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file code is generated from always counts.
   When a module version moves in the same change, such a file makes the plan full: code generated from it may link a module no recording has seen.
 
@@ -747,7 +747,9 @@ Generated code and what it is generated from.
 - the tests that executed the code generated for a message, an enum or a service that changed, came or went, or for what holds one, directly or through others, in this file or in one that imports it: a message by a field, a `oneof`, a map or a declaration within it, an rpc by its request or its response, and either by the text of an option that names it, as a rule of a validator does (`this != shop.v1.Way.WAY_SEA`);
 - the tests that name the variable the generated code declares for the file's descriptor, directly or through a helper of their test files;
 - of the other tests that executed code generated from the file, or from another `.proto` file that the change touches (the package its `go_package` names, the registration every process runs left out), and of the others of a package with such a helper, those that can meet what changed without executing its code;
-- one test more where code may not compile and none runs that would show it: one that links the generated code; and one of each package of which a test executed code of the file, where something of the file went or is another, or a service has other rpcs.
+- of the tests that executed none of the code generated from the file, those that have what it declares at hand and can meet by that what changed, and those that opened what is generated from it (both below);
+- one test more where code may not compile and none runs that would show it: one that links the generated code; one of each package of which a test executed code of the file, where something of the file went or is another, or a service has other rpcs; and one of each binary that holds a type written by hand which served one of its services, or stood in for it in a test, and lacks a method since an rpc came, or takes or returns another message.
+  Such a type is told by its methods: it has one for each rpc that the service had, by itself or with what it embeds, and does not embed a type or an interface that was generated for the service.
 
 A test can meet what changed without executing its code where it executed a function, or its test files hold one, that
 
@@ -761,10 +763,24 @@ A test can meet what changed without executing its code where it executed a func
 
 and where it opened a `go.mod` file, a file or a directory the tree does not hold, or executed generated code the plan cannot read.
 
+A test that executed none of the code generated from the file holds no message of it. Yet a process that links the generated package has all that the file declares from its start on. So where its binary links that package, such a test is asked the same if it executed a function, or its test files hold one, that
+
+- lists or counts what the registry of descriptors holds (`protoregistry.GlobalFiles.RangeFiles`);
+- names the variable of the file's descriptor, or of that of a file that imports it, or gRPC's description of one of its services (`OrderService_ServiceDesc`);
+- has the full name of what changed in a text (`shop.v1.OrderService`), a call's path only where its rpc changed, or the name of the file;
+- asks a message for the file it stands in (`ParentFile`), where the test executed code generated from one that imports the changed file.
+
+And a test runs that read as a file what may be generated from the changed one. By its record it
+
+- opened a file in the directory of its Go code, in one below that or in one above it, as the go command does to build a program that uses the code, whatever started it;
+- did so in another directory of generated code (`dirs`) that is not known to hold the code of other `.proto` files or of typed queries: a published set of descriptors, say;
+- listed such a directory, where the file is judged as a whole or a message, an enum or a service came or went, for which a generator may write a file of its own; or for any change of what the file declares, where the test was recorded by a version that did not watch the files of these directories;
+- executed a package that embeds a file of such a directory.
+
 All of this is read off the test's record. Where a landing since the map's commit changed the code that the test runs, the test may come to what changed through a function that its record does not hold.
 So where one of these tests has such a record, it runs too, unless the level is `stale=came` ([levels](levels.md)).
 
-A change of comments and spacing picks only the tests that read files: those that opened the `.proto` file, and of those that executed code generated from it the ones that opened a file the tree does not hold, or executed or used what another generator wrote, which may copy a comment into a text.
+A change of comments and spacing picks only the tests that read files: those that opened the `.proto` file, or by their record a file that may be generated from it, and of those that executed code generated from it the ones that opened a file the tree does not hold, or executed or used what another generator wrote, which may copy a comment into a text.
 
 Every test that executed code generated from the file runs, and every test of a package with a helper that names the variable, and the plan's notes say why, where
 
@@ -775,13 +791,15 @@ Every test that executed code generated from the file runs, and every test of a 
 - the generated code is [shared](#shared), or some of it that a generator nobody knows wrote runs as the process starts;
 - the map is imported.
 
+Of the tests that executed none of its code, those run then that have the file at hand, whatever they do with it. For a file that is new, or that imports other files than it did and is told by its declarations but for that, such a test is asked what it can meet, as above.
+
 Where the repository commits the generated code, its Go files change with the `.proto` file and are judged as any others.
 The raw descriptor in them is read as a process starts, so every test whose binary links the package runs, as [`startup`](levels.md) has it.
 
 A test that meets what changed in a way no text shows is left out:
 
 - through another library that reads the registry, or the file of a message it is handed, of its own accord;
-- by a name that is read from a file or put together from parts;
+- by a name that is read from a file or put together from parts, and, in a test that executed none of the code generated from the file, by one that the code was handed: a server looks up so whatever it serves, and each of its tests executes that;
 - by reflection on a Go value of which no function it executed names the type, or on a type that holds one only as a pointer, a list or a map in a field that is not exported;
 - by a method of a library that has the name of one of the workspace's, where the text does not show whose it is;
 - in a program that no recording follows, such as a container.
