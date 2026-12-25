@@ -5,9 +5,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/mod/sumdb/dirhash"
 
@@ -25,9 +28,10 @@ import (
 // resolveLikeGo stands in for "go list -m all" in a directory of module
 // files, as the tests need it: every go.mod is a module of the workspace,
 // and of each other module the highest version any of them requires is the
-// one built with. A go.mod that says "unresolvable" makes it fail, as a
-// module cache without the module does.
-func resolveLikeGo(dir string) ([]byte, error) {
+// one built with. A go.mod that says "unfetched" makes it fail where args turn
+// the network off, as a module cache without the module does, and one that says
+// "unresolvable" makes it fail in any case.
+func resolveLikeGo(dir string, args []string) ([]byte, error) {
 	if _, err := os.Stat(filepath.Join(dir, "go.work")); err != nil {
 		return nil, fail.New(codeProgram, "go: no go.work")
 	}
@@ -40,8 +44,11 @@ func resolveLikeGo(dir string) ([]byte, error) {
 		if err != nil {
 			return err
 		}
-		if strings.Contains(string(data), "unresolvable") {
-			return fail.New(codeProgram, "go: module lookup disabled by GOPROXY=off")
+		switch off, lost := slices.Contains(args, "GOPROXY=off"), strings.Contains(string(data), "unresolvable"); {
+		case off && (lost || strings.Contains(string(data), "unfetched")):
+			return fail.New(codeProgram, "env: go: module lookup disabled by GOPROXY=off")
+		case lost:
+			return fail.New(codeProgram, "env: go: example.com/unresolvable@v0.1.0: reading https://proxy.example.com/example.com/unresolvable/@v/v0.1.0.info: 404 Not Found")
 		}
 		for line := range strings.Lines(string(data)) {
 			fields := strings.Fields(line)
@@ -209,12 +216,51 @@ func TestPlanJudgesModuleFilesByTheResolvedBuildList(t *testing.T) {
 			testimpact.ModeFull, nil, "libs/m/go.mod changed: more than its requirements",
 		},
 		{
-			"versions the go command cannot resolve without the network",
+			"versions that neither the module cache nor the job's proxy has",
 			func(c *clone) string {
 				c.write("libs/m/go.mod", modOfM+"\nrequire example.com/unresolvable v0.1.0\n")
 				return "M\x00libs/m/go.mod\x00"
 			},
-			testimpact.ModeFull, nil, "libs/m/go.mod changed: the versions of the tree under test could not be resolved",
+			testimpact.ModeFull, nil, "libs/m/go.mod changed: the versions of the tree under test could not be resolved without the network (go: module lookup disabled by GOPROXY=off), nor with the job's own GOPROXY (go: example.com/unresolvable@v0.1.0: reading https://proxy.example.com/example.com/unresolvable/@v/v0.1.0.info: 404 Not Found)",
+		},
+		{
+			"versions before the change that neither has",
+			func(c *clone) string {
+				c.blobs[firstCommit+":libs/m/go.mod"] = modOfM + "\nrequire example.com/unresolvable v0.1.0\n"
+				return "M\x00libs/m/go.mod\x00"
+			},
+			testimpact.ModeFull, nil, "libs/m/go.mod changed: the versions before the change could not be resolved without the network (go: module lookup disabled by GOPROXY=off), nor with the job's own GOPROXY (go: example.com/unresolvable@v0.1.0: reading ",
+		},
+		{
+			"a new module that this machine has not fetched, and that no binary links",
+			func(c *clone) string {
+				c.write("libs/m/go.mod", modOfM+"\nrequire example.com/unfetched v0.1.0\n")
+				return "M\x00libs/m/go.mod\x00"
+			},
+			testimpact.ModeEmpty, nil, "",
+		},
+		{
+			"such a module, and a version raised that this module's binary links",
+			func(c *clone) string {
+				c.write("libs/m/go.mod", strings.Replace(modOfM, "v1.0.0", "v1.3.0", 1)+"\nrequire example.com/unfetched v0.1.0\n")
+				return "M\x00libs/m/go.mod\x00"
+			},
+			testimpact.ModePicked,
+			[]string{"TestN"},
+			"its binary links the module example.com/driver, and its version went from v1.1.0 to v1.3.0",
+		},
+		{
+			"a machine that has fetched nothing yet",
+			func(c *clone) string {
+				unfetched := modOfN + "\nrequire example.com/unfetched v0.1.0\n"
+				c.blobs[firstCommit+":libs/n/go.mod"] = unfetched
+				c.write("libs/n/go.mod", unfetched)
+				c.write("libs/m/go.mod", strings.Replace(modOfM, "\nrequire example.com/extra v0.2.0\n", "", 1))
+				return "M\x00libs/m/go.mod\x00"
+			},
+			testimpact.ModePicked,
+			[]string{"TestPlain"},
+			"its binary links the module example.com/extra, and it is gone, v0.2.0 before",
 		},
 		{
 			"a new module",
@@ -566,32 +612,41 @@ func TestAMovedModuleTheSelectorLinksRunsEveryTest(t *testing.T) {
 	}
 }
 
+// fileProxy writes a proxy of files that has these modules, the go.mod of each
+// by "<path>@<version>". It returns the proxy as GOPROXY names it, and the lines
+// that a go.sum has for the files.
+func fileProxy(t *testing.T, modules map[string]string) (proxy, sums string) {
+	t.Helper()
+	root := t.TempDir()
+	for module, mod := range modules {
+		name, version, _ := strings.Cut(module, "@")
+		dir := filepath.Join(root, filepath.FromSlash(name), "@v")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("make the proxy: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, version+".mod"), []byte(mod), 0o600); err != nil {
+			t.Fatalf("write the proxy: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, version+".info"), []byte(`{"Version":"`+version+`","Time":"2026-01-01T00:00:00Z"}`), 0o600); err != nil {
+			t.Fatalf("write the proxy: %v", err)
+		}
+		sum, err := dirhash.Hash1([]string{"go.mod"}, func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(mod)), nil })
+		if err != nil {
+			t.Fatalf("sum the module file: %v", err)
+		}
+		sums += name + " " + version + "/go.mod " + sum + "\n"
+	}
+	return "file://" + filepath.ToSlash(root), sums
+}
+
 // The go command itself, not the stand-in: a workspace of two modules that
 // require one module at different versions, served by a file proxy the
 // test writes, into a module cache of its own. The go command answers with
 // the higher version for the workspace, whichever module asks for it.
 func TestTheGoCommandResolvesAWorkspaceToTheHighestVersion(t *testing.T) {
 	t.Parallel()
-	proxy, cache := t.TempDir(), t.TempDir()
 	const dep = "module example.com/dep\n\ngo 1.24\n"
-	sums := ""
-	for _, version := range []string{"v1.0.0", "v1.1.0", "v1.2.0"} {
-		dir := filepath.Join(proxy, "example.com", "dep", "@v")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatalf("make the proxy: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, version+".mod"), []byte(dep), 0o600); err != nil {
-			t.Fatalf("write the proxy: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, version+".info"), []byte(`{"Version":"`+version+`","Time":"2026-01-01T00:00:00Z"}`), 0o600); err != nil {
-			t.Fatalf("write the proxy: %v", err)
-		}
-		sum, err := dirhash.Hash1([]string{"go.mod"}, func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(dep)), nil })
-		if err != nil {
-			t.Fatalf("sum the module file: %v", err)
-		}
-		sums += "example.com/dep " + version + "/go.mod " + sum + "\n"
-	}
+	proxy, sums := fileProxy(t, map[string]string{"example.com/dep@v1.0.0": dep, "example.com/dep@v1.1.0": dep, "example.com/dep@v1.2.0": dep})
 	files := func(a, b string) map[string][]byte {
 		return map[string][]byte{
 			"go.work":  []byte("go 1.24\n\nuse (\n\t./a\n\t./b\n)\n"),
@@ -604,7 +659,7 @@ func TestTheGoCommandResolvesAWorkspaceToTheHighestVersion(t *testing.T) {
 	programs := &system{}
 	defer programs.close()
 	// -modcacherw: the test's directory can be removed afterwards.
-	env := []string{"GOPROXY=file://" + filepath.ToSlash(proxy), "GOMODCACHE=" + cache, "GOFLAGS=-modcacherw", "GOSUMDB=off"}
+	env := append(slices.Clone(offline), "GOPROXY="+proxy, "GOMODCACHE="+t.TempDir(), "GOFLAGS=-modcacherw", "GOSUMDB=off")
 	for _, c := range []struct{ a, b, want string }{
 		{"v1.0.0", "v1.1.0", "v1.1.0"},
 		// a raises it over b's: b does not require a, and is built with
@@ -612,7 +667,7 @@ func TestTheGoCommandResolvesAWorkspaceToTheHighestVersion(t *testing.T) {
 		{"v1.2.0", "v1.1.0", "v1.2.0"},
 		{"v1.0.0", "v1.0.0", "v1.0.0"},
 	} {
-		got, err := resolveFiles(context.Background(), programs, files(c.a, c.b), env...)
+		got, err := listModules(context.Background(), programs, files(c.a, c.b), env)
 		if err != nil {
 			t.Fatalf("resolve a at %s, b at %s: %v", c.a, c.b, err)
 		}
@@ -621,7 +676,103 @@ func TestTheGoCommandResolvesAWorkspaceToTheHighestVersion(t *testing.T) {
 		}
 	}
 	// Without the network and without the module in the cache it says so.
-	if _, err := resolveFiles(context.Background(), programs, files("v1.2.0", "v1.1.0"), "GOMODCACHE="+t.TempDir(), "GOFLAGS=-modcacherw"); err == nil {
+	if _, err := listModules(context.Background(), programs, files("v1.2.0", "v1.1.0"), append(slices.Clone(offline), "GOMODCACHE="+t.TempDir(), "GOFLAGS=-modcacherw")); err == nil {
 		t.Errorf("an empty module cache with the network off resolved")
+	}
+}
+
+// The go command itself again, with the settings of a job on a machine that has
+// not fetched a module of the workspace, nor the one that this needs: it is
+// asked with the job's own proxy, a folder here, and says what it says without
+// the network on a machine that has both. Where the job's proxy does not give
+// them either, or there is none, both answers are why.
+func TestAModuleThatTheMachineLacksComesThroughTheJobsProxy(t *testing.T) {
+	t.Parallel()
+	proxy, sums := fileProxy(t, map[string]string{
+		"example.com/dep@v1.0.0":  "module example.com/dep\n\ngo 1.24\n\nrequire example.com/deep v1.0.0\n",
+		"example.com/deep@v1.0.0": "module example.com/deep\n\ngo 1.24\n",
+	})
+	files := map[string][]byte{
+		"go.work":  []byte("go 1.24\n\nuse ./a\n"),
+		"a/go.mod": []byte("module example.com/a\n\ngo 1.24\n\nrequire example.com/dep v1.0.0\n"),
+		"a/go.sum": []byte(sums),
+	}
+	want := map[string]resolved{"example.com/a": {main: true}, "example.com/dep": {version: "v1.0.0"}, "example.com/deep": {version: "v1.0.0"}}
+	// What go env -w wrote: a proxy, and a flag that no workspace takes.
+	settings := filepath.Join(t.TempDir(), "env")
+	if err := os.WriteFile(settings, []byte("GOPROXY="+proxy+"\nGOFLAGS=-mod=mod\n"), 0o600); err != nil {
+		t.Fatalf("write the settings: %v", err)
+	}
+	// It takes the question, and never answers.
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = silent.Close() })
+	const off = "go: example.com/dep@v1.0.0: module lookup disabled by GOPROXY=off"
+	for name, c := range map[string]struct {
+		env   []string // the job's settings
+		limit time.Duration
+		why   string // what is said of the job's own proxy, "" where that has them
+	}{
+		"a proxy":                      {env: []string{"GOPROXY=" + proxy, "GOFLAGS=-modcacherw"}, limit: time.Minute},
+		"a proxy that go env -w names": {env: []string{"GOPROXY=", "GOFLAGS=", "GOENV=" + settings}, limit: time.Minute},
+		"a proxy that lacks them":      {env: []string{"GOPROXY=" + proxy + "/none"}, limit: time.Minute, why: "go: example.com/dep@v1.0.0: reading " + proxy + "/none/example.com/dep/@v/v1.0.0.mod: "},
+		"a proxy that never answers":   {env: []string{"GOPROXY=http://" + silent.Addr().String()}, limit: 300 * time.Millisecond, why: "no answer within 300ms"},
+		"no proxy at all":              {env: []string{"GOPROXY=off"}, limit: time.Minute, why: off},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cache, started := t.TempDir(), &system{}
+			t.Cleanup(started.close)
+			job := cacheHolePrograms{system: started, env: append([]string{"GOSUMDB=off", "GOMODCACHE=" + cache}, c.env...)}
+			got, why := resolveFiles(t.Context(), job, files, c.limit)
+			if c.why != "" {
+				first, second, both := strings.Cut(why, "), nor with the job's own GOPROXY (")
+				if got != nil || !both || !strings.HasPrefix(first, "without the network (") || !strings.Contains(first, off) || !strings.Contains(second, c.why) {
+					t.Errorf("resolved %v, and says %q, want no versions, for %q and then for %q", got, why, off, c.why)
+				}
+				return
+			}
+			if why != "" || !maps.Equal(got, want) {
+				t.Fatalf("resolved %v (%s), want %v", got, why, want)
+			}
+			// What was fetched stays, and is enough without the network.
+			if got, err := listModules(t.Context(), job, files, offline); err != nil || !maps.Equal(got, want) {
+				t.Errorf("without the network then: %v (%v), want %v", got, err, want)
+			}
+			// A build fetches no .info file, and this question needs one.
+			if err := os.Remove(filepath.Join(cache, "cache", "download", "example.com", "deep", "@v", "v1.0.0.info")); err != nil {
+				t.Fatalf("leave what a build fetches: %v", err)
+			}
+			if got, err := listModules(t.Context(), job, files, offline); err == nil {
+				t.Errorf("without the .info file and the network: %v, want no answer", got)
+			}
+			if got, why := resolveFiles(t.Context(), job, files, c.limit); why != "" || !maps.Equal(got, want) {
+				t.Errorf("without the .info file: %v (%s), want %v", got, why, want)
+			}
+		})
+	}
+}
+
+// What the go command printed stands on one line in the reason: what a line
+// goes on with, nothing twice, and no more than three things.
+func TestTheGoCommandsWordsStandOnOneLine(t *testing.T) {
+	t.Parallel()
+	const lacks = ": module lookup disabled by GOPROXY=off"
+	for name, c := range map[string]struct{ said, want string }{
+		"one module that needs another": {"go: example.com/a@v1.0.0 requires\n\texample.com/b@v1.0.0 requires\n\texample.com/c@v1.0.0" + lacks, "go: example.com/a@v1.0.0 requires example.com/b@v1.0.0 requires example.com/c@v1.0.0" + lacks},
+		"the same of three modules":     {"go: module lookup disabled\ngo: module lookup disabled\ngo: module lookup disabled", "go: module lookup disabled"},
+		"three things":                  {"go: a" + lacks + "\ngo: b" + lacks + "\ngo: c" + lacks, "go: a" + lacks + "; go: b" + lacks + "; go: c" + lacks},
+		"five things":                   {"go: a" + lacks + "\ngo: b" + lacks + "\ngo: c" + lacks + "\ngo: d" + lacks + "\ngo: e" + lacks, "go: a" + lacks + "; go: b" + lacks + "; go: c" + lacks + "; and 2 more"},
+	} {
+		// As system.output wraps what a program printed, and listModules that.
+		err := fail.Wrap(fail.Wrap(errors.New("exit status 1"), codeProgram, "env: "+c.said), codeProgram, "go list -m all")
+		if got := printed(err); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+	if got := printed(fail.New(codeProgram, "go list -m all answered nothing")); !strings.HasSuffix(got, "go list -m all answered nothing") {
+		t.Errorf("an answer that is none: %q, want what is said of it", got)
 	}
 }

@@ -422,7 +422,7 @@ These make the whole plan full, so every test of the module runs, with the reaso
 - a change to `go.work`, `go.work.sum`, `.testimpact.yaml` or a path the config's `fullRun` lists, but for a Go file's comments and, in Nx's own files, comments and inputs that only grew ([Nx](docs/nx.md#changes-to-nxs-own-files));
 - with the `nx` section, a change to the module's project file, or to one of a directory above or inside it, beyond its comments and the `inputs` of a `test` or `lint` target that leaves no files ([Nx](docs/nx.md#changes-to-nxs-own-files));
 - a changed file outside the module that no rule covers, with `otherFiles: full`, the default;
-- a `go.mod` or `go.sum` whose module versions cannot be worked out, or a moved module the selector itself is built with;
+- a `go.mod` or `go.sum` whose module versions cannot be worked out, neither from the module cache nor with the job's own `GOPROXY`, or a moved module the selector itself is built with;
 - a `.proto` file whose `go_package` lies outside the workspace;
 - a file code is generated from, changed together with a module version;
 - a shallow clone that lacks the base, the map's commit or the trunk.
