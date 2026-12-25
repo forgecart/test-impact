@@ -129,8 +129,9 @@ func (f File) Undeclared() File {
 }
 
 // Call is an rpc: its name, and the names of its request and its response without
-// what they are declared in.
-type Call struct{ Name, Request, Response string }
+// what they are declared in. Ends holds the words by which the file names both: they
+// may be messages of those names of another package, or streams of them.
+type Call struct{ Name, Request, Response, Ends string }
 
 // Calls returns the rpcs of each service that the file declares.
 func (f File) Calls() map[string][]Call {
@@ -141,7 +142,7 @@ func (f File) Calls() map[string][]Call {
 			out[service] = []Call{}
 		case "rpc":
 			request, response := d.ends()
-			out[service] = append(out[service], Call{Name: d.Path[1], Request: lastName(request), Response: lastName(response)})
+			out[service] = append(out[service], Call{d.Path[1], lastName(request), lastName(response), strings.Join(slices.Concat(request, response), " ")})
 		}
 	}
 	return out

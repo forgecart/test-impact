@@ -35,7 +35,8 @@ import (
 //     runs the go command on a package that imports the generated code. Its record
 //     says of which directory of generated code it opened a file (readsGenerated).
 //   - In a type written by hand that serves one of the file's services or stands in
-//     for it, and lacks a method since an rpc came (protoserved.go).
+//     for it, and lacks a method since an rpc came (protoserved.go), or has one
+//     more by a generated type that it embeds (protogrown.go).
 //
 // Two ways are not seen. A library outside the workspace may read the registry of
 // its own accord, as a server's reflection service does. And code may look a
@@ -49,7 +50,7 @@ func (s *selection) atHand(of *protoChange) *protoSeen {
 	if of.places == nil {
 		of.places = s.placesOf(of)
 	}
-	seen := &protoSeen{how: map[int]string{}, withheld: map[int]bool{}}
+	seen := &protoSeen{how: map[int]string{}, withheld: map[int]bool{}, asks: map[int]bool{}}
 	for _, p := range of.places {
 		tests, binaries := map[int]string{}, map[string]bool{}
 		for _, at := range s.ix.linkers[of.dir] {
@@ -72,11 +73,13 @@ func (s *selection) atHand(of *protoChange) *protoSeen {
 		for _, dir := range slices.Sorted(maps.Keys(binaries)) {
 			o.testsSee(p, dir)
 		}
+		asks := len(p.newcomers.hand.services) > 0
 		for at := range tests {
 			if pick := o.picks[at]; pick != nil {
-				seen.how[at] = pick.Reason
-			} else if o.codeReached[at] {
-				seen.withheld[at] = true
+				seen.how[at], seen.asks[at] = pick.Reason, asks
+				delete(seen.withheld, at)
+			} else if o.codeReached[at] && seen.how[at] == "" {
+				seen.withheld[at], seen.asks[at] = true, asks
 			}
 		}
 	}
@@ -84,8 +87,9 @@ func (s *selection) atHand(of *protoChange) *protoSeen {
 }
 
 // placesOf makes what atHand asks for: what leads to a changed proto file's
-// declarations, for every test, and the way up from a message, for those that
-// executed code generated from a file that imports it.
+// declarations, for every test, the way up from a message, for those that executed
+// code generated from a file that imports it, and the interfaces of the services
+// that have other rpcs now, for every test again.
 func (s *selection) placesOf(of *protoChange) []*protoSources {
 	shared, importers := s.protoSources(), map[int]bool{}
 	hand := &inHand{names: map[string]bool{}, every: of.whole != "", changed: map[string]bool{}}
@@ -124,11 +128,13 @@ func (s *selection) placesOf(of *protoChange) []*protoSources {
 			hand.read(file, f, func(d protofile.Declared) bool { return of.held[file][d.Name()] }, nil)
 		}
 	}
+	asks := &inHand{services: slices.Collect(maps.Keys(s.regrown(of)))}
+	s.otherNames(asks)
 	var places []*protoSources
 	for _, ask := range []struct {
 		hand  *inHand
 		tests map[int]bool
-	}{{hand, nil}, {&inHand{names: map[string]bool{"ParentFile": true}}, importers}} {
+	}{{hand, nil}, {&inHand{names: map[string]bool{"ParentFile": true}}, importers}, {asks, nil}} {
 		p := &protoSources{
 			read: true, names: shared.names, tree: shared.tree, changed: map[string]bool{}, tests: ask.tests,
 			gained: []gainedProto{{file: of.file, dir: of.dir, pkg: of.pkg}}, sighted: map[string]sighted{}, tested: map[string]tested{},
@@ -159,6 +165,11 @@ type inHand struct {
 	// every is set where all of the file counts as changed.
 	changed map[string]bool
 	every   bool
+	// services are the names in Go of the services that have other rpcs now, and
+	// renamed the names that types of the workspace have for an interface of theirs
+	// (asks).
+	services []string
+	renamed  map[string]bool
 }
 
 // read notes what a version of a proto file declares that counts, and which of the
@@ -207,7 +218,7 @@ func (h *inHand) read(file string, f protofile.File, counts func(protofile.Decla
 
 // near reports whether a text of Go code may name any of it.
 func (h *inHand) near(src []byte) bool {
-	return mentionsAny(src, h.texts...) || mentionsAny(src, slices.Collect(maps.Keys(h.names))...)
+	return mentionsAny(src, h.texts...) || mentionsAny(src, h.services...) || mentionsAny(src, slices.Collect(maps.Keys(h.renamed))...) || mentionsAny(src, slices.Collect(maps.Keys(h.names))...)
 }
 
 // in says how a part of a Go file has it at hand, "" where it does not. What a
@@ -215,9 +226,15 @@ func (h *inHand) near(src []byte) bool {
 // function literal is asked where literals is set.
 func (h *inHand) in(part ast.Node, literals bool) (how string) {
 	ast.Inspect(part, func(node ast.Node) bool {
+		if how == "" {
+			how = h.asks(node)
+		}
+		if how != "" {
+			return false
+		}
 		switch x := node.(type) {
 		case *ast.FuncLit:
-			return how == "" && literals
+			return literals
 		case *ast.CallExpr:
 			if by, ok := x.Fun.(*ast.SelectorExpr); ok && by.Sel.Name == "ByName" && len(x.Args) == 1 {
 				if name, shown := literalName(x.Args[0]); shown && !h.every && !h.changed[name] {

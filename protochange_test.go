@@ -208,6 +208,38 @@ type Sink struct{}
 
 func (Sink) Handle(d protoreflect.Descriptor) {}
 `,
+	deskGen + "/deskv1connect/desk.connect.go": `package deskv1connect
+
+import (
+	"connectrpc.com/connect"
+	deskv1 "example.com/repo/gen/desk/v1"
+)
+
+type OrderServiceClient interface {
+	Place(context.Context, *connect.Request[deskv1.PlaceRequest]) (*connect.Response[deskv1.PlaceResponse], error)
+	Cancel(context.Context, *connect.Request[deskv1.CancelRequest]) (*connect.Response[deskv1.CancelResponse], error)
+}
+
+func NewOrderServiceClient(to string) OrderServiceClient { return orderServiceClient{to} }
+
+type orderServiceClient struct{ to string }
+
+func (orderServiceClient) Place(context.Context, *connect.Request[deskv1.PlaceRequest]) (*connect.Response[deskv1.PlaceResponse], error) {
+	return nil, nil
+}
+
+func (orderServiceClient) Cancel(context.Context, *connect.Request[deskv1.CancelRequest]) (*connect.Response[deskv1.CancelResponse], error) {
+	return nil, nil
+}
+
+type OrderServiceHandler interface{ OrderServiceClient }
+
+type Desk = OrderServiceHandler
+
+type UnimplementedOrderServiceHandler struct{}
+
+func NewReturnServiceHandler(of OrderServiceHandler) (string, any) { return "", of.(Desk) }
+`,
 	"gen/docs/docs.go": `package docs
 
 import deskv1 "example.com/repo/gen/desk/v1"
@@ -425,7 +457,7 @@ func TestAProtoFileThatChangedAsAWholeReachesEveryTestOfItsCode(t *testing.T) {
 			deskCase: deskCase{desk: deskEdit("string sku = 1;", "string sku = 1;\n  string note = 6;"), more: map[string]string{billingFile: edited(billingProto, "example.com/repo/", "example.org/")}},
 			why:      billingFile + ", which holds what changed, names no go_package of the workspace",
 		},
-		{name: "a tree whose files cannot be listed", deskCase: deskCase{desk: shelf, change: func(in *testimpact.Input) { in.Source = unlistedSource{in.Source.(source)} }}, why: "the files of the tree cannot be listed"},
+		{name: "a tree whose files cannot be listed", deskCase: deskCase{desk: shelf, change: func(in *testimpact.Input) { in.Source = unlistedSource{in.Source.(source)} }}, why: "the files of the tree cannot be listed", more: []string{"TestApart", "TestRate"}},
 		{name: "a map whose tests run code no recording follows", deskCase: deskCase{desk: shelf, change: func(in *testimpact.Input) { in.Map.Imported = true }}, why: "the map is imported, and its tests run code no recording follows"},
 		{
 			name: "generated code that one test process builds for the others",
@@ -462,7 +494,7 @@ func TestAProtoFileThatChangedAsAWholeReachesEveryTestOfItsCode(t *testing.T) {
 					t.Errorf("%s is not picked (picked %q)", name, got)
 				}
 			}
-			if slices.Contains(got, "TestRate") {
+			if slices.Contains(got, "TestRate") && !slices.Contains(c.more, "TestRate") {
 				t.Errorf("picked %q, a test of another file's code", got)
 			}
 			if note := deskFile + " changed: every test that executed code generated from it runs: " + c.why; !slices.Contains(plan.Notes, note) {

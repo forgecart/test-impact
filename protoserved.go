@@ -26,7 +26,8 @@ import (
 // such a type has a method for each rpc that was there, so it is found by these: it
 // is a type of the workspace that had them all, by itself or with what it embeds,
 // and lacks one by now. One that embeds a type or an interface generated for the
-// service has every method from that.
+// service has every method from that, but for an rpc that it has a method of its own
+// for: that one hides the other, and has the messages that the rpc had.
 //
 // The binaries that hold such a type are those that link its package, and that of
 // its package for one of a test file. A test of each shows whether it is built
@@ -89,7 +90,16 @@ func (s *selection) readServers(of *protoChange) handServers {
 			for service, calls := range had {
 				lacks := func(call protofile.Call) bool { return !t.serves(service, call) }
 				served := !slices.ContainsFunc(calls, lacks) || t.embeds && slices.ContainsFunc(calls, func(call protofile.Call) bool { return !lacks(call) })
-				if served && !t.generated[service] && (!readable || slices.ContainsFunc(now[service], lacks)) {
+				wants := func(call protofile.Call) bool {
+					_, own := t.methods[goTypeName([]string{call.Name})]
+					// That the rpc takes the messages of that name of another
+					// package now, or a stream of them, their names do not show.
+					unlike := func(was protofile.Call) bool {
+						return was.Name == call.Name && was.Request == call.Request && was.Response == call.Response && was.Ends != call.Ends
+					}
+					return lacks(call) && !t.generated[service] || own && (lacks(call) || slices.ContainsFunc(calls, unlike))
+				}
+				if served && (!readable || slices.ContainsFunc(now[service], wants)) {
 					servers[dir] = append(servers[dir], t)
 					break
 				}
@@ -140,7 +150,7 @@ func (s *selection) methodsLike(dir string, had map[string][]protofile.Call, nee
 			calls = append(calls, goTypeName([]string{call.Name})+"(")
 		}
 	}
-	files, texts, named := slices.Concat(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)), map[string][]byte{}, false
+	files, texts, named := s.treeFiles(dir), map[string][]byte{}, false
 	for _, file := range files {
 		texts[file] = s.in.Source.New(file)
 		named = named || bytes.Contains(texts[file], needs) && mentionsAny(texts[file], calls...)
@@ -178,6 +188,13 @@ func (s *selection) methodsLike(dir string, had map[string][]protofile.Call, nee
 		}
 	}
 	return slices.Collect(maps.Values(types))
+}
+
+// treeFiles returns the Go files of the package in dir that the tree under test
+// holds, its test files among them, without those that a build left there: the plan
+// is the same behind a build.
+func (s *selection) treeFiles(dir string) []string {
+	return slices.DeleteFunc(slices.Concat(s.in.Source.GoFiles(dir), s.in.Source.TestFiles(dir)), func(file string) bool { return !s.protoSources().tree[file] })
 }
 
 // declared notes what the type's declaration says: the file it stands in, what a
