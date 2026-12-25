@@ -115,6 +115,49 @@ func (c *Comparison) Add(other Comparison) {
 	}
 }
 
+// WithoutImports returns the file as if it imported none.
+func (f File) WithoutImports() File {
+	f.Imports, f.Statements = nil, slices.DeleteFunc(slices.Clone(f.Statements), func(s Statement) bool { return s.Tokens[0] == "import" })
+	return f
+}
+
+// Undeclared returns the file without the messages, the enums and the services it
+// declares: what a new one is held against.
+func (f File) Undeclared() File {
+	f.Statements = settings(f.Statements)
+	return f
+}
+
+// Call is an rpc: its name, and the names of its request and its response without
+// what they are declared in.
+type Call struct{ Name, Request, Response string }
+
+// Calls returns the rpcs of each service that the file declares.
+func (f File) Calls() map[string][]Call {
+	out := map[string][]Call{}
+	for _, d := range f.Declared() {
+		switch service := d.Path[0]; d.Kind {
+		case "service":
+			out[service] = []Call{}
+		case "rpc":
+			request, response := d.ends()
+			out[service] = append(out[service], Call{Name: d.Path[1], Request: lastName(request), Response: lastName(response)})
+		}
+	}
+	return out
+}
+
+// lastName returns the last word of the type among the words of an rpc's end:
+// "( stream desk.v1.Order.Line )".
+func lastName(words []string) string {
+	for _, word := range slices.Backward(words) {
+		if name := word[strings.LastIndexByte(word, '.')+1:]; name != "" && wordByte(name[0]) {
+			return name
+		}
+	}
+	return ""
+}
+
 // Same reports whether nothing differs but comments, spacing, and which of a
 // message and an enum stands first.
 func (c Comparison) Same() bool { return c.Whole == "" && len(c.Changed) == 0 }
@@ -422,6 +465,28 @@ func (s Statement) quoted() string {
 // escapes are the signs a text may have behind a "\", but for the numbers of
 // letters.
 var escapes = strings.NewReplacer(`\a`, " ", `\b`, " ", `\f`, " ", `\n`, " ", `\r`, " ", `\t`, " ", `\v`, " ", `\\`, " ", `\'`, " ", `\"`, " ", `\?`, " ")
+
+// Extensions returns the paths of the extensions that the file declares, each its
+// name after those of the messages it stands in.
+func (f File) Extensions() [][]string { return extended(nil, f.Statements) }
+
+// extended returns those that stand in some statements of the file, or of the
+// message within names.
+func extended(within []string, statements []Statement) [][]string {
+	var out [][]string
+	for _, s := range statements {
+		if kind, name := s.declaresIn("message"); kind == "message" {
+			out = append(out, extended(append(slices.Clip(within), name), s.Body)...)
+		} else if s.extends() {
+			for _, field := range s.Body {
+				if at := slices.Index(field.Tokens, "="); at > 0 {
+					out = append(out, append(slices.Clip(within), field.Tokens[at-1]))
+				}
+			}
+		}
+	}
+	return out
+}
 
 // Extends reports whether an extension of the file has one of the names as a
 // word: what it extends, or the type of a field it adds.

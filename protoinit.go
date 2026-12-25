@@ -109,6 +109,9 @@ type protoSources struct {
 	// find them share (reading.withoutProtos).
 	seen  map[Levels]*protoSeen
 	apart *reading
+	// tests are those that are asked for the names of newcomers, nil for every
+	// one that links the package (atHand).
+	tests map[int]bool
 }
 
 // gainedProto is a proto file that only gained declarations since the map's

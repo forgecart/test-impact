@@ -113,11 +113,16 @@ type protoChange struct {
 	// file it is of.
 	funcs map[int]string
 	// sources are what the search for other code that can meet them shares
-	// between the levels of a plan (protoreach.go), and readers the tests that
+	// between the levels of a plan (protoreach.go), places what that for code
+	// which has the file at hand does (protohand.go), and readers the tests that
 	// read the file's descriptor by its variable, by package directory
 	// (descriptorReaders).
 	sources *protoSources
+	places  []*protoSources
 	readers map[string]descriptorTests
+	// declares is set where only what the file declares is held against what it
+	// did (asDeclared).
+	declares bool
 }
 
 // descriptorTests are the tests of a package that read a descriptor, each with
@@ -201,7 +206,7 @@ func (of *protoChange) what() string {
 // record that holds code of the file is, unless comments alone landed.
 func (s *selection) protoChange(file, dir, pkg string) *protoChange {
 	return once(s, "proto file", Change{Path: file}, func() *protoChange {
-		of := &protoChange{file: file, dir: dir, pkg: pkg, names: map[string]bool{}, files: map[string][]protofile.File{}, dirs: map[string]string{}, holds: map[string]string{}, funcs: map[int]string{}}
+		of := newProtoChange(file, dir, pkg)
 		of.whole = s.readProtoChange(of)
 		switch {
 		case s.sinceBase:
@@ -213,13 +218,34 @@ func (s *selection) protoChange(file, dir, pkg string) *protoChange {
 	})
 }
 
+func newProtoChange(file, dir, pkg string) *protoChange {
+	return &protoChange{file: file, dir: dir, pkg: pkg, names: map[string]bool{}, files: map[string][]protofile.File{}, dirs: map[string]string{}, holds: map[string]string{}, funcs: map[int]string{}}
+}
+
+// asDeclared returns a changed proto file as the tests are asked that executed none
+// of the code generated from it: the same, but for one that is judged as a whole
+// for no other reason than that it is new or that it imports other files than it
+// did, of which such a test sees no more than what the file declares by now and
+// did not, or otherwise.
+func (s *selection) asDeclared(of *protoChange) *protoChange {
+	if of.whole == "" {
+		return of
+	}
+	return once(s, "proto file's declarations", Change{Path: of.file}, func() *protoChange {
+		apart := newProtoChange(of.file, of.dir, of.pkg)
+		apart.declares = true
+		apart.whole = s.readProtoChange(apart)
+		return apart
+	})
+}
+
 // readProtoChange reads the versions of a changed proto file into of, and says
 // why every test that executed code generated from it runs, "" where only
 // those that what changed reaches do.
 func (s *selection) readProtoChange(of *protoChange) (whole string) {
 	old, updated := s.in.Source.Old(of.file), s.judged(of.file)
 	switch {
-	case old == nil:
+	case old == nil && !of.declares:
 		return "it is new since the map's commit"
 	case updated == nil:
 		return "it is gone"
@@ -237,11 +263,17 @@ func (s *selection) readProtoChange(of *protoChange) (whole string) {
 	// the change's too: it differs from the base, and not from the map's commit.
 	for _, src := range s.former(of.file) {
 		was, ok := protofile.Parse(src)
-		if src == nil || !ok {
+		if src == nil && of.declares {
+			was, ok = is.Undeclared(), true
+		} else if src == nil || !ok {
 			return "a version of it cannot be read"
 		}
 		versions = append(versions, was)
-		of.change.Add(protofile.Compare(was, is))
+		if of.declares {
+			of.change.Add(protofile.Compare(was.WithoutImports(), is.WithoutImports()))
+		} else {
+			of.change.Add(protofile.Compare(was, is))
+		}
 	}
 	if of.change.Whole != "" {
 		return of.change.Whole
@@ -584,31 +616,36 @@ func (s *selection) packagesThatRan(funcs []int) map[string]bool {
 // binary that links the generated code is built. And where something went, or
 // is of another type, or a service has other rpcs (protofile.Comparison.Lost),
 // code that uses it may not compile, in whichever package it stands: one test
-// runs of each package of which some executed code generated from the file.
-// A narrower level takes a test that the widest one picks, where it picks any.
+// runs of each package of which some executed code generated from the file. A
+// type written by hand that serves a service with other rpcs, or stands in for
+// it, may stand in a binary none of whose tests executed such code: there one runs
+// of each that holds such a type, whatever else changed in the file (unserved). A narrower level takes a test that the widest
+// one picks, where it picks any.
 func (s *selection) compileProtos(plan *Plan) {
 	for _, c := range s.protoReads {
 		if c.of.same {
 			continue
 		}
+		// shows are the tests of which one has to run, with why, by their
+		// package, or by "" where one of all of them does.
+		shows, why := map[string][]int{}, map[string]string{}
 		// Of a file that is judged as a whole every one of these runs a test.
-		ran := s.packagesThatRan(c.every)
-		if len(ran) == 0 {
-			continue
-		}
-		shows := map[string][]int{}
-		why := "it is built with the code generated from " + c.of.file + ", which changed, and no other test that is runs"
-		if c.of.change.Lost {
-			why = "its package may use what " + c.of.file + ", which changed, declares no more or in another way, and no other test of it runs"
+		if ran := s.packagesThatRan(c.every); c.of.change.Lost {
 			for at, t := range s.in.Map.Tests {
 				if ran[t.Package] {
 					shows[t.Package] = append(shows[t.Package], at)
+					why[t.Package] = "its package may use what " + c.of.file + ", which changed, declares no more or in another way, and no other test of it runs"
 				}
 			}
-		} else {
-			shows[""] = s.ix.linkers[c.of.dir]
+		} else if len(ran) > 0 {
+			shows[""], why[""] = s.ix.linkers[c.of.dir], "it is built with the code generated from "+c.of.file+", which changed, and no other test that is runs"
 		}
-		for _, name := range slices.Sorted(maps.Keys(shows)) {
+		unserved, reasons := s.unserved(c.of)
+		for name, tests := range unserved {
+			shows[name], why[name] = append(shows[name], tests...), cmp.Or(why[name], reasons[name])
+		}
+		// The one of all comes last, for each of the others is one.
+		for _, name := range slices.Backward(slices.Sorted(maps.Keys(shows))) {
 			tests := shows[name]
 			if slices.ContainsFunc(tests, func(at int) bool { return s.picks[at] != nil }) {
 				continue
@@ -617,7 +654,7 @@ func (s *selection) compileProtos(plan *Plan) {
 				tests = widest
 			}
 			if at := s.cheapest(tests); at >= 0 {
-				s.pick(at, why)
+				s.pick(at, why[name])
 				plan.Unreached = slices.DeleteFunc(plan.Unreached, func(file string) bool { return file == c.of.file })
 			}
 		}
