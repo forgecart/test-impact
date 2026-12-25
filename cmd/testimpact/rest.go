@@ -338,8 +338,10 @@ type plainFailure struct {
 	Why  string   `json:"why,omitempty"`
 	// Package is set where its whole package failed (ranTest.Package).
 	Package bool `json:"package,omitempty"`
-	// Seed is how it failed in Seed (ranTest.Seed).
-	Seed string `json:"seed,omitempty"`
+	// Seed is how it failed in Seed, and Output what is kept of what it
+	// printed (ranTest).
+	Seed   string `json:"seed,omitempty"`
+	Output string `json:"output,omitempty"`
 }
 
 // whole reports whether every test ran, recorded or plainly.
@@ -528,7 +530,7 @@ func foldRest(m, before *testimpact.Map, whole *recordingPlan, recorded map[stri
 	}
 	failed := func(id, variant string) {
 		t := said[id][variant]
-		done.Failed[id] = plainFailure{Variant: variant, Run: t.Run, Skip: t.Skip, Why: t.Why, Package: t.Package, Seed: t.Seed}
+		done.Failed[id] = plainFailure{Variant: variant, Run: t.Run, Skip: t.Skip, Why: t.Why, Package: t.Package, Seed: t.Seed, Output: t.Output}
 		if i, held := at[id]; held && !recorded[id] {
 			m.Tests[i].Passed, m.Tests[i].Plain = false, true
 		}

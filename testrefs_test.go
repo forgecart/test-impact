@@ -724,27 +724,26 @@ func TestAMethodOfWhatWasAnAliasWithoutMethodsIsFollowedByTheNameOfItsType(t *te
 }
 
 // A landing since the map's commit that made an alias a type is judged alike,
-// for which records are older than their code: a migration of the change picks
-// those tests again.
+// for which records are older than their code (probeOlder).
 func TestALandingThatMadeAnAliasATypeLeavesNoRecordOfThePackageNew(t *testing.T) {
 	t.Parallel()
-	const file, migration = "e2e/shop/fake_test.go", "db/migrations/team/2.sql"
+	const file = "e2e/shop/fake_test.go"
 	old := map[string]string{"e2e/shop/shop.go": countShop, "e2e/shop/real_test.go": countTests + countFake, file: "package shop\n\ntype Fake = Real\n"}
 	updated := maps.Clone(old)
-	updated[file], updated[migration] = "package shop\n\ntype Fake struct{}\n", "CREATE TABLE marks (id int PRIMARY KEY);\n"
+	updated[file] = "package shop\n\ntype Fake struct{}\n"
 	var recs []testimpact.Recorded
 	for _, name := range []string{"TestApart", "TestReal"} {
 		recs = append(recs, testimpact.Recorded{Test: testimpact.Test{Package: "e2e/shop", Name: name, Passed: true}})
 	}
-	plan := selectPlan(t, testimpact.Input{
-		Config:  exampleConfig(t),
-		Map:     testimpact.Build("c0", "e2e", nil, recs, map[string]testimpact.Package{"e2e/shop": {}}),
-		Tests:   map[string][]string{"e2e/shop": {"TestApart", "TestReal"}},
-		Source:  source{old: old, updated: updated},
-		Changes: []testimpact.Change{{Path: migration, Status: 'A'}},
-		Since:   []testimpact.Change{{Path: file, Status: 'M'}},
-	})
-	got, reasons := picked(plan)
+	in := testimpact.Input{
+		Config: exampleConfig(t),
+		Map:    testimpact.Build("c0", "e2e", nil, recs, map[string]testimpact.Package{"e2e/shop": {}}),
+		Tests:  map[string][]string{"e2e/shop": {"TestApart", "TestReal"}},
+		Source: source{old: old, updated: updated},
+		Since:  []testimpact.Change{{Path: file, Status: 'M'}},
+	}
+	probeOlder(&in, updated)
+	got, reasons := picked(selectPlan(t, in))
 	slices.Sort(got)
 	if want := []string{"TestApart", "TestReal"}; !slices.Equal(got, want) {
 		t.Errorf("picked %q (%q), want %q", got, reasons, want)
@@ -804,6 +803,37 @@ func TestWhatHasAChangedNameInTheOtherTestPackageIsFollowed(t *testing.T) {
 				t.Errorf("picked %q (%q), want %q", got, reasons, c.want)
 			}
 		})
+	}
+}
+
+// Where a test comes to a changed declaration by two ways, its reason tells the
+// one of the helper that the test files declare first, and where it names two of
+// them, the first by name.
+func TestTheReasonOfAChangedDeclarationTellsTheFirstOfTwoWays(t *testing.T) {
+	t.Parallel()
+	const file = "e2e/shop/shop_test.go"
+	text := func(value string) string {
+		return shopTest + `
+func alpha() int { return ` + value + ` }
+
+func omega() int { return ` + value + ` }
+
+func callsOmega() int { return omega() }
+
+func callsAlpha() int { return alpha() }
+
+func TestSix(t *testing.T) { _ = callsAlpha() + callsOmega() }
+
+func TestSeven(t *testing.T) { _ = omega() + alpha() }
+`
+	}
+	reasons, why := testimpact.ReachOfTestFile(shopPackage(text("2"), nil), file, text("1"))
+	want := map[string]string{
+		"TestSix":   "references callsOmega, which references omega of " + file + ", which changed",
+		"TestSeven": "references alpha of " + file + ", which changed",
+	}
+	if why != "" || !maps.Equal(reasons, want) {
+		t.Errorf("reached %q, why %q, want %q", reasons, why, want)
 	}
 }
 
@@ -923,6 +953,11 @@ func TestAChangedTestFileThatCannotBeToldApartReachesThePackage(t *testing.T) {
 			"a test file of the package has a //go:linkname directive",
 			shopTest, changedHelper, map[string]string{"link_test.go": "package shop\n\nimport _ \"unsafe\"\n\n//go:linkname now runtime.nanotime\nfunc now() int64\n"},
 			"e2e/shop/link_test.go of the package has a //go:linkname directive",
+		},
+		{
+			"a file of the package that does not parse has a //go:linkname directive",
+			shopTest, changedHelper, map[string]string{"link.go": "package shop\n\nimport _ \"unsafe\"\n\n//go:linkname now runtime.nanotime\nfunc now( int64\n"},
+			"e2e/shop/link.go of the package has a //go:linkname directive",
 		},
 		{
 			"a file of the package uses cgo",

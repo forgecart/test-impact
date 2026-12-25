@@ -896,12 +896,25 @@ func (c *Config) Built(file string, src []byte) bool {
 // Build.Cgo and these tags, holds the file; a file that cannot be judged is
 // held.
 func (c *Config) builds(file string, src []byte, tags []string) bool {
+	return buildHolds(file, src, c.Build.Cgo, tags)
+}
+
+// buildHolds is builds for a build with cgo or without.
+func buildHolds(file string, src []byte, cgo bool, tags []string) bool {
 	ctx := build.Default
-	ctx.CgoEnabled = c.Build.Cgo
+	ctx.CgoEnabled = cgo
 	ctx.BuildTags = slices.Clone(tags)
 	ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
 	match, err := ctx.MatchFile(path.Dir(file), path.Base(file))
 	return err != nil || match
+}
+
+// somePass reports whether a pass of the tests, the plain one or a variant's,
+// builds a Go file. Unlike Built it does not ask which test files count.
+func (c *Config) somePass(file string, src []byte) bool {
+	return c.builds(file, src, c.Build.Tags) || slices.ContainsFunc(c.Variants, func(v Variant) bool {
+		return c.builds(file, src, slices.Concat(c.Build.Tags, v.Tags))
+	})
 }
 
 // everyPass reports whether the passes of the tests, the plain one and each
@@ -915,6 +928,21 @@ func (c *Config) everyPass(file string, src []byte) bool {
 	held := c.builds(file, src, plain)
 	return !slices.ContainsFunc(c.Variants, func(v Variant) bool {
 		return c.builds(file, src, slices.Concat(plain, v.Tags)) != held
+	})
+}
+
+// everyBuild reports whether every build of the tests for their system holds
+// a Go file, whatever Build.Cgo says of the gate's: with cgo and without, in
+// the plain pass and each variant's, and with the tag that the go command
+// sets for a flag of go test (-race, -msan, -asan).
+func (c *Config) everyBuild(file string, src []byte) bool {
+	tags := [][]string{nil, {"race"}, {"msan"}, {"asan"}}
+	for _, v := range c.Variants {
+		tags = append(tags, v.Tags)
+	}
+	return !slices.ContainsFunc(tags, func(more []string) bool {
+		with := slices.Concat(c.Build.Tags, more)
+		return !buildHolds(file, src, false, with) || !buildHolds(file, src, true, with)
 	})
 }
 
@@ -1002,6 +1030,22 @@ func (c *Config) dbFile(file string) bool {
 		}
 	}
 	return false
+}
+
+// dbFolder returns the folder that holds a file of a database: the one that the
+// config names with all below it, else the file's own.
+func (c *Config) dbFolder(file string) string {
+	name, kind := c.Database.databaseOf(file)
+	d := &c.Database
+	if name != "" {
+		d = c.Database.Kinds[name]
+	}
+	for _, pattern := range map[string][]string{"roles": d.Roles, "migration": d.Migrations, "fixture": d.Fixtures}[kind] {
+		if folder, ok := strings.CutSuffix(pattern, "/"); ok && matches(pattern, file) {
+			return folder
+		}
+	}
+	return path.Dir(file)
 }
 
 // setupCode reports whether a Go file is of Database.SetupCode.

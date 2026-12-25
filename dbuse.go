@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -47,6 +48,14 @@ import (
 //     on its tables, and a function on what its body names);
 //   - it updated or removed rows of a table that a new foreign key of the
 //     file refers to, or truncates it: the new key is checked then;
+//   - a statement of its code drops or alters an object to which something
+//     the file makes or alters refers: the table behind a new foreign key or
+//     one that a new view reads, the type of a new column, the function or
+//     the sequence of a new default. PostgreSQL refuses to drop what another
+//     object depends on, and to alter some of it, so a statement that ran
+//     before the change may fail after it. No count holds a DROP or an ALTER:
+//     both are read from its code and from what it sent (DBUse.Alters), which
+//     a record of an earlier version does not say;
 //   - it wrote rows of a table (the counts tell an insert, an update and a
 //     delete from a scan; a truncate is read from its code) to which rows
 //     the change brings now refer: the file writes rows into a table whose
@@ -153,8 +162,9 @@ import (
 //   - a test without one named statement runs for every migration and
 //     fixture, as one whose use is not known: its recording held no
 //     catalog to read the names against, because no test recorded with it
-//     took a database of its own. So does every test that holds a database
-//     in a map without a catalog at all.
+//     took a database of its own. So does one whose only names are of what it
+//     may not have run (nameUse), and every test that holds a database in a
+//     map without a catalog at all.
 //
 // In such a map Seed is no use that tells one test from another: the kit
 // applies the fixtures once to the shared database and copies the same
@@ -233,6 +243,13 @@ type Catalog struct {
 	// SetupReads are the functions of SetupCode, by key, whose statements
 	// read the system catalogs (NameUse).
 	SetupReads []string `json:"setupReads,omitempty"`
+	// CodeReads are the other functions of a recording whose statements read
+	// them, by key, each with the mark it gives a test (DBUse.Catalog), and
+	// those whose text the recording has not read, with "" (unread). Carry
+	// asks them whether the mark of the record before still stands
+	// (stillReads), and leaves them out of the map it makes. nil in a
+	// recording of an earlier version, which does not say.
+	CodeReads map[string]string `json:"codeReads,omitzero"`
 }
 
 // The setup code (Database.SetupCode of the config) is the code that sets
@@ -243,12 +260,12 @@ type Catalog struct {
 // for each of its functions that does, the cheapest test that executed the
 // function runs, to show that the setup still works.
 
-// joinCatalogs returns the first catalog there is, with the setup
-// functions of all: each recording knows those its own test binaries hold.
-// It returns nil when there is none.
+// joinCatalogs returns the first catalog there is, with the functions of all
+// that read the system catalogs: each recording knows those its own test
+// binaries hold. It returns nil when there is none.
 func joinCatalogs(catalogs ...*Catalog) *Catalog {
 	var joined *Catalog
-	setup := map[string]bool{}
+	setup, code, told := map[string]bool{}, map[string]string{}, true
 	for _, c := range catalogs {
 		if c == nil {
 			continue
@@ -260,11 +277,55 @@ func joinCatalogs(catalogs ...*Catalog) *Catalog {
 		for _, fn := range c.SetupReads {
 			setup[fn] = true
 		}
+		maps.Copy(code, c.CodeReads)
+		told = told && c.CodeReads != nil
 	}
 	if joined != nil {
-		joined.SetupReads = sortedKeys(setup)
+		joined.SetupReads, joined.CodeReads = sortedKeys(setup), nil
+		if told {
+			joined.CodeReads = code
+		}
 	}
 	return joined
+}
+
+// unread returns what the shards' catalogs of a database do not say, to be
+// joined with them: the functions whose text none of them has read against it.
+// A shard in which no test held the database has no catalog of it, and reads no
+// text (nameUse). nil where no shard has one.
+func unread(shards []*Map, database string) *Catalog {
+	var rest *Catalog
+	read := map[string]bool{}
+	for _, shard := range shards {
+		if shard.catalogOf(database) != nil {
+			rest = &Catalog{CodeReads: map[string]string{}}
+			for _, key := range shard.Funcs {
+				read[key] = true
+			}
+		}
+	}
+	if rest == nil {
+		return nil
+	}
+	for _, shard := range shards {
+		for _, key := range shard.Funcs {
+			if !read[key] {
+				rest.CodeReads[key] = ""
+			}
+		}
+	}
+	return rest
+}
+
+// joined returns the catalog as the map that Carry makes holds it: without
+// what the code of the recording reads (CodeReads).
+func (c *Catalog) joined() *Catalog {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	out.CodeReads = nil
+	return &out
 }
 
 // joinKindCatalogs joins the catalogs of each database kind as
@@ -282,9 +343,9 @@ func joinKindCatalogs(kinds map[string][]*Catalog) map[string]*Catalog {
 	return out
 }
 
-// joinUses joins what a test used of each database kind as joinUse does;
-// nil for none.
-func joinUses(fresh, was map[string]*DBUse) map[string]*DBUse {
+// joinUses joins what a test used of each database kind as joinUse does, read
+// being the recording's catalogs by kind; nil for none.
+func joinUses(fresh, was map[string]*DBUse, read map[string]*Catalog, ran ranBefore) map[string]*DBUse {
 	if len(fresh)+len(was) == 0 {
 		return nil
 	}
@@ -293,7 +354,7 @@ func joinUses(fresh, was map[string]*DBUse) map[string]*DBUse {
 		out[name] = use
 	}
 	for name, use := range fresh {
-		out[name] = joinUse(use, was[name])
+		out[name] = joinUse(use, was[name], read[name], ran)
 	}
 	return out
 }
@@ -372,14 +433,19 @@ func (m *Map) database(name string) *Map {
 // were withheld, nameUse), the names of the recording before would stand in
 // for them and narrow the test to what it named then: a name its file has
 // gained since would run it no more. So such a test keeps no names from
-// before, nor the tables among them that its statements were seen to
-// truncate, and runs for every migration until a recording names its own.
+// before, nor those among them that its statements were seen to truncate, drop
+// or alter, and runs for every migration until a recording names its own.
+//
+// The mark of a reader of the system catalogs (DBUse.Catalog) is the other
+// exception: it runs the test for every migration, and stays only while
+// something still gives it (stillReads). read is the recording's catalog, and
+// ran the code that the test ran before.
 //
 // The way Seed went grows the same way, both ways ORed: a test one
 // recording saw seeded by the fixtures is never one seeded by the rows
 // alone. A seeded record that says neither way (an older kit's, which
 // Carry could not read from DB.Seed's blocks) joins as one by the fixtures.
-func joinUse(fresh, was *DBUse) *DBUse {
+func joinUse(fresh, was *DBUse, read *Catalog, ran ranBefore) *DBUse {
 	if fresh == nil || was == nil {
 		if fresh == nil {
 			return was
@@ -389,7 +455,7 @@ func joinUse(fresh, was *DBUse) *DBUse {
 	fresh, was = fresh.seedWay(), was.seedWay()
 	if strings.HasPrefix(fresh.Unsure, sharedUse) && len(fresh.Named) == 0 {
 		before := *was
-		before.Named, before.Truncates = nil, nil
+		before.Named, before.Truncates, before.Alters = nil, nil, nil
 		was = &before
 	}
 	union := func(a, b []string) []string {
@@ -408,8 +474,71 @@ func joinUse(fresh, was *DBUse) *DBUse {
 		Scanned: union(fresh.Scanned, was.Scanned), Inserted: union(fresh.Inserted, was.Inserted),
 		Changed: union(fresh.Changed, was.Changed), Sequences: union(fresh.Sequences, was.Sequences),
 		Named: union(fresh.Named, was.Named), Truncates: union(fresh.Truncates, was.Truncates),
-		Catalog: first(fresh.Catalog, was.Catalog),
+		Alters:  union(fresh.Alters, was.Alters),
+		Catalog: joinMarks(fresh.Catalog, read.stillReads(was.Catalog, ran)),
 	}
+}
+
+// What a mark of DBUse.Catalog begins with: the text of the test's code gave
+// it, or a statement that the kit saw the test send.
+const (
+	markOfCode = "a statement of its code "
+	markOfSent = "a statement it sent "
+)
+
+// joinMarks returns the mark of a test that either of two may mark
+// (DBUse.Catalog). One that a statement it sent gave comes first: the next
+// recording reads the text of the code again, but may not see the test send
+// the statement.
+func joinMarks(a, b string) string {
+	if strings.HasPrefix(b, markOfSent) && !strings.HasPrefix(a, markOfSent) {
+		return b
+	}
+	return first(a, b)
+}
+
+// ranBefore is the code that the map before says a test ran: the functions it
+// executed that the tree still has, by key, and the packages of those that it
+// no longer has (Test.Lost). unread says that the recording has not read all of
+// it: no binary of the recording holds one of these functions or packages, or
+// the test opened an SQL file then and not this time.
+type ranBefore struct {
+	funcs, lost []string
+	unread      bool
+}
+
+// stillReads returns what is left of the mark (DBUse.Catalog) that the record
+// before gives a test which was recorded again, c being the recording's
+// catalog; "" for nothing.
+//
+// Each recording reads the text of the test's own code. A mark which that
+// gave before and does not now is of a statement the code no longer holds, or
+// of one that an earlier version of this package took for the test's: it
+// would run the test for every migration for good. What the recording has not
+// read for the test is the code that it ran before and not this time. So a
+// mark stays where a function that the test executed then reads the catalogs,
+// by what the recording read of it (Catalog.CodeReads), or one of a package
+// that such a function went from; and where no code gave it: a statement that
+// the test sent once is one it may send again.
+//
+// It also stays where the recording has not read all of that code
+// (ranBefore.unread, CodeReads), and where it does not say what the code
+// reads: c is nil where it lacks a pass that the map before holds.
+func (c *Catalog) stillReads(mark string, ran ranBefore) string {
+	if !strings.HasPrefix(mark, markOfCode) || c == nil || c.CodeReads == nil || ran.unread {
+		return mark
+	}
+	for _, key := range ran.funcs {
+		if why, told := c.CodeReads[key]; told {
+			return first(why, mark)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(c.CodeReads)) {
+		if file, _ := splitKey(key); slices.Contains(ran.lost, path.Dir(file)) {
+			return first(c.CodeReads[key], mark)
+		}
+	}
+	return ""
 }
 
 // unionUse returns what a test used of its databases in two passes of one
@@ -453,7 +582,8 @@ func unionUse(a, b *DBUse) *DBUse {
 		Scanned: union(a.Scanned, b.Scanned), Inserted: union(a.Inserted, b.Inserted),
 		Changed: union(a.Changed, b.Changed), Sequences: union(a.Sequences, b.Sequences),
 		Named: union(a.Named, b.Named), Truncates: union(a.Truncates, b.Truncates),
-		Catalog: first(a.Catalog, b.Catalog),
+		Alters:  union(a.Alters, b.Alters),
+		Catalog: joinMarks(a.Catalog, b.Catalog),
 	}
 }
 
@@ -670,9 +800,12 @@ type DBUse struct {
 	// Named are the objects, by key, that the text of a statement names in
 	// a function the test executed or in its own test code, or in a
 	// statement the kit saw it send (statements); Truncates the tables
-	// among them that a TRUNCATE names (NameUse).
+	// among them that a TRUNCATE names, and Alters the objects among them
+	// that a DROP drops or an ALTER alters (NameUse), which a record of an
+	// earlier version lacks.
 	Named     []string `json:"named,omitempty"`
 	Truncates []string `json:"truncates,omitempty"`
+	Alters    []string `json:"alters,omitempty"`
 	// Catalog names what of the system catalogs a statement of its code,
 	// or one it sent, reads, or which function of the database that reads
 	// them or builds its statements it calls, or what code a statement it
@@ -899,6 +1032,9 @@ type dbGraph struct {
 	dependents, depends map[string][]string
 	// children are the tables whose foreign keys refer to each table.
 	children map[string][]string
+	// parents are children turned round, with lateChildren, made when first
+	// asked for (parentsOf).
+	parents map[string][]string
 	// reads are, for each function, the relations its bodies name, and
 	// dynamic whether a body runs text it builds (EXECUTE).
 	reads   map[string][]string
@@ -910,10 +1046,12 @@ type dbGraph struct {
 	digests map[string]string
 	// users are the tests that used each object, with how; changers those
 	// that updated, deleted or truncate rows of each table; writers those
-	// that wrote rows of it in any way, with how.
+	// that wrote rows of it in any way, with how; alterers those whose code
+	// drops or alters each object.
 	users    map[string]map[int]string
 	changers map[string]map[int]bool
 	writers  map[string]map[int]string
+	alterers map[string]map[int]bool
 	// named are the tests on the shared database, judged by what their
 	// statements name (DBUse.shared); namers those among them that name
 	// each object.
@@ -1051,7 +1189,7 @@ func newDBGraph(m *Map, byNames bool, schema string) *dbGraph {
 		named: map[int]bool{}, namers: map[string]map[int]bool{}, seedRoots: map[string]map[string]bool{},
 		hooked: map[string]string{}, hookedTypes: map[string]string{}, computed: map[string]string{}, effects: map[string]seedEffects{},
 		bodies: map[string][]string{}, bodyNames: map[string][]string{}, lateDeps: map[string][]string{}, lateChildren: map[string][]string{},
-		lateTriggered: map[string]bool{},
+		lateTriggered: map[string]bool{}, alterers: map[string]map[int]bool{},
 	}
 	c := m.Catalog
 	defer func() {
@@ -1144,6 +1282,12 @@ func newDBGraph(m *Map, byNames bool, schema string) *dbGraph {
 			g.change(at, named)
 			wrote(at, named, "a statement of its code truncates it")
 		}
+		for _, named := range t.DB.Alters {
+			if g.alterers[named] == nil {
+				g.alterers[named] = map[int]bool{}
+			}
+			g.alterers[named][at] = true
+		}
 	}
 	return g
 }
@@ -1201,10 +1345,7 @@ func (g *dbGraph) namedBy(tokens []sqlToken, i int) []string {
 		}
 		return nil
 	}
-	name := tok.text
-	if i >= 2 && tokens[i-1].punct(".") && tokens[i-2].name() {
-		name = tokens[i-2].text + "." + name
-	}
+	name := nameAt(tokens, i)
 	var out []string
 	if i+1 < len(tokens) && tokens[i+1].punct("(") {
 		if k, ok := g.functions[name]; ok {
@@ -1219,6 +1360,46 @@ func (g *dbGraph) namedBy(tokens []sqlToken, i int) []string {
 	}
 	if k, ok := g.indexes[name]; ok && k != "" {
 		out = append(out, k)
+	}
+	return out
+}
+
+// nameAt returns the name that ends with the token at i, with its schema if
+// it has one.
+func nameAt(tokens []sqlToken, i int) string {
+	if i >= 2 && tokens[i-1].punct(".") && tokens[i-2].name() {
+		return tokens[i-2].text + "." + tokens[i].text
+	}
+	return tokens[i].text
+}
+
+// mentionedBy is namedBy where a function may also be named without an
+// opening parenthesis: DROP FUNCTION f, or SUBTYPE_DIFF = f of a range type.
+func (g *dbGraph) mentionedBy(tokens []sqlToken, i int) []string {
+	out := g.namedBy(tokens, i)
+	if !tokens[i].name() {
+		return out
+	}
+	if k, ok := g.functions[nameAt(tokens, i)]; ok && !contains(out, k) {
+		out = append(out, k)
+	}
+	return out
+}
+
+// goesWith returns an object and the tables whose DROP takes it along: the
+// one that owns a sequence, and the one a partition is of. What refers to the
+// object is in the way of those too.
+func (g *dbGraph) goesWith(object string) []string {
+	out := []string{object}
+	for i := 0; i < len(out); i++ {
+		if kind := kindOf(out[i]); kind != KindTable && kind != KindSequence {
+			continue
+		}
+		for _, owner := range slices.Sorted(slices.Values(g.dependsOn()[out[i]])) {
+			if kindOf(owner) == KindTable && !contains(out, owner) {
+				out = append(out, owner)
+			}
+		}
 	}
 	return out
 }
@@ -1405,7 +1586,7 @@ func (s *selection) db(name string) *dbState {
 	for _, c := range append(append([]Change(nil), in.Changes...), in.Since...) {
 		if kind := in.Config.dbKind(c.Path); (kind == "migration" || kind == "fixture") && g.files[c.Path] == nil {
 			f := &sqlFile{}
-			for _, src := range [][]byte{in.Source.Old(c.Path), in.Source.New(c.Path)} {
+			for _, src := range append(s.former(c.Path), in.Source.New(c.Path)) {
 				if src == nil {
 					continue
 				}
@@ -1416,6 +1597,7 @@ func (s *selection) db(name string) *dbState {
 				f.triggers = append(f.triggers, one.triggers...)
 				f.writes = append(f.writes, one.writes...)
 				f.hooks = append(f.hooks, one.hooks...)
+				f.refers = append(f.refers, one.refers...)
 				f.global, f.full, f.unknown = first(f.global, one.global), first(f.full, one.full), first(f.unknown, one.unknown)
 			}
 			g.files[c.Path] = f
@@ -2354,6 +2536,28 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 			}
 		}
 	}
+	// What the file makes or alters refers to: PostgreSQL may refuse, from
+	// now on, the statements that drop or alter it.
+	referredTo := map[string]bool{}
+	for _, statement := range f.refers {
+		for i := range statement.tokens {
+			for _, object := range d.graph.mentionedBy(statement.tokens, i) {
+				if referredTo[object] {
+					continue
+				}
+				referredTo[object] = true
+				for _, altered := range d.graph.goesWith(object) {
+					along := ""
+					if altered != object {
+						along = ", with which the " + object + " goes"
+					}
+					for _, at := range slices.Sorted(maps.Keys(d.graph.alterers[altered])) {
+						reached = s.pick(at, "a statement of its code drops or alters the "+altered+along+", to which "+c.Path+" makes something refer ("+statement.what+")") || reached
+					}
+				}
+			}
+		}
+	}
 	if problem != "" {
 		every(applied + ", and " + c.Path + " " + did + ": " + problem)
 		return reached, handled
@@ -2386,6 +2590,15 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 	refers := ""
 	if len(parents) > 0 {
 		refers = "; its new foreign keys refer to: " + strings.Join(parents, ", ") + " (they reach who updates, deletes or truncates rows there)"
+	}
+	var others []string
+	for _, object := range sortedKeys(referredTo) {
+		if d.graph.recorded[object] && !seen[object] {
+			others = append(others, object)
+		}
+	}
+	if len(others) > 0 {
+		refers += "; what it makes or alters may refer to: " + strings.Join(others, ", ") + " (they reach who drops or alters them)"
 	}
 	plan.Notes = append(plan.Notes, c.Path+" "+did+" and touches: "+strings.Join(touched, ", ")+refers+
 		". A test that neither used one of these or what depends on it, in its own statements or in Seed, nor reads the catalogs, nor applies the file itself, sent no statement the file can change the answer of; the tests of code that changes with it are picked for that code.")

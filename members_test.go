@@ -169,6 +169,7 @@ func TestAMemberIsFollowedToWhateverMayReadIt(t *testing.T) {
 		{"a method a type gets by embedding", head + "type both struct{ queue.Lister }\n\nfunc Read(b both) int { return b.Jobs() }\n", nil},
 		{"a field that holds a function", head + "type table struct{ Jobs func() int }\n\nfunc Read(t table) int { return t.Jobs() }\n", nil},
 		{"a key of a literal", head + "type table struct{ Jobs int }\n\nfunc Read() int { return len([]table{{Jobs: 1}}) }\n", nil},
+		{"a key of a literal, in a file that writes the name nowhere else", "package desk\n\nimport \"example.com/repo/libs/queue\"\n\nvar _ = queue.Slow{}\n\ntype table struct{ Jobs int }\n\nfunc Read() int { return len([]table{{Jobs: 1}}) }\n", nil},
 		{"a type parameter's method", head + "func Read[Q queue.Lister](q Q) int { return q.Jobs() }\n", nil},
 		{"an assertion to an interface that has it", head + "func Read(v any) int { return v.(interface{ Jobs() int }).Jobs() }\n", nil},
 		{"a variable of another package", head + "func Read() int { return queue.Default.Jobs() }\n", map[string]string{"libs/queue/default.go": "package queue\n\nvar Default Lister = Slow{}\n"}},
@@ -402,7 +403,7 @@ func TestAMethodOfATypeThatMayStandInAFileNotReadIsFollowed(t *testing.T) {
 }
 
 // A landing since the map's commit is judged alike, for which records are
-// older than their code: a migration of the change picks those again.
+// older than their code (probeOlder).
 func TestALandingThatTookAMethodWithItsTypeLeavesTheRecordsOfOtherCode(t *testing.T) {
 	t.Parallel()
 	const desk = "package desk\n\nimport \"example.com/repo/libs/queue\"\n\nfunc Read(q queue.Lister) int { return q.Jobs() }\n"
@@ -420,17 +421,17 @@ func TestALandingThatTookAMethodWithItsTypeLeavesTheRecordsOfOtherCode(t *testin
 			if c.body == "" {
 				delete(updated, "libs/queue/fast.go")
 			}
-			updated["db/migrations/team/2.sql"] = "CREATE TABLE marks (id int PRIMARY KEY);\n"
-			plan := selectPlan(t, testimpact.Input{
+			in := testimpact.Input{
 				Config: exampleConfig(t),
 				Map: testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
 					{Test: testimpact.Test{Package: "e2e/x", Name: "TestDesk", Passed: true}, Funcs: []string{"libs/desk/desk.go#Read"}},
 				}, map[string]testimpact.Package{"e2e/x": {Imports: []string{"libs/desk"}}, "libs/desk": {Imports: []string{"libs/queue"}}, "libs/queue": {}}),
-				Tests:   map[string][]string{"e2e/x": {"TestDesk"}},
-				Source:  source{old: old, updated: updated},
-				Changes: []testimpact.Change{{Path: "db/migrations/team/2.sql", Status: 'A'}},
-				Since:   []testimpact.Change{{Path: "libs/queue/fast.go", Status: c.status}},
-			})
+				Tests:  map[string][]string{"e2e/x": {"TestDesk"}},
+				Source: source{old: old, updated: updated},
+				Since:  []testimpact.Change{{Path: "libs/queue/fast.go", Status: c.status}},
+			}
+			probeOlder(&in, updated)
+			plan := selectPlan(t, in)
 			if got := len(plan.Picks) > 0; got != c.want {
 				t.Errorf("picked %+v, want TestDesk: %v", plan.Picks, c.want)
 			}

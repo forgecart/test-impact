@@ -190,6 +190,11 @@ So does code that a landing changed between the map's commit and the change's ba
 Where the code stands does not count: a comment or a blank line that comes or goes moves the code below it, and no rule picks a test that asserts a line number of that code (`runtime.Caller`, a stack trace, the `file:line` of a log).
 A test file is left out because an example's `// Output:` comment is what the test asserts; a new or a removed file under a rule still runs every test.
 
+With the [`nx`](#nx) section, no `fullRun` rule takes a change of `nx.json` or of a project file that is in comments (keys that start with `//`) and in inputs that only grew ([which those are](nx.md#changes-to-nxs-own-files)).
+Nx then takes an older result less often, and a target that runs, runs as before.
+An input that came with the file it names is none of these, nor is one that names no file: such a change still runs every test, and so does any change of a file that a code generator has among its inputs by name.
+Such a file picks the tests that opened it; `prune` keeps every job for it all the same.
+
 ```yaml
 fullRun:
   - path: Makefile
@@ -236,12 +241,23 @@ What the plan says of the other files stays as it is.
 Every test still runs for another file of a rule, and for a file that a rule without `once` takes too.
 A changed `go.mod` or `go.sum` of a module of `go.work` is judged by its versions all the same.
 One of a module that `go.work`, or a module of it, takes in by a `replace` with its directory runs every test.
+So does any marked one where such a `replace` names an absolute path, one outside the repository or one over a symbolic link: it may take in that module.
 In `prune`, a marked file that the commit answers for keeps no job, unless `nx.jobInputs` lists it.
 
 **Which files to mark.** Those that decide merely how the tests run: the gate's workflow, its script, the version of the selector.
 Do not mark what goes into the code or the data under test: a code generator, the version of a library or of a test server, a script that fills a database.
 What such a file does depends on the code it meets.
 Which rules are marked, the config of the tree under test says.
+
+**The pin of a tool.** For a `go.mod` or `go.sum` the mark also counts after the landing.
+What a test file's new import does at start is judged against what the test binary linked when the map was recorded.
+A landing since then that changed a `go.mod`, a `go.sum`, `go.work` or `go.work.sum` may have changed that, so the import picks every test of its package until a map knows the landing.
+That goes for the pin of a tool too, for the tool may generate code that the repository does not hold.
+A marked one does not count, except where the tests are built with its module: `go.work` uses it, or a `replace` takes it in, as above.
+For this, testimpact reads `go.work` and the `go.mod` files alone.
+The tests may be built with a module in another way: because `GOWORK` names another workspace file, or because `GOWORK=off` goes with `-modfile=<dir>/go.mod`.
+Where the `go.mod` of such a module is marked, a test may be left out.
+So do not mark it, nor one from which your CI takes the Go release.
 
 **The config's own file** is not marked, and a change to it runs every test in every run.
 To mark it, list it by its own path; a directory or a `**/` pattern that covers it does not count:
@@ -470,8 +486,37 @@ quiet:
 ### Embedded files
 
 A changed file that a package's `//go:embed` pattern takes picks the tests that executed the package.
-Where only a `//go:embed` directive of a test file of the package takes it, and no directive of the package's other Go files does (in the tree under test, nor in the map's commit for one of them that changed), it picks the tests of the package alone, with the reason `a test of <package>, whose test binary alone links <variable> of <file>, ...`: the go command builds a test file into the test binary of its own directory only, the files of the package and of its external test package (`package p_test`) into the same one, so a test of another package never links the variable, whatever it executed of the package.
-That holds for a file added or removed as well; it does not for an imported map, or where a Go file of the package does not parse, which leave the rule as below.
+Where only `//go:embed` directives of the package's test files take it, and no directive of its other Go files does (in the tree under test, nor in the map's commit for one of them that changed), it picks tests of the package alone: the go command builds a test file into the test binary of its own directory only, the files of the package and of its external test package (`package p_test`) into the same one, so a test of another package never links the variable, whatever it executed of the package.
+Of the package's tests it picks those that name the variable, directly or through other declarations of the test files, with the reason `references <helper>, which references the //go:embed variable <variable> of <file>, ...`.
+Where no test does, all that the file can break is the build of the test binary, and the cheapest test of the package is picked, which shows it as any other would.
+Where a directive of the package's other Go files takes the file as well, it picks these tests, and beside them the ones below.
+A test that opens the file by its name is picked for what its record says, as for any file.
+A record that is older than the code its test runs, for a landing changed that code after the map's commit, does not say what the test opens now: such a test of the package is picked too, at every level of `stale` ([levels](levels.md)).
+A Go file outside `testdata` is code, and an older record is trusted for it.
+All this holds for a file that was removed as well; it does not for an imported map, or where a Go file of the package does not parse, which leave the rule as below.
+Every test of the package is picked instead, with a reason that ends `(every test of the package stands for it: <why>)`, when:
+
+- the file is new, unless it is a Go file outside `testdata`: a test may have looked for it in vain when it was recorded, as a fuzz target does for its first corpus file or a test for a file it can do without, and no recording shows that.
+  Once these tests are recorded with the file, the map knows which of them open it;
+- the directive stands before no variable of its own, before a blank one or before an exported one;
+- a Go file of the package that is no test file names the variable, or a declaration of the test files that reads it: any test may run that code, which builds together with the test files alone;
+- `TestMain`, an `init` function of a test file, or the initialiser of a variable that calls, receives or may fail reads the variable: each runs when every test starts;
+- a method that a test file gives to a type of the package's other code, or to an alias, reads it: that code may call it through an interface;
+- a Go file of the package, a test file or not, holds the flag `test.run` in a string: by it a test starts another one in a child process;
+- a test file carries the mark of generated code, or [`generated.dirs`](#generated) lists the package;
+- a Go file of the package holds a `//go:linkname` directive or imports `"C"`.
+
+Names and recordings do not show every way to such a file.
+A test that breaks in one of these is missed:
+
+- it starts its own binary without `-test.run`, so that the child process runs every test;
+- it starts another test through a function of another package, which holds the flag, and does not name that test in full.
+  The flag is not seen either where the package's code puts it together (`"-test"+".run="`, `fmt.Sprintf`) or reads it from a file;
+- it runs code of another package that uses an exported declaration of the test files, and so builds within this test binary alone;
+- it runs code of another package whose `//go:linkname` directive names the variable, or a declaration that reads it;
+- it only asks after the file with `os.Stat` and never opens it, which the recording does not see, and the file was removed or has another size;
+- it opens a Go file outside `testdata` by its name, and did not when it was recorded: the file was not there, or a landing changed the test since.
+
 Where the pattern stands before an unexported variable, the package's own source can say which functions read it, and the file picks only the tests that executed one of them:
 a function that names the variable (one that returns it or hands it to another function among them), a function that names a package-level variable initialised from it without a call (`var sources = []fs.FS{files}`), and a function literal of such a variable.
 A function that the variable is handed to, or that calls a reader, needs no name of its own: the recording saw the reader run in the same test.
@@ -482,10 +527,13 @@ Every test that executed the package is picked instead, as before, when any of t
 - the variable, or a variable that holds it, is exported or blank, or is named by a `//go:linkname` directive;
 - an `init` function reads it, or the initialiser of a package-level variable reads it with a call (`var parsed = parse(files)`): each runs when any process that links the package starts;
 - it is handed to `reflect` or `unsafe`;
-- a Go file of the package does not parse, or changed in more than its comments, since the map's commit or, where a landing changed it too, since the change's base;
-  a comment the go command reads or `go vet` refuses counts as code, as under [`fullRun`](#fullrun), and so does every comment of a file that imports `"C"` or carries the mark of generated code (`// Code generated ... DO NOT EDIT.`) in either version;
+- a Go file of the package does not parse, or a landing changed one in more than its comments since the map's commit, whether or not the change edited it too;
+- the change edited a Go file of the package in more than its functions, declarations and imports (a `//go:` directive, a build constraint, an import that gives a name of the file another meaning), or one that is generated code or imports `"C"` in either version;
 - the map holds no function of the package, or is an imported one, or `shared` lists a Go file of the package;
 - a reader is one a test executes in one run and not in another, unless the level is `sometimes=function` ([levels](levels.md)).
+
+A comment the go command reads or `go vet` refuses counts as code here, as under [`fullRun`](#fullrun), and so does every comment of a file that imports `"C"` or carries the mark of generated code (`// Code generated ... DO NOT EDIT.`) in either version.
+Where the change alone edits functions, declarations or imports of the package, the readers are those of both its versions, before the change and after it.
 
 Where the config lists the file as keyed ([`keyedEmbeds`](#keyedembeds)), the readers' tests are narrowed further, to those that may have asked for a key that came, went or changed its value.
 
@@ -523,7 +571,8 @@ So does one that names a key, or one of `every`, that a test executes in one run
 Where the map holds no function of its package at all, it stands for every test whose binary links the package.
 A test that executed a function of its package under a name the tree no longer has is picked too: this may be the function it executes now.
 Where code that came after the map's commit names a changed key, a package or a function that a landing brought, the tests whose record is older than the code they run are picked, as for a change of a package that came since.
-Where a key came or went, so are those of them that executed a reader, whatever names the key, unless the level is `stale=came` ([levels](levels.md)): a landing may have brought such a test to a function that stood already, which its record does not hold.
+Where a key went, so are those of them that executed a reader, whatever names the key, unless the level is `stale=came` ([levels](levels.md)): a landing may have brought such a test to a function that stood already, which its record does not hold.
+Where the change only adds keys to the file, of these tests only [those whose binary may hold code that sees one](#a-key-that-came-and-an-older-record) are.
 What a landing did to the file counts too: a key that it brought and that the change takes back went, though the file is then as the map knows it.
 An `init` function that names one, or a package-level initialiser that names one and calls, stands for every test whose binary links the package, also where the package holds nothing else.
 
@@ -563,6 +612,25 @@ The plan cannot check that, so `why` should say why it holds for these files, an
 The first of these matters most for a key that comes or goes: a function that only counts the keys sees no changed value, but it does see a key more or less.
 Where a reader hands the whole object to its callers, name those of them that do any of this; where test code does it itself, outside a function of the map, do not list the files.
 The tests of the embedding package, for their part, have to read every file through the reader, and to fail where the reader refuses one.
+
+#### A key that came, and an older record
+
+A landing after the map's commit may have brought a test to functions that its record does not hold.
+A key that a landing changed in a file that the change edits too is the landing's, not the change's: it makes the records of the tests that may ask for it older than their code, and where the change edits another value, those of them whose binary may hold code that names its key run (but at the level `stale=came`).
+So does one that the level `sometimes=function` leaves out, where a key came or went or a landing changed the file: an older record does not say what its test executes in every run by now.
+Where all that a change does to a keyed file is to add keys, such a test that executed a reader runs only where its test binary may hold code that names a changed key, that uses a function of `every`, or that does not parse.
+So the tests whose binary holds code that names the key stay picked, whether they come to that code or not.
+
+That code is looked for by name, in every package that the binary linked when the map was recorded or that the tree under test has it import, in any build; of the test files of the test's own package, only what the test comes to by name counts.
+A method counts wherever its name stands after a dot, but for a field of a parameter or a receiver.
+A package of which the tree lacks generated code stands for the use of each function that its imports led to.
+
+Where names do not tell, every such test runs, as for a key that went: the tree under test has no such function of `every`, or it is an `init` function; or a recorded test came to one and executed nothing that names it.
+
+A test with an older record is missed where a landing has it read the file by its name, start another program that sees the key, or come to
+
+- code that sees every key and that `every` does not list;
+- a function of `every` without its name (by reflection, in a template, or as a method that a library or generated code calls), where no recorded test did.
 
 ### `build`
 
@@ -665,11 +733,59 @@ Generated code and what it is generated from.
   Generated code must be in place before `record`.
 - `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file code is generated from always counts.
   When a module version moves in the same change, such a file makes the plan full: code generated from it may link a module no recording has seen.
+
+  What an exported method that a type gains picks relies on this list too.
+  Which methods generated code asks a value for is read when the tests are recorded, and `plan` takes that as it was unless something that decides it changed since, or changes with the method: a file of this list, a `.proto` or an `.sql` file that names the method, a config of sqlc, a `go.mod`, a path of `fullRun`, a command of `go:generate`, a dependency kept in the repository, or, with `otherFiles: full`, a landed file outside the planned module that no rule lists.
+  So list every file that decides what a generator writes: its config, its templates, its own code where it lies in the repository, the script that starts it.
+  Nothing else speaks for one that lies in the planned module, nor with `otherFiles: reached` for any: a test that meets the new method in the code generated from it is not picked.
 - `proto.root`: the directory of the `.proto` files code is generated from. They import each other by their paths under it.
   `prune` reads their imports, to learn what the generated packages import and which jobs build with the code of a changed one. It needs the key for that: without it, or with `.`, which counts as not set, a changed `.proto` file keeps every job.
   `proto.importsEvery`: generated packages that import every package of proto code, or that hold code made from any `.proto` file.
 
-**Proto files.** A changed `.proto` file code is generated from picks the tests that executed its generated code (the package its `go_package` names, the registration every process runs left out) and the tests that read its descriptor.
+**Proto files.** A changed `.proto` file code is generated from is held against its version at the map's commit, declaration by declaration. It picks
+
+- the tests that executed the code generated for a message, an enum or a service that changed, came or went, or for what holds one, directly or through others, in this file or in one that imports it: a message by a field, a `oneof`, a map or a declaration within it, an rpc by its request or its response, and either by the text of an option that names it, as a rule of a validator does (`this != shop.v1.Way.WAY_SEA`);
+- the tests that name the variable the generated code declares for the file's descriptor, directly or through a helper of their test files;
+- of the other tests that executed code generated from the file, or from another `.proto` file that the change touches (the package its `go_package` names, the registration every process runs left out), and of the others of a package with such a helper, those that can meet what changed without executing its code;
+- one test more where code may not compile and none runs that would show it: one that links the generated code; and one of each package of which a test executed code of the file, where something of the file went or is another, or a service has other rpcs.
+
+A test can meet what changed without executing its code where it executed a function, or its test files hold one, that
+
+- lists what a descriptor or the registry of them holds, asks the registry for a name, or an rpc for what it takes or returns, and wants more of what it finds than its name; or, where a name came or went, looks one up that its text does not show, if only to ask whether it is there;
+- hands a descriptor to a package outside the workspace, or to a method whose package its text does not show, or renders a template;
+- uses a package that reads the whole file of a message it is handed, or that has functions of its own to ask the registry: CEL, a client of a schema registry, protobuf's first module for Go and the forks of it;
+- has the name of what changed or holds it in a text;
+- names its Go type, or a constant or a variable of the generated code that stands for something else now, or that no known generator writes (those of messages, of Connect's services and of gRPC's);
+- calls an rpc that takes or returns it by hand: it holds the path (`shop.v1.OrderService/Place`) in a text, or, in a test file, names the generated constant of it. What answers may be a program that no recording follows;
+- runs the go command on packages or loads them, or names a generated file, its package or a directory of generated code in a text;
+
+and where it opened a `go.mod` file, a file or a directory the tree does not hold, or executed generated code the plan cannot read.
+
+All of this is read off the test's record. Where a landing since the map's commit changed the code that the test runs, the test may come to what changed through a function that its record does not hold.
+So where one of these tests has such a record, it runs too, unless the level is `stale=came` ([levels](levels.md)).
+
+A change of comments and spacing picks only the tests that read files: those that opened the `.proto` file, and of those that executed code generated from it the ones that opened a file the tree does not hold, or executed or used what another generator wrote, which may copy a comment into a text.
+
+Every test that executed code generated from the file runs, and every test of a package with a helper that names the variable, and the plan's notes say why, where
+
+- the file came, went or does not parse, or the change says something of all of it: its syntax or edition, its package, an import, an option of the file, an extension, or its declarations in another order; or where it holds a group, or a name twice;
+- an extension is of what changed, or holds it, or a name that came is one that another file declares too;
+- another `.proto` file does not parse, or imports this one by an `import public`;
+- a landing changed the file too and the change's base cannot be read, or code that landed since the map's commit can meet what changed;
+- the generated code is [shared](#shared), or some of it that a generator nobody knows wrote runs as the process starts;
+- the map is imported.
+
+Where the repository commits the generated code, its Go files change with the `.proto` file and are judged as any others.
+The raw descriptor in them is read as a process starts, so every test whose binary links the package runs, as [`startup`](levels.md) has it.
+
+A test that meets what changed in a way no text shows is left out:
+
+- through another library that reads the registry, or the file of a message it is handed, of its own accord;
+- by a name that is read from a file or put together from parts;
+- by reflection on a Go value of which no function it executed names the type, or on a type that holds one only as a pointer, a list or a map in a field that is not exported;
+- by a method of a library that has the name of one of the workspace's, where the text does not show whose it is;
+- in a program that no recording follows, such as a container.
+
 When its `go_package` names no directory of the workspace, nothing says which code it makes, and every test runs.
 A `.proto` file under a `testdata` directory is a fixture, which the go command leaves out, and so is, with `proto.root` set, a `.proto` file outside the root: no code is generated from either, whatever its `go_package` says.
 It is judged like any other file: it picks the tests that opened it, and with `otherFiles: full` a fixture outside the planned module runs every test unless `quiet` lists it.
@@ -843,6 +959,7 @@ The files that make the tests' databases. These rules are shaped for PostgreSQL,
   A test that opens the files itself is still picked.
 - `setupCode`: the Go code that sets every test's database up the same way, such as the kit's own package.
   Its reads of the catalog are not taken as a test's own.
+  Code that starts a program of the workspace for the tests to talk to is none of it: what such a program does with the database is asked only where other code starts it ([below](#records-older-than-the-code)).
 - `argumentFunctions`: database functions that a migration calls as a statement of its own, `SELECT f('<table>')`, and that change only the table their argument names.
   The key is the function's name without its schema.
   The value is the digest of its body as reviewed: the first 12 hex digits of the SHA-256 of each of its bodies in the catalog, each followed by a zero byte.
@@ -876,6 +993,74 @@ database:
         # handed, and changes no other.
         create_x: "842979184d4a"
 ```
+
+#### Records older than the code
+
+A map is often a few landings old, in a merge queue always.
+Where a landing changed the code that a test runs, the test's record says what it used of its database before that landing, not what it uses now.
+A changed migration, fixture or roles file picks such a test
+
+- where its record says that it used what the file touches, as for every test,
+- where its code, as it is in the tree under test, can come to a use of what the file touches, and
+- where its code can come to what the change changes beside such files: a declaration, a typed query, or a file that lies with a package and that the code embeds or names.
+
+So a migration of the table `invoices` alone picks no test that cannot come to `invoices`, however much has landed since the map.
+A migration and the code that goes with it come in one change, and an older record does not say whether its test runs that code now.
+At the level `stale=came` the record alone counts ([levels](levels.md)).
+
+**What a test can come to.** Its own function, `TestMain`, and every declaration that these name, in their package or in another of the workspace, and so on to the end.
+A type counts with its exported methods, since an interface or reflection may call them.
+A variable counts with the start code that may have put something into it, as into a registry.
+Start code counts for every test of the binary where it opens a connection to a database, and so does what it hands to code outside the workspace.
+Which branch the code takes does not matter: a landing may have moved the flag, the constant or the row that decides it.
+
+**What uses the file's tables.** A declaration with a text of SQL that names one of them, or a view, a function, an index, a type or a table by which a statement comes to one: through a trigger, a default, a check, a foreign key, a view or a partition that a landing brought.
+A text is a string constant, one put together from constants, a file that `//go:embed` takes, an SQL file that the code names, or a query of sqlc that it calls.
+A fixture is one of these where the code opens it itself, takes it from a variable that embeds it, or hands its name to the `setupCode`.
+A file of another kind that the code names and that lies with a package, such as one of rows in YAML, is read too where it came or changed since the map: a word of it may be the table's name.
+
+**Where the code does not say it.** Then the test is picked too, and the reason names the place:
+
+- a statement whose table is put in when it is made (`"DELETE FROM " + table`, `FROM %s`, `FROM {{.Table}}`, `GRANT SELECT ON %s`, `TRUNCATE orders, %s`), or that a library makes of Go values or of files of rows, where the tool knows it for one by its import path (gorm, ent, bun, sqlboiler, squirrel, testfixtures and the like);
+- a read of the system catalog (`pg_class`, `information_schema`), or a function that is handed the name of a table or a sequence from elsewhere (`nextval($1)`);
+- a path to the folder of the changed file or to one above it, a walk over SQL files from a folder that the call does not name, a function of `filesMap`, or, where that is not `exclusive`, a variable that embeds the changed file;
+- a path by which it may open an SQL file, or a file of rows, that names one of the tables or does not say its table: one that names a folder above that file, wherever the path starts (`"../../ops/seeds/%s.sql"`, `filepath.Join(root, "seeds")`), the file without its end (`"seeds/orders"`), the parts of a path side by side (`repo("ops", "seeds", name+".sql")`), or, where the file lies with the test's package or beside the code that opens it, the end of its name (`name + ".sql"`). For a file in the `testdata` of another package the path has to name that folder, or to leave a folder open;
+- the start of another program;
+- a package that holds C or assembler code, a Go file that does not parse, or one that ties a function to another package of the workspace (`go:linkname`);
+- a package that lacks generated code in the tree under test, as the functions of the map show, but for that of sqlc and of proto files;
+- a package from outside the workspace that no test binary linked when the map was recorded;
+- a landed migration that is not understood;
+- a map without a catalog: every test whose code can open a connection to a database.
+
+And the records hold this reading to account.
+Every test that runs the code it was recorded with, and that the server counted to have used what the file touches, has to come to a name of it as well.
+Where one does not, something uses the table that no text shows, and every test with an older record is picked.
+
+**The code of `setupCode`** counts for the names in its statements like any other, and so does all code elsewhere that it calls.
+What else it does is not read as the test's own: the cheapest tests that hold a database run for every migration, and answer for what it does in every test.
+For what it does in some tests alone, a test is picked that can
+
+- come to a function of it that no recorded test ran as it is now, or with which every recorded test used the changed table, or to start code of it that sends a statement and is not as it was;
+- hand it the name of the table, or a word of which it may make that name (`dbtest.Fill(t, "Invoice")`);
+- hand it a text that does not stand written out in the call, a file of rows, or a value of a type of another package, where a statement of it is not all there;
+- hand a text, a number or the like to a function of it that holds the name of the table (`dbtest.Fill(t, dbtest.Orders)`);
+- come to code of another package that `setupCode` calls, that came or changed since the map, that does not say what it uses, and that not every recorded test ran.
+
+**What is missed.** A test with an older record that comes to a changed table in one of these ways alone, and whose record does not show the use:
+
+- by a statement whose verb is put in too (`fmt.Sprintf("%s %s", verb, table)`) or is written by itself, or one that names no table: by an operator that the database has of its own, or by the type of a column that a query declares (`AS x(was orders)`), or one whose table is put in where only a part of a query stands in parentheses (`FROM (%s)`);
+- by an `UPDATE` of a key that is not named `id` and that other tables follow (`ON UPDATE CASCADE`);
+- by a `DROP` or an `ALTER` of an object that the change does not touch and only refers to, by a new foreign key, view, column or default: the database refuses it from then on (an up-to-date record says what its test drops or alters);
+- by a walk over a folder above the migrations that the call does not name, in code that does not hold the end of an SQL file's name;
+- by an SQL file elsewhere, or by one of typed queries, of which no path in the code shows the name or a folder, or that the code finds by reading one folder after the other (`os.ReadDir`);
+- by a statement whose whole text, or whose table, comes from outside the code: the environment, a row, or a file that is no SQL file and that stood when the map was recorded or lies with no package;
+- by a package outside the workspace that was linked before, that is none of those above, and that makes the statement or names the table itself, where no recorded test of the module shows that use;
+- by code that a generator other than sqlc writes, that the tree under test does not hold, and that no recorded test executed;
+- by an option of the `setupCode` that is a field, or a method that sends nothing itself, and that no recorded test used, or by a method of it that is handed on as a value and has the name of a field;
+- by start code that sets a variable of a package outside the workspace (`http.DefaultTransport`), or that starts a goroutine;
+- by a program that the `setupCode`, or something else than the test, starts.
+
+For any other file of the change, such as a proto file, or one that the test's code has come to open by a name that is put together, an older record is trusted, as it is for every change.
 
 ### `kit`
 
@@ -951,12 +1136,44 @@ The section is absent by default: a project file is then an ordinary file, and `
 
 - `projectFile`: the base name of a project's file, usually `project.json`.
   A changed project file runs every test of the planned module when it is the root's, the module's own, one of a directory the module lies under, or one inside the module, unless only its comments (keys that start with `//`) or the `inputs` of a `test` or `lint` target that leaves no files ([Nx](nx.md#changes-to-nxs-own-files)) changed.
+  One that `fullRun` lists runs every test of every module, unless the change is in its comments and in inputs that only grew.
 - `jobInputs`: files that every Go job reads beside the code, such as Nx's named inputs. For `prune`, a change to one keeps every job.
   The `.proto` files code is generated from are judged by who builds with that code, once the config names what that takes ([`generated`](#generated)). List them here until it does, and when a Go job reads them otherwise, such as a linter that opens them.
   Do list what that code is generated with, here or under `fullRun`: the generator's configuration outside `generated.proto.root`, the versions of its plugins, a second root of `.proto` files.
 - `judgedInputs`: named inputs of `nx.json` whose files `prune` already judges, such as `goModule` or `goWorkspace`.
 - `implicitDependencies`: projects a module may name in its project file's `implicitDependencies` without keeping its job.
 - `testsOnly`: the jobs of the matrix, by their `project` field, whose only work is tests run by a plan. Only these can be left out when their plan picks no test.
+
+**Go files of other modules.** For `prune`, a changed Go file keeps the job of the module it lies in, and the jobs of the modules that build with the package of its directory.
+A package in a directory above does not take it, for the go command builds a package from the Go files of its own directory.
+And a changed `_test.go` file keeps the job of its own module alone. The go command compiles it into the test binary of its own directory and into no other. That holds for an `export_test.go` and for a file of an external test package too.
+So the job of another module builds and lints the same code with such a file and without it. And the plan of that module's tests picks those that opened the file when they were recorded.
+
+Such a file does keep the job of every module that builds with the package beside it, or with one in a directory above it, where more than its own package takes the file, or where that cannot be told:
+
+- It is a test file of that package, and `go list` names it as none of a package whose code loads.
+  The go command reads the head of every test file of a package it loads. One whose build constraint, package clause or import lines it cannot read, or whose package clause names another package, breaks the build of every package that imports this one. An import of a package that is not there does not.
+  Nor does `go list` name a file that a build constraint leaves out. And where one leaves out all of the package's code, `go list` does not say whether the test file fits it.
+- Code is generated from it. [`generated.from`](#generated) or `generated.fromContaining` takes it, or a Go file of the repository has a `//go:generate` line, wherever it lies.
+  Such a line may run a program over any file. So in a repository that has one, every changed Go file keeps these jobs, as any other changed file does.
+- The package embeds it with `//go:embed`, or may, for some of the package's code is not in the tree or does not parse.
+- It is a symbolic link, or one of the repository leads to it or, where it lies below the package, to a directory above it.
+- It lies below the package, in a module that `go.work` does not use.
+- It lies below the package, and code whose imports `prune` does not read may lead to it. It reads those of the modules of `go.work`, each by the path that says its directory.
+  So these jobs stay in a repository where a `go.mod` or `go.work` file replaces another path by a directory, or takes in a directory that is no module of `go.work`. They stay too where a module of another repository requires one of the workspace.
+  A file for `-modfile` counts with any `replace` by a directory, and so does the `go.mod` of a module outside `go.work` that has a `tool` line. Without one, such a module speaks for itself alone.
+- It lies below the package, and a program that a `tool` line of a `go.mod` names builds with it, or with code that is not in the repository. In a workspace `go tool` runs the tools of every module.
+- It imports other packages than before from outside the standard library, and the `go.mod` of the module replaces the file's module by its directory. `go mod tidy` then counts what the file imports for the module's `go.sum`, and `go mod tidy -diff` can fail.
+
+A renamed file counts under both names.
+
+`prune` does not see everything a job may do with another module's files:
+
+- A linter that opens the test files of the packages a module imports. Name what it opens as an input of the target in the module's project file, such as `{workspaceRoot}/libs/store/*_test.go`: `prune` takes the path up to its first star, and a change there keeps the module's job. `jobInputs` takes a single file or a whole directory, and keeps every job.
+- A program of the module that `./...` passes over, for it lies under `testdata` or a directory whose name starts with `_` or `.`, and that a check of the job names (`go vet ./testdata/prog`). What only such a program imports is not counted: name it as an input too.
+- A program of another module that a target or a script starts, such as a generator, unless a `//go:generate` line or a `tool` line of the module's own `go.mod` says so. Name its code, and what it reads, as an input of the target or in `jobInputs`. An entry in `generated.from` keeps a job only where the file lies in or below a package that the module builds with.
+- A package that a module imports through a symbolic link, by the path that a `replace` gives its module, or from a module that `go.work` does not use. Where it lies below no package that the module builds with, name its directory in `jobInputs`.
+- All that `go mod tidy` reads. It also takes the `go.mod` of each replaced module, and packages that only the tests of the packages a module builds with import. Where it is checked, check it for every module in a job of its own.
 
 ### `github`
 
@@ -1004,7 +1221,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 | rule | ladder, widest first | the narrower level |
 |---|---|---|
 | `sometimes` | `package`, `function` | a changed function that a test executes only sometimes picks the tests that executed it, not every test that executed its package |
-| `stale` | `db+came`, `came` | an older record is picked again only for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit, not merely one the module's map does not know) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles, nor for a keyed file of which any key came or went |
+| `stale` | `db+came`, `came` | an older record is picked again only for a change that takes back what landed since the map's commit (a revert, or an edit that ends at the old text), for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit and holds another now, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles by [what the test's code can come to](#records-older-than-the-code), nor for a keyed file of which any key came or went, nor for a [`.proto` file](#generated) of which the record does not show the test to meet what changed |
 | `registration` | `readers+probe`, `readers` | an init function that only registers picks the readers' tests, without the cheapest test of each binary |
 | `startup` | `every-linker`, `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |
 | `declUses` | `transitive`, `direct` | a changed declaration picks the code that names it, without following the declarations that name it in turn |

@@ -44,8 +44,10 @@ type ranTest struct {
 	// Package is set where the whole package failed, and the test with it:
 	// what one of its tests does when it runs again, each does.
 	Package bool `json:"package,omitempty"`
-	// Seed is how a failed test failed in Seed (testimpact.SeedFailure).
-	Seed string `json:"seed,omitempty"`
+	// Seed is how a failed test failed in Seed (testimpact.SeedFailure), and
+	// Output what is kept of what it printed (kept), for tell.
+	Seed   string `json:"seed,omitempty"`
+	Output string `json:"output,omitempty"`
 	// Run and Skip are the names of the -run or the -skip pattern a failed
 	// test's package ran with: by them it runs again beside the same tests.
 	Run  []string `json:"run,omitempty"`
@@ -347,6 +349,18 @@ func (p *packageState) judge(due []string, gone string) (done map[string]ranTest
 		}
 	}
 	return done, again
+}
+
+// printed is what a failed test printed and, where it did not say itself that
+// it failed, what its package printed outside its tests after that.
+func (p *packageState) printed(name string) string {
+	text := ""
+	if t := p.tests[name]; t != nil {
+		if text = t.text.String(); t.failed {
+			return text
+		}
+	}
+	return text + p.text.String()
 }
 
 // result is how a test that said its end ended.

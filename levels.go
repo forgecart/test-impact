@@ -18,7 +18,8 @@ import (
 // Impact levels. Some rules of the selection are broad on purpose: a
 // function that a test executes only sometimes reaches every test of its
 // package, a change to what runs at start reaches every test whose binary
-// links the package, an older record is picked again for every migration.
+// links the package, an older record is picked again for a migration by all
+// that the test's code can come to.
 // Each such rule has a ladder of levels, widest first: the widest is the
 // rule as it always was, and each level after it picks fewer tests. A
 // repository narrows a rule one level at a time, while the recordings of
@@ -39,10 +40,15 @@ const (
 	// a function of its package.
 	RuleSometimes RuleID = "sometimes"
 	// RuleStale is a record older than the code it runs: at its widest it
-	// is picked again for a changed migration, fixture or roles file, for a
-	// keyed file it read and of which a key came or went, and for a file in
+	// is picked again for a changed migration, fixture or roles file that its
+	// code can come to a use of (olduse.go), for a keyed file it read and of
+	// which a key came or went that it may ask for, for a part of a proto file
+	// that it is not seen to meet (meetProtos), for a data file that a test
+	// file of its package embeds, and for a file in
 	// a package that came after the map's commit (one of which the
-	// repository held no Go file but test files at the map's commit).
+	// repository held no Go file but test files at the map's commit, and
+	// holds another now). For a change that takes back what landed it is at
+	// every level (takenback.go).
 	RuleStale RuleID = "stale"
 	// RuleRegistration is an init function that only registers into a
 	// listed registry: at its widest it reaches the readers' tests and the
@@ -93,7 +99,8 @@ const (
 	// sometimes reaches the tests that executed it, of any block (pickKey).
 	levelFunction = "function"
 	// levelCame: an older record is picked again only for a file in or
-	// under a package that came after the map's commit, and for a keyed file
+	// under a package that came after the map's commit, for a data file that a
+	// test file of its package embeds, and for a keyed file
 	// a changed key of which code that came since names (stale).
 	levelCame = "came"
 	// levelReaders: an init function that only registers reaches the

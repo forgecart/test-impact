@@ -16,6 +16,7 @@ import (
 
 	"github.com/forgecart/test-impact"
 	"github.com/forgecart/test-impact/internal/fail"
+	"github.com/forgecart/test-impact/internal/workspace"
 )
 
 // The names of the files that say which modules, at which versions, the
@@ -41,7 +42,7 @@ var moduleFiles = []string{"go.mod", "go.sum", "go.work", "go.work.sum"}
 func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.BuildList {
 	var changed []testimpact.Change
 	for _, c := range changes {
-		if base := path.Base(c.Path); base == "go.mod" || base == "go.sum" {
+		if saysVersions(c) {
 			changed = append(changed, c)
 		}
 	}
@@ -57,12 +58,12 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 	for _, use := range work.Use {
 		uses[path.Clean(filepath.ToSlash(use.Path))] = true
 	}
-	// A module the workspace file does not use is built on its own, but where a
-	// replace takes it into the workspace: another run of the change may answer
-	// for all its files decide (Config.Spared).
+	// A module that decides nothing in the workspace is built on its own:
+	// another run of the change may answer for all its files decide
+	// (Config.Spared).
+	decides := workspace.Decides(src.held)
 	changed = slices.DeleteFunc(changed, func(c testimpact.Change) bool {
-		dir := path.Dir(c.Path)
-		return !uses[dir] && src.cfg.Spared(src.proven, c.Path) && !takenIn(work, src, dir)
+		return src.cfg.Spared(src.proven, c.Path) && !decides(path.Dir(c.Path))
 	})
 	if len(changed) == 0 {
 		return &testimpact.BuildList{}
@@ -85,7 +86,7 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 		}
 		before, err := beyondRequirements(c.Path, src.Old(c.Path), uses, src.Old)
 		if err != nil {
-			return problem("it did not parse at the map's commit")
+			return problem("it did not parse before the change")
 		}
 		after, err := beyondRequirements(c.Path, src.New(c.Path), uses, src.New)
 		if err != nil {
@@ -97,7 +98,7 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 	}
 	old, err := resolve(g, src, true)
 	if err != nil {
-		return problem("the versions of the map's commit could not be resolved without the network (" + firstLine(err) + ")")
+		return problem("the versions before the change could not be resolved without the network (" + firstLine(err) + ")")
 	}
 	head, err := resolve(g, src, false)
 	if err != nil {
@@ -127,25 +128,22 @@ func buildList(g *git, src *trees, changes []testimpact.Change) *testimpact.Buil
 	return build
 }
 
-// takenIn reports whether the workspace of the tree under test is built with
-// the module in dir though the workspace file does not use it: it, or the
-// go.mod of a module it uses, replaces a module by that directory. What the
-// module requires then decides the workspace's versions. It is true too where
-// such a go.mod cannot be read.
-func takenIn(work *modfile.WorkFile, src *trees, dir string) bool {
-	by := func(replaces []*modfile.Replace, from string) bool {
-		return slices.ContainsFunc(replaces, func(r *modfile.Replace) bool {
-			return modfile.IsDirectoryPath(r.New.Path) && path.Join(from, filepath.ToSlash(r.New.Path)) == dir
-		})
+// held returns a file of the tree under test, but the target of a symbolic link
+// where one leads to the file, for the tree has that file by another path. So
+// does git; New reads the working tree through links.
+func (t *trees) held(file string) []byte {
+	for at := file; t.head == "" && at != "."; at = path.Dir(at) {
+		if target, err := os.Readlink(filepath.Join(t.root, filepath.FromSlash(at))); err == nil {
+			return []byte(target)
+		}
 	}
-	if by(work.Replace, ".") {
-		return true
-	}
-	return slices.ContainsFunc(work.Use, func(use *modfile.Use) bool {
-		from := path.Clean(filepath.ToSlash(use.Path))
-		f, err := modfile.Parse(from+"/go.mod", src.New(from+"/go.mod"), nil)
-		return err != nil || by(f.Replace, from)
-	})
+	return t.New(file)
+}
+
+// saysVersions reports whether a changed file is one that buildList reads.
+func saysVersions(c testimpact.Change) bool {
+	base := path.Base(c.Path)
+	return base == "go.mod" || base == "go.sum"
 }
 
 // firstLine is the first line of an error's text.
@@ -199,6 +197,16 @@ type resolved struct {
 // files, and no other file, into a directory of their own and lists the
 // modules there: no source is read, and none is needed.
 func resolve(g *git, src *trees, old bool) (map[string]resolved, error) {
+	files, err := moduleFilesOf(g, src, old)
+	if err != nil {
+		return nil, err
+	}
+	return resolveFiles(g.ctx, g.programs, files)
+}
+
+// moduleFilesOf returns the module files of a tree, the map's commit (old) or
+// the tree under test, by their path.
+func moduleFilesOf(g *git, src *trees, old bool) (map[string][]byte, error) {
 	var listing [][]byte
 	switch {
 	case old:
@@ -238,7 +246,7 @@ func resolve(g *git, src *trees, old bool) (map[string]resolved, error) {
 			}
 		}
 	}
-	return resolveFiles(g.ctx, g.programs, files)
+	return files, nil
 }
 
 // otherSum returns the "<module> <version>" that two go.sum files give a
@@ -270,13 +278,10 @@ func otherSum(before, after []byte) string {
 	return differ[0]
 }
 
-// resolveFiles writes module files, by their path in the repository, into
-// a directory of their own and asks the go command there for the versions
-// the workspace is built from.
-//
-// env are settings of the go command beyond those below, for a test that
-// brings a proxy of files and a module cache of its own.
-func resolveFiles(ctx context.Context, programs programs, files map[string][]byte, env ...string) (map[string]resolved, error) {
+// goInModules writes module files, by their path in the repository, into a
+// directory of their own and runs the go command there. env are its settings
+// beyond those below.
+func goInModules(ctx context.Context, programs programs, files map[string][]byte, env []string, arguments ...string) ([]byte, error) {
 	dir, err := os.MkdirTemp("", "testimpact-build-")
 	if err != nil {
 		return nil, fail.Wrap(err, codeRead, "make a directory for the module files")
@@ -292,11 +297,20 @@ func resolveFiles(ctx context.Context, programs programs, files map[string][]byt
 		}
 	}
 	// env: the go command with the network off, this directory's workspace
-	// file, no settings or flags of the caller's (GOENV=off, as the
-	// release build has it) and no other toolchain fetched.
-	args := append([]string{"GOENV=off", "GOPROXY=off", "GOFLAGS=", "GOTOOLCHAIN=local", "GOWORK=" + filepath.Join(dir, "go.work")}, env...)
-	args = append(args, "go", "list", "-m", "-f", "{{.Path}}\t{{.Version}}\t{{with .Replace}}{{.Path}} {{.Version}}{{end}}\t{{.Main}}", "all")
-	out, err := programs.output(ctx, dir, false, "env", args...)
+	// file and no settings or flags of the caller's (GOENV=off, as the
+	// release build has it).
+	args := append([]string{"GOENV=off", "GOPROXY=off", "GOFLAGS=", "GOWORK=" + filepath.Join(dir, "go.work")}, env...)
+	return programs.output(ctx, dir, false, "env", append(append(args, "go"), arguments...)...)
+}
+
+// resolveFiles asks the go command for the versions the workspace of these
+// module files is built from.
+//
+// env are settings of the go command beyond those of goInModules, for a test
+// that brings a proxy of files and a module cache of its own.
+func resolveFiles(ctx context.Context, programs programs, files map[string][]byte, env ...string) (map[string]resolved, error) {
+	// No other toolchain is fetched.
+	out, err := goInModules(ctx, programs, files, append([]string{"GOTOOLCHAIN=local"}, env...), "list", "-m", "-f", "{{.Path}}\t{{.Version}}\t{{with .Replace}}{{.Path}} {{.Version}}{{end}}\t{{.Main}}", "all")
 	if err != nil {
 		return nil, fail.Wrap(err, codeProgram, "go list -m all")
 	}
