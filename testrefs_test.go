@@ -1313,3 +1313,166 @@ func TestNewOne(t *testing.T) { _ = build().Size() + len(sizes) }
 		})
 	}
 }
+
+// The cases below are variables of a test file whose initialiser calls. It runs
+// as every test's process starts, but where it is pure (pure.go) it does no more
+// than one that does not call: it makes the variable's value.
+
+// kitFile is libs/kit/kit.go, which the test binary of e2e/shop links in both
+// trees. New makes a value of its argument, and Count counts its calls too.
+const kitFile = `package kit
+
+type Order struct{ Name string }
+
+const Digits = "[0-9]+"
+
+var Made int
+
+func New(name string) Order { return Order{Name: name} }
+
+func Count(name string) Order {
+	Made++
+	return New(name)
+}
+`
+
+// callingInput is what a plan is made of where the test file e2e/shop/shop_test.go
+// ends in was at the map's commit and in is in the tree under test, imports
+// what is given in both, and TestFive has the body five. more are files of both
+// trees; status is the test file's, 'A' where it came with is.
+func callingInput(t *testing.T, was, is, five string, status byte, more map[string]string) testimpact.Input {
+	t.Helper()
+	const file = "e2e/shop/shop_test.go"
+	specs := []string{`"` + kit + `"`, `"regexp"`, `"errors"`, `"sync"`, `"flag"`}
+	text := edit(t, gaining(t, shopTest, specs...), "func TestFive(t *testing.T) {}", "func TestFive(t *testing.T) { "+five+" }")
+	both := treeWith(shopTree(), map[string]string{"libs/kit/kit.go": kitFile}, more)
+	old, updated := treeWith(both, map[string]string{file: text + was}), treeWith(both, map[string]string{file: text + is})
+	if status == 'A' {
+		// Another file holds the tests, and this one came beside it.
+		file := "e2e/shop/extra_test.go"
+		old[file], updated[file] = "", gaining(t, "package shop\n\nimport \"testing\"\n", specs...)+is
+		old, updated["e2e/shop/shop_test.go"] = treeWith(old), old["e2e/shop/shop_test.go"]
+	}
+	return shopInput(t, append(slices.Clone(shopLinked), kit, "sync", "flag"), old, updated)
+}
+
+func TestAPureVariableOfATestFileReachesTheTestsThatNameIt(t *testing.T) {
+	t.Parallel()
+	const (
+		cheapest = " may fail when the test binary starts, in every test of it alike: the cheapest test of its binary"
+		words    = "\nvar words = regexp.MustCompile(`[a-z]+`)\n"
+		others   = "\nvar words = regexp.MustCompile(`[a-z]*`)\n"
+		reader   = "\nfunc match(s string) bool { return words.MatchString(s) }\n"
+	)
+	cases := []struct {
+		name string
+		// was and is end the test file in the two trees, five is the body of
+		// TestFive.
+		was, is, five string
+		more          map[string]string
+		status        byte
+		want          string
+		reason        string
+	}{
+		{name: "a pattern, by the test that names it", was: words, is: others, five: "_ = words", want: "TestFive", reason: "references words of e2e/shop/shop_test.go, which changed"},
+		{name: "a pattern, by the test that calls what reads it", was: words + reader, is: others + reader, five: "_ = match(``)", want: "TestFive", reason: "references match, which references words of e2e/shop/shop_test.go, which changed"},
+		{name: "a pattern that no test names", was: words, is: others, want: "TestFour", reason: "the test file e2e/shop/shop_test.go changed, and the initialiser of words in e2e/shop/shop_test.go" + cheapest},
+		{name: "a pattern without a name", was: "\nvar _ = regexp.MustCompile(`a`)\n", is: "\nvar _ = regexp.MustCompile(`(`)\n", want: "TestFour", reason: "the test file e2e/shop/shop_test.go changed, and the initialiser of _ in e2e/shop/shop_test.go" + cheapest},
+		{name: "a pattern that came", is: words, five: "_ = `words`", want: "TestFour", reason: "the test file e2e/shop/shop_test.go changed, and the initialiser of words in e2e/shop/shop_test.go" + cheapest},
+		{name: "a pattern that came with its file", is: words, status: 'A', want: "TestFour", reason: "the test file e2e/shop/extra_test.go is new, and the initialiser of words in e2e/shop/extra_test.go" + cheapest},
+		{name: "a pattern that went", was: words},
+		{name: "an error, which cannot fail", was: "\nvar errOld = errors.New(`old`)\n", is: "\nvar errOld = errors.New(`older`)\n"},
+		{name: "a function that runs at its first call", was: "\nvar load = sync.OnceValue(func() kit.Order { return kit.Count(`a`) })\n", is: "\nvar load = sync.OnceValue(func() kit.Order { return kit.Count(`b`) })\n", five: "_ = load()", want: "TestFive"},
+		{name: "a value that a function of another package makes of its argument", was: "\nvar order = kit.New(`a`)\n", is: "\nvar order = kit.New(`b`)\n", five: "_ = order", want: "TestFive"},
+		{name: "a table of such values", was: "\nvar orders = []kit.Order{kit.New(`a`)}\n", is: "\nvar orders = []kit.Order{kit.New(`a`), kit.New(`b`)}\n", five: "_ = orders", want: "TestFive"},
+		{name: "a constant that a pattern of another file names", was: "\nconst digits = `[0-9]`\n", is: "\nconst digits = `[0-9]+`\n", five: "_ = number", more: map[string]string{"e2e/shop/more_test.go": "package shop\n\nimport \"regexp\"\n\nvar number = regexp.MustCompile(digits)\n"}, want: "TestFive", reason: "references number, which references digits of e2e/shop/shop_test.go, which changed"},
+		{name: "a constant that a pattern of another file names, which no test does", was: "\nconst digits = `[0-9]`\n", is: "\nconst digits = `[0-9`\n", more: map[string]string{"e2e/shop/more_test.go": "package shop\n\nimport \"regexp\"\n\nvar number = regexp.MustCompile(digits)\n"}, want: "TestFour", reason: "the test file e2e/shop/shop_test.go changed, and the initialiser of number in e2e/shop/more_test.go" + cheapest},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got, reasons, _ := shopPicks(t, callingInput(t, c.was, c.is, c.five, c.status, c.more))
+			if strings.Join(got, ", ") != c.want {
+				t.Fatalf("picked %q (%q), want %q", got, reasons, c.want)
+			}
+			if c.reason != "" && reasons[c.want] != c.reason {
+				t.Errorf("%s runs because %q, want %q", c.want, reasons[c.want], c.reason)
+			}
+		})
+	}
+}
+
+// Every test of the package runs where the initialiser may act beside its
+// variable, before the change or after it, and where nothing would say so.
+func TestAVariableOfATestFileThatMayActAtStartReachesThePackage(t *testing.T) {
+	t.Parallel()
+	const starts = "the initialiser of order calls or receives, and runs as every test's process starts: "
+	cases := []struct {
+		name, was, is string
+		more          map[string]string
+		carries       bool
+		why           string
+	}{
+		{name: "a call that counts itself", was: "\nvar order = kit.Count(`a`)\n", is: "\nvar order = kit.Count(`b`)\n", why: starts + "it calls kit.Count, which is not known to act on its arguments alone"},
+		{name: "one that did", was: "\nvar order = kit.Count(`a`)\n", is: "\nvar order = kit.New(`a`)\n", why: starts + "before the change, it calls kit.Count, which is not known to act on its arguments alone"},
+		{name: "one that does now", was: "\nvar order = kit.New(`a`)\n", is: "\nvar order = kit.Count(`a`)\n", why: starts + "it calls kit.Count"},
+		{name: "a flag", is: "\nvar order = flag.Bool(`order`, false, ``)\n", why: starts + "it calls flag.Bool"},
+		{name: "a pattern of a variable, which may be anything", was: "\nvar order = regexp.MustCompile(`a`)\n", is: "\nvar source = `a`\n\nvar order = regexp.MustCompile(source)\n", why: starts + "it calls regexp.MustCompile with source, which is no constant"},
+		{name: "a function of a test file, which no record holds", was: "\nfunc made(s string) kit.Order { return kit.Order{Name: s} }\n\nvar order = made(`a`)\n", is: "\nfunc made(s string) kit.Order { return kit.Order{Name: s} }\n\nvar order = made(`b`)\n", why: starts + "it calls made, which is not known to act on its arguments alone"},
+		{name: "a function of the package itself", was: "\nvar order = named(`a`)\n", is: "\nvar order = named(`b`)\n", more: map[string]string{"e2e/shop/named.go": "package shop\n\nfunc named(s string) string { return s }\n"}, why: starts + "it calls named"},
+		{name: "a constant that an initialiser hands to a call that counts itself", was: "\nconst digits = `1`\n", is: "\nconst digits = `2`\n", more: map[string]string{"e2e/shop/more_test.go": "package shop\n\nimport \"" + kit + "\"\n\nvar order = kit.Count(digits)\n"}, why: "the initialiser of order, which runs as every test's process starts, references digits of e2e/shop/shop_test.go, which changed"},
+		{name: "a pattern that TestMain reads", was: "\nvar order = regexp.MustCompile(`a`)\n", is: "\nvar order = regexp.MustCompile(`b`)\n", more: map[string]string{"e2e/shop/main_test.go": "package shop\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { _ = order; m.Run() }\n"}, why: "TestMain, which runs as every test's process starts, references order of e2e/shop/shop_test.go, which changed"},
+		{name: "a value of another package's function, in a recording that carries records on", was: "\nvar order = kit.New(`a`)\n", is: "\nvar order = kit.New(`b`)\n", carries: true, why: starts + "it calls kit.New, which every test of the binary executes from now on: a record carried to the next map would not say so"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			in := callingInput(t, c.was, c.is, "_ = 1", 'M', c.more)
+			in.Carries = c.carries
+			got, reasons, _ := shopPicks(t, in)
+			if want := "the test file e2e/shop/shop_test.go of its package changed outside its test functions: " + c.why; !slices.Equal(got, everyShopTest) || !strings.HasPrefix(reasons["TestOne"], want) {
+				t.Errorf("picked %q, TestOne because %q, want every test because %q", got, reasons["TestOne"], want)
+			}
+		})
+	}
+}
+
+// A function of the package itself is known by no other name either: an external
+// test file calls it through its import, and export_test.go may declare it. And
+// where the package's test files wait for nothing that surely starts, a value
+// made at start may move the packages that wait for it.
+func TestAVariableOfATestFileIsHeldToItsPackage(t *testing.T) {
+	t.Parallel()
+	const (
+		head     = "package bare_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/repo/e2e/bare\"\n\t\"" + kit + "\"\n)\n\nfunc TestBare(t *testing.T) { _ = bare.Same }\n"
+		internal = "package bare\n\nimport \"" + kit + "\"\n"
+		tested   = "package bare\n\nimport (\n\t_ \"testing\"\n\n\t\"" + kit + "\"\n)\n"
+	)
+	cases := []struct {
+		name, file, was, is, why string
+	}{
+		{"an external test file that calls its own package", "e2e/bare/bare_test.go", head + "\nvar order = bare.Same(`a`)\n", head + "\nvar order = bare.Same(`b`)\n", "the initialiser of order calls or receives, and runs as every test's process starts: it calls bare.Same, which is not known to act on its arguments alone"},
+		{"one that calls another package", "e2e/bare/bare_test.go", head + "\nvar order = kit.New(`a`)\n", head + "\nvar order = kit.New(`b`)\n", ""},
+		{"a file of the package, which nothing gives a place", "e2e/bare/export_test.go", internal + "\nvar _ kit.Order\n", internal + "\nvar Made = kit.New(`a`)\n", "the packages may start in another order: the initialiser of Made runs as every test's process starts, and may be all that the package has to run then"},
+		{"one that waits for the testing package", "e2e/bare/export_test.go", tested + "\nvar _ kit.Order\n", tested + "\nvar Made = kit.New(`a`)\n", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			both := treeWith(shopTree(), map[string]string{"libs/kit/kit.go": kitFile, "e2e/bare/bare.go": "package bare\n\nfunc Same(s string) string { return s }\n", "e2e/bare/bare_test.go": head})
+			in := shopInput(t, shopLinked, treeWith(both, map[string]string{c.file: c.was}), treeWith(both, map[string]string{c.file: c.is}))
+			in.Map.SetLinked(map[string][]string{"e2e/shop": shopLinked, "e2e/bare": append(slices.Clone(bareLinked), kit, mp+"e2e/bare_test")})
+			plan := besideNew(t, in)
+			got, reasons := picked(plan)
+			if c.why == "" {
+				if len(got) != 0 {
+					t.Errorf("picked %q (%q), want none", got, reasons)
+				}
+				return
+			}
+			if want := "the test file " + c.file + " of its package changed outside its test functions: " + c.why; !slices.Equal(got, []string{"TestBare"}) || reasons["TestBare"] != want {
+				t.Errorf("picked %q because %q, want TestBare because %q", got, reasons, want)
+			}
+		})
+	}
+}

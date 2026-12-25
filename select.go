@@ -1559,8 +1559,9 @@ func (s *selection) pickPackage(dir, reason string) bool {
 // is no quiet file, no file of typed queries or of their generator
 // (sqlcListed), no proto file code is generated from (ProtoSource), no
 // project file, no file of the database in a map that holds a catalog to
-// judge it by, no file a package embeds, and none that a rule marked Once
-// lists and another run of the change answers for (Config.Spared).
+// judge it by or says that no test held one (Map.unused), no file a package
+// embeds, and none that a rule marked Once lists and another run of the change
+// answers for (Config.Spared).
 // The callers read the tools and the rules of every test before. A script
 // a test opens may still decide how every test runs, so a reader does not
 // answer for it.
@@ -1579,7 +1580,7 @@ func (s *selection) unlisted(file string) bool {
 	if _, ok := cfg.sqlcConfig(file); ok || s.sqlcListed(file) {
 		return false
 	}
-	if cfg.dbKind(file) != "" && s.in.Map.catalogOf(cfg.dbOf(file)) != nil {
+	if name := cfg.dbOf(file); cfg.dbKind(file) != "" && (s.in.Map.catalogOf(name) != nil || s.in.Map.unused(cfg, name)) {
 		return false
 	}
 	if len(s.ix.embeds(file)) > 0 {
@@ -1743,6 +1744,10 @@ func (s *selection) testPackageOf(dir string) (string, bool) {
 // file that a landing changed too is held against the change's base as well:
 // what the change took back of it is as the map's commit has it.
 func (s *selection) testFile(c Change) bool {
+	if once(s, "in no test binary", c, func() bool { return s.inNoTestBinary(c) }) {
+		s.notes = append(s.notes, c.Path+" changed, and no pass of the tests builds it, before the change or after it, for its build line or the system in its name: its code is in no test binary, and reaches no test")
+		return s.vetsUnbuilt(c)
+	}
 	change, _ := s.changeOf(c, false)
 	reached := s.testFileCode(c, change, false)
 	if s.againstBase(c.Path) {
@@ -1753,6 +1758,30 @@ func (s *selection) testFile(c Change) bool {
 		reached = s.pickTest(path.Dir(c.Path), name, "the output its example checks changed in "+c.Path) || reached
 	}
 	return reached
+}
+
+// inNoTestBinary reports whether no build of the tests holds a changed test
+// file (Config.someBuild), as any of the trees it is held against has it or as the
+// tree under test does: nothing in it can run in a test, or change what another
+// file of its package means. Where the config counts every test file, whatever its
+// build constraint (AllConstraints), some run may build it.
+func (s *selection) inNoTestBinary(c Change) bool {
+	updated := s.judged(c.Path)
+	if s.in.Config.AllConstraints() || updated == nil && c.Status != 'D' {
+		return false
+	}
+	versions := slices.DeleteFunc(append(s.former(c.Path), updated), func(src []byte) bool { return src == nil })
+	return len(versions) > 0 && !slices.ContainsFunc(versions, func(src []byte) bool { return s.in.Config.someBuild(c.Path, src) })
+}
+
+// vetsUnbuilt picks the cheapest test of the package of a changed test file that
+// no build of the tests holds, where go vet may refuse the file (vetMayRefuse).
+func (s *selection) vetsUnbuilt(c Change) bool {
+	if !vetMayRefuse(s.judged(c.Path)) {
+		return false
+	}
+	at := s.cheapest(s.testsIn(path.Dir(c.Path)))
+	return at >= 0 && s.pick(at, "go vet, which go test runs on a package, may refuse "+c.Path+" for a comment, though no pass of the tests builds it, and no test of the package runs then: the cheapest")
 }
 
 // changedChecks returns the examples of a changed test file whose output,

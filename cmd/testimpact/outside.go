@@ -37,11 +37,11 @@ type outsideLinks struct {
 }
 
 // Outside is testimpact.OutsideSource. The go command answers, from the tree's
-// module files alone and without the network (goInModules): the toolchain holds
-// the source of the standard library, and the module cache that of another
-// module, or it is not at hand. A package of the workspace is not, for its
-// source is not among the module files. Nor is any where the workspace holds
-// copies of the other modules (go work vendor), which may differ.
+// module files alone (goInModules) and without the network (offline): the
+// toolchain holds the source of the standard library, and the module cache that
+// of another module, or it is not at hand. A package of the workspace is not,
+// for its source is not among the module files. Nor is any where the workspace
+// holds copies of the other modules (go work vendor), which may differ.
 //
 // Each build the tests may be run in is asked for: that of every pass
 // (Config.Variants), with the race detector and without it, and both with cgo
@@ -118,7 +118,7 @@ func (t *trees) listOutside(listed map[string]*outsidePackage, cgo string, tags,
 	if err != nil || t.New("vendor/modules.txt") != nil {
 		return
 	}
-	out, err := goInModules(t.git.ctx, t.git.programs, files, []string{"CGO_ENABLED=" + cgo}, append([]string{
+	out, err := goInModules(t.git.ctx, t.git.programs, files, append(slices.Clone(offline), "CGO_ENABLED="+cgo), append([]string{
 		"list", "-e", "-deps", "-tags=" + strings.Join(tags, ","),
 		"-json=ImportPath,Dir,GoFiles,CgoFiles,CFiles,CXXFiles,MFiles,HFiles,FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles,Deps,Incomplete", "--",
 	}, missing...)...)

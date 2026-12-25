@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Keyed embedded files. A package that embeds a directory of data often
@@ -59,6 +60,13 @@ import (
 // What named a key that went may have gone with it: the functions and the
 // test files are read for it at the map's commit too.
 //
+// A file that came brings all of its keys, and its name beside them. A test
+// that looked for it in vain asked for it by that name: a text that is a part
+// of the file's path and holds a word of its name, such as "codes/orders.json"
+// or "orders", counts as a key that came (keyNames.sought). A function that hands
+// on the names of the files, or says how many there are, is for the config to
+// name in Every, as one that lists the keys.
+//
 // The keys are those of the file's outermost object, and a value may be any
 // JSON: whatever differs in it is the change of its key. A function whose
 // result depends on keys that neither it nor its caller names, by their
@@ -73,10 +81,11 @@ import (
 // the tree under test, or gives a key twice (which of its values counts is
 // the reader's own affair); when nothing is known to hold the file to the
 // reader's rules (unheld); when the map holds the package of a function of
-// Every and not the function; and when a Go file that has to be read does
-// not parse. A file that came or went as a whole is not judged by its keys,
-// but as any embedded file is (pickEmbedded): its name came or went too,
-// which a function that lists the files hands on and no key says.
+// Every and not the function; when a Go file that has to be read does not
+// parse; and when a file that came brought its directory, whose name a function
+// that lists the directories hands on (heldBeside). A file that went is not
+// judged by its keys, but as any embedded file is (pickEmbedded): a pattern
+// that names it no longer builds.
 
 // KeyedEmbed is a set of embedded files whose keys the code names
 // (keyedEmbeds of the config).
@@ -85,8 +94,9 @@ type KeyedEmbed struct {
 	Paths []string
 	// Every are the keys of the functions that read, list or count every
 	// key of a file, hand on the file as it is, pick keys by what their
-	// values hold, or read a key that the code makes at run time or names
-	// in a way that is not followed.
+	// values hold, read a key that the code makes at run time or names
+	// in a way that is not followed, or hand on the names of the files or
+	// how many there are.
 	Every []string
 	// Why says what the files are, and why a test sees no more of them
 	// than the keys it asks for, for the reasons of the picks.
@@ -100,10 +110,10 @@ type keyReach struct {
 	// those that may ask for one only because a test executes the function
 	// that does in one run and not in another (RuleSometimes).
 	tests, spread map[int]string
-	// moved says that a key came or went, and landed that a landing changed
-	// the file too, whose keys the change does not answer for; left are then
-	// the tests that executed a reader and that no changed key is seen to
-	// reach (keysSince).
+	// moved says that a key came or went, or the file came, and landed that a
+	// landing changed the file too, whose keys the change does not answer for;
+	// left are then the tests that executed a reader and that no changed key is
+	// seen to reach (keysSince).
 	moved, landed bool
 	left          map[int]bool
 	// keeps says that the change takes no key away from what its base has in the
@@ -162,16 +172,29 @@ func (s *selection) keyedEntry(file string) *KeyedEmbed {
 // commit's version, unless a landing changed the file since: a key that the
 // change left as the base has it is that landing's then. Its gate judged it,
 // and it marks the records older than their code (selectSince), for which the
-// file is compared from the map's commit to the base.
+// file is compared from the map's commit to the base. A tree that did not have
+// the file has no key of it; where the base did not, its name came with its keys.
 func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyReach {
-	before, problem := objectKeys(s.in.Source.Old(c.Path))
+	keysOf := func(body []byte) (map[string][]byte, string) {
+		if body == nil && c.Status == 'A' {
+			return map[string][]byte{}, ""
+		}
+		return objectKeys(body)
+	}
+	was := s.in.Source.Old(c.Path)
+	before, problem := keysOf(was)
 	if problem != "" {
 		return &keyReach{problem: "it " + problem + " at the map's commit"}
 	}
 	if s.twice[c.Path] {
-		if before, problem = objectKeys(s.before(c.Path)); problem != "" {
+		was = s.before(c.Path)
+		if before, problem = keysOf(was); problem != "" {
 			return &keyReach{problem: "it " + problem + " at the change's base"}
 		}
+	}
+	fileCame := was == nil
+	if fileCame && !s.heldBeside(dir, c.Path) {
+		return &keyReach{problem: "it came with its directory, whose name a function may hand on"}
 	}
 	after, problem := objectKeys(s.judged(c.Path))
 	if problem != "" {
@@ -186,7 +209,7 @@ func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyRe
 			return &keyReach{problem: "the map does not hold " + show(key) + ", which reads every key"}
 		}
 	}
-	changed, went, came := map[string]bool{}, map[string]bool{}, false
+	changed, went, came := map[string]bool{}, map[string]bool{}, fileCame
 	for k, v := range before {
 		now, kept := after[k]
 		if !kept {
@@ -203,6 +226,9 @@ func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyRe
 		}
 	}
 	now := s.namesOf(changed, false)
+	if fileCame {
+		now.cameTo(strings.TrimPrefix(c.Path, dir+"/"))
+	}
 	r := &keyReach{tests: map[int]string{}, spread: map[int]string{}, moved: came || len(went) > 0, landed: s.againstBase(c.Path), entry: entry, names: now}
 	byPackage := map[string][]int{}
 	for at, t := range s.in.Map.Tests {
@@ -221,15 +247,25 @@ func (s *selection) readKeyReach(dir string, c Change, entry *KeyedEmbed) *keyRe
 	now.functions(r)
 	// What named a key that went may have gone with it: the constant that
 	// held it, the function that named the constant.
-	was := s.namesOf(went, true)
-	was.testFiles(byPackage, r)
-	was.functions(r)
-	for _, k := range []*keyNames{now, was} {
+	gone := s.namesOf(went, true)
+	gone.testFiles(byPackage, r)
+	gone.functions(r)
+	for _, k := range []*keyNames{now, gone} {
 		if k.problem != "" {
 			return &keyReach{problem: k.problem}
 		}
 	}
 	return r
+}
+
+// heldBeside reports whether the change's base has a file that the package in dir
+// embedded from the directory of the given one, or from one below it, when the map
+// was recorded.
+func (s *selection) heldBeside(dir, file string) bool {
+	in := path.Dir(file) + "/"
+	return slices.ContainsFunc(s.in.Map.Packages[dir].Embeds, func(embedded string) bool {
+		return strings.HasPrefix(embedded, in) && s.before(embedded) != nil
+	})
 }
 
 // readsEvery words, for a reason, what a function of Every does.
@@ -358,7 +394,7 @@ func (s *selection) testNames(dir, reader string) bool {
 // testFiles marks the tests of each package with recorded tests one of
 // whose test files names a key.
 func (k *keyNames) testFiles(byPackage map[string][]int, r *keyReach) {
-	if len(k.keys) == 0 {
+	if len(k.keys) == 0 && k.file == "" {
 		return
 	}
 	for _, p := range slices.Sorted(maps.Keys(byPackage)) {
@@ -380,7 +416,7 @@ func (k *keyNames) testFiles(byPackage map[string][]int, r *keyReach) {
 // holds a function of or that a recorded test binary links: one that holds
 // declarations alone has no function, and its initialisers may call.
 func (k *keyNames) functions(r *keyReach) {
-	if len(k.keys) == 0 {
+	if len(k.keys) == 0 && k.file == "" {
 		return
 	}
 	s := k.s
@@ -730,9 +766,14 @@ type keyNames struct {
 	// under test.
 	old  bool
 	keys map[string]bool
-	// text holds every key, for what a part of one may be (part).
+	// text holds every key, and the path of a file that came, for what a part of
+	// one may be (part).
 	text string
-	dirs map[string]*keyDir
+	// file is the path of a file that came, from the directory of the package
+	// that embeds it, "" for none, and words are those of its name (cameTo).
+	file  string
+	words []string
+	dirs  map[string]*keyDir
 	// problem is the first problem of a package read.
 	problem string
 	// open are the constants being evaluated, cuts counts how often one of
@@ -816,6 +857,25 @@ type constName struct {
 // the map's commit where old is set.
 func (s *selection) namesOf(keys map[string]bool, old bool) *keyNames {
 	return &keyNames{s: s, old: old, keys: keys, text: strings.Join(sortedKeys(keys), "\x00"), dirs: map[string]*keyDir{}, open: map[constName]bool{}}
+}
+
+// cameTo has a file that came looked for by its name, beside its keys: file is
+// its path from the directory of the package that embeds it.
+func (k *keyNames) cameTo(file string) {
+	name := path.Base(file)
+	words := strings.FieldsFunc(strings.TrimSuffix(name, path.Ext(name)), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	// One of signs alone has no word, and is asked for whole.
+	k.file, k.text, k.words = file, k.text+"\x00"+file, append(words, name)
+}
+
+// sought reports whether a text is one of the keys, or asks for the file that
+// came: a part of its path whose end is of its name and holds a word of that.
+// So do "codes/orders.json", "/orders" and "orders" for codes/orders.json,
+// whatever the code puts before and after them, and "codes/" does not.
+func (k *keyNames) sought(text string) bool {
+	end := text[strings.LastIndexByte(text, '/')+1:]
+	return k.keys[text] || strings.Contains(k.file, text) && strings.Contains(path.Base(k.file), end) &&
+		slices.ContainsFunc(k.words, func(word string) bool { return strings.Contains(end, word) })
 }
 
 // part reports whether a key holds the text: no other text is a part of a
@@ -1102,7 +1162,7 @@ func (k *keyNames) namedIn(d *keyDir, f *keyFile, node ast.Node) (how, key strin
 	own := map[string][]string{}
 	is := func(texts []string) {
 		for _, text := range texts {
-			if !named && k.keys[text] {
+			if !named && k.sought(text) {
 				key = strconv.Quote(text)
 				how, named = key, true
 			}
@@ -1162,7 +1222,7 @@ func (k *keyNames) namedIn(d *keyDir, f *keyFile, node ast.Node) (how, key strin
 // member returns the key a constant or a holder of d named name holds.
 func (k *keyNames) member(d *keyDir, name string, test bool) (string, bool) {
 	for _, text := range k.values(d, name, test) {
-		if k.keys[text] {
+		if k.sought(text) {
 			return strconv.Quote(text), true
 		}
 	}
