@@ -644,12 +644,11 @@ func (sc initScope) builtin(call *ast.CallExpr) (j judged, ok bool) {
 		}
 	case "make":
 		given = call.Args[1:]
-		for _, size := range given {
-			if j := sc.pure(size, nil); j.why == "" && !sc.fits(size) {
-				if j.varies || j.local {
+		if fails = !sc.fit(given); fails {
+			for _, size := range given {
+				if j := sc.pure(size, nil); j.why == "" && (j.varies || j.local) {
 					return judged{why: "it calls make with " + types.ExprString(size) + ", which is no constant"}, true
 				}
-				fails = true
 			}
 		}
 	default:
@@ -662,18 +661,31 @@ func (sc initScope) builtin(call *ast.CallExpr) (j judged, ok bool) {
 	return sc.computes(all), true
 }
 
-// fits reports whether make surely has room for a size: a small number that is
-// written out, or the length of something that is there.
-func (sc initScope) fits(size ast.Expr) bool {
-	if _, small := smallNumber(size); small {
+// fit reports whether make surely takes these sizes: a small number that is written
+// out, or the length of something that is there; and where there are two, a length of
+// zero, or two such numbers, of which the compiler sees the first to be no more than
+// the second.
+func (sc initScope) fit(sizes []ast.Expr) bool {
+	small := 0
+	for _, size := range sizes {
+		if _, written := smallNumber(size); written {
+			small++
+			continue
+		}
+		call, ok := ast.Unparen(size).(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		name, ok := call.Fun.(*ast.Ident)
+		if !ok || name.Name != "len" && name.Name != "cap" || sc.isLocal(name.Name) || sc.types.declares(name.Name) {
+			return false
+		}
+	}
+	if len(sizes) < 2 || small == len(sizes) {
 		return true
 	}
-	call, ok := ast.Unparen(size).(*ast.CallExpr)
-	if !ok {
-		return false
-	}
-	name, ok := call.Fun.(*ast.Ident)
-	return ok && (name.Name == "len" || name.Name == "cap") && !sc.isLocal(name.Name) && !sc.types.declares(name.Name)
+	length, written := smallNumber(sizes[0])
+	return written && length == 0
 }
 
 // isTypeText reports whether an expression is a type by what it is written as.
