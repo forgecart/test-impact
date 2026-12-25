@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"maps"
 	"path"
 	"slices"
@@ -32,9 +33,9 @@ import (
 // (onlyCame) then reaches
 //
 //   - the tests that executed an enumerator, and those whose own test code
-//     names the registry's variable or a reader of it, directly or through
-//     others of their package's test files (pickLookers): they look at the
-//     entries themselves;
+//     names the registry's variable, or a reader that they executed and that
+//     hands them what it reads, directly or through others of their package's
+//     test files (pickLookers): they look at the entries themselves;
 //   - the cheapest test of each binary that links the package, as before: the
 //     init function may fail there, in every test of the binary alike;
 //   - for each reader the cheapest test of each such binary that executed it
@@ -58,8 +59,9 @@ import (
 // At the same level a package that a file imports for the first time, and
 // that does nothing at start but register into listed registries, is judged by
 // its entries too (entersAnew): all of them are new to the binaries that link
-// it for the first time. Whether it leaves every other package to start where
-// it did is judged as for a package that does nothing at start (firstLink).
+// it for the first time. Whether every other package starts where it did is
+// judged as for a package that does nothing at start (firstLink), or, where
+// that does not show it, as for one that the binary links already (reorders).
 
 // initStatements are the statements of the init functions of a Go file, in
 // their order, each with its tokens as its text, and what the file's names
@@ -160,118 +162,126 @@ func (s *selection) pickReadersOf(r Registry, into, tag string) bool {
 // pickLookers picks the tests that look at the entries of a registry
 // themselves, whatever they call: those that executed an enumerator, and those
 // whose test code names an enumerator that a test file declares, the
-// registry's variable or one of its readers.
+// registry's variable or a reader that hands them what it reads.
 func (s *selection) pickLookers(r Registry, into, tag string) bool {
 	reached := false
 	for _, key := range r.Enumerators {
 		file, fn := splitKey(key)
 		if packageTestFile(file) {
-			reached = s.pickNaming(path.Dir(file), []string{lastName(fn)}, func(name string) string {
-				return "its test code names " + name + " of " + file + ", which goes through the entries of " + r.Var + ", " + into + tag
-			}) || reached
+			reached = s.pickNaming(path.Dir(file), lastName(fn), s.testsIn(path.Dir(file)), "its test code names "+lastName(fn)+" of "+file+", which goes through the entries of "+r.Var+", "+into+tag) || reached
 			continue
 		}
 		reached = s.pickKey(key, "executed "+show(key)+", which goes through the entries of "+r.Var+", "+into+tag) || reached
 	}
+	looks := func(name string) string {
+		return "its test code names " + name + ", by which it may look at the entries of " + r.Var + " itself, " + into + tag
+	}
 	// The variable is not exported (refusedOnCall): the test files of its own
-	// package alone can name it. A reader may be called by any.
-	names := map[string][]string{r.Package: {r.Var}}
+	// package alone can name it.
+	reached = s.pickNaming(r.Package, r.Var, s.testsIn(r.Package), looks(r.Var)) || reached
 	for _, key := range r.Readers {
-		file, fn := splitKey(key)
-		name := lastName(fn)
-		if path.Dir(file) == r.Package {
-			names[r.Package] = append(names[r.Package], name)
-		}
-		if !ast.IsExported(name) {
-			continue
-		}
 		at, held := s.ix.place[key]
 		if !held {
 			continue
 		}
+		executed := map[string][]int{}
 		for _, test := range s.ix.byFunc[at] {
-			if dir := s.in.Map.Tests[test].Package; dir != r.Package && !slices.Contains(names[dir], name) {
-				names[dir] = append(names[dir], name)
+			binary := s.in.Map.Tests[test].Package
+			executed[binary] = append(executed[binary], test)
+		}
+		_, fn := splitKey(key)
+		for _, dir := range slices.Sorted(maps.Keys(executed)) {
+			if s.hands(key, dir) {
+				reached = s.pickNaming(dir, lastName(fn), executed[dir], looks(lastName(fn))) || reached
 			}
 		}
 	}
-	for _, dir := range slices.Sorted(maps.Keys(names)) {
-		reached = s.pickNaming(dir, names[dir], func(name string) string {
-			return "its test code names " + name + ", by which it may look at the entries of " + r.Var + " itself, " + into + tag
-		}) || reached
-	}
 	return reached
+}
+
+// hands reports whether the function of a key may hand what it reads to test
+// code of the package in dir that names it. To that of its own package it may
+// in any case, by what it leaves in a variable or a field. To another's it does
+// by its result, or by what it is called with, where it is exported and, unless
+// it is a method, which code may call on a value that any function returned, a
+// test file imports its package.
+func (s *selection) hands(key, dir string) bool {
+	file, fn := splitKey(key)
+	if path.Dir(file) == dir {
+		return true
+	}
+	return ast.IsExported(lastName(fn)) && s.handsOut(file, fn) &&
+		(strings.Contains(fn, ".") || s.testsImport(dir, s.in.Config.ImportPath(path.Dir(file))))
+}
+
+// handsOut reports whether a function has a result that is no error, or takes
+// what it could hand something on by: anything but a context and values of the
+// basic types. One that the tree under test does not declare may.
+func (s *selection) handsOut(file, fn string) bool {
+	parsed, err := parser.ParseFile(token.NewFileSet(), "", s.in.Source.New(file), parser.SkipObjectResolution)
+	if err != nil {
+		return true
+	}
+	at := slices.IndexFunc(parsed.Decls, func(decl ast.Decl) bool {
+		d, ok := decl.(*ast.FuncDecl)
+		return ok && funcName(d) == fn
+	})
+	if at < 0 {
+		return true
+	}
+	of := parsed.Decls[at].(*ast.FuncDecl).Type
+	return of.Results != nil && slices.ContainsFunc(of.Results.List, func(result *ast.Field) bool {
+		name, ok := result.Type.(*ast.Ident)
+		return !ok || name.Name != "error"
+	}) || slices.ContainsFunc(of.Params.List, func(param *ast.Field) bool {
+		return !basicType(param.Type) && types.ExprString(param.Type) != "context.Context"
+	})
+}
+
+// testsImport reports whether a test file of the package in dir imports a path,
+// or does not say.
+func (s *selection) testsImport(dir, importPath string) bool {
+	return slices.ContainsFunc(s.in.Source.TestFiles(dir), func(file string) bool {
+		specs, ok := importSpecs(s.in.Source.New(file))
+		return !ok || importsPath(specs, importPath)
+	})
 }
 
 // lastName is the name of a function without its receiver's type.
 func lastName(fn string) string { return fn[strings.LastIndexByte(fn, '.')+1:] }
 
-// pickNaming picks the tests of the package in dir whose test code names one
-// of names, directly or through others of the package's test files
-// (testrefs.go), and every test of it where those do not show which: one of
+// pickNaming picks, of the tests of the package in dir at the places given,
+// those whose test code names name, directly or through others of the package's
+// test files (testrefs.go), and all of them where those do not show which: one of
 // them may name it as the test process starts, or by a method that other code
-// may call. reason words it for the name.
-func (s *selection) pickNaming(dir string, names []string, reason func(name string) string) bool {
-	var tests []int
-	for at, t := range s.in.Map.Tests {
-		if t.Package == dir {
-			tests = append(tests, at)
-		}
-	}
-	mentioned := ""
-	if len(tests) > 0 {
-		mentioned = s.mentioned(dir, names)
-	}
-	if mentioned == "" {
+// may call.
+func (s *selection) pickNaming(dir, name string, of []int, reason string) bool {
+	if len(of) == 0 || !slices.ContainsFunc(s.in.Source.TestFiles(dir), func(file string) bool {
+		src := s.in.Source.New(file)
+		return src == nil || bytes.Contains(src, []byte(name))
+	}) {
 		return false
 	}
 	refs := s.testRefsOf(dir)
-	wanted := make([]changedDecl, 0, len(names))
-	for _, name := range names {
-		wanted = append(wanted, changedDecl{key: name + " as a name", triggers: []string{name}})
-	}
-	by, whole := map[string]string{}, ""
-	if refs.why != "" {
-		// What its test files name is not known.
-		whole = mentioned
-	} else {
-		reach := refs.reach(wanted)
-		lent := refs.lent(reach) != ""
+	// What its test files name may not be known.
+	every, by := refs.why != "", map[string]bool{}
+	if !every {
+		reach := refs.reach([]changedDecl{{key: name + " as a name", triggers: []string{name}}})
+		every = refs.lent(reach) != ""
 		for at, d := range refs.decls {
-			if _, ok := reach.next[at]; !ok {
-				continue
-			}
-			name := reach.changed[at].triggers[0]
-			if lent || d.start {
-				whole = name
-				break
-			}
-			if d.test {
-				by[d.key] = name
+			if _, ok := reach.next[at]; ok {
+				every = every || d.start
+				by[d.key] = by[d.key] || d.test
 			}
 		}
 	}
 	reached := false
-	for _, at := range tests {
-		if name := cmp.Or(whole, by[s.in.Map.Tests[at].Name]); name != "" {
-			reached = s.pick(at, reason(name)) || reached
+	for _, at := range of {
+		if every || by[s.in.Map.Tests[at].Name] {
+			reached = s.pick(at, reason) || reached
 		}
 	}
 	return reached
-}
-
-// mentioned returns the first of the names that a test file of the package in
-// dir may hold, one that cannot be read holding any; "" for none.
-func (s *selection) mentioned(dir string, names []string) string {
-	for _, file := range s.in.Source.TestFiles(dir) {
-		src := s.in.Source.New(file)
-		for _, name := range names {
-			if src == nil || bytes.Contains(src, []byte(name)) {
-				return name
-			}
-		}
-	}
-	return ""
 }
 
 // pickReaderProbes picks, for each reader of a registry, the cheapest test
@@ -372,8 +382,10 @@ func (s *selection) entersAnew(at int, file, imported string) (touched []Registr
 	}) {
 		return nil, false
 	}
+	// Where it starts matters to no other package: it only registers. But its
+	// importer, and what waits for that one, may start later for it.
 	importer := path.Dir(file)
-	if _, kept := s.orderKept(importer, dir); !kept || s.edgeRule(importer, dir) != "" {
+	if _, kept := s.orderKept(importer, dir); (!kept || s.edgeRule(importer, dir) != "") && s.reorders(s.in.Map.Tests[at].Package, importer, imported, later) != "" {
 		return nil, false
 	}
 	for _, at := range read.into {

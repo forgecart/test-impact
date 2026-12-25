@@ -5,6 +5,7 @@ package testimpact_test
 
 import (
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -117,20 +118,23 @@ func ordering(names ...string) string {
 
 // deskTree is the map's commit: libs/i registers the command order into the
 // desk, beside another init function, which gives it its place among the
-// packages that start. Files of extra are added or replaced.
+// packages that start. libs/apart does nothing at start, and libs/z does. Files
+// of extra are added or replaced.
 func deskTree(extra map[string]string) map[string]string {
 	tree := map[string]string{
-		commandFile:   deskSource,
-		"libs/i/i.go": "package i\n\nfunc answer() int { return 1 }\n",
-		"libs/i/k.go": "package i\n\nfunc init() { println() }\n",
-		"libs/i/w.go": ordering("order"),
+		commandFile:           deskSource,
+		"libs/apart/apart.go": "package apart\n\nfunc Apart() int { return 1 }\n",
+		"libs/i/i.go":         "package i\n\nfunc answer() int { return 1 }\n",
+		"libs/i/k.go":         "package i\n\nfunc init() { println() }\n",
+		"libs/i/w.go":         ordering("order"),
+		"libs/z/z.go":         "package z\n\nfunc init() { println() }\n\nfunc Last() int { return 9 }\n",
 	}
 	maps.Copy(tree, extra)
 	return tree
 }
 
-// deskMap holds the tests of three binaries. e2e/a and e2e/b link libs/i and
-// the desk, and each of their tests runs the init function of libs/i.
+// deskMap holds the tests of three binaries. e2e/a and e2e/b link every package
+// of deskTree, and each of their tests runs the init function of libs/i.
 //
 //	e2e/a TestCheap   5 ms: opens no desk
 //	e2e/a TestOrder  20 ms: opens the desk, the cheapest of e2e/a that does
@@ -138,7 +142,7 @@ func deskTree(extra map[string]string) map[string]string {
 //	e2e/a TestNames  40 ms: lists the commands
 //	e2e/b TestSame   10 ms: opens the desk, the cheapest of e2e/b
 //	e2e/b TestOther  50 ms: opens the desk
-//	e2e/c TestApart   1 ms: links neither
+//	e2e/c TestApart   1 ms: links libs/apart alone
 func deskMap() *testimpact.Map {
 	started := "libs/i/w.go#init"
 	m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
@@ -150,7 +154,7 @@ func deskMap() *testimpact.Map {
 		passedTest("e2e/b", "TestOther", 50, []string{started, commandAll, commandOpen}),
 		passedTest("e2e/c", "TestApart", 1, []string{"libs/apart/apart.go#Apart"}),
 	}, nil)
-	linked := []string{mp + "libs/i", mp + "libs/desk", "fmt", "path/filepath", "runtime", "slices", "sync"}
+	linked := []string{mp + "libs/apart", mp + "libs/desk", mp + "libs/i", mp + "libs/z", "fmt", "path/filepath", "runtime", "slices", "sync"}
 	m.SetLinked(map[string][]string{"e2e/a": linked, "e2e/b": linked, "e2e/c": {mp + "libs/apart"}})
 	return m
 }
@@ -450,26 +454,35 @@ func TestARegistryThatOnlyStoresKeepsItsSetting(t *testing.T) {
 
 // ownTests is a module whose tests lie beside the desk: libs/desk and libs/shop,
 // whose binaries both link the file that registers the new command. Serve runs
-// the command it is asked for.
+// the command it is asked for, after Check, a reader that hands nothing on.
 //
 //	libs/desk TestCheap     1 ms: comes to no command
+//	libs/desk TestCheck    25 ms: its code calls Check
 //	libs/desk TestEntries  20 ms: its code reads the variable
 //	libs/desk TestHeld     30 ms: a helper of the test files calls a reader for it
 //	libs/desk TestOrder    10 ms: serves a command, the cheapest that does
 //	libs/desk TestTotal    40 ms: serves a command
+//	libs/shop TestCheck    25 ms: its code calls Check
 //	libs/shop TestOpen     20 ms: its code calls a reader
 //	libs/shop TestSell     10 ms: serves a command, the cheapest that does
 //	libs/shop TestShow     30 ms: serves a command
 func ownTests(t *testing.T, more map[string]string) testimpact.Input {
 	t.Helper()
-	served := []string{commandAll, commandOpen, "libs/desk/serve.go#Serve"}
+	const check = "libs/desk/serve.go#Check"
+	open := commandOpen
+	if strings.Contains(more[commandFile], "func (Desk) Open()") {
+		open = commandFile + "#Desk.Open"
+	}
+	served := []string{commandAll, open, check, "libs/desk/serve.go#Serve"}
 	m := testimpact.Build("c0", "libs", nil, []testimpact.Recorded{
 		passedTest("libs/desk", "TestCheap", 1, []string{"libs/desk/kinds.go#init"}),
+		passedTest("libs/desk", "TestCheck", 25, []string{commandAll, check}),
 		passedTest("libs/desk", "TestEntries", 20, nil),
 		passedTest("libs/desk", "TestHeld", 30, []string{commandAll}),
 		passedTest("libs/desk", "TestOrder", 10, served),
 		passedTest("libs/desk", "TestTotal", 40, served),
-		passedTest("libs/shop", "TestOpen", 20, []string{commandAll, commandOpen}),
+		passedTest("libs/shop", "TestCheck", 25, []string{commandAll, check}),
+		passedTest("libs/shop", "TestOpen", 20, []string{commandAll, open}),
 		passedTest("libs/shop", "TestSell", 10, served),
 		passedTest("libs/shop", "TestShow", 30, served),
 	}, nil)
@@ -478,16 +491,18 @@ func ownTests(t *testing.T, more map[string]string) testimpact.Input {
 	old := map[string]string{
 		commandFile:          deskSource,
 		"libs/desk/kinds.go": "package desk\n\nfunc init() { Register(Command{Name: \"kinds\"}) }\n",
-		"libs/desk/serve.go": "package desk\n\nfunc Serve(name string) int {\n\ttable, _ := Open()\n\treturn table[name].Run()\n}\n",
-		"libs/desk/desk_test.go": "package desk\n\nimport \"testing\"\n\nfunc held(name string) bool {\n\tfor _, e := range commands.all() {\n\t\tif e.Name == name {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n\n" +
-			"func TestCheap(t *testing.T) {}\n\nfunc TestEntries(t *testing.T) {\n\tif len(commands.entries) != 1 {\n\t\tt.Fatal()\n\t}\n}\n\nfunc TestHeld(t *testing.T) {\n\tif held(\"total\") {\n\t\tt.Fatal()\n\t}\n}\n\n" +
+		"libs/desk/serve.go": "package desk\n\nimport \"context\"\n\nfunc Check(_ context.Context, max int) error {\n\tfor range commands.all() {\n\t}\n\treturn nil\n}\n\n" +
+			"func Serve(name string) int {\n\t_ = Check(context.Background(), 9)\n\ttable, _ := Open()\n\treturn table[name].Run()\n}\n",
+		"libs/desk/desk_test.go": "package desk\n\nimport (\n\t\"context\"\n\t\"testing\"\n)\n\nfunc held(name string) bool {\n\tfor _, e := range commands.all() {\n\t\tif e.Name == name {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n\n" +
+			"func TestCheap(t *testing.T) {}\n\nfunc TestCheck(t *testing.T) { Check(context.Background(), 1) }\n\nfunc TestEntries(t *testing.T) {\n\tif len(commands.entries) != 1 {\n\t\tt.Fatal()\n\t}\n}\n\nfunc TestHeld(t *testing.T) {\n\tif held(\"total\") {\n\t\tt.Fatal()\n\t}\n}\n\n" +
 			"func TestOrder(t *testing.T) { Serve(\"order\") }\n\nfunc TestTotal(t *testing.T) { Serve(\"kinds\") }\n",
-		"libs/shop/shop_test.go": "package shop_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/repo/libs/desk\"\n)\n\nfunc TestOpen(t *testing.T) { desk.Open() }\n\nfunc TestSell(t *testing.T) { desk.Serve(\"order\") }\n\nfunc TestShow(t *testing.T) { desk.Serve(\"kinds\") }\n",
+		"libs/shop/shop_test.go": "package shop_test\n\nimport (\n\t\"context\"\n\t\"testing\"\n\n\t\"example.com/repo/libs/desk\"\n)\n\nfunc TestCheck(t *testing.T) { desk.Check(context.Background(), 1) }\n\nfunc TestOpen(t *testing.T) { desk.Open() }\n\nfunc TestSell(t *testing.T) { desk.Serve(\"order\") }\n\nfunc TestShow(t *testing.T) { desk.Serve(\"kinds\") }\n",
 	}
 	maps.Copy(old, more)
 	updated := maps.Clone(old)
 	updated["libs/desk/total.go"] = "package desk\n\nfunc init() { Register(Command{Name: \"total\"}) }\n"
 	in := testimpact.Input{Config: deskConfig(t), Map: m, Tests: testsOf(m), Source: source{old: old, updated: updated}, Changes: changesBetween(old, updated)}
+	in.Config.Registries[0].Readers = []string{commandAll, open, check}
 	return onCall(in)
 }
 
@@ -497,11 +512,22 @@ func ownTests(t *testing.T, more map[string]string) testimpact.Input {
 func TestATestWhoseOwnCodeLooksAtTheEntriesIsReached(t *testing.T) {
 	t.Parallel()
 	probes := []string{"libs/desk TestCheap", "libs/desk TestOrder", "libs/shop TestSell"}
-	looks := []string{"libs/desk TestEntries", "libs/desk TestHeld", "libs/shop TestOpen"}
+	looks := []string{"libs/desk TestCheck", "libs/desk TestEntries", "libs/desk TestHeld", "libs/shop TestOpen"}
+	but := func(without string, with ...string) []string {
+		return append(slices.DeleteFunc(slices.Concat(looks, probes), func(test string) bool { return test == without }), with...)
+	}
 	const into = ", into which the init function of libs/desk/total.go, new or changed, only registers"
 	names := func(name string) string {
 		return "its test code names " + name + ", by which it may look at the entries of commands itself" + into
 	}
+	// The desk's own tests may see what a reader leaves behind, another
+	// package's what it hands on.
+	const serve = "package desk\n\nfunc Check(CHECK {\n\tfor range commands.all() {\n\t}\n\treturn nil\n}\n\nfunc Serve(name string) int {\n\ttable, _ := Open()\n\treturn table[name].Run()\n}\n"
+	check := func(as string) map[string]string {
+		return map[string]string{"libs/desk/serve.go": strings.Replace(serve, "CHECK", as, 1)}
+	}
+	everyCheck, checked := but("", "libs/shop TestCheck"), map[string]string{"libs/shop TestCheck": names("Check")}
+	const shopTests = "package shop_test\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestCheck(t *testing.T) {}\n\nfunc TestOpen(t *testing.T) { os.Open(\"a\") }\n\nfunc TestSell(t *testing.T) {}\n\nfunc TestShow(t *testing.T) {}\n"
 	for _, c := range []struct {
 		name    string
 		more    map[string]string
@@ -509,19 +535,29 @@ func TestATestWhoseOwnCodeLooksAtTheEntriesIsReached(t *testing.T) {
 		want    []string
 		reasons map[string]string
 	}{
-		{"by the names the test files hold", nil, nil, append(slices.Clone(looks), probes...), map[string]string{"libs/desk TestEntries": names("commands"), "libs/desk TestHeld": names("commands"), "libs/shop TestOpen": names("Open")}},
+		{"by the names the test files hold", nil, nil, but(""), map[string]string{"libs/desk TestCheck": names("Check"), "libs/desk TestEntries": names("commands"), "libs/desk TestHeld": names("commands"), "libs/shop TestOpen": names("Open")}},
+		{"a reader that hands on what it reads by a result", check(") []entry"), nil, everyCheck, checked},
+		{"a reader that hands on what it reads to a function", check("each func(entry)) error"), nil, everyCheck, checked},
+		{"a reader that hands on what it reads by a pointer", check("names *[]string) error"), nil, everyCheck, checked},
+		{"a function of the name in another package", map[string]string{"libs/shop/shop_test.go": shopTests}, nil, but("libs/shop TestOpen"), nil},
+		{
+			"a method of the name, whose package the test files need not import",
+			map[string]string{"libs/shop/shop_test.go": strings.Replace(shopTests, "os.Open", "opened().Open", 1), commandFile: strings.NewReplacer("func Open() (", "type Desk struct{}\n\nfunc (Desk) Open() (").Replace(deskSource), "libs/desk/serve.go": strings.Replace(strings.Replace(serve, "CHECK", ") error", 1), "Open()", "Desk{}.Open()", 1)},
+			nil, but(""), map[string]string{"libs/shop TestOpen": names("Open")},
+		},
 		{
 			"an enumerator that a test file declares", map[string]string{"libs/desk/list_test.go": "package desk\n\nimport \"testing\"\n\nfunc listed() []string { return read() }\n\nfunc read() []string { return nil }\n\nfunc TestTotal(t *testing.T) { listed() }\n"},
 			func(r *testimpact.Registry) { r.Enumerators = append(r.Enumerators, "libs/desk/list_test.go#read") },
-			slices.Concat(looks, probes, []string{"libs/desk TestTotal"}), map[string]string{"libs/desk TestTotal": "its test code names read of libs/desk/list_test.go, which goes through the entries of commands" + into},
+			but("", "libs/desk TestTotal"), map[string]string{"libs/desk TestTotal": "its test code names read of libs/desk/list_test.go, which goes through the entries of commands" + into},
 		},
+		// By the record TestCheck opens no desk, whatever names Open for it.
 		{
 			"what looks at them as the test process starts", map[string]string{"libs/shop/main_test.go": "package shop_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/repo/libs/desk\"\n)\n\nfunc TestMain(m *testing.M) {\n\tdesk.Open()\n\tm.Run()\n}\n"},
-			nil, slices.Concat(looks, probes, []string{"libs/shop TestShow"}), map[string]string{"libs/shop TestShow": names("Open")},
+			nil, but("", "libs/shop TestShow"), map[string]string{"libs/shop TestShow": names("Open")},
 		},
 		{
 			"test files that do not say what they name", map[string]string{"libs/shop/link_test.go": "package shop_test\n\nimport _ \"unsafe\"\n\n//go:linkname now runtime.nanotime\nfunc now() int64\n"},
-			nil, slices.Concat(looks, probes, []string{"libs/shop TestShow"}), map[string]string{"libs/shop TestShow": names("Open")},
+			nil, but("", "libs/shop TestShow"), map[string]string{"libs/shop TestShow": names("Open")},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -532,7 +568,7 @@ func TestATestWhoseOwnCodeLooksAtTheEntriesIsReached(t *testing.T) {
 			}
 			got, plan := plannedPicks(t, in)
 			if want := slices.Sorted(slices.Values(c.want)); !slices.Equal(got, want) {
-				t.Errorf("picked %q, want %q", got, want)
+				t.Errorf("picked %q, want %q; TestShow for %q", got, want, allOf(plan, "libs/shop TestShow"))
 			}
 			for test, want := range c.reasons {
 				if all := allOf(plan, test); !slices.Contains(all, want) {
@@ -606,8 +642,8 @@ func TestARecordingThatCarriesTestsHoldsEveryWriterOfANewEntry(t *testing.T) {
 }
 
 // A package that is linked for the first time is judged by its entries only
-// where registering is all it does at start and no package starts at another
-// point for it.
+// where registering is all it does at start, and no other package starts at
+// another point for it, or none that can tell.
 func TestAPackageLinkedForTheFirstTimeThatDoesMoreThanRegister(t *testing.T) {
 	t.Parallel()
 	const importsF = "package i\n\nimport _ \"example.com/repo/libs/f\"\n\nfunc answer() int { return 1 }\n"
@@ -616,6 +652,10 @@ func TestAPackageLinkedForTheFirstTimeThatDoesMoreThanRegister(t *testing.T) {
 		cfg.Registries[0].OnCall, cfg.Registries[0].Enumerators = false, nil
 	}
 	named := strings.Replace(deskSource, "func Register(c Command) { commands.add(c, callerFile()) }", "func Register(name string) { commands.add(Command{Name: name}, callerFile()) }", 1)
+	// first registers a command that runs a function of another package.
+	first := func(dir, runs string) string {
+		return "package " + path.Base(dir) + "\n\nimport (\n\t\"example.com/repo/" + path.Dir(runs) + "\"\n\t\"example.com/repo/libs/desk\"\n)\n\nfunc init() { desk.Register(desk.Command{Name: \"first\", Run: " + strings.Replace(strings.TrimPrefix(runs, "libs/"), "/", ".", 1) + "}) }\n"
+	}
 	for _, c := range []struct {
 		name    string
 		old     map[string]string
@@ -630,6 +670,10 @@ func TestAPackageLinkedForTheFirstTimeThatDoesMoreThanRegister(t *testing.T) {
 		{"it prints too", nil, map[string]string{"libs/f/f.go": strings.Replace(registers, "func init() { ", "func init() {\n\tprintln(\"f\")\n\t", 1), "libs/i/i.go": importsF}, nil, everyDesk, "e2e/a TestTotal: its binary links the package libs/i, which imports " + mp + "libs/f for the first time in libs/i/i.go: libs/f/f.go has an init function"},
 		{"it makes a value by a call", nil, map[string]string{"libs/f/f.go": registers + "\nvar n = count()\n\nfunc count() int { return 1 }\n", "libs/i/i.go": importsF}, nil, everyDesk, "e2e/a TestTotal: its binary links the package libs/i, which imports " + mp + "libs/f for the first time in libs/i/i.go: libs/f/f.go has an init function"},
 		{"it links another anew", nil, map[string]string{"libs/f/f.go": strings.Replace(registers, "import \"example.com/repo/libs/desk\"", "import (\n\t\"example.com/repo/libs/desk\"\n\t_ \"example.com/repo/libs/g\"\n)", 1), "libs/g/g.go": "package g\n", "libs/i/i.go": importsF}, nil, everyDesk, "e2e/a TestTotal: its binary links the package libs/i, which imports " + mp + "libs/f for the first time in libs/i/i.go: libs/f/f.go has an init function"},
+		{"it waits for a package that starts nothing", nil, map[string]string{"libs/f/f.go": first("libs/f", "libs/apart/Apart"), "libs/i/i.go": importsF}, nil, newCommand, "e2e/a TestCheap: its binary links the package libs/i, which imports " + mp + "libs/f for the first time in libs/i/i.go: all that does at start is to register, and a failure there fails every test of the binary alike: the cheapest test of its binary [level registration=on-call]"},
+		{"it waits for a package that started after its importer", nil, map[string]string{"libs/f/f.go": first("libs/f", "libs/z/Last"), "libs/i/i.go": importsF}, nil, everyDesk, "e2e/a TestTotal: its binary links the package libs/i, which imports " + mp + "libs/f for the first time in libs/i/i.go: libs/f/f.go has an init function"},
+		// The binary of e2e/c links no desk yet.
+		{"its importer may start later and does nothing at start", nil, map[string]string{"libs/j/j.go": strings.Replace(registers, "package f", "package j", 1), "libs/apart/apart.go": "package apart\n\nimport _ \"example.com/repo/libs/j\"\n\nfunc Apart() int { return 1 }\n"}, nil, append(slices.Clone(newCommand), "e2e/c TestApart"), "e2e/c TestApart: its binary links the package libs/apart, which imports " + mp + "libs/j for the first time in libs/apart/apart.go: libs/j/j.go has an init function"},
 		// In the linker's order libs/j starts after libs/i, which waits for it now.
 		{"it may start later than its importer did", nil, map[string]string{"libs/j/j.go": strings.Replace(registers, "package f", "package j", 1), "libs/i/i.go": strings.Replace(importsF, "libs/f", "libs/j", 1)}, nil, everyDesk, "e2e/a TestTotal: its binary links the package libs/i, which imports " + mp + "libs/j for the first time in libs/i/i.go: libs/j/j.go has an init function"},
 		{"into a registry whose setting is refused", map[string]string{"libs/desk/count.go": "package desk\n\nfunc Count() int { return len(commands.entries) }\n"}, map[string]string{"libs/f/f.go": registers, "libs/i/i.go": importsF}, nil, everyDesk, "e2e/a TestTotal: its binary links the package libs/i, which imports " + mp + "libs/f for the first time in libs/i/i.go: libs/f/f.go has an init function"},

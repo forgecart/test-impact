@@ -468,11 +468,11 @@ With `on-call` it does nothing until a caller names it, as a command, a route or
 
 A change that only adds entries to such a registry can then reach fewer tests, at the level `on-call` of the rule `registration` ([`trust`](#trust)):
 
-- the tests that executed an enumerator, and those whose own test code names the variable or a reader, directly or through the package's test files;
+- the tests that executed an enumerator, and those whose own test code names the variable, or a reader that they executed and that hands them what it reads, directly or through the package's test files;
 - the cheapest test of each binary that links the package, and for each reader the cheapest test of each such binary that executed it: a program that does not start fails in every test alike.
 
 The other readers' tests are left out. At the wider levels they run too, and so they do at every level for an entry that changed, went or moved.
-The same level judges a package that a file imports for the first time by its entries, where registering into listed registries is all it does at start and no package starts at another point for it; at the wider levels every test whose binary links it runs.
+The same level judges a package that a file imports for the first time by its entries, where registering into listed registries is all it does at start, and no other package starts at another point for it or none that can tell; at the wider levels every test whose binary links it runs.
 
 What the source can show, the selector checks in the tree under test, whenever such an entry is new:
 
