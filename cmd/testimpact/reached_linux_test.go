@@ -138,15 +138,15 @@ func (w *realWorkspace) record() string {
 
 // plan plans what differs between the commit base and the last one, as a
 // gate does. Where base is "" it plans as a recording does: what differs since
-// the map's commit.
-func (w *realWorkspace) plan(recorded, base string) testimpact.Plan {
+// the map's commit. more are further flags of the plan.
+func (w *realWorkspace) plan(recorded, base string, more ...string) testimpact.Plan {
 	w.t.Helper()
 	file := filepath.Join(w.dir, "plan.json")
 	args := []string{"-config", filepath.Join(w.root, reachedConfig), "-module", reachedLibs, "-map", recorded, "-head", "HEAD", "-out", file}
 	if base != "" {
 		args = append(args, "-base", base)
 	}
-	w.run("plan", args...)
+	w.run("plan", append(args, more...)...)
 	data, err := os.ReadFile(file)
 	if err != nil {
 		w.t.Fatalf("read the plan: %v", err)

@@ -4,7 +4,6 @@
 package protofile_test
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -143,37 +142,6 @@ func parse(t *testing.T, src string) protofile.File {
 		t.Fatalf("the file was not read:\n%s", src)
 	}
 	return file
-}
-
-func TestAProtoFileDeclaresItsTypesAndItsServices(t *testing.T) {
-	t.Parallel()
-	types, services := parse(t, `edition = "2024"; option message = "a"; message A { message B {} } export message C {} enum D { D_NONE = 0; } service S { rpc E(A) returns (A); } extend A {}`).Declares()
-	if want := []string{"A", "C", "D"}; !slices.Equal(types, want) {
-		t.Errorf("types %q, want %q", types, want)
-	}
-	if want := []string{"S"}; !slices.Equal(services, want) {
-		t.Errorf("services %q, want %q", services, want)
-	}
-}
-
-func TestAServiceWhoseCallsAreNotAllAsBefore(t *testing.T) {
-	t.Parallel()
-	const old = `syntax = "proto3"; service A { option deprecated = true; rpc X(M) returns (M); rpc Y(M) returns (M); } service B { rpc X(M) returns (M); }`
-	for updated, want := range map[string][]string{
-		old: nil,
-		strings.Replace(old, "service A {", "service A { rpc Z(M) returns (M);", 1):                            {"A"},
-		strings.ReplaceAll(old, "rpc X(M) returns (M);", "rpc X(M) returns (stream M);"):                       {"A", "B"},
-		strings.Replace(old, "rpc Y(M) returns (M);", "", 1):                                                   nil,
-		strings.Replace(old, "rpc X(M) returns (M); rpc Y(M)", "rpc Y(M) returns (M); rpc X(M)", 1):            nil,
-		strings.Replace(old, "rpc Y(M) returns (M);", "rpc Y(M) returns (M) { option deprecated = true; }", 1): nil,
-		strings.Replace(old, "option deprecated = true;", "option deprecated = false;", 1):                     nil,
-		old + ` service C { rpc X(M) returns (M); }`:                                                           nil,
-		`syntax = "proto3"; message M {}`:                                                                      nil,
-	} {
-		if got := protofile.NewCalls(parse(t, old), parse(t, updated)); !slices.Equal(got, want) {
-			t.Errorf("%s: %q, want %q", updated, got, want)
-		}
-	}
 }
 
 func TestAProtoFileMentionsTheWordsOfItsStatements(t *testing.T) {

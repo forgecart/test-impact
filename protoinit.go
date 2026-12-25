@@ -55,9 +55,7 @@ import (
 //     picked (protoSeers).
 //   - The tests that executed code generated from a changed proto file, and
 //     those that read its descriptor, are picked for the file itself
-//     (protoFile), and so is one test of each binary that links the code of
-//     a service that gained an rpc, which code written by hand may no longer
-//     serve (pickServed).
+//     (protoFile).
 //   - What is generated may not build, or may clash with another
 //     declaration as the binary starts, alike in every test of the binary:
 //     the cheapest test of each one that links the package runs.
@@ -74,6 +72,11 @@ import (
 // levels share it (judgeLevels).
 type protoSources struct {
 	read bool
+	// code is what the workspace's declarations say of descriptors, read when
+	// the first changed proto file asks (protochange.go), and queries are the
+	// packages of typed queries.
+	code    *descriptorCode
+	queries map[string]bool
 	// problem says why no proto file answers; "" where they do.
 	problem string
 	// declares is the proto file whose generated code declares a
@@ -81,12 +84,10 @@ type protoSources struct {
 	// where two may.
 	declares map[string]string
 	// names are the names of the proto files, without their directories and
-	// their ending.
-	names map[string]bool
-	// types are the messages and the enums the proto files of a generated
-	// package declare, as its code names them, and services their services, by
-	// the package's directory.
-	types, services map[string][]string
+	// their ending, and clauses those in the clauses of the packages that
+	// their code goes to, by the directory.
+	names   map[string]bool
+	clauses map[string]string
 	// changed are the files that differ from the map's commit, and touched
 	// is one of them that is a Go file, no test file, by its directory.
 	changed map[string]bool
@@ -108,21 +109,19 @@ type protoSources struct {
 	// find them share (reading.withoutProtos).
 	seen  map[Levels]*protoSeen
 	apart *reading
+	// tests are those that are asked for the names of newcomers, nil for every
+	// one that links the package (atHand).
+	tests map[int]bool
 }
 
 // gainedProto is a proto file that only gained declarations since the map's
 // commit: the package its code goes to and the name in that package's
 // clause, what the file gained, and the proto files that import it, directly
-// or through others. messages are those that gained a field, as the generated
-// code names them, and asked the services that gained an rpc; types and
-// services are all that the proto files of the package declare (protoSources).
+// or through others.
 type gainedProto struct {
-	file, dir, pkg  string
-	added           []protofile.Addition
-	importers       []string
-	messages        map[string]bool
-	asked           []string
-	types, services []string
+	file, dir, pkg string
+	added          []protofile.Addition
+	importers      []string
 }
 
 // protoAnswers counts the variables proto files answered for while one
@@ -216,7 +215,7 @@ func (s *selection) leftByABuild(dir, name string) bool {
 // protoSources reads the proto files code is generated from, once.
 func (s *selection) protoSources() *protoSources {
 	if p := s.protos; !p.read {
-		*p = protoSources{read: true, declares: map[string]string{}, names: map[string]bool{}, types: map[string][]string{}, services: map[string][]string{}, changed: map[string]bool{}, touched: map[string]string{}, tree: map[string]bool{}, sighted: map[string]sighted{}, tested: map[string]tested{}, seen: map[Levels]*protoSeen{}}
+		*p = protoSources{read: true, declares: map[string]string{}, names: map[string]bool{}, clauses: map[string]string{}, changed: map[string]bool{}, touched: map[string]string{}, tree: map[string]bool{}, sighted: map[string]sighted{}, tested: map[string]tested{}, seen: map[Levels]*protoSeen{}}
 		p.problem = s.readProtos(p)
 	}
 	return s.protos
@@ -249,15 +248,11 @@ func (s *selection) readProtos(p *protoSources) (problem string) {
 			problem = cmp.Or(problem, file+" cannot be read")
 		}
 		p.names[strings.TrimSuffix(path.Base(file), ".proto")] = true
-		dir, _, ok := goPackage(src, cfg)
+		dir, clause, ok := goPackage(src, cfg)
 		if !ok {
 			continue
 		}
-		types, services := sources[file].Declares()
-		for _, name := range types {
-			p.types[dir] = append(p.types[dir], camelCase(name, true))
-		}
-		p.services[dir] = append(p.services[dir], services...)
+		p.clauses[dir] = clause
 		for _, name := range DescriptorVars(file) {
 			key := dir + " " + name
 			if _, twice := p.declares[key]; twice {
@@ -279,7 +274,6 @@ func (s *selection) readProtos(p *protoSources) (problem string) {
 			if problem != "" {
 				return problem
 			}
-			gained.types, gained.services = p.types[gained.dir], p.services[gained.dir]
 			p.gained = append(p.gained, gained)
 			continue
 		}
@@ -321,7 +315,7 @@ func (s *selection) gainedProto(file string, sources map[string]protofile.File) 
 	if !ok {
 		return gained, file + " names no go_package of the workspace"
 	}
-	gained = gainedProto{file: file, dir: dir, pkg: pkg, added: added, messages: map[string]bool{}}
+	gained = gainedProto{file: file, dir: dir, pkg: pkg, added: added}
 	// The file and those that import it, as the map's commit has them. One
 	// that cannot be read there changed too, and is refused itself.
 	reading := map[string]protofile.File{file: old}
@@ -336,14 +330,8 @@ func (s *selection) gainedProto(file string, sources map[string]protofile.File) 
 	}
 	for _, a := range added {
 		if a.Kind == "rpc" || a.Kind == "field" {
-			grown := strings.Join(a.In, "_")
-			switch {
-			case !plainGoName(grown):
+			if grown := strings.Join(a.In, "_"); !plainGoName(grown) {
 				return gained, file + " gained the " + a.Kind + " " + a.Name + " of " + grown + ", which the generated code names otherwise"
-			case a.Kind == "field":
-				gained.messages[grown] = true
-			case !slices.Contains(gained.asked, grown):
-				gained.asked = append(gained.asked, grown)
 			}
 			continue
 		}

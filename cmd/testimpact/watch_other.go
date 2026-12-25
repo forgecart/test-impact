@@ -14,7 +14,7 @@ type watcher struct{}
 
 // newWatcher refuses: without the notices no test's record could say which
 // files the test opened.
-func newWatcher(_ string, _ []string) (*watcher, error) {
+func newWatcher(_ string, _, _ []string) (*watcher, error) {
 	return nil, fail.New(codeWatch, "record runs on Linux only: it learns which files each test opens from inotify, which only Linux has")
 }
 

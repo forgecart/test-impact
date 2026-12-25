@@ -4,7 +4,7 @@
 package testimpact_test
 
 import (
-	"maps"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -12,201 +12,119 @@ import (
 	"github.com/forgecart/test-impact"
 )
 
-// The cases of this file are an rpc that comes to a service of a proto file
-// whose generated code the tree does not hold, on the fixture of
-// protoinit_test.go: the Go types that gain a method with it, those of the
-// workspace that embed one among them, and a type written by hand that no
-// longer serves the service.
-
-// rpcCame are the tests a new rpc and a new lookup of it pick in any case.
-var rpcCame = []string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick", "e2e/c TestApart"}
-
-// adminFile is a proto file beside the fixture's in the same package of Go
-// code, each name of which holds that of the service.
-const (
-	adminFile  = protoRoot + "/orders/v1/admin.proto"
-	adminProto = "syntax = \"proto3\";\npackage orders.v1;\noption go_package = \"example.com/repo/gen/orders/v1;ordersv1\";\nservice OrderServiceAdmin {}\nmessage OrderServicePlaceRequest { message Line {} }\nenum OrderServiceState { ORDER_SERVICE_STATE_UNSPECIFIED = 0; }\n"
-)
-
-func TestATypeThatGainsAMethodForANewRPCIsFollowed(t *testing.T) {
-	t.Parallel()
-	const imports = "package list\n\nimport (\n\tordersv1 \"example.com/repo/gen/orders/v1\"\n\t\"example.com/repo/gen/orders/v1/ordersv1connect\"\n)\n\n"
-	const embeds = "type server struct {\n\tordersv1connect.UnimplementedOrderServiceHandler\n}\n\n"
-	const place = "func See() any { return reflect.TypeOf(server{}).Method(0) }\n"
-	see := func(body string) string { return imports + "func See(x any) {\n\t" + body + "\n}\n" }
-	for _, c := range []struct {
-		name string
-		// list is libs/list/list.go, and beside near.go, the package's other
-		// file.
-		list, beside string
-		// how is how the test that executed See sees what came; "" where it
-		// cannot.
-		how string
-	}{
-		{name: "it asks a type that embeds the one that serves nothing for a method by its place", list: imports + embeds + place, how: "uses server, changed in " + ordersFile},
-		{name: "another file declares the type", list: "package list\n\n" + place, beside: imports + embeds + "func Near() {}\n", how: "uses server"},
-		{name: "the type embeds one that does", list: imports + "type base struct{ *ordersv1connect.UnimplementedOrderServiceHandler }\n\ntype server struct{ base }\n\n" + place, how: "uses server"},
-		{name: "the type embeds gRPC's", list: imports + "type server struct{ ordersv1.UnimplementedOrderServiceServer }\n\n" + place, how: "uses server"},
-		{name: "it hands such a value to a library", list: imports + embeds + "func See() { rpc.Register(&server{}) }\n", how: "uses server"},
-		{name: "it asks for twirp's interface", list: see("_, _ = x.(ordersv1.OrderService)"), how: "uses OrderService, changed in " + ordersFile},
-		{name: "it asks for drpc's interface", list: see("_, _ = x.(ordersv1.DRPCOrderServiceServer)"), how: "uses DRPCOrderServiceServer"},
-		{name: "it asks for one beside those that do not grow", list: see("_, _ = x.(ordersv1.OrderService)\n\tuse(ordersv1connect.OrderServiceName, ordersv1connect.OrderServiceHandler(nil))"), how: "uses OrderService, OrderServiceHandler, changed in " + ordersFile},
-		{name: "its import has no name", list: "package list\n\nimport \"example.com/repo/gen/orders/v1\"\n\nfunc See(x any) { _, _ = x.(ordersv1.OrderService) }\n", how: "uses OrderService"},
-		{name: "it imports every name", list: "package list\n\nimport . \"example.com/repo/gen/orders/v1\"\n\nfunc See(x any) { _, _ = x.(OrderService) }\n", how: "uses OrderService"},
-
-		{name: "it embeds the type of another package's service", list: "package list\n\nimport \"example.com/other/ordersv1connect\"\n\n" + embeds + place},
-		{name: "it names the service and one of its rpcs by their constants", list: see("use(ordersv1connect.OrderServiceName, ordersv1connect.OrderServicePlaceProcedure, ordersv1.OrderServicePathPrefix)")},
-		{name: "it makes a client, or what serves the service", list: see("use(ordersv1connect.NewOrderServiceClient, ordersv1.RegisterOrderServiceServer, ordersv1.DRPCRegisterOrderService)")},
-		{name: "it names the stream of one rpc", list: see("_, _ = x.(ordersv1.OrderService_PlaceServer)")},
-		{name: "it names a message whose name holds the service's", list: see("use(ordersv1.OrderServicePlaceRequest{}, ordersv1.OrderServicePlaceRequest_Line{})")},
-		{name: "it names an enum whose name does", list: see("use(ordersv1.OrderServiceState(0), ordersv1.OrderServiceState_ORDER_SERVICE_STATE_UNSPECIFIED)")},
-		{name: "it names another service whose name does", list: see("_, _ = x.(ordersv1connect.OrderServiceAdminHandler)")},
-		{name: "it names a type of its own that has the service's name", list: imports + "type OrderService struct{}\n\nfunc See() any { return OrderService{} }\n"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			more := map[string]string{listFile: c.list, adminFile: adminProto}
-			if c.beside != "" {
-				more["libs/list/near.go"] = c.beside
-			}
-			got, reasons, notes := protoCase{more: more, changed: withLookup(withRPC)}.plan(t)
-			want := slices.Clone(rpcCame)
-			if c.how != "" {
-				want = append(want, "e2e/a TestLists")
-			}
-			if slices.Sort(want); !slices.Equal(got, want) {
-				t.Errorf("picked %q, want %q (reasons %q, notes %q)", got, want, reasons, notes)
-			}
-			if reason := reasons["e2e/a TestLists"]; !strings.Contains(reason, c.how) {
-				t.Errorf("reason %q, want one that says %q", reason, c.how)
-			}
-		})
+// calls declares methods of a type written by hand for some rpcs of the desk's
+// OrderService, each "<rpc> <message>", in the form that connect has them.
+func calls(receiver string, rpcs ...string) string {
+	var code strings.Builder
+	for _, rpc := range rpcs {
+		name, message, _ := strings.Cut(rpc, " ")
+		fmt.Fprintf(&code, "func (%s) %s(ctx context.Context, r *connect.Request[deskv1.%sRequest]) (*connect.Response[deskv1.%sResponse], error) { return nil, nil }\n\n", receiver, name, message, message)
 	}
+	return code.String()
 }
 
-// Many a test file has a fake that embeds the type that serves nothing. It
-// reaches the tests that can run it, and no other test of its package.
-func TestAFakeOfATestFileThatGrewReachesTheTestsThatRunIt(t *testing.T) {
+// A type written by hand that serves a service, or stands in for it, lacks the
+// method of an rpc that came, and a binary that holds it is not built. One of its
+// tests runs, where no other does.
+func TestATypeThatServesByHandRunsATestOfItsBinaryForANewRPC(t *testing.T) {
 	t.Parallel()
-	const (
-		fake  = "package a\n\nimport \"example.com/repo/gen/orders/v1/ordersv1connect\"\n\ntype fake struct {\n\tordersv1connect.UnimplementedOrderServiceHandler\n}\n\n"
-		tests = "func TestOther(t *testing.T) { %s }\n\nfunc TestReads(t *testing.T) {}\n"
-	)
-	every := []string{"e2e/a TestBills", "e2e/a TestLists", "e2e/a TestNear", "e2e/a TestOther", "e2e/a TestReads"}
-	own := []string{"e2e/a TestOther"}
+	const connect, handler = deskGen + "/deskv1connect", "package b\n\nimport deskv1 \"example.com/repo/gen/desk/v1\"\n\n"
+	const place, cancel, track = "Place Place", "Cancel Cancel", "Track Cancel"
+	binary := []string{"e2e/b TestServes"}
+	served := deskProto[:strings.Index(deskProto, "// OrderService")] + deskProto[strings.Index(deskProto, "message PlaceRequest"):]
+	const none, one = "service StockService {}\n", "service StockService {\n  rpc Count(CancelRequest) returns (CancelResponse);\n}\n"
+	streams := func(more string) string {
+		return deskEdit("rpc Place(PlaceRequest) returns (PlaceResponse);", "rpc Place(stream PlaceRequest) returns (PlaceResponse);"+more)
+	}
 	for _, c := range []struct {
-		name, more, body string
-		levels           testimpact.Levels
-		want             []string
-		how              string
+		name, desk string
+		// was is the proto file at the map's commit, deskProto where it is "".
+		was string
+		// test is the test file of the package e2e/b, and code its other file,
+		// which that of e2e/c is linked with too.
+		test, code string
+		// alone is all of the test file, where it is set.
+		alone string
+		// executed is what the test of e2e/b did, and unknown is set where the map
+		// has no package of connect's.
+		executed string
+		unknown  bool
+		want     []string
 	}{
-		{name: "the test makes one", body: "serve(fake{})", want: own, how: "it references fake of e2e/a/a_test.go, which uses UnimplementedOrderServiceHandler, changed in " + ordersFile},
-		{name: "a helper makes it", more: "func newFake() *fake { return &fake{} }\n\n", body: "serve(newFake())", want: own, how: "it references fake"},
-		{name: "the compiler is asked whether it serves", more: "var _ ordersv1connect.OrderServiceHandler = (*fake)(nil)\n\n", body: "serve(fake{})", want: own, how: "it references fake"},
-		{name: "the test names the type itself", body: "serve(ordersv1connect.UnimplementedOrderServiceHandler{})", want: own, how: "TestOther of e2e/a/a_test.go, which uses UnimplementedOrderServiceHandler"},
-		{name: "no test names it"},
-		{name: "one is made as the process starts", more: "var served = serve(fake{})\n\n", want: every, how: "what runs as the process of its package starts can see it"},
-		{name: "one is made as the process starts, for no name", more: "var _ = serve(fake{})\n\n", want: every, how: "what runs as the process of its package starts can see it"},
-		{name: "at the level that follows no declaration", body: "serve(fake{})", levels: testimpact.Levels{DeclUses: "direct"}},
+		{name: "it has each method that there was", desk: tracked, test: calls("fake", place, cancel), want: binary},
+		{name: "its pointer has", desk: tracked, test: calls("f *fake", place, cancel), want: binary},
+		{name: "an rpc takes another message", desk: deskEdit("rpc Place(PlaceRequest)", "rpc Place(CancelRequest)"), test: calls("fake", place, cancel), want: binary},
+		{name: "one returns another", desk: deskEdit("returns (PlaceResponse)", "returns (CancelResponse)"), test: calls("fake", place, cancel), want: binary},
+		{name: "one has another name", desk: deskEdit("rpc Place(", "rpc Order("), test: calls("fake", place, cancel), want: binary},
+		{name: "the file cannot be read", desk: deskProto + "?\n", test: calls("fake", place, cancel), want: binary},
+		{name: "nor could it", was: deskProto + "?\n", desk: tracked, want: []string{"e2e/b TestServes", "e2e/c TestHolds"}},
+		{name: "it has one, and embeds what may have the other", desk: tracked, test: "type fake struct{ base }\n\n" + calls("fake", place), want: binary},
+		{name: "it is an interface", desk: tracked, test: "type desk interface {\n\tPlace(context.Context, *deskv1.PlaceRequest) (*deskv1.PlaceResponse, error)\n\tCancel(context.Context, *deskv1.CancelRequest) (*deskv1.CancelResponse, error)\n}\n", want: binary},
+		{name: "it takes a stream as gRPC has it", was: streams(""), desk: streams("\n  rpc Track(CancelRequest) returns (CancelResponse);"), test: "func (fake) Place(stream deskv1.OrderService_PlaceServer) error { return nil }\n\n" + calls("fake", cancel), want: binary},
 		{
-			name: "at that level, a helper names the interface", more: "func client() ordersv1connect.OrderServiceClient { return nil }\n\n", body: "client()",
-			levels: testimpact.Levels{DeclUses: "direct"}, want: own, how: "it references client of e2e/a/a_test.go, which uses OrderServiceClient",
+			name: "its rpcs take and return messages of other files alone",
+			was:  served + "service StockService {\n  rpc Count(google.protobuf.Empty) returns (stock.v1.Box);\n}\n", desk: served + "service StockService {\n  rpc Count(google.protobuf.Empty) returns (stock.v1.Box);\n  rpc Order(google.protobuf.Empty) returns (stock.v1.Box);\n}\n",
+			alone: "package b\n\nimport stockv1 \"example.com/repo/gen/stock/v1\"\n\nfunc (fake) Count(ctx context.Context, r *emptypb.Empty) (*stockv1.Box, error) { return nil, nil }\n", want: binary,
 		},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			file := fake + c.more + strings.Replace(tests, "%s", c.body, 1)
-			got, reasons, _ := protoCase{more: map[string]string{"e2e/a/a_test.go": file}, changed: withLookup(withRPC), levels: c.levels}.plan(t)
-			if want := slices.Sorted(slices.Values(append(slices.Clone(rpcCame), c.want...))); !slices.Equal(got, want) {
-				t.Errorf("picked %q, want %q (reasons %q)", got, want, reasons)
-			}
-			if reason := reasons["e2e/a TestOther"]; !strings.Contains(reason, c.how) {
-				t.Errorf("reason %q, want one that says %q", reason, c.how)
-			}
-		})
-	}
-}
+		{name: "it stands in code that two binaries link", desk: tracked, code: calls("fake", place, cancel), want: []string{"e2e/b TestServes", "e2e/c TestHolds"}},
+		{name: "a service without an rpc has one now, and any type had what it asked for", was: deskProto + none, desk: deskProto + one, want: []string{"e2e/b TestServes", "e2e/c TestHolds"}},
 
-// Code that names a type that grew and landed since the map's commit leaves
-// open which tests see it, and a change of a server does not: the test that
-// ran it has an old record, and the type is followed as it is now.
-func TestWhatLandedSinceIsAskedForTheTypesThatGrew(t *testing.T) {
-	t.Parallel()
-	const imports = "package list\n\nimport (\n\t\"example.com/repo/gen/orders/v1\"\n\t\"example.com/repo/gen/orders/v1/ordersv1connect\"\n)\n\n"
-	const server = imports + "type server struct {\n\tordersv1connect.UnimplementedOrderServiceHandler\n}\n\n"
-	const quiet = "func See() {}\n"
-	for _, c := range []struct {
-		name, was, is string
-		// opens names the type whose naming leaves it open.
-		opens string
-		want  []string
-	}{
-		{name: "a type that embeds one", was: imports + quiet, is: server + quiet, opens: "UnimplementedOrderServiceHandler"},
-		{name: "one of an import without a name", was: imports + quiet, is: imports + "func See(x any) { _, _ = x.(ordersv1.OrderService) }\n", opens: "OrderService"},
-		{name: "one of a dot import", was: "package list\n\n" + quiet, is: "package list\n\nimport . \"example.com/repo/gen/orders/v1\"\n\nfunc See(x any) { _, _ = x.(OrderService) }\n", opens: "OrderService"},
-		{name: "a server changed", was: server + quiet, is: server + "func See() { server{}.start() }\n", want: []string{"e2e/a TestLists"}},
-		{name: "a constant of the service", was: imports + quiet, is: imports + "func See() { use(ordersv1connect.OrderServiceName) }\n"},
-		{name: "a type of its own of that name", was: imports + quiet, is: imports + "type OrderService struct{}\n\nfunc See() { use(OrderService{}) }\n"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			got, reasons, notes := protoCase{changed: withLookup(withRPC), landed: map[string]fileEdit{listFile: {c.was, c.is}}}.plan(t)
-			why := "a declaration of " + listFile + " landed since the map's commit and names " + c.opens + ", whose generated type grew"
-			want := append(slices.Clone(rpcCame), c.want...)
-			if c.opens != "" {
-				want = append(slices.Clone(everyLinker), "e2e/c TestApart")
-			}
-			if slices.Sort(want); !slices.Equal(got, want) {
-				t.Errorf("picked %q, want %q (reasons %q)", got, want, reasons)
-			}
-			if noted := slices.ContainsFunc(notes, func(note string) bool { return strings.HasSuffix(note, why) }); noted != (c.opens != "") {
-				t.Errorf("notes %q; want one that says %q: %v", notes, why, !noted)
-			}
-		})
-	}
-}
+		{name: "no type has the methods", desk: tracked},
+		{name: "it has one alone, with nothing that has the other", desk: tracked, test: "type fake struct{}\n\n" + calls("fake", place)},
+		{name: "it is an interface with one alone", desk: tracked, test: "type desk interface {\n\tPlace(context.Context, *deskv1.PlaceRequest) (*deskv1.PlaceResponse, error)\n}\n"},
+		{name: "its methods take something else", desk: tracked, test: "func (store) Place(ctx context.Context, sku string) error { return nil }\n\nfunc (store) Cancel(ctx context.Context, id string) error { return nil }\n"},
+		{name: "the change wrote the method", desk: tracked, test: calls("fake", place, cancel, track)},
+		{name: "it embeds the type that answers every rpc", desk: tracked, test: "type fake struct{ deskv1connect.UnimplementedOrderServiceHandler }\n\n" + calls("fake", place, cancel)},
+		{name: "it embeds the interface", desk: tracked, test: "type fake struct{ deskv1connect.OrderServiceClient }\n\n" + calls("fake", place, cancel)},
+		{name: "two types have one each, one of them in the external test package", desk: tracked, test: "type fake struct{ base }\n\n" + strings.ReplaceAll(calls("fake", place), "deskv1.Place", "deskv1.Shelf"), code: calls("other", cancel)},
+		{name: "an rpc went, whose method does no harm", desk: deskEdit("  // Place places one.\n  rpc Place(PlaceRequest) returns (PlaceResponse);\n", ""), test: calls("fake", place, cancel)},
+		{name: "the service went", desk: served, test: calls("fake", place, cancel)},
+		{name: "another service came", desk: deskProto + one, test: calls("fake", place, cancel)},
+		{name: "an rpc has another option", desk: deskEdit("option deprecated = true;", "option deprecated = false;"), test: calls("fake", place, cancel)},
+		{name: "a message came", desk: deskEdit("message Rest {}", "message Rest {}\n\nmessage Parcel {}"), test: calls("fake", place, cancel)},
+		{name: "a comment changed", desk: deskEdit("// Place places one.", "// Place."), test: calls("fake", place, cancel)},
+		{name: "a file without a service changed as a whole", was: served, desk: edited(served, "option go_package", "option deprecated = true;\noption go_package"), test: calls("fake", place, cancel)},
 
-// A type written by hand to serve a service lacks the method of an rpc that
-// came, and the binary that links it may no longer build: one test of each
-// binary that links the generated code runs, with or without a lookup.
-func TestAnRPCThatComesRunsATestOfEachBinaryThatLinksItsCode(t *testing.T) {
-	t.Parallel()
-	cheapest := []string{"e2e/a TestFast", "e2e/b TestQuick", "e2e/c TestApart"}
-	uses := []string{"e2e/a TestUses"}
-	served := slices.Sorted(slices.Values(append(slices.Clone(cheapest), uses...)))
-	const how = ", and code that serves it by hand may no longer build: the cheapest test of its binary, which links the generated code"
-	for _, c := range []struct {
-		name    string
-		changed map[string]fileEdit
-		landed  map[string]fileEdit
-		want    []string
-		why     string
-	}{
-		{name: "an rpc came", changed: map[string]fileEdit{ordersFile: {ordersProto, withRPC}}, want: served, why: "an rpc of OrderService came or changed in " + ordersFile},
-		{
-			name:    "an rpc takes something else, where the file changed in more than what it gained",
-			changed: map[string]fileEdit{ordersFile: {ordersProto, edited(withValue, "Place(PlaceRequest)", "Place(PlaceResponse)")}},
-			want:    served, why: "an rpc of OrderService came or changed in " + ordersFile,
-		},
-		{name: "the file cannot be read", changed: map[string]fileEdit{ordersFile: {ordersProto, ordersProto + "message {\n"}}, want: served, why: ordersFile + " changed and cannot be read"},
-		{name: "an rpc went", changed: map[string]fileEdit{ordersFile: {withRPC, ordersProto}}, want: uses},
-		{name: "an rpc gained an option", changed: map[string]fileEdit{ordersFile: {ordersProto, edited(ordersProto, "returns (PlaceResponse);", "returns (PlaceResponse) { option deprecated = true; }")}}, want: uses},
-		{name: "a service came", changed: map[string]fileEdit{ordersFile: {ordersProto, withKinds + "service Late { rpc Track(PlaceRequest) returns (PlaceResponse); }\n"}}, want: uses},
-		{name: "a message gained a field", changed: map[string]fileEdit{ordersFile: {ordersProto, withField}}, want: uses},
-		{name: "the file is new", changed: map[string]fileEdit{ordersFile: {"", withRPC}}, want: uses},
-		{name: "the file went", changed: map[string]fileEdit{ordersFile: {withRPC, ""}}, want: uses},
-		{name: "an rpc landed before the change", changed: map[string]fileEdit{"libs/v/new.go": {"", "package v\n"}}, landed: map[string]fileEdit{ordersFile: {ordersProto, withRPC}}},
+		// The interface stands in the package of connect's generator, or, with
+		// gRPC's, in that of the messages.
+		{name: "the binary links the messages alone", desk: tracked, code: calls("fake", place, cancel), executed: "e2e/b/b.go#Fake", want: []string{"e2e/b TestServes", "e2e/c TestHolds"}},
+		{name: "gRPC's code stands beside the messages", desk: tracked, code: calls("fake", place, cancel), executed: deskGen + "/desk_grpc.pb.go#RegisterOrderServiceServer", want: []string{"e2e/b TestServes", "e2e/c TestHolds", "e2e/d TestFar"}},
+		{name: "no package of connect's is known", desk: tracked, code: calls("fake", place, cancel), unknown: true, want: []string{"e2e/b TestServes", "e2e/c TestHolds", "e2e/d TestFar"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			got, reasons, _ := protoCase{changed: maps.Clone(c.changed), landed: c.landed}.plan(t)
+			more := map[string]string{"e2e/b/b_test.go": handler + c.test, "e2e/b/b.go": handler + c.code}
+			if c.was != "" {
+				more[deskFile] = c.was
+			}
+			if c.alone != "" {
+				more["e2e/b/b_test.go"] = c.alone
+			}
+			got, reasons, _ := deskCase{desk: c.desk, more: more, change: func(in *testimpact.Input) {
+				in.Tests = map[string][]string{"e2e/a": {"TestApart"}, "e2e/b": {"TestServes", "TestSlow"}, "e2e/c": {"TestHolds"}, "e2e/d": {"TestFar"}}
+				serves := passedTest("e2e/b", "TestServes", 5, nil)
+				if c.executed != "" {
+					serves = passedTest("e2e/b", "TestServes", 5, []string{c.executed})
+				}
+				// The binary of e2e/d links the messages, and not the interfaces.
+				packages := map[string]testimpact.Package{
+					"e2e/a": {Imports: []string{"libs/see"}}, "libs/see": {}, "e2e/b": {Imports: []string{deskGen, connect}}, "e2e/c": {Imports: []string{"e2e/b", deskGen, connect}},
+					"e2e/d": {Imports: []string{"e2e/b/shared", deskGen}}, "e2e/b/shared": {}, deskGen: {}, connect: {Imports: []string{deskGen}},
+				}
+				if c.unknown {
+					delete(packages, connect)
+					packages["e2e/b"], packages["e2e/c"] = testimpact.Package{Imports: []string{deskGen}}, testimpact.Package{Imports: []string{"e2e/b", deskGen}}
+				}
+				if c.unknown || strings.Contains(c.executed, "_grpc") {
+					packages["e2e/d"] = testimpact.Package{Imports: []string{"e2e/b", deskGen}}
+				}
+				in.Map = testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{
+					passedTest("e2e/a", "TestApart", 1, []string{seeFile + "#See"}), serves, passedTest("e2e/b", "TestSlow", 50, nil),
+					passedTest("e2e/c", "TestHolds", 5, nil), passedTest("e2e/d", "TestFar", 5, nil),
+				}, packages)
+			}}.plan(t)
 			if !slices.Equal(got, c.want) {
 				t.Errorf("picked %q, want %q (reasons %q)", got, c.want, reasons)
-			}
-			for _, test := range cheapest {
-				if c.why != "" && reasons[test] != c.why+how {
-					t.Errorf("%s: reason %q, want %q", test, reasons[test], c.why+how)
-				}
 			}
 		})
 	}

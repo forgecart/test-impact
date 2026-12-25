@@ -5,6 +5,7 @@ package testimpact_test
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -276,9 +277,6 @@ func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {
 	t.Parallel()
 	probes := []string{"e2e/a TestFast", "e2e/b TestQuick"}
 	mocks := []string{"e2e/a TestMocks"}
-	// called are those where the change brought an rpc: the binary of
-	// e2e/c links the generated code too, and may no longer build.
-	called := append(slices.Clone(mocks), "e2e/c TestApart")
 	cases := []struct {
 		name string
 		protoCase
@@ -295,17 +293,16 @@ func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {
 				vFile:      {lookups(""), newLookup},
 				ordersFile: {ordersProto, edited(ordersProto, "// Place places one.", "// Place places an order.")},
 			}},
-			want: []string{"e2e/a TestUses"},
 		},
 		{
 			name:      "the proto file gained the rpc and its messages",
 			protoCase: protoCase{changed: map[string]fileEdit{vFile: {lookups(""), newLookup}, ordersFile: {ordersProto, withRPC}}},
-			want:      append([]string{"e2e/a TestUses"}, called...),
+			want:      append([]string{"e2e/a TestUses"}, mocks...),
 		},
 		{
 			name:      "the proto file gained a message, an enum and a service",
 			protoCase: protoCase{changed: map[string]fileEdit{vFile: {lookups(""), newLookup}, ordersFile: {ordersProto, withKinds}}},
-			want:      append([]string{"e2e/a TestUses"}, mocks...),
+			want:      mocks,
 		},
 		{
 			name:      "a message gained a field: a test that ran code of a file that imports it can see it",
@@ -318,7 +315,7 @@ func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {
 				vFile:      {lookups(""), edited(lookups(""), "ByName(\"Place\")", "ByName(\"Track\")")},
 				ordersFile: {ordersProto, withRPC},
 			}},
-			want: append([]string{"e2e/a TestReads", "e2e/a TestUses"}, called...),
+			want: append([]string{"e2e/a TestReads", "e2e/a TestUses"}, mocks...),
 		},
 		{
 			name: "the rpc landed before the change",
@@ -334,7 +331,7 @@ func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {
 				changed: map[string]fileEdit{vFile: {lookups(""), newLookup}, ordersFile: {ordersProto, withRPC}},
 				landed:  map[string]fileEdit{listFile: {"package list\n\nfunc See() {}\n", "package list\n\nfunc See() { println() }\n"}},
 			},
-			want: append([]string{"e2e/a TestUses"}, called...),
+			want: append([]string{"e2e/a TestUses"}, mocks...),
 		},
 		{
 			name: "a Go file landed beside what sees the rpc in it, which was there",
@@ -342,7 +339,7 @@ func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {
 				changed: map[string]fileEdit{vFile: {lookups(""), newLookup}, ordersFile: {ordersProto, withRPC}},
 				landed:  map[string]fileEdit{listFile: {"package list\n\nfunc See(s service) { s.Methods() }\n", "package list\n\nfunc See(s service) { s.Methods() }\n\nfunc More() {}\n"}},
 			},
-			want: append([]string{"e2e/a TestLists", "e2e/a TestUses"}, called...),
+			want: append([]string{"e2e/a TestLists", "e2e/a TestUses"}, mocks...),
 		},
 		{
 			name: "a Go file of fixtures landed that lists methods, and one a test executed went",
@@ -354,7 +351,7 @@ func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {
 				},
 				executed: "libs/z/old.go#Old",
 			},
-			want: append([]string{"e2e/a TestUses"}, called...),
+			want: append([]string{"e2e/a TestUses"}, mocks...),
 		},
 		{
 			name: "a test file of the generated package changed, and a fixture beside the proto files",
@@ -364,7 +361,7 @@ func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {
 				"gen/orders/v1/orders_test.go": {"package ordersv1\n", "package ordersv1\n\nconst a = 1\n"},
 				"proto/testdata/options.txt":   {"a\n", "b\n"},
 			}},
-			want: append([]string{"e2e/a TestUses"}, called...),
+			want: append([]string{"e2e/a TestUses"}, mocks...),
 		},
 		{
 			name: "the change names the rpc outside the functions of another package: that is judged as any change is",
@@ -373,7 +370,7 @@ func TestALookupInAProtoFileWhoseCodeIsNotInTheTreeIsQuiet(t *testing.T) {
 				ordersFile: {ordersProto, withRPC},
 				listFile:   {"package list\n\nfunc See() {}\n", "package list\n\nconst call = \"Track\"\n\nfunc See() {}\n"},
 			}},
-			want: append([]string{"e2e/a TestUses"}, called...),
+			want: append([]string{"e2e/a TestUses"}, mocks...),
 		},
 	}
 	for _, c := range cases {
@@ -671,6 +668,8 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{name: "it turns the descriptor into a message", list: "package list\n\nimport \"google.golang.org/protobuf/reflect/protodesc\"\n\nfunc See(d any) { protodesc.ToFileDescriptorProto(d) }\n", how: "hands descriptors to google.golang.org/protobuf/reflect/protodesc"},
 		{name: "it hands it to a library of reflection under another name", list: "package list\n\nimport about \"connectrpc.com/grpcreflect\"\n\nfunc See(d any) { about.NewReflector(d) }\n", how: "hands descriptors to connectrpc.com/grpcreflect"},
 		{name: "it hands a server to another package of that library", list: "package list\n\nimport \"connectrpc.com/vanguard/vanguardgrpc\"\n\nfunc See(s any) { vanguardgrpc.NewTranscoder(s) }\n", how: "hands descriptors to connectrpc.com/vanguard/vanguardgrpc"},
+		{name: "it hands on a list whose dot ends the line above", list: see(service + ".\n\t\tMethods"), how: "reads or hands on what lists a descriptor or a type (Methods)"},
+		{name: "it hands a message to a library whose expressions name types", list: "package list\n\nimport \"cel.dev/cel-go/cel\"\n\nfunc See(m any) { cel.Types(m) }\n"},
 		{name: "it hands the descriptor to a library that may list it", list: "package list\n\nimport (\n\t\"example.com/other/docs\"\n\tordersv1 \"example.com/repo/gen/orders/v1\"\n)\n\nfunc See() { docs.Write(nil, ordersv1.File_orders_v1_orders_proto) }\n", how: "hands a descriptor to example.com/other/docs"},
 		{name: "it hands on one it was given, to a library of another version", list: "package list\n\nimport (\n\t\"example.com/other/go-docs/v2\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(d pr.ServiceDescriptor) { docs.Write(d) }\n", how: "hands a descriptor to example.com/other/go-docs/v2"},
 		{name: "it hands on one of some it was given", list: "package list\n\nimport (\n\t\"gopkg.in/docs.v3\"\n\tpr \"google.golang.org/protobuf/reflect/protoreflect\"\n)\n\nfunc See(all ...pr.FileDescriptor) {\n\tfor _, d := range all {\n\t\tdocs.Write(d)\n\t}\n}\n", how: "hands a descriptor to gopkg.in/docs.v3"},
@@ -771,9 +770,9 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{name: "it loads Go packages", list: "package list\n\nimport \"golang.org/x/tools/go/packages\"\n\nfunc See(c any) { packages.Load(c, paths()...) }\n", how: "reads Go packages by golang.org/x/tools/go/packages"},
 		{name: "it follows the imports of Go packages", list: "package list\n\nimport \"go/build\"\n\nfunc See(p string) { build.Import(p, \".\", 0) }\n", how: "reads Go packages by go/build"},
 		{name: "it reads the types of Go packages", list: "package list\n\nimport \"go/importer\"\n\nfunc See() { importer.Default() }\n", how: "reads Go packages by go/importer"},
-		{name: "it asks whether a value serves the service that grew", list: see("_, _ = x.(ordersv1connect.OrderServiceHandler)"), how: "uses OrderServiceHandler, changed in " + ordersFile},
-		{name: "it asks so of the interface another generator makes", list: see("_, _ = x.(ordersv1.OrderServiceServer)"), how: "uses OrderService, OrderServiceServer, changed in " + ordersFile},
-		{name: "it asks so of the client", list: see("_, _ = x.(ordersv1connect.OrderServiceClient)"), how: "uses OrderServiceClient, changed in " + ordersFile},
+		{name: "it asks whether a value serves the service that grew", list: see("_, _ = x.(ordersv1connect.OrderServiceHandler)"), how: "uses OrderServiceClient, OrderServiceHandler, OrderServiceServer"},
+		{name: "it asks so of the interface another generator makes", list: see("_, _ = x.(ordersv1.OrderServiceServer)"), how: "uses OrderServiceClient, OrderServiceHandler, OrderServiceServer"},
+		{name: "it asks so of the client", list: see("_, _ = x.(ordersv1connect.OrderServiceClient)"), how: "uses OrderServiceClient, OrderServiceHandler, OrderServiceServer"},
 		{name: "it asks for the Go method of an rpc whose name starts small", gained: strings.Replace(withRPC, "rpc Track(", "rpc track(", 1), list: "package list\n\nfunc See(x value) any { return x.MethodByName(\"Track\") }\n", how: "holds the name Track in a text"},
 		{name: "it has the path of such an rpc", gained: strings.Replace(withRPC, "rpc Track(", "rpc track(", 1), list: "package list\n\nfunc See() string { return \"/orders.v1.OrderService/track\" }\n", how: "holds the name track in a text"},
 		{name: "a declaration outside the functions lists the methods", list: imports + "var all = ordersv1.File_orders_v1_orders_proto.Services().ByName(\"OrderService\").Methods()\n\nfunc See() {}\n", how: "a declaration of " + listFile + " outside its functions lists", all: true},
@@ -876,21 +875,24 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 				change.more["libs/z/z.go"] = c.z
 			}
 			got, reasons, notes := change.plan(t)
-			want := []string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}
-			switch gained {
-			case withField:
+			want := []string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/b TestQuick"}
+			if gained != withKinds {
+				// The change reaches the code it executed (protochange_test.go).
+				want = append(want, "e2e/a TestUses")
+			}
+			if gained == withField {
 				want = append(want, "e2e/a TestBills")
-			case withKinds:
-			default:
-				want = append(want, "e2e/c TestApart")
 			}
 			switch {
 			case c.all:
-				want = append(slices.Clone(everyLinker), "e2e/c TestApart")
+				want = everyLinker
 			case c.near:
 				want = append(want, "e2e/a TestLists", "e2e/a TestNear")
 			case c.how != "":
 				want = append(want, "e2e/a TestLists")
+			}
+			if c.how != "" && !c.all && waysToOrders.MatchString(c.list+c.beside) {
+				want = append(want, "e2e/c TestApart")
 			}
 			if want = slices.Sorted(slices.Values(want)); !slices.Equal(got, want) {
 				t.Errorf("picked %q, want %q (reasons %q, notes %q)", got, want, reasons, notes)
@@ -901,6 +903,11 @@ func TestCodeThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		})
 	}
 }
+
+// waysToOrders says that code finds what the file of the orders declares without
+// a descriptor given to it. A test that executed such code, and nothing
+// generated from the file, is asked too (protohand_test.go).
+var waysToOrders = regexp.MustCompile(`(Range|Num)(Files|FilesByPackage|Messages|Enums)\(|File_orders_v1_orders_proto|OrderService_ServiceDesc|orders\.v1\.OrderService\b|"orders\.proto"`)
 
 // A test file can meet what the proto file gained too, and no recording says
 // which test executed what of it.
@@ -926,7 +933,7 @@ func TestATestFileThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 		{name: "the test lists", test: file("", "d.Methods()"), want: own, how: "TestOther of e2e/a/a_test.go lists what a descriptor or a type holds (Methods)"},
 		{
 			name: "the test hands on what its file keeps",
-			test: file("import \"example.com/other/docs\"\n\nvar orders = service.ParentFile()\n\n", "docs.Write(orders)"), want: own, how: "TestOther of e2e/a/a_test.go hands a descriptor to example.com/other/docs",
+			test: file("import \"example.com/other/docs\"\n\nvar orders = method.Parent()\n\n", "docs.Write(orders)"), want: own, how: "TestOther of e2e/a/a_test.go hands a descriptor to example.com/other/docs",
 		},
 		{name: "the test calls what lists", test: file(lists, "count(d)"), want: own, how: "it references count of e2e/a/a_test.go lists"},
 		{name: "the test calls what calls it", test: file(lists+"func twice(d service) int { return 2 * count(d) }\n\n", "twice(d)"), want: own, how: "it references count of e2e/a/a_test.go lists"},
@@ -984,7 +991,7 @@ func TestATestFileThatCanSeeWhatAProtoFileGainedKeepsItsTests(t *testing.T) {
 				change.more["e2e/a/ext_test.go"] = c.ext
 			}
 			got, reasons, _ := change.plan(t)
-			want := slices.Sorted(slices.Values(append([]string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick", "e2e/c TestApart"}, c.want...)))
+			want := slices.Sorted(slices.Values(append([]string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}, c.want...)))
 			if len(c.want) == len(every) {
 				want = append(want, "e2e/a TestBills")
 				slices.Sort(want)
@@ -1055,7 +1062,7 @@ func TestATestThatReadsGeneratedFilesKeepsRunning(t *testing.T) {
 	} {
 		c.changed = map[string]fileEdit{vFile: {lookups(""), newLookup}, ordersFile: {ordersProto, withRPC}}
 		got, reasons, _ := c.plan(t)
-		want := slices.Sorted(slices.Values(append([]string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick", "e2e/c TestApart"}, c.want...)))
+		want := slices.Sorted(slices.Values(append([]string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}, c.want...)))
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: picked %q, want %q (reasons %q)", c.name, got, want, reasons)
 		}
@@ -1115,7 +1122,7 @@ func TestALookupByAChangedNameIsJudgedByItsProtoFile(t *testing.T) {
 		},
 	}
 	got, reasons, _ := change.plan(t)
-	if want := []string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestReads", "e2e/a TestUses", "e2e/b TestQuick", "e2e/c TestApart"}; !slices.Equal(got, want) {
+	if want := []string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestReads", "e2e/a TestUses", "e2e/b TestQuick"}; !slices.Equal(got, want) {
 		t.Errorf("picked %q, want %q (reasons %q)", got, want, reasons)
 	}
 	change.changed[ordersFile] = fileEdit{ordersProto, withValue}
@@ -1136,9 +1143,9 @@ func TestWhatSeesANewcomerFollowsTheLevels(t *testing.T) {
 		unsteady: true,
 	}
 	for level, want := range map[testimpact.Levels][]string{
-		{}:                      {"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestNear", "e2e/a TestUses", "e2e/b TestQuick", "e2e/c TestApart"},
-		{Sometimes: "function"}: {"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick", "e2e/c TestApart"},
-		{Startup: "probe"}:      {"e2e/a TestFast", "e2e/a TestUses", "e2e/b TestQuick", "e2e/c TestApart"},
+		{}:                      {"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestNear", "e2e/a TestUses", "e2e/b TestQuick"},
+		{Sometimes: "function"}: {"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"},
+		{Startup: "probe"}:      {"e2e/a TestFast", "e2e/a TestUses", "e2e/b TestQuick"},
 	} {
 		change.levels = level
 		if got, reasons, _ := change.plan(t); !slices.Equal(got, want) {
@@ -1161,7 +1168,7 @@ const lister = "package list\n\nfunc See(d service) { d.Methods() }\n"
 func TestWhatABuilderOfSharedStateSeesTheTestsOnItDo(t *testing.T) {
 	t.Parallel()
 	share := testimpact.Share{Paths: []string{"libs/list/"}, Package: "libs/list", Entry: "libs/list/near.go#Near", Why: "one process fills the database"}
-	seen := []string{"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick", "e2e/c TestApart"}
+	seen := []string{"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}
 	for name, c := range map[string]struct {
 		builder string
 		held    bool
@@ -1194,8 +1201,8 @@ func TestWhatABuilderOfSharedStateSeesTheTestsOnItDo(t *testing.T) {
 func TestATestThatLostAFunctionBesideOneThatSeesANewcomerKeepsRunning(t *testing.T) {
 	t.Parallel()
 	for lost, want := range map[string][]string{
-		"libs/list": {"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestOther", "e2e/a TestUses", "e2e/b TestQuick", "e2e/c TestApart"},
-		"libs/z":    {"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick", "e2e/c TestApart"},
+		"libs/list": {"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestOther", "e2e/a TestUses", "e2e/b TestQuick"},
+		"libs/z":    {"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"},
 	} {
 		got, reasons, _ := protoCase{more: map[string]string{listFile: lister}, changed: withLookup(withRPC), lost: lost}.plan(t)
 		if !slices.Equal(got, want) {
@@ -1209,7 +1216,7 @@ func TestATestThatLostAFunctionBesideOneThatSeesANewcomerKeepsRunning(t *testing
 // a descriptor does not.
 func TestACommentOfAProtoFileReachesTheTestsThatReadGeneratedFiles(t *testing.T) {
 	t.Parallel()
-	quiet := []string{"e2e/a TestFast", "e2e/a TestUses", "e2e/b TestQuick"}
+	quiet := []string{"e2e/a TestFast", "e2e/b TestQuick"}
 	for list, want := range map[string][]string{
 		"package list\n\nfunc See() string { return read(\"gen/orders/v1/orders.pb.go\") }\n":                                                                                               append([]string{"e2e/a TestLists"}, quiet...),
 		"package list\n\nfunc See() { run(ctx, \"go\", \"vet\", \"./...\") }\n":                                                                                                             append([]string{"e2e/a TestLists"}, quiet...),
@@ -1242,15 +1249,15 @@ func TestGeneratedCodeLeftByABuildChangesNoPlan(t *testing.T) {
 		want []string
 	}{
 		"the proto file is as it was":           {protoCase{more: more, changed: map[string]fileEdit{vFile: {lookups(""), newLookup}}}, []string{"e2e/a TestFast", "e2e/b TestQuick"}},
-		"it gained an rpc":                      {protoCase{more: more, changed: withLookup(withRPC)}, []string{"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick", "e2e/c TestApart"}},
+		"it gained an rpc":                      {protoCase{more: more, changed: withLookup(withRPC)}, []string{"e2e/a TestFast", "e2e/a TestLists", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}},
 		"it gained a field":                     {protoCase{more: more, changed: withLookup(withField)}, []string{"e2e/a TestBills", "e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}},
-		"code hands on what what was built has": {protoCase{more: hands, changed: withLookup(withRPC)}, []string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick", "e2e/c TestApart"}},
+		"code hands on what what was built has": {protoCase{more: hands, changed: withLookup(withRPC)}, []string{"e2e/a TestFast", "e2e/a TestMocks", "e2e/a TestUses", "e2e/b TestQuick"}},
 		"the tree holds its generated code": {
 			protoCase{more: map[string]string{ordersCode: built[ordersCode]}, built: map[string]string{"gen/orders/v1/more.go": "package ordersv1\n"}, changed: map[string]fileEdit{vFile: {lookups(""), newLookup}}},
 			[]string{"e2e/a TestFast", "e2e/b TestQuick"},
 		},
 		"it changed in more than what it gained": {protoCase{more: more, changed: withLookup(withValue)}, everyLinker},
-		"another cannot be read":                 {protoCase{more: map[string]string{cannot: "message {"}, changed: withLookup(withRPC)}, append(slices.Clone(everyLinker), "e2e/c TestApart")},
+		"another cannot be read":                 {protoCase{more: map[string]string{cannot: "message {"}, changed: withLookup(withRPC)}, everyLinker},
 	} {
 		left := c.built
 		if c.built = nil; left == nil {

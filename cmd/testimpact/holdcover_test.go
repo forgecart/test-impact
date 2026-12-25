@@ -132,6 +132,46 @@ func TestAHoldersCoverageIsKeptWhereTheHoldNamesItsVariable(t *testing.T) {
 			t.Errorf("printed %q, want %q in it", stdout, line)
 		}
 	})
+	// The holder's own process, 7, and the children that it started.
+	atEnd := map[string]string{"covmeta.h": "", "covcounters.h.7.9": lib + "3.14,3.25 1 1\n" + lib + "5.14,5.25 1 0\n" + lib + "7.14,7.25 1 0\n"}
+	returned := lib + "3.14,3.25 1 0\n" + lib + "5.14,5.25 1 1\n" + lib + "7.14,7.25 1 0\n"
+	exited := lib + "3.14,3.25 1 0\n" + lib + "5.14,5.25 1 0\n" + lib + "7.14,7.25 1 1\n"
+	t.Run("a holder whose children left theirs each", func(t *testing.T) {
+		t.Parallel()
+		host := holdsFine(hostHandover)
+		host.leftAtEnd = atEnd
+		host.left = map[string]string{
+			coverTest: "7", "child.8.a/": "", "child.9.a/": "", "counters.8.b/covmeta.h": "", "counters.8.b/covcounters.h.8.5": returned, "counters.9.b/": "",
+			"covmeta.h": "", "covcounters.h.9.6": exited,
+		}
+		r := heldPackages(t, map[string]holderRun{"e2e/host": host, "e2e/other": holdsFine(otherHandover)})
+		withHolderCoverage(t, r)
+		file, stdout := recordHeldMap(t, r)
+		if got, want := heldBy(t, file)["e2e/host"], []string{"e2e/lib/lib.go#A", "e2e/lib/lib.go#B", "e2e/lib/lib.go#C"}; !slices.Equal(got, want) {
+			t.Errorf("the holder of e2e/host executed %q, want %q: what it, the child that returned and the one that exited did\n%s", got, want, stdout)
+		}
+		// Whole: another program that the holder started wrote there too.
+		for _, call := range r.holders.calls {
+			if dir := valueOf(call.env, "GOCOVERDIR"); call.dir == filepath.Join(r.root, "e2e", "host") && !slices.Equal(r.covdata[0], []string{dir}) {
+				t.Errorf("go tool covdata read %q, want the holder's GOCOVERDIR %q", r.covdata[0], dir)
+			}
+		}
+	})
+	t.Run("a holder one of whose children left none", func(t *testing.T) {
+		t.Parallel()
+		host := holdsFine(hostHandover)
+		host.leftAtEnd = atEnd
+		host.left = map[string]string{coverTest: "7", "child.8.a/": "", "child.9.a/": "", "counters.8.b/covmeta.h": "", "counters.8.b/covcounters.h.8.5": returned, "counters.9.b/": ""}
+		r := heldPackages(t, map[string]holderRun{"e2e/host": host, "e2e/other": holdsFine(otherHandover)})
+		withHolderCoverage(t, r)
+		file, stdout := recordHeldMap(t, r)
+		if got := heldBy(t, file); len(got) != 0 {
+			t.Errorf("the map's holders = %q, want none: what one of the processes executed is not known", got)
+		}
+		if line := "testimpact: e2e/host: 1 of the processes of its holder's binary left no coverage; the map keeps nothing of what its holder executed\n"; !strings.Contains(stdout, line) {
+			t.Errorf("printed %q, want %q in it", stdout, line)
+		}
+	})
 	t.Run("coverage go tool covdata cannot read", func(t *testing.T) {
 		t.Parallel()
 		host := holdsFine(hostHandover)

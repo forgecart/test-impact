@@ -139,6 +139,20 @@ func SelectAfter(plan Plan, in Input) Plan {
 // nil where none of them asked for it.
 func SinceRead(plan Plan) *sinceRead { return plan.read.since }
 
+// CodeRead reports whether the code of the tests with an old record was read
+// for a plan (codeOf).
+func CodeRead(plan Plan) bool { return plan.read.oldCode != nil }
+
+// TextsHeld returns how often a plan held a text of the code of the tests with an old
+// record against a file that the code may open by it (usingFile.asks).
+func TextsHeld(plan Plan) int {
+	held := 0
+	for _, f := range plan.read.oldCode.ix.want.files {
+		held += f.asks
+	}
+	return held
+}
+
 // KeptNotes lets two selections of one plan take a reading that makes a note
 // (keep), the second of them twice, and returns the notes of each and how
 // often it was read.

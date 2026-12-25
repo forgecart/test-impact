@@ -78,6 +78,7 @@ What the reader does:
 - It adds them. A test's names are those of its code and those of its statements together: a statement can add a name, and never take one away.
 - A name handed over as a string is masked with the string: `nextval('orders_id_seq')` and `nextval($1)` name nothing. Where a string constant of the test's code holds the name, the code still names it.
 - A statement that starts with `TRUNCATE` truncates the tables it names, as one of the code does.
+- A statement that starts with `DROP` drops the objects it names, and one that starts with `ALTER` alters the object whose name follows, not what it adds to that, as one of the code does. Its test also runs for a migration that makes something refer to one of these, such as a foreign key to the table or a view that reads it: PostgreSQL may then refuse the statement.
 - A statement that reads the system catalogs (`pg_class`, `information_schema` and the like), calls a function of the catalog that reads them or builds its statements, or runs code a string holds (`DO`, `CREATE FUNCTION`, `CREATE PROCEDURE`), whose text the mask hid, makes the test run for every changed migration, as such a statement of its code does.
 - The names add to the counts, and stand for no count: where the counts may miss something, such as what the shards of a distributed database read and its coordinator does not count, set `unsure` as before.
 
@@ -142,6 +143,65 @@ What the reader does:
 - A kind whose catalog the map does not hold is read as a map without a catalog: every test that holds a database of that kind runs for its changed files.
 - Seed is each database's own: the test that answers for Seed is one that seeds a database of the file's kind.
 - A line whose `kind` the config does not name makes the use of the database of no kind not known: such a test runs for every migration and fixture of it.
+
+## A new row in a table of counters
+
+The use of a table is the whole table's: a use line counts what a test did to it, and no field says to which rows.
+So a fixture that gives a table a new row reaches every test that used the table, also where the row cannot alter what the test reads.
+Where one table serves many tests, each by a row of its own, that is many tests for one row.
+
+A table of counters is such a table. It holds a row for each shop and each kind of number:
+
+```sql
+CREATE TABLE counters (shop_id uuid, name text, value bigint, PRIMARY KEY (shop_id, name));
+```
+
+One function of the code takes the next number, of any kind:
+
+```sql
+UPDATE counters SET value = value + 1 WHERE shop_id = $1 AND name = $2 RETURNING value
+```
+
+A fixture, `040_returns.sql`, adds the row of a new kind:
+
+```sql
+INSERT INTO counters (shop_id, name, value) VALUES ('7f0c1f0e-0000-4000-8000-000000000001', 'return', 1000);
+```
+
+The plan then picks every test that took a number of any kind, that of an order as well as that of a return, with the reason `uses the table public.counters (updated or deleted its rows), which <the path of 040_returns.sql> changes (INSERT INTO)`.
+
+### Why no rule leaves these tests out
+
+- **The owner of the row does not tell the tests apart.** A config entry could say that a table's rows belong to one key, such as the shop, and that a new row of one shop reaches no test of another. But fixtures add rows for the very shops the tests work in, so the entry would leave out few tests or none.
+- **What does tell them apart is not in the record.** It is the counter's name. Every test runs the same function and the same statement, and the name is a parameter. The map holds the tables a test used, not the keys of the rows, and [`statements`](#statements) hold no value.
+- **A rule that is wrong leaves out a test that can fail.** A rule by the key of the row has to keep a test that
+  - reads the table without the whole key: a sum, a count, a list of all counters, `SELECT ... WHERE shop_id = $1`;
+  - makes the same row itself, and now meets the fixture's: a unique key refuses it, or `ON CONFLICT` takes its other way;
+  - relies on the row not being there, as a test of "no counter yet" does;
+  - meets the row through a trigger, a view, a foreign key or a policy;
+  - passes a name that its code puts together as it runs.
+- **It is rare.** Few changes add such a row, so the most that a rule could save is a small part of the time that all tests take.
+
+### What to do instead
+
+Let the function that takes a number make the row where it is missing:
+
+```sql
+INSERT INTO counters (shop_id, name, value) VALUES ($1, $2, 1)
+ON CONFLICT (shop_id, name) DO UPDATE SET value = counters.value + 1
+RETURNING value
+```
+
+A new kind of number then needs no row in a fixture, so no fixture changes for it.
+A kind that starts at another number has its start in the code that asks for it, passed in place of the `1`.
+The change to the function itself runs every test that takes a number, once.
+
+### What a safe rule would take
+
+One of these, should such fixtures become common, or should a kit come to record the keys of rows for another reason:
+
+1. **The keys of rows in the protocol.** For the tables that the config names, the kit writes the keys that a test's statements used, and says where one used the table without the whole key. A fixture's new row then reaches the tests that used its key, and those with such a statement. This is the surer way. It takes a change to the kit of each workspace, and larger maps.
+2. **A rule like [`keyedEmbeds`](config.md#keyedembeds).** The row's name is a string literal of the fixture, and it reaches the tests that executed code naming that literal. It needs no new recording. But it has to know every statement that reads the table without the whole key, and every place that puts a name together.
 
 ## The copy of the kit's setup files
 
@@ -228,8 +288,8 @@ if dir := os.Getenv("EXAMPLE_TEST_HOLDER_COVERAGE"); dir != "" {
 ```
 
 `runtime/coverage` writes the counters of a binary built with `-covermode=atomic` alone, so with `coverVar` set `record` builds every test binary so.
-The recorder folds that directory, with what the processes the holder started wrote into its `GOCOVERDIR`, through `go tool covdata textfmt`, and the map keeps it as what the package's holder executed: its functions and their blocks, as a test's.
-A holder that writes nothing there, or whose coverage cannot be read, leaves no record, and the recording says so; its package's tests are recorded as ever.
+The recorder folds that directory, with the coverage of the processes the holder started, through `go tool covdata textfmt`, and the map keeps it as what the package's holder executed: its functions and their blocks, as a test's.
+A holder that writes nothing there, whose coverage cannot be read, or that started its own binary again where that process left no coverage (one that was killed, say) leaves no record, and the recording says so; its package's tests are recorded as ever.
 A change to a [`held`](config.md#shared) share then reaches a package's tests only through what their holder executed.
 
 With `coverVar` set the kit promises that the holder executes what a run of the package's tests without the hold executes to make, migrate and remove the fixture: a branch of the fixture's code that only such a run takes is in no record, and a change to it reaches no test through the share.

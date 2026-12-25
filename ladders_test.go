@@ -241,7 +241,7 @@ func TestStaleAtCameJudgesTheSameRecordsOld(t *testing.T) {
 		spread = "executed the package libs/p, and libs/p/p.go F changed, which a test executes in one run and not in another"
 		older  = "its record is older than the code it runs (" + landed + ", since the map's commit), and the change touches "
 		came   = "libs/n/m.go in libs/n, a package that came after the map's commit"
-		byDB   = "db/migrations/team/2.sql, which reaches a test by what its record says it used of its database"
+		byDB   = "db/migrations/team/2.sql, which reaches a test by what its record says it used of its database, and what its code can come to now is not known: the tree under test holds no Go file of the package e2e/a"
 	)
 	in := staleFixture(t,
 		map[string]string{"libs/n/m.go": "package n\n\nfunc M() int { return N() }\n", "db/migrations/team/2.sql": "CREATE TABLE marks (id int PRIMARY KEY);\n"},

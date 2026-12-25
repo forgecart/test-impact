@@ -174,58 +174,6 @@ func (s Statement) head() string {
 	return strings.Join(s.Tokens[:min(len(s.Tokens), 4)], " ")
 }
 
-// Declares returns the names of the messages and the enums a file declares
-// outside any message, and those of its services.
-func (f File) Declares() (types, services []string) {
-	for _, s := range f.Statements {
-		if !s.Block || len(s.Tokens) < 2 {
-			continue
-		}
-		// An edition's file may have "export" or "local" before the kind.
-		switch name := s.Tokens[len(s.Tokens)-1]; s.Tokens[len(s.Tokens)-2] {
-		case "message", "enum":
-			types = append(types, name)
-		case "service":
-			services = append(services, name)
-		}
-	}
-	return types, services
-}
-
-// NewCalls returns the services of the old version of a file that have an rpc
-// in the updated one which they did not have as it is: one that came, or that
-// takes or returns something else than before. A type written by hand to serve
-// such a service serves it no more. The options of an rpc change nothing of
-// that, and a service that came had no such type.
-func NewCalls(old, updated File) (services []string) {
-	rpcs := func(f File) map[string][][]string {
-		calls := map[string][][]string{}
-		for _, s := range f.Statements {
-			if s.Tokens[0] != "service" || len(s.Tokens) != 2 {
-				continue
-			}
-			calls[s.Tokens[1]] = [][]string{}
-			for _, rpc := range s.Body {
-				if rpc.Tokens[0] == "rpc" {
-					calls[s.Tokens[1]] = append(calls[s.Tokens[1]], rpc.Tokens)
-				}
-			}
-		}
-		return calls
-	}
-	had := rpcs(old)
-	for service, calls := range rpcs(updated) {
-		before, stood := had[service]
-		if stood && slices.ContainsFunc(calls, func(rpc []string) bool {
-			return !slices.ContainsFunc(before, func(was []string) bool { return slices.Equal(was, rpc) })
-		}) {
-			services = append(services, service)
-		}
-	}
-	slices.Sort(services)
-	return services
-}
-
 // Mentions reports whether a statement of the file holds the name as a word
 // of its own.
 func (f File) Mentions(name string) bool {
