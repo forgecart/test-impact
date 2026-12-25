@@ -482,6 +482,12 @@ type typeResolver struct {
 	// carries is set for the tree under test of a plan that carries tests
 	// (Input.Carries): no call of such a function is pure (workspaceCall).
 	carries bool
+	// uncalled is set where no call of such a function counts as pure at all
+	// (startWork), and only its name does, as what runs later (runsLater).
+	uncalled bool
+	// inTurn reports whether two variables of the package or more are made by code
+	// that acts as a process starts (selection.inTurn).
+	inTurn func() bool
 	// vars and importedVars return a variable so, of a package's name
 	// that only one of its files declares, as a variable (pureVar).
 	vars         func(name string) (pureVar, bool)
@@ -566,7 +572,8 @@ func interfaceMethods(files [][]byte, syntax *syntaxes) (map[string]bool, bool) 
 // of a function of the workspace that a pure initialiser calls
 // (workspaceCall), params are the function's parameters and calls the
 // functions the judgement is within, outermost first (pureFunc.key); both
-// are empty outside one.
+// are empty outside one. named is set to true where the judgement counts on
+// a declared function that runs later (runsLater), and nil where nobody asks.
 type initScope struct {
 	types       *typeResolver
 	imports     []*ast.ImportSpec
@@ -574,6 +581,7 @@ type initScope struct {
 	conversions nilConversions
 	params      map[string]bool
 	calls       []string
+	named       *bool
 }
 
 // newInitScope is the scope of a file with the imports given.

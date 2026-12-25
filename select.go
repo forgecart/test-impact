@@ -2388,6 +2388,7 @@ func (s *selection) resolver(dir string, old bool) *typeResolver {
 	}
 	return &typeResolver{
 		carries:  s.in.Carries && !old,
+		inTurn:   func() bool { return s.inTurn(dir, old) },
 		syntax:   s.read.syntax,
 		dirOf:    at,
 		declares: s.declaredIn(dir, old),
@@ -2503,6 +2504,36 @@ func (s *selection) pureIn(dir string, old bool) pureDecls {
 	}
 	s.pure[key] = decls
 	return decls
+}
+
+// inTurn reports whether two variables of the package in dir or more are made by an
+// initialiser that is not pure, or may be, in the map's commit when old is true, else
+// in the tree under test. Its test files' come after all of these. The files are those
+// the tree under test lists, as for structIn.
+func (s *selection) inTurn(dir string, old bool) bool {
+	known, read, acting := s.resolver(dir, old), s.in.Source.New, 0
+	if old {
+		read = s.in.Source.Old
+	}
+	for _, file := range s.in.Source.GoFiles(dir) {
+		src := read(file)
+		if src == nil {
+			continue
+		}
+		tree, err := s.read.syntax.parse(src)
+		if err != nil {
+			return true
+		}
+		scope := newInitScope(tree.Imports, known, nilConversions{isStruct: known.structTypes(), bare: true})
+		for _, spec := range valued(tree) {
+			for _, value := range spec.Values {
+				if why, _ := scope.pure(value, nil); why != "" {
+					acting++
+				}
+			}
+		}
+	}
+	return acting > 1
 }
 
 // interfacesIn answers whether an interface type of the package in dir has
