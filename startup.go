@@ -69,7 +69,8 @@ import (
 // An init function that only registers into a listed registry
 // (Registries, registryOnly) is seen only by the tests that executed the
 // registry's readers: it picks them, and the cheapest test of each binary
-// that links the package as a start probe.
+// that links the package as a start probe. Where the entries of the registry
+// act only for a caller that names one, a new entry is judged in oncall.go.
 //
 // All of it says what a change can do to a test today, and the gate asks no
 // more. A recording that carries the tests it does not pick (Input.Carries)
@@ -147,6 +148,14 @@ type startState struct {
 	// atHand are the test binaries whose packages outside the workspace were
 	// asked for all at once (outsideAtHand).
 	atHand map[string]bool
+	// refused says why the setting of a registry whose entries act on call
+	// does not hold, by "<package> <variable>" (refusedOnCall). By directory,
+	// entries are what a package linked anew registers (entriesOf), files the Go
+	// files of a package (goFilesOf), and code what entryWalk asks of them.
+	refused map[string]string
+	entries map[string]entries
+	files   map[string][]parsedFile
+	code    map[string]*entryCode
 }
 
 func newStartState() *startState {
@@ -155,6 +164,7 @@ func newStartState() *startState {
 		closures: map[string]closureJudgement{}, deps: map[string]depWalk{}, kept: map[string]string{},
 		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{}, failing: map[string]map[string]string{}, moved: map[string]string{}, modules: map[string]string{},
 		former: map[string]*startFacts{}, steady: map[string]steadyFiles{}, surely: map[string]startWalk{}, places: map[string]startPlace{}, versions: map[string][]countedVersion{}, atHand: map[string]bool{},
+		refused: map[string]string{}, entries: map[string]entries{}, files: map[string][]parsedFile{}, code: map[string]*entryCode{},
 	}
 }
 
@@ -275,8 +285,12 @@ func (s *selection) newImport(file, imported string) bool {
 	dir := path.Dir(file)
 	reason := "its binary links the package " + dir + ", which imports " + imported + " for the first time in " + file
 	picked := false
-	// quiet are the places of the tests of each quiet binary.
+	// quiet are the places of the tests of each quiet binary, and entering
+	// those of a binary into which the import only brings entries of the
+	// registries into (entersAnew).
 	binaries, quiet := map[string]bool{}, map[string][]int{}
+	var entering []int
+	var into []Registry
 	keeper := ""
 	inner, _ := s.in.Config.PackageDir(imported)
 	for _, at := range s.ix.linkers[dir] {
@@ -295,12 +309,18 @@ func (s *selection) newImport(file, imported string) bool {
 		}
 		why, j := s.firstLink(at, file, imported)
 		if why != "" {
+			if touched, ok := s.entersAnew(at, file, imported); ok {
+				s.withhold(func() bool { return s.pick(at, reason+": "+why) })
+				entering, into = append(entering, at), touched
+				continue
+			}
 			picked = s.pick(at, reason+": "+why) || picked
 			continue
 		}
 		quiet[binary], keeper = append(quiet[binary], at), j
 		s.linksAnew(at, file, imported)
 	}
+	picked = s.pickEntering(entering, into, dir, imported, reason) || picked
 	// still counts the quiet binaries of which no test is picked.
 	still := 0
 	for _, binary := range sortedKeys(mapKeys(quiet)) {
@@ -1813,12 +1833,11 @@ func (s *selection) registryOnly(c Change, change GoChange) (touched []Registry,
 		if s.in.Carries {
 			return nil, "its binary links the package " + dir + ", whose init function in " + c.Path + " registers into " + r.Var + ": every test of the binary executes the registry's writers from now on, and a record carried to the next map would not say so", false
 		}
-		for _, key := range r.Readers {
-			if place, held := s.ix.place[key]; !held || len(s.ix.byFunc[place]) == 0 {
-				// A reader moved or renamed since the map's commit, or
-				// executed by no test: its tests cannot be found.
-				return nil, "its binary links the package " + dir + ", whose init function in " + c.Path + " registers into " + r.Var + ", whose reader " + key + " the map does not hold", false
-			}
+		if refused := s.refusedOnCall(r); refused != "" {
+			return nil, "its binary links the package " + dir + ", whose init function in " + c.Path + " registers into " + r.Var + ": " + refusal(r, refused), false
+		}
+		if key := s.readerLost(r); key != "" {
+			return nil, "its binary links the package " + dir + ", whose init function in " + c.Path + " registers into " + r.Var + ", whose reader " + key + " the map does not hold", false
 		}
 		touched = append(touched, r)
 	}
@@ -1841,8 +1860,9 @@ func directiveBesideEmbed(parsed *ast.File) string {
 // registryCall returns the place in cfg's Registries of the registry a
 // statement of an init function writes: a call of a listed writer, through
 // the file's import of the registry's package or bare in that package,
-// without "...", whose arguments cannot fail (registryArg). ok is false for
-// any other statement.
+// without "...", whose arguments cannot fail (registryArg; for a registry
+// whose entries act on call a composite literal of such values as well, by
+// inertStrict). ok is false for any other statement.
 func registryCall(stmt ast.Stmt, dir string, scope initScope, cfg *Config) (int, bool) {
 	expr, ok := stmt.(*ast.ExprStmt)
 	if !ok {
@@ -1852,25 +1872,22 @@ func registryCall(stmt ast.Stmt, dir string, scope initScope, cfg *Config) (int,
 	if !ok || call.Ellipsis.IsValid() {
 		return 0, false
 	}
-	for _, arg := range call.Args {
-		if !registryArg(arg, scope) {
-			return 0, false
-		}
-	}
-	for at, r := range cfg.Registries {
+	at := slices.IndexFunc(cfg.Registries, func(r Registry) bool {
 		switch fun := call.Fun.(type) {
 		case *ast.Ident:
-			if dir == r.Package && slices.Contains(r.Writers, fun.Name) {
-				return at, true
-			}
+			return dir == r.Package && slices.Contains(r.Writers, fun.Name)
 		case *ast.SelectorExpr:
 			q, ok := fun.X.(*ast.Ident)
-			if ok && slices.Contains(r.Writers, fun.Sel.Name) && importNamed(scope.imports, q.Name) == cfg.ImportPath(r.Package) {
-				return at, true
-			}
+			return ok && slices.Contains(r.Writers, fun.Sel.Name) && importNamed(scope.imports, q.Name) == cfg.ImportPath(r.Package)
 		}
+		return false
+	})
+	if at < 0 || slices.ContainsFunc(call.Args, func(arg ast.Expr) bool {
+		return !registryArg(arg, scope) && !(cfg.Registries[at].OnCall && scope.inert(arg, nil))
+	}) {
+		return 0, false
 	}
-	return 0, false
+	return at, true
 }
 
 // importNamed returns the path of the import a file knows by name: its
@@ -1924,21 +1941,36 @@ func registryArg(e ast.Expr, scope initScope) bool {
 // are seen by the tests that executed a reader of the registries it writes
 // (pickKey, which keeps the spread of a reader executed only sometimes);
 // and it runs when every binary that links its package starts, which the
-// cheapest test of each binary shows, except at the level
-// registration=readers, where that probe is withheld (withhold).
+// cheapest test of each binary shows, except at the levels
+// registration=readers and on-call, where that probe is withheld (withhold).
+//
+// Of a registry whose entries act on call the tests that look at the entries
+// are picked beside them, at every level (pickLookers). At the level
+// registration=on-call an init function that only gained entries (cameTo)
+// reaches no reader's test of such a registry for being one: the probes stay
+// for it, and one more for each reader (pickReaderProbes).
 func (s *selection) pickRegistry(c Change, touched []Registry) bool {
-	dir := path.Dir(c.Path)
-	reached := false
-	for _, r := range touched {
-		which := "the one reader"
-		if len(r.Readers) > 1 {
-			which = "a reader"
-		}
-		for _, key := range r.Readers {
-			reached = s.pickKey(key, "executed "+show(key)+", "+which+" of "+r.Var+", into which the init function of "+c.Path+", new or changed, only registers") || reached
+	dir, into := path.Dir(c.Path), "into which the init function of "+c.Path+", new or changed, only registers"
+	came := cameEntries{}
+	if slices.ContainsFunc(touched, func(r Registry) bool { return r.OnCall }) {
+		if came = s.cameTo(c); came.more != "" {
+			into += " (what came may act as the program starts: " + came.more + ")"
 		}
 	}
-	if s.narrowed(RuleRegistration, levelReaders) {
+	onCall := s.narrowed(RuleRegistration, levelOnCall)
+	reached, probed := false, !onCall && !s.narrowed(RuleRegistration, levelReaders)
+	for _, r := range touched {
+		if r.OnCall {
+			reached = s.pickLookers(r, into, "") || reached
+		}
+		if onCall && r.OnCall && came.only && came.more == "" {
+			s.withhold(func() bool { return s.pickReadersOf(r, into, "") })
+			reached, probed = s.pickReaderProbes(r, dir, into) || reached, true
+			continue
+		}
+		reached = s.pickReadersOf(r, into, "") || reached
+	}
+	if !probed {
 		s.withhold(func() bool { return s.pickProbes(dir, c.Path) })
 		return reached
 	}

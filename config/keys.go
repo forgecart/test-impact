@@ -70,7 +70,10 @@ type registryKeys struct {
 	Writers []text `yaml:"writers"`
 	Helpers []text `yaml:"helpers"`
 	Readers []text `yaml:"readers"`
-	Why     text   `yaml:"why"`
+	// Enumerators is nil where the key is missing, and empty for [].
+	Acts        text   `yaml:"acts"`
+	Enumerators []text `yaml:"enumerators"`
+	Why         text   `yaml:"why"`
 }
 
 type keyedKeys struct {
