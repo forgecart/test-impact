@@ -1456,6 +1456,111 @@ func TestAKeyNamedInAPackageOfWhichTheMapHoldsNoFunctionReachesTheBinariesThatLi
 	}
 }
 
+// A function that landed since the map runs a test whose record is older only
+// where a process of the test may hold it: its test binary, or a program that
+// its record shows it to have started, or the holder of its package.
+func TestAKeyNamedByAFunctionThatLandedReachesOnlyTheTestsThatMayRunIt(t *testing.T) {
+	t.Parallel()
+	const data, web, webTest = "libs/text/data/app.json", "libs/web/web.go", "libs/web/web_test.go"
+	const program, boot, more = "libs/app/cmd/main.go", "libs/boot/boot.go", "libs/more/more.go"
+	const withNew = "{\"app.early\": \"Too early.\", \"app.late\": \"Too late.\", \"app.new\": \"New.\"}\n"
+	const main, second = "package main\n\nfunc main() {}\n", "package more\n\nfunc Second() string { return \"app.new\" }\n"
+	const load, other = "libs/text/text.go#Load", "libs/web/web.go#Other"
+	tree := keyedTree(appGo)
+	tree[data], tree[webTest] = withNew, "package web\n\nfunc TestNamed(t *testing.T) {}\n"
+	tree[program], tree[boot], tree[more] = main, "package boot\n\nfunc Boot() {}\n", "package more\n"
+	// TestNamed's own code changed since: it calls a function that the map holds.
+	late := edit(t, tree[web], "func Other() {}", "func Other() { app.Late() }")
+	// calls is a file whose function calls Second, of a package that it did not import.
+	calls := func(file, fn string) string {
+		pkg, body, _ := strings.Cut(tree[file], "\n\n")
+		return pkg + "\n\nimport \"example.com/repo/libs/more\"\n\n" + edit(t, body, fn+" {}", fn+" { more.Second() }")
+	}
+	own, older := []string{"TestKeys", "TestRules"}, []string{"TestKeys", "TestNamed", "TestRules"}
+	const reason = "the change touches " + data + ", of which libs/more/more.go Second, which the map does not hold, names \"app.new\""
+	cases := []struct {
+		name string
+		// landed are the files of the change's base that differ from tree, that
+		// of the map's commit.
+		landed map[string]string
+		// executed is what TestNamed did beside Load and Other, held what the
+		// holder of its package did, and lost a package of which TestNamed
+		// executed a function that is gone.
+		executed, held []string
+		lost           string
+		want           []string
+	}{
+		{name: "in a program that no test started", landed: map[string]string{web: late, program: main + "\nfunc Refuse() string { return \"app.new\" }\n"}, want: own},
+		{name: "in a package that only such a program links", landed: map[string]string{web: late, more: second, program: calls(program, "func main()")}, want: own},
+		{name: "in a package that the test's file links since", landed: map[string]string{more: second, webTest: calls(webTest, "func TestNamed(t *testing.T)")}, want: older},
+		{
+			name:   "in a package that the code of the test links since",
+			landed: map[string]string{more: second, web: edit(t, tree[web], "import ", "import \"example.com/repo/libs/more\"\nimport ", "func Other() {}", "func Other() { more.Second() }")}, want: older,
+		},
+		{
+			name:   "in a package that code may link of which the tree has none",
+			landed: map[string]string{more: second, web: edit(t, late, "import ", "import _ \"example.com/repo/libs/gen/calls\"\nimport ")}, want: older,
+		},
+		{
+			name:   "in a package that a program links since, which the test started",
+			landed: map[string]string{more: second, program: calls(program, "func main()")}, executed: []string{program + "#main"}, want: older,
+		},
+		{
+			name:   "in a package that no program links that the test started",
+			landed: map[string]string{web: late, more: second}, executed: []string{program + "#main"}, want: own,
+		},
+		{
+			name:   "in a package that a program may link of which the record does not hold the main package",
+			landed: map[string]string{web: late, more: second}, executed: []string{boot + "#Boot"}, want: older,
+		},
+		{
+			name:   "in a package that a program may link beside the one whose main package the record holds",
+			landed: map[string]string{web: late, more: second}, executed: []string{program + "#main", boot + "#Boot"}, want: older,
+		},
+		{
+			name:   "in a package that a program links since, which the holder of the test's package started",
+			landed: map[string]string{web: late, more: second, program: calls(program, "func main()")}, held: []string{program + "#main"}, want: older,
+		},
+		{
+			name:   "in a package that a program may link of which the test executed a function that is gone",
+			landed: map[string]string{web: late, more: second}, lost: "libs/boot", want: older,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			base, updated := maps.Clone(tree), maps.Clone(tree)
+			maps.Copy(base, c.landed)
+			maps.Copy(updated, c.landed)
+			updated[data] = edit(t, withNew, "New.", "Newer.")
+			m := keyedMap(map[string][]string{"TestNamed": append([]string{load, other}, c.executed...), "TestShown": {load, "libs/app/app.go#Late"}})
+			for _, key := range c.held {
+				m.Holders = append(m.Holders, testimpact.Holder{Version: testimpact.HolderVersion, Package: "libs/web", Executed: []int{len(m.Funcs)}})
+				m.Funcs = append(m.Funcs, key)
+			}
+			for at, test := range m.Tests {
+				if test.Name == "TestNamed" && c.lost != "" {
+					m.Tests[at].Lost = []string{c.lost}
+				}
+			}
+			text := []string{mp + "libs/text", "embed", "testing"}
+			m.SetLinked(map[string][]string{"libs/text": text, "libs/app": append([]string{mp + "libs/app"}, text...), "libs/web": append([]string{mp + "libs/web", mp + "libs/app"}, text...)})
+			in := landedKeyed(t, m, tree, base, updated)
+			in.Config.Generated.Dirs = []string{"gen"}
+			for _, level := range []testimpact.Levels{{}, {Stale: "came"}} {
+				in.Levels = level
+				got, reasons := everyReason(selectPlan(t, in))
+				if !slices.Equal(got, c.want) {
+					t.Errorf("at the levels %q: picked %q, want %q", level, got, c.want)
+				}
+				if slices.Contains(c.want, "TestNamed") && !strings.Contains(reasons["TestNamed"], reason) {
+					t.Errorf("at the levels %q: the reasons of TestNamed = %q, want one that holds %q", level, reasons["TestNamed"], reason)
+				}
+			}
+		})
+	}
+}
+
 // A program that a test starts is code of a package that no test binary
 // links: the map holds what the test executed of it.
 func TestAKeyNamedInAProgramThatATestStartsReachesTheTest(t *testing.T) {
@@ -1585,7 +1690,9 @@ func TestAKeyThatLandedInAFileOfTheChangeIsNoneOfTheChange(t *testing.T) {
 		},
 		{"the change edits the value that landed", landed, texts("own", "late", "free", ""), with("TestEarly"), nil, asked},
 		{"the change takes the value back, and edits another", landed, texts("early", "late", "own", ""), with("TestEarly"), nil, asked},
-		{"code that landed names the key of the change", withNewest, texts("landed", "own", "free", ""), everyReader, nil, older},
+		// The binary of libs/app cannot hold libs/web, whose code names the key
+		// since: TestEarly runs for Late alone, as above.
+		{"code that landed names the key of the change", withNewest, texts("landed", "own", "free", ""), with("TestLate", "TestNamed", "TestShown", "TestTable"), everyReader, older},
 	} {
 		base := maps.Clone(tree)
 		maps.Copy(base, c.landed)

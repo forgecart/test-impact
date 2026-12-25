@@ -51,9 +51,10 @@ import (
 //   - the tests of a package whose test files name the key, the same way;
 //   - where code that came after the map's commit names the key, a package
 //     or a function that a landing brought, the tests whose record is older
-//     than the code they run (namedSince); where a key came or went, or a
-//     landing changed the file too, those of them that executed a reader and
-//     may ask for it (keysSince).
+//     than the code they run (namedSince) and that may run that code (mayRun);
+//     where a key came or went, or a landing changed the file too, the tests
+//     with an older record that executed a reader and may ask for it
+//     (keysSince).
 //
 // What named a key that went may have gone with it: the functions and the
 // test files are read for it at the map's commit too.
@@ -399,22 +400,30 @@ func (k *keyNames) functions(r *keyReach) {
 	}
 }
 
-// namedSince says, of a keyed file, what asks for a changed key of it that
-// came after the map's commit, or may; "" for nothing. No record knows such
+// landedAsk is a package that asks for a changed key of a keyed file with
+// code no record knows, or may: why says which code of it, for a reason.
+type landedAsk struct {
+	in, why string
+}
+
+// namedSince returns, of a keyed file, the packages that ask for a changed key
+// of it with code that came after the map's commit, or may. No record knows such
 // code: a test whose code changed since may ask for the key through it, in
 // a package it did not execute when it was recorded (stale). It is what a
 // package that came since holds (came, by directory), and what a landing
 // brought to another (landed): a function that the map does not hold and the
 // change did not add, and what runs as a process starts.
-func (s *selection) namedSince(file string, came map[string]bool) string {
-	asks := ""
+func (s *selection) namedSince(file string, came map[string]bool) []landedAsk {
+	var asks []landedAsk
 	for _, of := range sortedKeys(mapKeys(s.keyed)) {
 		r := s.keyed[of]
 		if r.names == nil || !strings.HasSuffix(of, " "+file) {
 			continue
 		}
 		for _, p := range s.landed(came) {
-			asks = cmp.Or(asks, s.askedSince(p, came[p], r))
+			if why := s.askedSince(p, came[p], r); why != "" {
+				asks = append(asks, landedAsk{in: p, why: why})
+			}
 		}
 	}
 	return asks
