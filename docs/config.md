@@ -654,7 +654,7 @@ Where names do not tell, every such test runs, as for a key that went: the tree 
 A test with an older record is missed where a landing has it read the file by its name, or come to
 
 - code that sees every key and that `every` does not list;
-- a program that sees the key and that no code of its own binary starts: a library from outside the workspace does, generated code that the tree lacks, or a program that the test started before;
+- a program that sees the key and that its own code is not seen to start: a library from outside the workspace starts it, generated code that the tree lacks, a program that the test started before, or an `init` function by a value that no variable of a package holds, such as one out of a list;
 - a function of `every` without its name (by reflection, in a template, or as a method that a library or generated code calls), where no recorded test did.
 
 ### `build`

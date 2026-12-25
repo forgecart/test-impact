@@ -147,6 +147,8 @@ func startsBinary(from, name string) bool {
 		return strings.HasPrefix(name, "Command") || name == "Cmd"
 	case "syscall":
 		return strings.HasSuffix(name, "Exec") || name == "StartProcess"
+	case "net/http/cgi":
+		return name == "Handler"
 	}
 	return from == "plugin" || name == "StartProcess"
 }

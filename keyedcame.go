@@ -29,7 +29,7 @@ import (
 // function of Every that runs without its name, and no recorded test did (unnamed),
 // or to one that sees every key and that Every does not list, as one that makes the
 // names of keys at run time. Or it reads the file by its name, or has a program run
-// that no code of its own binary starts (startsNow), and its record does not say so.
+// that its own code is not seen to start (startsNow), and its record does not say so.
 
 // newKeySeen says how the test at place at may see a key that came to the file of
 // r, which of names, "" for no way: through code that one of its processes may hold

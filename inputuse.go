@@ -527,8 +527,8 @@ func (s *selection) opensNow(file string) map[int]string {
 // startsNow says the same of the test at place at and of code of another binary, which
 // it may start now and which its record does not show: "" at once, with nothing read of
 // what landed, where no text of its own binary starts any. What a library from outside
-// the workspace starts, code that the tree lacks, or a program that the test started
-// before, is not seen.
+// the workspace starts, code that the tree lacks, a program that the test started
+// before, or start code by a function out of a list, is not seen.
 func (s *selection) startsNow(at int) string {
 	src, dir := s.in.Source, s.in.Map.Tests[at].Package
 	holds := func(kind, dir string, files func(dir string) []string) bool {
@@ -543,8 +543,9 @@ func (s *selection) startsNow(at int) string {
 }
 
 // startText is found in every file whose code starts code of another binary
-// (startsBinary). Most that import syscall name its errors and signals alone.
-var startText = regexp.MustCompile(`"os/exec"|"plugin"|StartProcess|ForkExec|syscall\.Exec\b|[\w.][ \t]+"syscall"`)
+// (startsBinary), in whichever quotes it imports the package. Most that import
+// syscall name its errors and signals alone.
+var startText = regexp.MustCompile("[\"`](os/exec|net/http/cgi|plugin)[\"`]|StartProcess|ForkExec|syscall\\.Exec\\b|[\\w.][ \\t]*[\"`]syscall[\"`]")
 
 // starts returns the declarations that start code of another binary.
 func (o *openers) starts() *openUnits {

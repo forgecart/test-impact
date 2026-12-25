@@ -364,8 +364,10 @@ func TestAKeyThatCameAsksThePrograms(t *testing.T) {
 	for _, way := range [][3]string{
 		{command, calls, "os/exec.Command"}, {`run "os/exec"`, `run.CommandContext(nil, "list").Run()`, "os/exec.CommandContext"}, {`"os"`, `os.StartProcess("list", nil, nil)`, "os.StartProcess"},
 		{`"syscall"`, `syscall.Exec("list", nil, nil)`, "syscall.Exec"}, {`sys "syscall"`, `sys.ForkExec("list", nil, nil)`, "syscall.ForkExec"}, {`"plugin"`, `plugin.Open("list")`, "plugin.Open"},
+		{`"net/http/cgi"`, `(&cgi.Handler{Path: "list"}).ServeHTTP(nil, nil)`, "net/http/cgi.Handler"},
+		{"`os/exec`", `exec.Command("list").Start()`, "os/exec.Command"}, {"sys `syscall`", `sys.Exec("list", nil, nil)`, "syscall.Exec"}, {"`plugin`", `plugin.Open("other")`, "plugin.Open"},
 	} {
-		cases = append(cases, programCase{cameCase{name: "one that it may start since a landing by " + way[2], landed: map[string]string{"libs/web/web.go": starts(way[0], way[1], ""), web: comes}, want: show, reason: cameRead + runs + "(" + way[2] + ")"}, nil})
+		cases = append(cases, programCase{cameCase{name: "one that it may start since a landing by " + way[1], landed: map[string]string{"libs/web/web.go": starts(way[0], way[1], ""), web: comes}, want: show, reason: cameRead + runs + "(" + way[2] + ")"}, nil})
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
