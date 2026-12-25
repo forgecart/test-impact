@@ -52,16 +52,22 @@ type OutsideSource interface {
 func outsidePath(file string) bool { return strings.HasPrefix(file, "/") }
 
 // packageAt returns the directory of the package at an import path: of the
-// workspace (Config.PackageDir), or outside it (OutsideSource).
+// workspace (Config.PackageDir), or outside it (OutsideSource). The source is
+// asked once for each: every test binary asks for much the same ones.
 func (s *selection) packageAt(importPath string) (dir string, ok bool) {
 	if dir, ok := s.in.Config.PackageDir(importPath); ok {
 		return dir, true
 	}
-	if src, ok := s.in.Source.(OutsideSource); ok {
-		_, ok := src.Outside(importPath)
-		return "/" + importPath, ok
+	src, ok := s.in.Source.(OutsideSource)
+	if !ok {
+		return "", false
 	}
-	return "", false
+	known, asked := s.start.atHand[importPath]
+	if !asked {
+		_, known = src.Outside(importPath)
+		s.start.atHand[importPath] = known
+	}
+	return "/" + importPath, known
 }
 
 // ownStart are variables of the standard library, by the import path of their
@@ -173,7 +179,13 @@ func (s *selection) firstOutside(importer, binary string, members []string) stri
 	key := s.treeName(true) + " " + importer + " " + binary
 	why, ok := s.start.moved[key]
 	if !ok {
-		if _, why = s.testLinks(binary, false); why == "" {
+		if s.baseLinks(binary).told {
+			// The tree shows what landed in the binary since the map's list.
+			why = s.joinedLinks(binary)
+		} else {
+			_, why = s.testLinks(binary, false)
+		}
+		if why == "" {
 			if why = s.lostEdge(importer); why == "" {
 				why = s.inOrder(binary, later, func() string { return s.movers(binary, false, later, importer, binary) })
 			}

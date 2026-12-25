@@ -141,15 +141,16 @@
 //   - its binary links a package that imports a package for the first time,
 //     and what that links anew may act at start (an init function, an
 //     initialiser that may run code or fail by inertStrict, a link
-//     directive, cgo, a linked file that is not Go, generated code, more
-//     than one package of the workspace, or what the source of a package
-//     outside it shows of these, or a source that is not at hand:
-//     outside.go) or move a package in the order the packages start in
+//     directive, cgo, a linked file that is not Go, generated code, or what
+//     the source of a package outside the workspace shows of these, or a source
+//     that is not at hand: outside.go) or move a package in the order the
+//     packages start in
 //     (orderKept, startup.go; movers, outside.go; inOrder, schedule.go),
 //     and so may an import that any file of the importing package gained
 //     or lost since the map's commit, or a file of it that came with a
 //     //go: directive other than an embed pattern or that is linked and is
-//     not Go (edgeRule); every such binary where the map does not list
+//     not Go (edgeRule), but where the order can be worked out and what acts
+//     keeps its place in it; every such binary where the map does not list
 //     what it links; but where the code the initialisers run is the listed
 //     calls of a pure one, which act on nothing else, and no package moves in
 //     that order, only the cheapest test of each binary, and none where they
@@ -714,6 +715,12 @@ type Package struct {
 	// new file the package would embed; one without them is answered from
 	// Embeds, by the directories the embedded files stand in.
 	Patterns []string `json:"patterns,omitempty"`
+	// Builds say of a package whose code the repository does not hold
+	// (Generated.Dirs of the config) all that it imports, packages outside the
+	// workspace too, in each build of the tests (ImportsOfBuilds): the order
+	// the packages of a test binary start in hangs on that. nil for any other
+	// package, and in a map that was recorded before the maps told it.
+	Builds []BuildImports `json:"builds,omitempty"`
 }
 
 // SetLinked notes what each test binary links: links holds, by the
@@ -1227,7 +1234,7 @@ func joinPackage(a, b Package) Package {
 		}
 		return slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(x), y...))))
 	}
-	return Package{Imports: union(a.Imports, b.Imports), Embeds: union(a.Embeds, b.Embeds), Patterns: union(a.Patterns, b.Patterns)}
+	return Package{Imports: union(a.Imports, b.Imports), Embeds: union(a.Embeds, b.Embeds), Patterns: union(a.Patterns, b.Patterns), Builds: joinBuilds(a.Builds, b.Builds)}
 }
 
 // Carry makes the map of a landing from the map before it and a recording

@@ -858,6 +858,9 @@ Generated code and what it is generated from.
 
 - `dirs`: a package with one of these path elements, such as `gen`, is generated code that the tree under test does not hold.
   `plan` then assumes it may act when a process starts.
+  What each such package imports is read when the tests are recorded, for each build of the tests: `plan` needs it for the order in which the packages of a test binary start.
+  It takes that as it was unless something the package is generated from changed since: a file of `from` or `fromContaining` (for every generated package), a file of the typed queries (for the packages made from it), or a `.proto` file (for the package its `go_package` names and those below it). A `.proto` file is let pass where its import lines, its options and its services are the same and it declares messages before and after.
+  A generator's own files that the config does not name go unseen here too.
   Generated code must be in place before `record`. The recording watches these directories, where they stand in one that holds a tracked file: the record of a test that opened a file there, itself or by the go command, says in which (`gen/shop/v1/*`).
 - `from` and `fromContaining`: the files code is generated from, by pattern or by a part of their path. A `.proto` file code is generated from always counts.
   When a module version moves in the same change, such a file makes the plan full: code generated from it may link a module no recording has seen.

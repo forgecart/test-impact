@@ -75,16 +75,26 @@ type startWalk struct {
 func (s *selection) startOrder(c Change) bool {
 	dir := path.Dir(c.Path)
 	gained, lost, ok := s.importsMoved(c, true)
-	if !ok || len(s.ix.linkers[dir]) == 0 {
+	linkers := s.linkersOf(dir)
+	if !ok || len(linkers) == 0 {
 		return false
 	}
 	binaries := map[string][]int{}
-	for _, at := range s.ix.linkers[dir] {
+	for _, at := range linkers {
 		binary := s.in.Map.Tests[at].Package
 		binaries[binary] = append(binaries[binary], at)
 	}
-	when := once(s, "place", c, func() string { return s.placeMoves(c) })
+	when := once(s, "place", c, func() string { return s.placeMoves(c, s.in.Map.Tests[linkers[0]].Package) })
 	picked := false
+	for _, imported := range gained {
+		// One that a landing took from the file and the change brings back is none
+		// that the file gained since the map's commit, of which newImport is asked. A
+		// binary that lost the package with it links it anew.
+		had := once(s, "imports at the map's commit", c, func() []string { held, _ := importsOf(s.in.Source.Old(c.Path)); return held.imports })
+		if slices.Contains(had, imported) {
+			picked = s.newImport(c.Path, imported) || picked
+		}
+	}
 	for _, binary := range sortedKeys(mapKeys(binaries)) {
 		reached := func(what, why string) {
 			if why == "" {
@@ -95,7 +105,7 @@ func (s *selection) startOrder(c Change) bool {
 			}
 		}
 		for _, imported := range gained {
-			if links, known := s.ix.links(binaries[binary][0], imported); links && known {
+			if links, known := s.linksBefore(binaries[binary][0], imported); links && known {
 				reached("which imports "+imported+", a package that the binary links already, for the first time in "+c.Path, s.reorders(binary, dir, imported, later))
 			}
 		}
@@ -197,7 +207,7 @@ func (s *selection) toldOnce(what string, of []string, judge func() string) stri
 
 // judgeEdge is reorders' judgement.
 func (s *selection) judgeEdge(binary, importer, imported, when string) string {
-	if len(s.in.Source.GoFiles(importer)) == 0 && !s.in.Config.GeneratedDir(importer) {
+	if !s.hasGo(importer) && !s.in.Config.GeneratedDir(importer) {
 		// It starts no more, and nor does anything wait for it.
 		return ""
 	}
@@ -242,7 +252,7 @@ func (s *selection) tells(binary, importer string, external bool, when string) s
 // no more, and "" where the package surely has a place in any case, or no such
 // value changed. A package that makes one of a proto file's descriptor waits for
 // the code generated from that file, which has an init function.
-func (s *selection) placeMoves(c Change) string {
+func (s *selection) placeMoves(c Change, binary string) string {
 	dir := path.Dir(c.Path)
 	vars, fromProto := s.changedVars(c)
 	if len(vars) == 0 || fromProto || s.steady(dir).starts {
@@ -263,7 +273,7 @@ func (s *selection) placeMoves(c Change) string {
 	if when == "" || s.surely(dir, "", false).placed {
 		return ""
 	}
-	s.outsideAtHand(s.in.Map.Tests[s.ix.linkers[dir][0]].Package)
+	s.outsideAtHand(binary)
 	if s.surely(dir, "", true).placed {
 		return ""
 	}
@@ -296,12 +306,12 @@ func (s *selection) replaces(at int, dir, when string) string {
 		}
 	}
 	for _, user := range sortedSet(users) {
-		if links, known := s.ix.links(at, s.in.Config.ImportPath(user)); known && !links || user == binary+"_test" {
+		if links, known := s.linksBefore(at, s.in.Config.ImportPath(user)); known && !links || user == binary+"_test" {
 			continue
 		}
 		// The map alone speaks for one that the tree does not hold and that did
 		// not go: generated code.
-		if held := len(s.in.Source.GoFiles(user)) > 0; held && !slices.Contains(s.startFacts(user).imports, imported) || !held && s.goChanged(user) {
+		if held := s.hasGo(user); held && !slices.Contains(s.startFacts(user).imports, imported) || !held && s.goChanged(user) {
 			continue
 		}
 		if s.settled(func(outside bool) startWalk { return s.surely(user, imported, outside) }, s.in.Config.ImportPath(user), imported) {
@@ -418,19 +428,23 @@ func (s *selection) waitsIn(binary, importer string) func(outside bool) startWal
 }
 
 // outsideAtHand has the source read, all at once, the packages outside the
-// workspace that the test binary of the package binary links: what follows asks
-// for many of them one by one.
+// workspace that the test binary of the package binary links, but for those that
+// another binary had it read: what follows asks for many of them one by one.
 func (s *selection) outsideAtHand(binary string) {
 	src, ok := s.in.Source.(OutsideSource)
-	if !ok || s.start.atHand[binary] {
+	if !ok || s.start.gathered[binary] {
 		return
 	}
-	s.start.atHand[binary] = true
+	s.start.gathered[binary] = true
 	var paths []string
 	for importPath := range s.ix.linked[binary] {
-		if _, ok := s.in.Config.PackageDir(importPath); !ok {
+		if _, ok := s.in.Config.PackageDir(importPath); !ok && !s.start.asked[importPath] {
+			s.start.asked[importPath] = true
 			paths = append(paths, importPath)
 		}
+	}
+	if len(paths) == 0 {
+		return
 	}
 	slices.Sort(paths)
 	src.Outside(paths...)
@@ -451,7 +465,7 @@ func (s *selection) settled(from func(outside bool) startWalk, importer, importe
 			return true
 		}
 		for keeper := range walk.waits {
-			if startKey(keeper) <= startKey(imported) {
+			if s.keyOf(keeper) <= s.keyOf(imported) {
 				continue
 			}
 			dir, ok := s.startAt(keeper, outside)
@@ -532,6 +546,28 @@ func (s *selection) startAt(importPath string, outside bool) (dir string, ok boo
 // it orders the packages that are ready to start (initKey).
 func startKey(importPath string) string { return pathToPrefix(importPath) + "..inittask" }
 
+// keyOf is startKey, made once for each package of a plan.
+func (s *selection) keyOf(importPath string) string {
+	key, ok := s.start.keys[importPath]
+	if !ok {
+		key = startKey(importPath)
+		s.start.keys[importPath] = key
+	}
+	return key
+}
+
+// hasGo reports whether the tree under test has a Go file of the package in dir,
+// test files left out. The source is asked once for each: every test binary asks
+// it of much the same ones.
+func (s *selection) hasGo(dir string) bool {
+	has, ok := s.start.hasGo[dir]
+	if !ok {
+		has = len(s.in.Source.GoFiles(dir)) > 0
+		s.start.hasGo[dir] = has
+	}
+	return has
+}
+
 // startsOf returns what the package in dir does at start in the tree under test
 // and in the one before the change, of those that hold it; none of generated
 // code, which no tree does.
@@ -540,7 +576,7 @@ func (s *selection) startsOf(dir string) []*startFacts {
 	if s.in.Config.GeneratedDir(dir) {
 		return nil
 	}
-	if len(s.in.Source.GoFiles(dir)) > 0 {
+	if s.hasGo(dir) {
 		facts = append(facts, s.startFacts(dir))
 	}
 	if s.goChanged(dir) {
