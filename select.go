@@ -1545,8 +1545,9 @@ func (s *selection) pickPackage(dir, reason string) bool {
 // is no quiet file, no file of typed queries or of their generator
 // (sqlcListed), no proto file code is generated from (ProtoSource), no
 // project file, no file of the database in a map that holds a catalog to
-// judge it by, no file a package embeds, and none that a rule marked Once
-// lists and another run of the change answers for (Config.Spared).
+// judge it by or says that no test held one (Map.unused), no file a package
+// embeds, and none that a rule marked Once lists and another run of the change
+// answers for (Config.Spared).
 // The callers read the tools and the rules of every test before. A script
 // a test opens may still decide how every test runs, so a reader does not
 // answer for it.
@@ -1565,7 +1566,7 @@ func (s *selection) unlisted(file string) bool {
 	if _, ok := cfg.sqlcConfig(file); ok || s.sqlcListed(file) {
 		return false
 	}
-	if cfg.dbKind(file) != "" && s.in.Map.catalogOf(cfg.dbOf(file)) != nil {
+	if name := cfg.dbOf(file); cfg.dbKind(file) != "" && (s.in.Map.catalogOf(name) != nil || s.in.Map.unused(cfg, name)) {
 		return false
 	}
 	if len(s.ix.embeds(file)) > 0 {

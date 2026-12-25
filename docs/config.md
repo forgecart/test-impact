@@ -945,7 +945,7 @@ The files that make the tests' databases. These rules are shaped for PostgreSQL,
 
 - `roles`, `migrations`, `fixtures`: the files of each kind. A migration and a fixture must also end in `.sql`.
   A changed file of these kinds is judged by what each test used of its database, in a map that holds a catalog.
-  In a map without one, `otherFiles: full` counts it as a file no rule lists; with `otherFiles: reached`, every test that holds a database runs for it.
+  In a map without one, `otherFiles: full` counts it as a file no rule lists; with `otherFiles: reached`, every test that holds a database runs for it. A map that says that no test held the database is an exception (`exclusive`, below).
 - `fixturesDir`: the directory the kit seeds from. Without it the fixtures cannot be listed, what Seed writes is unknown, and every migration reaches every test that seeds its database.
 - `defaultSchema`: the schema of a name written without one.
 - `filesMap`: the functions whose execution shows that a test read the embedded migrations (`embeddedOpen`), read the embedded roles (`embeddedRoles`) or applied migrations itself (`migrate`).
@@ -956,6 +956,8 @@ The files that make the tests' databases. These rules are shaped for PostgreSQL,
   With it, a changed file that `roles`, `migrations` or `fixtures` hold is judged, in a map that holds a catalog, by what each test used of its database and by these functions alone, not also by who executed the embedding package.
   The map is then read as one of tests on a shared database whether or not it holds the three functions: a test on the shared database runs by what its statements name, and the cheapest test of each way answers for Seed.
   Any other file the package embeds, such as a README beside the migrations, and every file in a map without a catalog, are still judged by the [embedded files](#embedded-files) rule.
+  A map that holds the catalog of another database and none of this one says that no test of the recording held this one, for the kit writes the catalog of each database it hands to a test. There a changed file runs the tests that executed one of the three functions, and the cheapest test of a package whose holder did.
+  With `kit.hold`, the map has to say what the holders executed (`kit.hold.coverVar`); else such a file is judged by the embedded files rule too.
   A test that opens the files itself is still picked.
 - `setupCode`: the Go code that sets every test's database up the same way, such as the kit's own package.
   Its reads of the catalog are not taken as a test's own.
