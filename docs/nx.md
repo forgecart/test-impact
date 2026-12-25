@@ -533,7 +533,7 @@ With `nx.projectFile` set, this change to `e2e/project.json` runs every end-to-e
   Keep `-count=1` in `GOFLAGS` for the full runs through Nx too.
 - **The same base for Nx and testimpact.**
   Nx replaces `--base` with the merge base of the base and the head.
-  testimpact takes `-base` as given.
+  testimpact takes `-base` as given, but for `prune`: it judges a head that does not hold the base from their merge base, as Nx does.
   Compute the merge base once and pass it to both, as the script does.
   Pass the same head to both: `--head=HEAD` and `-head HEAD`.
   Otherwise Nx and testimpact judge different changes.

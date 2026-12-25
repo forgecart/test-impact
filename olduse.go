@@ -777,7 +777,7 @@ type oldEvidence struct {
 	named, read map[*codeUnit]string
 	// using are the files whose text names it, and unsure those whose text does
 	// not say what it uses.
-	using, unsure map[*usingFile]string
+	using, unsure openable
 	// trees are the variables that embed the changed file, or one of a database that is
 	// in using or unsure. They count for the code that comes to one but by the code that
 	// sets every database up alike.
@@ -804,19 +804,16 @@ func changedWith(ix *codeIndex) *oldEvidence {
 // evidence returns the units that tell of a use of what the changed file c touches,
 // by r. used are the tests that used that (countedUses).
 func (s *selection) evidence(c Change, r *dbReach, used map[int]bool, ix *codeIndex) *oldEvidence {
-	e := &oldEvidence{named: map[*codeUnit]string{}, read: map[*codeUnit]string{}, using: map[*usingFile]string{}, unsure: map[*usingFile]string{}, trees: map[*codeUnit]string{}}
+	e := &oldEvidence{named: map[*codeUnit]string{}, read: map[*codeUnit]string{}, trees: map[*codeUnit]string{}}
 	database := s.in.Config.dbOf(c.Path)
-	for _, f := range ix.want.files {
-		if f.db && f.of != database {
-			continue
-		}
+	files := slices.DeleteFunc(slices.Clone(ix.want.files), func(f *usingFile) bool { return f.db && f.of != database })
+	e.using = newOpenable(files, func(f *usingFile) string {
 		if why := r.uses(f.text.named); why != "" {
-			e.using[f] = "names " + why
+			return "names " + why
 		}
-		if why := f.text.unread(); why != "" {
-			e.unsure[f] = why
-		}
-	}
+		return ""
+	})
+	e.unsure = newOpenable(files, func(f *usingFile) string { return f.text.unread() })
 	asked := map[*codeUnit]bool{}
 	e.anew = func(u *codeUnit) bool {
 		is, ok := asked[u]
@@ -851,14 +848,14 @@ func (s *selection) evidence(c Change, r *dbReach, used map[int]bool, ix *codeIn
 		if why := e.loads(u); why != "" {
 			e.named[u] = first(e.named[u], "may hand "+why+" to the code that sets a database up")
 		}
-		if why := u.opens(u.dir, ix.want.files, e.using); why != "" {
+		if why := u.opens(u.dir, &e.using); why != "" {
 			e.named[u] = first(e.named[u], why)
 		}
 		why := first(t.unread(), s.kitCalls(ix, u, r, used))
 		if t.folder != "" {
 			why = first(why, "names "+t.folder)
 		}
-		if why = first(first(why, readers[u.file+"#"+u.name]), u.opens(u.dir, ix.want.files, e.unsure)); why != "" {
+		if why = first(first(why, readers[u.file+"#"+u.name]), u.opens(u.dir, &e.unsure)); why != "" {
 			e.read[u] = why
 		}
 	}
@@ -884,18 +881,29 @@ func (s *selection) ranByAll(key string) bool {
 }
 
 // opens says which of the files the unit may open below the directory from, by a name
-// that no text shows whole, of those that are in of, each with what its text does; ""
-// for none.
-func (u *codeUnit) opens(from string, files []*usingFile, of map[*usingFile]string) string {
-	if len(u.text.paths) == 0 {
+// that no text shows whole, with what its text does: the first of them; "" for none.
+func (u *codeUnit) opens(from string, o *openable) string {
+	at := len(o.files)
+	if at == 0 {
 		return ""
 	}
-	for _, f := range files {
-		if of[f] != "" && !(f.db && u.setup) && slices.ContainsFunc(u.text.paths, func(p openPath) bool { return f.takenBy(from, from == u.dir, p) }) {
-			return "may open " + f.path + ", which " + of[f]
+	for _, p := range u.text.paths {
+		near, under := o.among(from, p)
+		for _, places := range [][]int{near, under} {
+			for _, i := range places {
+				if i >= at {
+					break
+				}
+				if f := o.files[i]; !(f.db && u.setup) && f.takenBy(from, from == u.dir, p) {
+					at = i
+				}
+			}
 		}
 	}
-	return ""
+	if at == len(o.files) {
+		return ""
+	}
+	return "may open " + o.files[at].path + ", which " + o.why[o.files[at]]
 }
 
 // holds says why a variable that embeds files counts for the changed file: it embeds
@@ -906,7 +914,7 @@ func (u *codeUnit) holds(changed string, files []*usingFile, e *oldEvidence) str
 		return "embeds " + changed
 	}
 	for _, f := range files {
-		if why := first(e.using[f], e.unsure[f]); why != "" && f.db && u.embeds(f.path) {
+		if why := first(e.using.why[f], e.unsure.why[f]); why != "" && f.db && u.embeds(f.path) {
 			return "embeds " + f.path + ", which " + why
 		}
 	}
@@ -924,7 +932,7 @@ func (e *oldEvidence) loads(u *codeUnit) string {
 			continue
 		}
 		for _, f := range v.text.loads {
-			if why := first(e.using[f], e.unsure[f]); why != "" {
+			if why := first(e.using.why[f], e.unsure.why[f]); why != "" {
 				return f.path + ", which " + why + ","
 			}
 		}
@@ -1001,9 +1009,12 @@ func (s *selection) kitCalls(ix *codeIndex, u *codeUnit, r *dbReach, used map[in
 // file touches, or may: a test runs in the folder of its package, so code elsewhere
 // may open such a one for it.
 func (e *oldEvidence) lying(ix *codeIndex, dir string) map[*codeUnit]string {
-	found := map[*codeUnit]string{}
-	for _, u := range ix.units {
-		if why := first(u.opens(dir, ix.want.files, e.using), u.opens(dir, ix.want.files, e.unsure)); why != "" {
+	found, linked := map[*codeUnit]string{}, ix.link(dir)
+	for _, u := range ix.opening {
+		if !u.partOf(dir, linked) {
+			continue
+		}
+		if why := first(u.opens(dir, &e.using), u.opens(dir, &e.unsure)); why != "" {
 			found[u] = why
 		}
 	}
@@ -1025,8 +1036,11 @@ func (e *oldEvidence) in(ix *codeIndex, dir string) func(roots []*codeUnit) stri
 		// What the code that sets a database up calls of the others may do another
 		// thing since a landing, in some of the tests alone.
 		named = maps.Clone(named)
-		for _, u := range ix.units {
-			if to := read[u.id]; to != nil && u.kind == unitFunc && !u.setup && !u.test && named[u] == "" && e.anew(u) {
+		for id, to := range read {
+			if to == nil {
+				continue
+			}
+			if u := ix.units[id]; u.kind == unitFunc && !u.setup && !u.test && named[u] == "" && e.anew(u) {
 				named[u] = "came since the map was recorded, and can come to " + to.file + " " + to.name + ", which " + e.read[to]
 			}
 		}

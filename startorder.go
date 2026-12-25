@@ -466,7 +466,7 @@ func (s *selection) settled(from func(outside bool) startWalk, importer, importe
 // before the one at the path keeper, which has a place in the order the packages
 // start in and surely waits for waits.
 func (s *selection) startsBefore(importPath, keeper string, waits map[string]bool, outside bool) bool {
-	seen := map[string]bool{importPath: true}
+	seen, taken := map[string]bool{importPath: true}, startKey(keeper)
 	for queue := []string{importPath}; len(queue) > 0; queue = queue[1:] {
 		at := queue[0]
 		if waits[at] || at == "unsafe" {
@@ -476,14 +476,14 @@ func (s *selection) startsBefore(importPath, keeper string, waits map[string]boo
 		if !ok {
 			return false
 		}
-		if s.neverPlaced(at) {
+		place := s.placeOf(at, dir)
+		if place.never {
 			continue
 		}
-		imports, ok := s.everyImport(dir)
-		if !ok || startKey(at) >= startKey(keeper) {
+		if !place.told || place.key >= taken {
 			return false
 		}
-		for _, next := range imports {
+		for _, next := range place.imports {
 			if !seen[next] {
 				seen[next] = true
 				queue = append(queue, next)
@@ -491,6 +491,28 @@ func (s *selection) startsBefore(importPath, keeper string, waits map[string]boo
 		}
 	}
 	return true
+}
+
+// startPlace is what startsBefore asks of a package, the same for every keeper:
+// whether it never has a place in the order the packages start in (neverPlaced),
+// its key there, and what it imports, told where that can be (everyImport).
+type startPlace struct {
+	never, told bool
+	key         string
+	imports     []string
+}
+
+// placeOf returns the startPlace of the package at an import path, which lies in
+// dir. A plan holds the same packages against one keeper after the other.
+func (s *selection) placeOf(importPath, dir string) startPlace {
+	key := s.treeName(true) + " " + importPath
+	place, ok := s.start.places[key]
+	if !ok {
+		place = startPlace{never: s.neverPlaced(importPath), key: startKey(importPath)}
+		place.imports, place.told = s.everyImport(dir)
+		s.start.places[key] = place
+	}
+	return place
 }
 
 // startAt is packageAt, but that it knows a package outside the workspace only
@@ -617,7 +639,7 @@ func (s *selection) steady(dir string) steadyFiles {
 		starts := false
 		sets[i] = map[string]bool{}
 		for _, file := range files {
-			held, ok := counted(file, read(file))
+			held, ok := s.countedOnce(file, read(file))
 			if !ok {
 				continue
 			}

@@ -176,6 +176,11 @@
 //   - it reads the descriptor of a changed .proto file: its test function,
 //     or a declaration of the test files that it references, names the
 //     variable the generated code declares for it;
+//   - it executed, or its test files hold, code that has what a changed .proto
+//     file declares at hand, by the registry of descriptors or by the file's, and
+//     asks for what changed; or it opened a file that may be generated from it;
+//     or it is the cheapest test of a binary with a type written by hand that
+//     serves a service and lacks the method of a new rpc (protohand.go);
 //   - it executed a function that names a type which gained an exported
 //     method, as after any change of the type, where code that was there may
 //     see the method: an interface type or a lookup by reflection has its
@@ -261,8 +266,9 @@
 //     every test that executed its package; a changed Go file lies in a
 //     package of which the test executed a function the tree no longer has
 //     under that name (Test.Lost);
-//   - the map does not hold it (a new test), or holds it as failed or as
-//     one that skipped itself.
+//   - the map does not hold it (a new test), or holds it as failed, as one
+//     that skipped itself, or as one whose record is not whole (ReadsLost,
+//     ChildLost).
 //
 // Where the selection cannot tell, the test runs. Everything runs only
 // where no map can know (FullRun): the module files and the workspace, the
@@ -478,13 +484,16 @@ type Map struct {
 }
 
 // CoverVersion is the version of what the recorder records of a test's
-// coverage (Map.CoverVersion) this selector writes: 1, what the test's
+// coverage (Map.CoverVersion) this selector writes: 3, what the test's
 // process executed and what the processes of the test's binary it started
-// wrote out as they ended. A recording at another version than the map
-// before's can show a test executing more than it was seen to before
-// without the test doing anything else: Carry does not read that as a
-// function the test executes only sometimes.
-const CoverVersion = 1
+// did, however each ended, and in Test.Read what was opened below a directory of
+// generated code; at version 2 nothing of that but the outermost of these
+// directories, where the test listed it; at version 1, of those processes only
+// what the ones that called os.Exit wrote out. A recording at another version than
+// the map before's can show a test executing more than it was seen to
+// before without the test doing anything else: Carry does not read that as
+// a function the test executes only sometimes.
+const CoverVersion = 3
 
 // HolderVersion is the version of a holder's record (Holder.Version) this
 // selector writes and reads: 1, what the holder executed when it was last
@@ -534,6 +543,10 @@ type Test struct {
 	// ReadsLost is true when the test opened more files than the recorder
 	// could follow; the test is then always selected.
 	ReadsLost bool `json:"readsLost,omitempty"`
+	// ChildLost is true when a process of its test binary that the test
+	// started left no coverage, as one that is killed leaves none: what it
+	// executed is not in Executed, and the test is always selected.
+	ChildLost bool `json:"childLost,omitempty"`
 	// Executed are the places in Map.Funcs of the functions it executed,
 	// ascending.
 	Executed []int `json:"executed"`
@@ -544,7 +557,9 @@ type Test struct {
 	// the function). Empty where it is known of none.
 	Seen []int `json:"seen,omitempty"`
 	// Read are the tracked files it opened, and the directories it opened,
-	// each of those with a closing slash; sorted. A test recorded beside
+	// each of those with a closing slash; sorted. A file that a build put into
+	// a directory of generated code (generated.dirs) is not tracked, and "*"
+	// stands in the place of its name. A test recorded beside
 	// other tests also holds here what they opened while it ran: no notice
 	// of an open names the process that made it (cmd/testimpact,
 	// ledger.go), so Read never lacks an open of the test and may hold
@@ -1165,6 +1180,7 @@ func joinPasses(a, b Recorded) Recorded {
 	out.Passed = a.Passed && b.Passed
 	out.Skipped = a.Skipped && b.Skipped
 	out.ReadsLost = a.ReadsLost || b.ReadsLost
+	out.ChildLost = a.ChildLost || b.ChildLost
 	out.Alone = a.Alone || b.Alone
 	out.Millis, out.PeakKiB, out.CPUMillis = max(a.Millis, b.Millis), max(a.PeakKiB, b.PeakKiB), max(a.CPUMillis, b.CPUMillis)
 	out.Share, out.Beside = max(a.Share, b.Share), max(a.Beside, b.Beside)
@@ -1240,8 +1256,9 @@ func joinPackage(a, b Package) Package {
 // Marks are made only where both recordings of the test passed: one that
 // failed, skipped itself, was stopped or ran out of time ended early, and
 // what it executed or did not then is not what the test does from run to
-// run. Its record grows all the same, and the selection picks the test
-// while its record says it did not pass.
+// run. Nor does one say that which lacks what a child executed (ChildLost).
+// Its record grows all the same, and the selection picks the test while its
+// record says it did not pass or is not whole.
 //
 // A function a test executed this time and not before is marked only where
 // it could have been seen before: the map before holds it (Map.Funcs), and
@@ -1414,7 +1431,7 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 			// does from run to run: one that failed, skipped itself, was
 			// stopped or ran out of time ended early, and what it did not
 			// reach, or reached on its way out, is of that end alone.
-			ran := t.Passed && !t.Skipped && was.Passed && !was.Skipped
+			ran := t.Passed && !t.Skipped && !t.ChildLost && was.Passed && !was.Skipped && !was.ChildLost
 			keys, sets, lost := kept(was)
 			then := map[string]bool{}
 			for i, key := range keys {
@@ -2128,6 +2145,8 @@ func (ix *index) opened(at int, file string) string {
 	what := file
 	if strings.HasSuffix(file, "/") {
 		what = "the directory " + file
+	} else if dir, some := strings.CutSuffix(file, "*"); some {
+		what = "a generated file of " + dir
 	}
 	if slices.Contains(ix.m.Tests[at].ReadBeside, file) {
 		return "ran beside other tests while " + what + " was opened, by it or by one of them"

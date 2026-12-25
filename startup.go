@@ -139,6 +139,11 @@ type startState struct {
 	former map[string]*startFacts
 	steady map[string]steadyFiles
 	surely map[string]startWalk
+	// places are what startsBefore asks of a package, by "<tree> <import path>"
+	// (placeOf), and versions the versions of each file that counted read, by its
+	// path (countedOnce).
+	places   map[string]startPlace
+	versions map[string][]countedVersion
 	// atHand are the test binaries whose packages outside the workspace were
 	// asked for all at once (outsideAtHand).
 	atHand map[string]bool
@@ -149,7 +154,7 @@ func newStartState() *startState {
 		facts: map[string]*startFacts{}, counted: map[string][]countedFile{}, g0: map[string][]countedFile{},
 		closures: map[string]closureJudgement{}, deps: map[string]depWalk{}, kept: map[string]string{},
 		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{}, failing: map[string]map[string]string{}, moved: map[string]string{}, modules: map[string]string{},
-		former: map[string]*startFacts{}, steady: map[string]steadyFiles{}, surely: map[string]startWalk{}, atHand: map[string]bool{},
+		former: map[string]*startFacts{}, steady: map[string]steadyFiles{}, surely: map[string]startWalk{}, places: map[string]startPlace{}, versions: map[string][]countedVersion{}, atHand: map[string]bool{},
 	}
 }
 
@@ -206,6 +211,13 @@ type countedFile struct {
 	path    string
 	imports []string
 	init    bool
+}
+
+// countedVersion is what counted says of one version of a file, whose text src is.
+type countedVersion struct {
+	src  []byte
+	file countedFile
+	ok   bool
 }
 
 // depWalk is a walk of counted files from a package on G0: the import
@@ -921,7 +933,7 @@ func (s *selection) countedAt(dir string, old bool) []countedFile {
 	}
 	var files []countedFile
 	for _, file := range s.filesAtMap(dir, false) {
-		if was, ok := counted(file, s.before(file)); ok {
+		if was, ok := s.countedOnce(file, s.before(file)); ok {
 			files = append(files, was)
 		}
 	}
@@ -1547,22 +1559,37 @@ func (s *selection) countedIn(dir, importer string) []countedFile {
 	}
 	var files []countedFile
 	for _, file := range s.in.Source.GoFiles(dir) {
-		now, ok := counted(file, s.in.Source.New(file))
+		now, ok := s.countedOnce(file, s.in.Source.New(file))
 		if !ok {
 			continue
 		}
 		if dir == importer {
-			was, ok := counted(file, s.in.Source.Old(file))
+			was, ok := s.countedOnce(file, s.in.Source.Old(file))
 			if !ok {
 				continue
 			}
-			now.imports = slices.DeleteFunc(now.imports, func(imp string) bool { return !slices.Contains(was.imports, imp) })
+			now.imports = slices.DeleteFunc(slices.Clone(now.imports), func(imp string) bool { return !slices.Contains(was.imports, imp) })
 			now.init = now.init && was.init
 		}
 		files = append(files, now)
 	}
 	cache[dir] = files
 	return files
+}
+
+// countedOnce is counted, which parses each version of a file once for the plan:
+// the trees mostly hold the same one, and more than one rule asks. The caller
+// leaves the imports as they are.
+func (s *selection) countedOnce(file string, src []byte) (countedFile, bool) {
+	for _, was := range s.start.versions[file] {
+		if bytes.Equal(was.src, src) {
+			return was.file, was.ok
+		}
+	}
+	read := countedVersion{src: src}
+	read.file, read.ok = counted(file, src)
+	s.start.versions[file] = append(s.start.versions[file], read)
+	return read.file, read.ok
 }
 
 // counted reads a Go file every build of its package compiles: no build

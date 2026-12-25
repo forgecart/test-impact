@@ -139,6 +139,9 @@ type newcomers struct {
 	// beside a newcomer or in its place (protoreach.go); nil for newcomers
 	// alone.
 	routes *routes
+	// hand is set where only code is asked for that has at hand what a proto file
+	// declares (atHand).
+	hand *inHand
 }
 
 // newcomersOf gathers what the proto files gained. What the workspace's own
@@ -226,7 +229,10 @@ type sighted struct {
 // newcomer, by its words alone: nearly every file is told apart so, without
 // being parsed.
 func (n newcomers) near(dir string, src []byte) bool {
-	if n.routes != nil {
+	switch {
+	case n.hand != nil:
+		return n.hand.near(src)
+	case n.routes != nil:
 		return n.routes.near(n, dir, src)
 	}
 	text, kept, members, member := string(src), n.code.kept[dir], n.code.members[dir], false
@@ -326,6 +332,13 @@ func (n newcomers) sightings(name string, src []byte) ([]sighting, bool) {
 	var out []sighting
 	for _, decl := range file.Decls {
 		if d, ok := decl.(*ast.GenDecl); ok && d.Tok == token.IMPORT {
+			continue
+		}
+		if n.hand != nil {
+			if how := n.hand.in(decl, true); how != "" {
+				_, function := decl.(*ast.FuncDecl)
+				out = append(out, sighting{decl: n.hand.namers(decl, strings.HasSuffix(name, "_test.go")), how: how, given: !function, starts: &starting{}})
+			}
 			continue
 		}
 		text := src[fset.Position(decl.Pos()).Offset:fset.Position(decl.End()).Offset]
@@ -891,7 +904,9 @@ func (p *protoSources) generates(file string) bool {
 // sightingsIn returns the sightings of a Go file as it was before the change
 // and before what landed since the map's commit: the version the tests were
 // recorded with. Each file is read once. Where nothing changed a file, the
-// tree under test has that version too, and is the cheaper one to ask.
+// tree under test has that version too, and is the cheaper one to ask. One that
+// landed since is asked as it is by now too, where the names that lead to a
+// file are asked for (atHand): no landedSight says there what the record does not.
 func (p *protoSources) sightingsIn(source Source, file string) ([]sighting, bool) {
 	seen, asked := p.sighted[file]
 	if !asked {
@@ -900,6 +915,10 @@ func (p *protoSources) sightingsIn(source Source, file string) ([]sighting, bool
 			src = source.Old
 		}
 		sightings, ok := p.newcomers.sightings(file, src(file))
+		if p.newcomers.hand != nil && p.changed[file] {
+			now, _ := p.newcomers.sightings(file, source.New(file))
+			sightings = append(sightings, now...)
+		}
 		seen = sighted{sightings, ok}
 		p.sighted[file] = seen
 	}

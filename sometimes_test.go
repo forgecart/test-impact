@@ -165,9 +165,11 @@ func TestForgetSometimesDropsTheListedMarksAlone(t *testing.T) {
 // that did not, marks nothing: a test that failed early (a server it needs
 // never started) executes a part of what it executes when it passes, and
 // what it missed, or reached only on its way out, says nothing of what it
-// does from run to run. The same holds of a test that skipped itself.
-// Its record still holds what either recording executed. Two recordings
-// that passed mark as before.
+// does from run to run. The same holds of a test that skipped itself, and of
+// one whose record lacks what a process that it started executed: whether
+// that one is counted is no matter of what the test does. Its record still
+// holds what either recording executed. Two recordings that passed mark as
+// before.
 func TestARecordingThatDidNotPassMarksNothing(t *testing.T) {
 	t.Parallel()
 	const (
@@ -175,14 +177,15 @@ func TestARecordingThatDidNotPassMarksNothing(t *testing.T) {
 		serve  = "libs/p/p.go#Serve"
 		report = "libs/p/p.go#Report"
 	)
-	type end struct{ passed, skipped bool }
+	type end struct{ passed, skipped, childLost bool }
 	var (
-		passed  = end{passed: true}
-		failed  = end{}
-		skipped = end{passed: true, skipped: true}
+		passed    = end{passed: true}
+		failed    = end{}
+		skipped   = end{passed: true, skipped: true}
+		childLost = end{passed: true, childLost: true}
 	)
 	rec := func(e end, funcs ...string) []testimpact.Recorded {
-		return []testimpact.Recorded{{Test: testimpact.Test{Package: "e2e/a", Name: "TestF", Passed: e.passed, Skipped: e.skipped}, Funcs: funcs}}
+		return []testimpact.Recorded{{Test: testimpact.Test{Package: "e2e/a", Name: "TestF", Passed: e.passed, Skipped: e.skipped, ChildLost: e.childLost}, Funcs: funcs}}
 	}
 	head := map[string][]string{"e2e/a": {"TestF"}}
 	never := func(string) bool { return false }
@@ -207,6 +210,10 @@ func TestARecordingThatDidNotPassMarksNothing(t *testing.T) {
 			[]string{always, report}, []string{always, serve}, nil},
 		{"a passing recording after a failed one gains a function", failed, passed,
 			[]string{always}, []string{always, serve}, nil},
+		{"a recording that lacks what a child executed loses a function", passed, childLost,
+			[]string{always, serve}, []string{always}, nil},
+		{"a whole recording after one that lacks what a child executed gains a function", childLost, passed,
+			[]string{always}, []string{always, serve}, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -230,8 +237,8 @@ func TestARecordingThatDidNotPassMarksNothing(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Errorf("TestF executed %q, want %q", got, want)
 			}
-			if m.Tests[0].Passed != c.now.passed || m.Tests[0].Skipped != c.now.skipped {
-				t.Errorf("TestF passed %t, skipped %t, want those of the recording", m.Tests[0].Passed, m.Tests[0].Skipped)
+			if m.Tests[0].Passed != c.now.passed || m.Tests[0].Skipped != c.now.skipped || m.Tests[0].ChildLost != c.now.childLost {
+				t.Errorf("TestF passed %t, skipped %t, lacks a child %t, want those of the recording", m.Tests[0].Passed, m.Tests[0].Skipped, m.Tests[0].ChildLost)
 			}
 		})
 	}

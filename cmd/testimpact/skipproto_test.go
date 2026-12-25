@@ -70,6 +70,7 @@ func protoWorkspace(t *testing.T, packages map[string]listedPackage) *clone {
 	}
 	c := newClone(t)
 	c.commits = []string{mapsCommit, firstCommit, secondCommit}
+	c.ancestors = []string{firstCommit + " " + secondCommit}
 	c.whole = true
 	c.config = exampleWithout(t, everyProtoInput)
 	files := maps.Clone(protoSources)

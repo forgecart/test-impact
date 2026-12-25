@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -29,6 +30,8 @@ func skipClone(t *testing.T) *clone {
 	t.Helper()
 	c := newClone(t)
 	c.commits = []string{firstCommit, secondCommit}
+	// The head holds the base: the change is the two-point diff.
+	c.ancestors = []string{firstCommit + " " + secondCommit}
 	files := map[string]string{
 		"go.work":       "go 1.27\n\nuse (\n\t./apps/p\n\t./libs/a\n\t./libs/b\n\t./libs/c\n)\n",
 		"libs/a/go.mod": "module example.com/repo/libs/a\n\ngo 1.27\n\nrequire example.com/driver v1.0.0\n",
@@ -393,5 +396,164 @@ func TestAnExcludedProjectIsNoDependencyOfTheJob(t *testing.T) {
 				t.Errorf("left = %q, want %q\n%s", got, want, stdout.String())
 			}
 		})
+	}
+}
+
+// forkedRepository is a git repository of a workspace of two Go modules,
+// libs/a and libs/b, with the head checked out:
+//
+//	fork    F, the trunk's commit the branch grew from
+//	head    H on F, the branch: a file of libs/a changed
+//	trunk   T on F, the trunk moved on: a file of libs/b changed
+//	orphan  a commit of F's files without a parent: it shares no commit
+//	        with H
+type forkedRepository struct {
+	root                      string
+	fork, head, trunk, orphan string
+}
+
+func newForkedRepository(t *testing.T) forkedRepository {
+	t.Helper()
+	repo := forkedRepository{root: t.TempDir()}
+	// git as the test's own: no setting of the machine's, no variable of a
+	// git the tests run under.
+	env := []string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com"}
+	for _, pair := range os.Environ() {
+		if !strings.HasPrefix(pair, "GIT_") {
+			env = append(env, pair)
+		}
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		command := exec.CommandContext(t.Context(), "git", args...)
+		command.Dir = repo.root
+		command.Env = env
+		out, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(file, body string) {
+		t.Helper()
+		name := filepath.Join(repo.root, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatalf("write %s: %v", file, err)
+		}
+		if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", file, err)
+		}
+	}
+	commit := func(subject string) string {
+		t.Helper()
+		git("add", "--", ".")
+		git("commit", "-q", "-m", subject)
+		return git("rev-parse", "HEAD")
+	}
+	git("init", "-q")
+	write("go.work", "go 1.22\n\nuse (\n\t./libs/a\n\t./libs/b\n)\n")
+	for _, module := range []string{"a", "b"} {
+		write("libs/"+module+"/go.mod", "module "+fixturePrefix+"libs/"+module+"\n\ngo 1.22\n")
+		write("libs/"+module+"/"+module+".go", "package "+module+"\n\n// Value is the module's.\nconst Value = 1\n")
+	}
+	repo.fork = commit("the fork")
+	write("libs/b/b.go", "package b\n\n// Value is the module's.\nconst Value = 2\n")
+	repo.trunk = commit("the trunk moves on")
+	git("checkout", "-q", "-b", "branch", repo.fork)
+	write("libs/a/a.go", "package a\n\n// Value is the module's.\nconst Value = 2\n")
+	repo.head = commit("the branch")
+	repo.orphan = git("commit-tree", repo.fork+"^{tree}", "-m", "an orphan")
+	return repo
+}
+
+// pruneForked runs prune -mode on over the jobs of libs/a and libs/b from
+// base to the repository's head. Each module has a plan of no tests, made
+// without a map: nothingToRun leaves neither out, and a job is left out by
+// what the change reaches alone. It returns the jobs left out, as the
+// output left says them, and what the command printed.
+func pruneForked(t *testing.T, repo forkedRepository, base string) (left, stdout, stderr string) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, module := range []string{"libs/a", "libs/b"} {
+		data, err := json.Marshal(testimpact.Plan{Module: module, Mode: testimpact.ModeFull, Full: []string{"no map"}})
+		if err != nil {
+			t.Fatalf("write the plan of %s: %v", module, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, testimpact.Slug(module)+".plan.json"), data, 0o600); err != nil {
+			t.Fatalf("write the plan of %s: %v", module, err)
+		}
+	}
+	matrix := filepath.Join(dir, "matrix.json")
+	if err := os.WriteFile(matrix, []byte(`[{"project":"a","dir":"libs/a"},{"project":"b","dir":"libs/b"}]`), 0o600); err != nil {
+		t.Fatalf("write the matrix: %v", err)
+	}
+	out := filepath.Join(dir, "outputs")
+	var printed, errors bytes.Buffer
+	args := withConfig([]string{"prune", "-root", repo.root, "-matrix", matrix, "-plans", dir, "-mode", "on", "-base", base, "-head", repo.head, "-out", out}, exampleConfigFile(t))
+	if err := run(t.Context(), args, os.Getenv, nil, &printed, &errors); err != nil {
+		t.Fatalf("prune: %v\n%s%s", err, printed.String(), errors.String())
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("read the outputs: %v", err)
+	}
+	_, left, _ = strings.Cut(string(data), "\nleft=")
+	return strings.TrimSuffix(left, "\n"), printed.String(), errors.String()
+}
+
+const (
+	forkedStaysA = "testimpact: stays in the matrix: a: libs/a/a.go changed, a file of the module"
+	forkedLeftB  = "b: the change reaches none of its code: no file of libs/b, and none that goes into the 1 packages it builds with; it has no tests"
+)
+
+// A head that does not hold its base (the base branch moved on since the
+// fork) is judged by the change of the branch alone, from their merge base:
+// a file that landed on the trunk after the fork keeps no job.
+func TestPruneJudgesABranchBehindItsBaseFromTheirMergeBase(t *testing.T) {
+	t.Parallel()
+	repo := newForkedRepository(t)
+	left, stdout, stderr := pruneForked(t, repo, repo.trunk)
+	if !strings.Contains(stdout, forkedStaysA+"\n") {
+		t.Errorf("the job of libs/a, whose file the branch changed, does not stay:\n%s", stdout)
+	}
+	if left != forkedLeftB {
+		t.Errorf("left = %q, want %q: libs/b's file changed on the trunk alone\n%s", left, forkedLeftB, stdout)
+	}
+	want := "testimpact: head " + repo.head + " does not hold base " + repo.trunk + ": comparing with their merge base " + repo.fork + ", the change of the branch alone\n"
+	if stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
+	}
+}
+
+// A head that holds its base is judged by the change from the base, as it
+// always was, and nothing is said of a merge base.
+func TestPruneJudgesAHeadThatHoldsItsBaseAsBefore(t *testing.T) {
+	t.Parallel()
+	repo := newForkedRepository(t)
+	left, stdout, stderr := pruneForked(t, repo, repo.fork)
+	if !strings.Contains(stdout, forkedStaysA+"\n") {
+		t.Errorf("the job of libs/a, whose file the branch changed, does not stay:\n%s", stdout)
+	}
+	if left != forkedLeftB {
+		t.Errorf("left = %q, want %q\n%s", left, forkedLeftB, stdout)
+	}
+	if strings.Contains(stderr, "merge base") {
+		t.Errorf("stderr names a merge base for a head that holds its base: %q", stderr)
+	}
+}
+
+// A base and a head without a commit in common leave the change of the
+// branch untold: every module's job stays.
+func TestPruneKeepsEveryModuleJobWhenBaseAndHeadShareNoCommit(t *testing.T) {
+	t.Parallel()
+	repo := newForkedRepository(t)
+	left, stdout, _ := pruneForked(t, repo, repo.orphan)
+	if left != "" {
+		t.Errorf("left = %q, want no job left out: base and head share no commit\n%s", left, stdout)
+	}
+	for _, job := range []string{"a", "b"} {
+		if !strings.Contains(stdout, "testimpact: stays in the matrix: "+job+": head does not hold base, and git names no commit that both hold: what the branch changed cannot be told\n") {
+			t.Errorf("the job %s does not stay for the base without a commit in common with the head:\n%s", job, stdout)
+		}
 	}
 }

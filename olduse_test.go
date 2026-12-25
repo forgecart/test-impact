@@ -6,6 +6,7 @@ package testimpact_test
 import (
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1300,5 +1301,64 @@ func TestATestThatAStandInAnsweredForRunsByItsCodeToo(t *testing.T) {
 	}
 	if now == code || !strings.HasSuffix(reason, "its code can come to e2e/db/db_test.go TestSequence, which names the table public.audit") {
 		t.Errorf("TestSequence runs for %q, want it to run for the table that the rows of Seed reach now", reason)
+	}
+}
+
+// Which files the code may open a plan asks for every package with tests, and the code
+// that they share holds the same texts for each. A text is held against every file once
+// for the plan, not once more for each package, else a plan for a migration takes the
+// longer the more packages there are.
+func TestEveryPackageWithTestsAsksOfATextAtOnce(t *testing.T) {
+	t.Parallel()
+	const packages, texts, files = 30, 20, 20
+	names := "package store\n\nvar Names = []string{\n"
+	for i := range texts {
+		names += "\t\"out/report" + strconv.Itoa(i) + ".json\",\n"
+	}
+	old := map[string]string{"libs/p/p.go": "package p\n\nfunc F() int { return 1 }\n", storeFile: names + "}\n"}
+	for i := range files {
+		old["ops/seeds/ask"+strconv.Itoa(i)+".sql"] = "INSERT INTO tasks VALUES (1);\n"
+	}
+	tests, imports, recorded := map[string][]string{}, map[string]testimpact.Package{"libs/p": {}, "libs/store": {}}, []testimpact.Recorded{}
+	for i := range packages {
+		dir, body := "e2e/a"+strconv.Itoa(i), "_ = store.Names"
+		if i == 7 {
+			body = "x := \"ask1\"; _ = \"../../ops/seeds/\" + x + \".sql\""
+		}
+		old[dir+"/a_test.go"] = "package a\n\nimport (\n\t\"testing\"\n\t" + storePath + "\n)\n\nfunc TestOld(t *testing.T) { " + body + " }\n"
+		tests[dir], imports[dir] = []string{"TestOld"}, testimpact.Package{Imports: []string{"libs/p", "libs/store"}}
+		recorded = append(recorded, testimpact.Recorded{Test: testimpact.Test{Package: dir, Name: "TestOld", Passed: true, Millis: 10}, Funcs: []string{"libs/p/p.go#F"}})
+	}
+	updated := maps.Clone(old)
+	updated["libs/p/p.go"], updated[oldMigration] = "package p\n\nfunc F() int { return 2 }\n", touchesTasks
+	m := testimpact.Build("c0", "e2e", nil, recorded, imports)
+	m.Catalog = oldCatalog()
+	plan := selectPlan(t, testimpact.Input{
+		Config: exampleConfig(t), Map: m, Tests: tests, Source: source{old: old, updated: updated},
+		Since: []testimpact.Change{{Path: "libs/p/p.go", Status: 'M'}}, Changes: []testimpact.Change{{Path: oldMigration, Status: 'A'}},
+	})
+	if len(plan.Picks) != 1 || plan.Picks[0].Package != "e2e/a7" || !strings.Contains(plan.Picks[0].Reason, "may open ops/seeds/ask0.sql, "+namesTasks) {
+		t.Errorf("picks %+v, want the test of e2e/a7 alone, which may open the files that name the table", plan.Picks)
+	}
+	if held, most := testimpact.TextsHeld(plan), 2*texts*files; held > most {
+		t.Errorf("%d texts were held against %d files %d times for %d packages with tests, want %d at most", texts, files, held, packages, most)
+	}
+}
+
+// Where a test can come to more than one declaration that uses what a file touches, its
+// reason names the same one in every plan of the change.
+func TestAReasonNamesTheSameCodeInEveryPlan(t *testing.T) {
+	t.Parallel()
+	c := oldUse{files: map[string]string{}}
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		c.files["libs/"+name+"/"+name+".go"] = "package " + name + "\n\n" + readsIt
+		c.imports = append(c.imports, `"`+mp+"libs/"+name+`"`)
+		c.body += "_ = " + name + ".Reads()\n"
+	}
+	for range 10 {
+		plan := selectPlan(t, c.input(t))
+		if len(plan.Picks) != 1 || !strings.Contains(plan.Picks[0].Reason, "libs/a/a.go Reads, "+namesTasks) {
+			t.Fatalf("picks %+v, want TestOld for libs/a/a.go Reads, the first of six", plan.Picks)
+		}
 	}
 }

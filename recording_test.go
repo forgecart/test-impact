@@ -128,9 +128,10 @@ func TestTheCostsOfAMapAreOfTheTestsTheTreeHas(t *testing.T) {
 	m.Tests = append(m.Tests,
 		testimpact.Test{Package: "e2e/x", Name: "TestFailed", Millis: 50, Read: []string{"a", "b"}, Executed: []int{0}},
 		testimpact.Test{Package: "e2e/x", Name: "TestLost", Passed: true, ReadsLost: true, Millis: 60},
+		testimpact.Test{Package: "e2e/x", Name: "TestParent", Passed: true, ChildLost: true, Millis: 65, Executed: []int{0}},
 		testimpact.Test{Package: "e2e/gone", Name: "TestGone", Passed: true, Millis: 70},
 	)
-	got := m.Costs(map[string][]string{"e2e/x": {"TestWide", "TestNear", "TestAlone", "TestFailed", "TestLost", "TestNew"}})
+	got := m.Costs(map[string][]string{"e2e/x": {"TestWide", "TestNear", "TestAlone", "TestFailed", "TestLost", "TestParent", "TestNew"}})
 	want := map[string]testimpact.Cost{
 		// One of its three files it opened itself; the two others it was
 		// only seen to open beside other tests. The map names no function
@@ -140,6 +141,8 @@ func TestTheCostsOfAMapAreOfTheTestsTheTreeHas(t *testing.T) {
 		"e2e/x TestAlone":  {Millis: 100, Reads: 1, Blank: true},
 		"e2e/x TestFailed": {Millis: 50, Reads: 2, Failed: true},
 		"e2e/x TestLost":   {Millis: 60, Failed: true, Blank: true},
+		// Recorded again it lacks the same child, beside others or alone.
+		"e2e/x TestParent": {Millis: 65},
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("costs = %+v, want %+v", got, want)

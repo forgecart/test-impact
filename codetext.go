@@ -728,6 +728,55 @@ type usingFile struct {
 	path, owner, of string
 	typed, db       bool
 	text            codeText
+	// asks counts how often a text was held against it (near, takenBy).
+	asks int
+}
+
+// openable are files, in the order of the tree, each with why it counts, kept so that a
+// text finds those that it may be of (among). It is asked for each text that code may
+// open a file by, for every package with tests, and hardly a text is of a file.
+type openable struct {
+	files []*usingFile
+	why   map[*usingFile]string
+	// under are the places in files of those below each folder, and near those of the
+	// files that a text may be of by a name or its end (usingFile.near), by the text.
+	under map[string][]int
+	near  map[openPath][]int
+}
+
+// newOpenable returns those of the files that why says something of.
+func newOpenable(files []*usingFile, why func(f *usingFile) string) openable {
+	o := openable{why: map[*usingFile]string{}, under: map[string][]int{}, near: map[openPath][]int{}}
+	for _, f := range files {
+		counts := why(f)
+		if counts == "" {
+			continue
+		}
+		for i := range len(f.path) {
+			if f.path[i] == '/' {
+				o.under[f.path[:i]] = append(o.under[f.path[:i]], len(o.files))
+			}
+		}
+		o.files, o.why[f] = append(o.files, f), counts
+	}
+	return o
+}
+
+// among returns the places in files, in their order, of those that the text may be of
+// for code that runs in the directory from: near are those that it may be of wherever
+// code runs, for which it is held against each file once, and under those below the
+// folder that it leads to from there. Of any other file takenBy says that it is not.
+func (o *openable) among(from string, p openPath) (near, under []int) {
+	near, held := o.near[p]
+	if !held {
+		for i, f := range o.files {
+			if f.near(p) {
+				near = append(near, i)
+			}
+		}
+		o.near[p] = near
+	}
+	return near, o.under[path.Join(from, p.text)]
 }
 
 // openPath is a text by which code may open a file, whole or not: a folder above it,
@@ -789,6 +838,14 @@ func newOpenPath(s string) openPath {
 	return p
 }
 
+// near reports whether the text may be of the file for code that runs in some directory,
+// but for one from which the text leads to a folder above the file: by the name of the
+// file, by the end of that, or by its folders.
+func (f *usingFile) near(p openPath) bool {
+	f.asks++
+	return f.db && strings.Contains(p.text, path.Base(f.path)) || p.end != "" && strings.HasSuffix(f.path, p.end) || f.named(p)
+}
+
 // takenBy reports whether the text may be of the file, for code that runs in the
 // directory from. There it is a folder that holds the file, or a pattern or the end
 // of its name, for a file below the folder that stands before that, or for any that
@@ -800,7 +857,8 @@ func newOpenPath(s string) openPath {
 // testdata of another package is opened by a path that names that folder, or leaves one
 // open.
 func (f *usingFile) takenBy(from string, own bool, p openPath) bool {
-	in, lies, end := path.Join(from, p.folder), path.Dir(f.path), path.Base(p.text)
+	f.asks++
+	in, end := path.Join(from, p.folder), path.Base(p.text)
 	switch {
 	case f.db && (strings.Contains(p.text, path.Base(f.path)) || strings.HasSuffix(end, ".sql") && end != ".sql" && !strings.ContainsAny(end, pathOpen)):
 		// By a text that names one of them whole the code opens no other.
@@ -811,10 +869,20 @@ func (f *usingFile) takenBy(from string, own bool, p openPath) bool {
 		return true
 	}
 	data := func(folders string) bool { return strings.Contains("/"+folders+"/", "/testdata/") }
-	switch {
-	case p.names == "" || (f.typed || f.db) && !p.sure, p.base, f.owner != from && data(lies) && !data(p.text) && !p.gap:
+	if (f.typed || f.db) && !p.sure || p.base || f.owner != from && data(path.Dir(f.path)) && !data(p.text) && !p.gap {
 		return false
-	case p.away && (strings.Contains("/"+lies+"/", "/"+p.names+"/") || strings.HasSuffix("/"+p.names, "/"+lies)):
+	}
+	return f.named(p)
+}
+
+// named reports whether the folders that the text names one behind the other are above
+// the file, or the last of them is its name without the end.
+func (f *usingFile) named(p openPath) bool {
+	lies := "/" + path.Dir(f.path)
+	switch {
+	case p.names == "":
+		return false
+	case p.away && (strings.Contains(lies+"/", "/"+p.names+"/") || strings.HasSuffix("/"+p.names, lies)):
 		// A folder above it, or its own behind one above the repository's.
 		return true
 	}

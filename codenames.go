@@ -54,6 +54,9 @@ type codeUnit struct {
 	// the change itself made or changed, or that names or embeds a file of it
 	// (codeIndex.before).
 	setup, test, came, changed bool
+	// applies is set for a function that reads or applies the embedded files of a
+	// database (codeIndex.applies).
+	applies bool
 	// mentions are the names it names, until they are resolved; next is what
 	// they stand for, runs those of them it calls itself and hands those it
 	// hands to code outside the workspace.
@@ -121,6 +124,8 @@ type codeIndex struct {
 	clauses map[string][]string
 	kept    map[string][]byte
 	units   []*codeUnit
+	// opening are the units with a text by which they may open a file.
+	opening []*codeUnit
 	// each, where it is set, is told of every declaration as it is read.
 	each func(f *codeFile, u *codeUnit, node ast.Node)
 	// queries are the typed queries by name, outs the query files of each
@@ -919,7 +924,7 @@ func (f *codeFile) unit(node ast.Node, name string, kind byte) *codeUnit {
 	text := nodeText(f.src, node)
 	u := f.ix.add(f.pkg, &codeUnit{
 		file: f.name, name: name, kind: kind, setup: f.setup, test: strings.HasSuffix(f.name, "_test.go"),
-		came: f.was != nil && !f.was[text], changed: f.before != nil && !f.before[text],
+		came: f.was != nil && !f.was[text], changed: f.before != nil && !f.before[text], applies: f.ix.applies[f.name+"#"+name],
 	})
 	if f.setup {
 		f.ix.kitUnits[f.name+"#"+name] = append(f.ix.kitUnits[f.name+"#"+name], u)
@@ -1547,7 +1552,9 @@ func (ix *codeIndex) link(dir string) map[string]bool {
 	linked := map[string]bool{dir: true}
 	queue := []string{dir}
 	add := func(p *codePkg) {
-		for d := range p.imports {
+		// In their order, so that a plan made again reads the same: which of the units
+		// that a test comes to a reason names hangs on the order they are read in.
+		for _, d := range slices.Sorted(maps.Keys(p.imports)) {
 			if !linked[d] {
 				linked[d] = true
 				queue = append(queue, d)
@@ -1608,6 +1615,9 @@ func (ix *codeIndex) resolve() {
 	clear(ix.kept)
 	ix.named = make([][]*codeUnit, len(ix.units))
 	for _, u := range ix.units {
+		if len(u.text.paths) > 0 {
+			ix.opening = append(ix.opening, u)
+		}
 		slices.SortFunc(u.next, func(a, b *codeUnit) int { return a.id - b.id })
 		u.next = slices.Compact(u.next)
 		for _, v := range u.next {
@@ -1669,6 +1679,12 @@ func (ix *codeIndex) started(dir string) []*codeUnit {
 	return roots
 }
 
+// partOf reports whether the test binary of the package in dir, which links the
+// packages given, holds the unit.
+func (u *codeUnit) partOf(dir string, linked map[string]bool) bool {
+	return linked[u.dir] && (!u.test || u.dir == dir)
+}
+
 // embeds reports whether a unit is a variable that embeds the file.
 func (u *codeUnit) embeds(file string) bool {
 	rel, below := strings.CutPrefix(file, u.dir+"/")
@@ -1689,21 +1705,20 @@ func (ix *codeIndex) reached(dir string, targets map[*codeUnit]string, walled, a
 	linked := ix.link(dir)
 	var queue []*codeUnit
 	add := func(u, target *codeUnit) {
-		if to[u.id] == nil && linked[u.dir] && (!u.test || u.dir == dir) && !(apart && u.setup) {
+		if to[u.id] == nil && u.partOf(dir, linked) && !(apart && u.setup) {
 			to[u.id] = target
 			queue = append(queue, u)
 		}
 	}
-	for _, u := range ix.units {
+	for _, u := range slices.SortedFunc(maps.Keys(targets), func(a, b *codeUnit) int { return a.id - b.id }) {
 		if targets[u] != "" && !(walled && u.setup) {
 			add(u, u)
 		}
 	}
 	for i := 0; i < len(queue); i++ {
 		u := queue[i]
-		applies := ix.applies[u.file+"#"+u.name]
 		for _, by := range ix.named[u.id] {
-			if !applies || !by.setup {
+			if !u.applies || !by.setup {
 				add(by, to[u.id])
 			}
 		}
