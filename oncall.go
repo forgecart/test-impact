@@ -209,9 +209,12 @@ func (s *selection) pickLookers(r Registry, into, tag string) bool {
 	return reached
 }
 
-// handsOut reports whether a function has a result that is no error, or takes
-// what it could hand something on by: anything but a context and values of the
-// basic types. One that the tree under test does not declare may.
+// handsOut reports whether a function may hand what it reads to a caller in
+// another package: it has a result that is no error, or takes what it could hand
+// something on by, anything but a context and values of the basic types. What a
+// method of a type that is not exported takes does not count: another package
+// calls it through an interface, as every other type's that has one of the
+// name. A function that the tree under test does not declare may.
 func (s *selection) handsOut(file, fn string) bool {
 	parsed, err := parser.ParseFile(token.NewFileSet(), "", s.in.Source.New(file), parser.SkipObjectResolution)
 	if err != nil {
@@ -228,7 +231,7 @@ func (s *selection) handsOut(file, fn string) bool {
 	return of.Results != nil && slices.ContainsFunc(of.Results.List, func(result *ast.Field) bool {
 		name, ok := result.Type.(*ast.Ident)
 		return !ok || name.Name != "error"
-	}) || slices.ContainsFunc(of.Params.List, func(param *ast.Field) bool {
+	}) || ast.IsExported(fn) && slices.ContainsFunc(of.Params.List, func(param *ast.Field) bool {
 		return !basicType(param.Type) && types.ExprString(param.Type) != "context.Context"
 	})
 }

@@ -470,8 +470,10 @@ func ownTests(t *testing.T, more map[string]string) testimpact.Input {
 	t.Helper()
 	const check = "libs/desk/serve.go#Check"
 	open := commandOpen
-	if strings.Contains(more[commandFile], "func (Desk) Open()") {
-		open = commandFile + "#Desk.Open"
+	for _, receiver := range []string{"Desk", "table"} {
+		if strings.Contains(more[commandFile], "func ("+receiver+") Open(") {
+			open = commandFile + "#" + receiver + ".Open"
+		}
 	}
 	served := []string{commandAll, open, check, "libs/desk/serve.go#Serve"}
 	m := testimpact.Build("c0", "libs", nil, []testimpact.Recorded{
@@ -532,9 +534,13 @@ func TestATestWhoseOwnCodeLooksAtTheEntriesIsReached(t *testing.T) {
 	shop := func(desk, open string) map[string]string {
 		return map[string]string{"libs/shop/shop_test.go": "package shop_test\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t" + desk + "\"example.com/repo/libs/desk\"\n)\n\nfunc opened() { " + open + " }\n\nfunc TestCheck(t *testing.T) {}\n\nfunc TestOpen(t *testing.T) { opened() }\n\nfunc TestSell(t *testing.T) { os.Exit(0) }\n\nfunc TestShow(t *testing.T) {}\n"}
 	}
-	method := shop("_ ", "desked().Open()")
-	method[commandFile] = strings.NewReplacer("func Open() (", "type Desk struct{}\n\nfunc (Desk) Open() (").Replace(deskSource)
-	method["libs/desk/serve.go"] = strings.NewReplacer("CHECK", ") error", "Open()", "Desk{}.Open()").Replace(serve)
+	// method makes the reader Open one of a type, with the results given.
+	method := func(of, results string) map[string]string {
+		files := shop("_ ", "desked().Open(nil)")
+		files[commandFile] = strings.NewReplacer("func Open() (map[string]Command, error)", "type "+of+" struct{}\n\nfunc ("+of+") Open(each func(Command)) "+results, "nil, fmt", "fmt", "return table, nil", "return nil").Replace(deskSource)
+		files["libs/desk/serve.go"] = "package desk\n\nfunc Check() error { return nil }\n\nfunc Serve(name string) int {\n\t" + of + "{}.Open(nil)\n\treturn 0\n}\n"
+		return files
+	}
 	for _, c := range []struct {
 		name    string
 		more    map[string]string
@@ -549,7 +555,9 @@ func TestATestWhoseOwnCodeLooksAtTheEntriesIsReached(t *testing.T) {
 		{"a function of the name in another package", shop("", "os.Open(\"a\")"), nil, but("libs/shop TestOpen"), nil},
 		{"a function by the name its package is imported under", shop("board ", "board.Open()"), nil, but(""), map[string]string{"libs/shop TestOpen": names("Open")}},
 		{"a function of a package whose names are the file's own", shop(". ", "Open()"), nil, but(""), map[string]string{"libs/shop TestOpen": names("Open")}},
-		{"a method of the name, on a value that another function returned", method, nil, but(""), map[string]string{"libs/shop TestOpen": names("Open")}},
+		{"a method that hands on what it reads, on a value that another function returned", method("Desk", "error"), nil, but(""), map[string]string{"libs/shop TestOpen": names("Open")}},
+		{"a method of a type that is not exported, by an interface", method("table", "error"), nil, but("libs/shop TestOpen"), nil},
+		{"one that returns what it reads", method("table", "(count int, err error)"), nil, but(""), map[string]string{"libs/shop TestOpen": names("Open")}},
 		{
 			"an enumerator that a test file declares", map[string]string{"libs/desk/list_test.go": "package desk\n\nimport \"testing\"\n\nfunc listed() []string { return read() }\n\nfunc read() []string { return nil }\n\nfunc TestTotal(t *testing.T) { listed() }\n"},
 			func(r *testimpact.Registry) { r.Enumerators = append(r.Enumerators, "libs/desk/list_test.go#read") },
