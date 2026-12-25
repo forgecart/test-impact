@@ -259,7 +259,9 @@ func TestAChangeOfWhatABinaryStartsAndInWhichOrderPicksItsTests(t *testing.T) {
 // come and go at once, a plan that picks no test leaves every package that acts
 // at start in it, and all of them in their order. The plan is held against the
 // linker's own schedule (linkGraph), over binaries made at random: of those whose
-// schedule the change alters it lets none pass, and of the others nine in ten.
+// schedule the change alters it lets none pass, and of the others nine in ten. In
+// half of them landings came before the change, some packages are generated code
+// that the plan reads in the map alone, and an import may link a package anew.
 func TestAQuietChangeOfImportsAndValuesLeavesTheLinkersScheduleAsItWas(t *testing.T) {
 	t.Parallel()
 	const enough = 150
@@ -270,14 +272,25 @@ func TestAQuietChangeOfImportsAndValuesLeavesTheLinkersScheduleAsItWas(t *testin
 		}
 		w := randomWorkspace(rand.New(rand.NewPCG(seed, 31)))
 		old, was := w.files(), w.started()
-		linked := w.graph().links("main")
-		for range 1 + w.rnd.IntN(3) {
-			w.mutate(linked)
+		linked, base, recorded, landed := w.graph().links("main"), old, was, 0
+		if w.chance(50) {
+			for range 1 + w.rnd.IntN(2) {
+				w.mutate()
+			}
+			base, was, landed = w.files(), w.started(), len(w.did)
 		}
-		if len(w.did) == 0 {
+		for range 1 + w.rnd.IntN(3) {
+			w.mutate()
+		}
+		if len(w.did) == landed {
 			continue
 		}
 		updated, is := w.files(), w.started()
+		// What takes back all that landed is held against the map's commit, where the
+		// tests passed as they are again (takenback.go).
+		if !slices.ContainsFunc(differing(old, base, old), func(c testimpact.Change) bool { return old[c.Path] != updated[c.Path] }) && slices.Equal(recorded, is) {
+			was = recorded
+		}
 		if slices.Equal(was, is) {
 			if kept == enough {
 				continue
@@ -292,17 +305,20 @@ func TestAQuietChangeOfImportsAndValuesLeavesTheLinkersScheduleAsItWas(t *testin
 		delete(linked, "main")
 		m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{passedTest("e2e/shop", "TestShop", 10, nil)}, importersIn(old))
 		m.SetLinked(map[string][]string{"e2e/shop": slices.Sorted(maps.Keys(linked))})
-		var changes []testimpact.Change
-		for _, c := range changesBetween(old, updated) {
-			if !strings.HasPrefix(c.Path, "/") {
-				changes = append(changes, c)
-			}
+		cfg := fixtureConfig(t)
+		cfg.Generated.Dirs = []string{"gen"}
+		recordBuilds(cfg, m, old)
+		// The packages outside the workspace differ in no tree.
+		between := func(from, to map[string]string) []testimpact.Change {
+			return slices.DeleteFunc(differing(from, to, old), func(c testimpact.Change) bool { return strings.HasPrefix(c.Path, "/") })
 		}
-		plan := besideNew(t, testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: testsOf(m), Source: beyond{source{old: old, updated: updated}}, Changes: changes})
+		in := testimpact.Input{Config: cfg, Map: m, Tests: testsOf(m), Changes: between(base, updated), Since: between(old, base)}
+		in.Source = landedBeyond{beyond{source{old: withoutMade(cfg, old), updated: withoutMade(cfg, updated)}}, withoutMade(cfg, base)}
+		plan := besideNew(t, in)
 		switch {
 		case len(plan.Picks) > 0:
 		case !slices.Equal(was, is):
-			t.Fatalf("seed %d: the change %v is let pass, and the packages that act start as %q before and as %q after", seed, w.did, was, is)
+			t.Fatalf("seed %d: the change %v is let pass, after the landings %v, and the packages that act start as %q before and as %q after", seed, w.did[landed:], w.did[:landed], was, is)
 		default:
 			quiet++
 		}
@@ -312,6 +328,14 @@ func TestAQuietChangeOfImportsAndValuesLeavesTheLinkersScheduleAsItWas(t *testin
 	}
 	t.Logf("the plan lets %d of %d changes pass that alter no schedule", quiet, kept)
 }
+
+// landedBeyond is beyond that reads the change's base too.
+type landedBeyond struct {
+	beyond
+	base map[string]string
+}
+
+func (s landedBeyond) Base(file string) []byte { return content(s.base, file) }
 
 // workspace is a binary made at random: the packages of the workspace, each a
 // directory, in an order in which each may import those before it, with what
@@ -332,6 +356,10 @@ type workspace struct {
 	did []string
 }
 
+// generatedDir reports whether a package of a workspace made at random is
+// generated code.
+func generatedDir(dir string) bool { return strings.Contains(dir, "/gen/") }
+
 func (w *workspace) chance(percent int) bool { return w.rnd.IntN(100) < percent }
 
 func (w *workspace) some(of []string, percent int) []string {
@@ -351,7 +379,7 @@ func randomWorkspace(rnd *rand.Rand) *workspace {
 		"go/ast": {"strings"}, "text/tabwriter": {"fmt"}, "testing/internal/testdeps": {"go/ast", "text/tabwriter"},
 		"html": {"strings"}, "archive/tar": {"strings"}, "text/template": {"fmt", "html"}, "example.org/z": {"html"}, "example.org/a": nil,
 	}, starts: map[string]bool{"os": true, "strings": w.chance(50), "testing": true, "go/ast": w.chance(50), "html": w.chance(50), "archive/tar": w.chance(50), "text/tabwriter": w.chance(50), "example.org/z": w.chance(50), "example.org/a": w.chance(50)}}
-	w.dirs = []string{"apps/a", "libs/b", "libs/c-d", "libs/c", "libs/m", "libs/x", "tools/t"}
+	w.dirs = []string{"apps/a", "apps/gen/k", "libs/b", "libs/c-d", "libs/c", "libs/gen/f", "libs/m", "libs/x", "tools/t"}
 	rnd.Shuffle(len(w.dirs), func(i, j int) { w.dirs[i], w.dirs[j] = w.dirs[j], w.dirs[i] })
 	std := []string{"archive/tar", "errors", "example.org/a", "example.org/z", "fmt", "html", "strings", "text/template"}
 	for i, dir := range w.dirs {
@@ -360,13 +388,13 @@ func randomWorkspace(rnd *rand.Rand) *workspace {
 		}
 		w.imports[dir] = append(w.imports[dir], w.some(std, 10)...)
 		switch {
-		case w.chance(30):
+		case generatedDir(dir) && w.chance(80), !generatedDir(dir) && w.chance(30):
 			w.acts[dir] = "func init() { println() }\n"
 		case w.chance(20):
 			w.acts[dir] = "var noted int\n\nfunc init() { noted = 1 }\n"
 		case w.chance(10):
 			w.acts[dir] = "func init() {\n\tif on {\n\t\tprintln()\n\t}\n}\n\nvar on bool\n"
-		case w.chance(40):
+		case w.chance(40) && !generatedDir(dir):
 			w.made[dir] = true
 		}
 	}
@@ -437,11 +465,13 @@ func (w *workspace) files() map[string]string {
 }
 
 // mutate has a package that the binary linked gain an import of another that it
-// did, or lose one, or gain or lose a value that is made at start.
-func (w *workspace) mutate(linked map[string]bool) {
+// may not have linked, or lose one, or gain or lose a value that is made at start.
+// Generated code changes with its source alone, and none does here.
+func (w *workspace) mutate() {
+	linked := w.graph().links("main")
 	var held []int
 	for i, dir := range w.dirs {
-		if linked[mp+dir] {
+		if linked[mp+dir] && !generatedDir(dir) {
 			held = append(held, i)
 		}
 	}
@@ -457,7 +487,7 @@ func (w *workspace) mutate(linked map[string]bool) {
 			may = append(may, mp+below)
 		}
 		may = append(may, "errors", "strings", "html", "archive/tar", "example.org/a", "example.org/z")
-		may = slices.DeleteFunc(may, func(p string) bool { return !linked[p] || slices.Contains(w.imports[dir], p) })
+		may = slices.DeleteFunc(may, func(p string) bool { return !linked[p] && w.chance(50) || slices.Contains(w.imports[dir], p) })
 		if len(may) > 0 {
 			gained := may[w.rnd.IntN(len(may))]
 			w.imports[dir] = append(slices.Clone(w.imports[dir]), gained)
@@ -530,8 +560,9 @@ func TestAnImportThatLandedMovesThePackagesOfTheChangeThatTakesItBackAlone(t *te
 }
 
 // A map that lists nothing of what a binary links is asked by what its packages
-// import; and one of before a landing that brought the binary a package cannot
-// say what waits for the importer.
+// import; and one of before a landing that may have moved the versions of modules
+// cannot say what waits for the importer. What a landing had a package import the
+// tree says.
 func TestAnImportBetweenLinkedPackagesIsJudgedByWhatTheMapSays(t *testing.T) {
 	t.Parallel()
 	quiet := map[string]string{"libs/a/a.go": "package a\n"}
@@ -541,27 +572,31 @@ func TestAnImportBetweenLinkedPackagesIsJudgedByWhatTheMapSays(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		user string
-		// unlisted strips the lists from the map; lands has a landing bring the
-		// binary a package that the map does not list.
-		unlisted, lands bool
-		why             string
+		// unlisted strips the lists from the map; lands is a file that a landing wrote,
+		// and brings what it says.
+		unlisted      bool
+		lands, brings string
+		why           string
 	}{
 		{name: "nothing that waits for the importer acts", user: user},
 		{name: "a package that waits for both acts, after both in any case", user: user + "\nfunc init() { println() }\n"},
 		{name: "nothing acts, by a map without lists", user: user, unlisted: true},
 		{name: "a package that waits for it acts, by a map without lists", user: user + "\nfunc init() { println() }\n", unlisted: true, why: "libs/user starts later, and libs/user/u.go has an init function"},
-		{name: "a landing brought a package", user: user, lands: true, why: "the map does not say what the test binary of e2e/a links since a landing after the map's commit changed the import of " + mp + "libs/apart in libs/user/more.go"},
+		{name: "a landing brought a package", user: user, lands: "libs/user/more.go", brings: "package user\n\nimport _ \"example.com/repo/libs/apart\"\n"},
+		{name: "a landing changed the versions of modules", user: user, lands: "e2e/go.mod", brings: "module example.com/repo/e2e\n", why: "the map does not say what the test binary of e2e/a links since a landing after the map's commit changed e2e/go.mod"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			old := notingTree(quiet, uses, map[string]string{"libs/user/u.go": c.user, "libs/user/more.go": "package user\n"})
 			updated := treeWith(old, gains)
-			if c.lands {
-				updated["libs/user/more.go"] = "package user\n\nimport _ \"example.com/repo/libs/apart\"\n"
+			if c.lands != "" {
+				updated[c.lands] = c.brings
 			}
 			in := notingInput(t, old, updated)
-			if c.lands {
-				in.Changes, in.Since = in.Changes[:1], in.Changes[1:]
+			if c.lands != "" {
+				landed := func(change testimpact.Change) bool { return change.Path == c.lands }
+				in.Since = slices.DeleteFunc(slices.Clone(in.Changes), func(change testimpact.Change) bool { return !landed(change) })
+				in.Changes = slices.DeleteFunc(in.Changes, landed)
 			}
 			if c.unlisted {
 				in.Map.Paths, in.Map.Linked = nil, nil

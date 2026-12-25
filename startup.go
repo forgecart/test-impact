@@ -33,10 +33,12 @@ import (
 // the tree under test does not hold; or
 // when the new package can make the packages that were there start in
 // another order (orderKept), or another edge out of the importer that
-// differs from the map's commit can (edgeRule). Closures of more than one
-// package of the workspace stay broad for now. A package outside it is judged
-// by its source, with all it brings, and the order by what starts later for it
-// (outside.go). Of the initialisers that run code, one that makes its value
+// differs from the map's commit can (edgeRule), unless the order itself can be
+// worked out and those that act start in it as they did (inOrder, schedule.go).
+// Where it links more than one package anew, each is asked what it does at start.
+// A package outside the workspace is judged by its source, with all it brings,
+// and the order by what starts later for it (outside.go). Of the initialisers
+// that run code, one that makes its value
 // by the listed calls of a pure one (besideListed) picks at most the
 // cheapest test of the binary: it acts on nothing else, and where it may
 // fail it fails alike in every test.
@@ -91,7 +93,7 @@ type startState struct {
 	// (countedIn).
 	counted, g0 map[string][]countedFile
 	// closures are the judgements of what a first-time import links anew
-	// into one binary, by "<binary's package> <imported path>".
+	// into one binary, by "<tree> <binary's package> <imported path>".
 	closures map[string]closureJudgement
 	// deps are the walks from a package on G0, by "<start> <importer>
 	// <skipped> <file not counted>".
@@ -146,19 +148,41 @@ type startState struct {
 	// path (countedOnce).
 	places   map[string]startPlace
 	versions map[string][]countedVersion
-	// atHand are the test binaries whose packages outside the workspace were
-	// asked for all at once (outsideAtHand).
-	atHand map[string]bool
+	// gathered are the test binaries whose packages outside the workspace were
+	// asked for all at once, and asked those packages, by import path
+	// (outsideAtHand). atHand says of each that was asked for by itself whether
+	// the source has it (packageAt), hasGo of a directory whether the tree under
+	// test has a Go file there (hasGo), and keys are the names by which the linker
+	// orders the packages (keyOf), by import path too.
+	gathered, asked map[string]bool
+	atHand, hasGo   map[string]bool
+	keys            map[string]string
 	// builds are the ways in which the tests may be built (testBuilds). starters
 	// are the packages of the test binaries as their order asks for them
-	// (starterOf), laid the names a package declares, by "<tree> <directory>"
+	// (starterOf), and starts what a tree holds of each, by "<tree> <import path>"
+	// (startOf); laid the names a package declares, by "<tree> <directory>"
 	// (laidIn), acting what a package does at start (actsAtStart), and orders what
 	// the order of a binary tells, by "<tree> <binary's package>" (inOrder).
 	builds   []testBuild
 	starters map[starterKey]*starter
+	starts   map[string]startAt
 	laid     map[string]*laidNames
 	acting   map[starterKey]startAct
 	orders   map[string]startsTold
+	// remade are the generated packages that may import something else than the
+	// map says, nil until one is asked about (remade).
+	remade *remadeCode
+	// modulesLanded says whether a landing since the map's commit may have moved
+	// what the tests are built from (listTold), nil until it is asked for.
+	// landings are what the landings did to the imports of the packages
+	// (landedImporters), nil until then too, bases how the binary of each test
+	// package at the change's base differs from the one that the map lists, and
+	// brought the tests whose binary links a package since a landing alone, by the
+	// package's directory (baseLinks, linkersOf).
+	modulesLanded *bool
+	landings      *landedImporters
+	bases         map[string]*baseLinks
+	brought       map[string][]int
 	// refused says why the setting of a registry whose entries act on call
 	// does not hold, by "<package> <variable>" (refusedOnCall). By directory,
 	// entries are what a package linked anew registers (entriesOf), files the Go
@@ -174,8 +198,9 @@ func newStartState() *startState {
 		facts: map[string]*startFacts{}, counted: map[string][]countedFile{}, g0: map[string][]countedFile{},
 		closures: map[string]closureJudgement{}, deps: map[string]depWalk{}, kept: map[string]string{},
 		deltas: map[string]importerDelta{}, edges: map[string]string{}, was: map[string][]countedFile{}, walks: map[string]map[string]bool{}, joined: map[string]string{}, failing: map[string]map[string]string{}, moved: map[string]string{}, modules: map[string]string{},
-		former: map[string]*startFacts{}, steady: map[string]steadyFiles{}, surely: map[string]startWalk{}, places: map[string]startPlace{}, versions: map[string][]countedVersion{}, atHand: map[string]bool{},
-		starters: map[starterKey]*starter{}, laid: map[string]*laidNames{}, acting: map[starterKey]startAct{}, orders: map[string]startsTold{},
+		former: map[string]*startFacts{}, steady: map[string]steadyFiles{}, surely: map[string]startWalk{}, places: map[string]startPlace{}, versions: map[string][]countedVersion{},
+		gathered: map[string]bool{}, asked: map[string]bool{}, atHand: map[string]bool{}, hasGo: map[string]bool{}, keys: map[string]string{}, bases: map[string]*baseLinks{},
+		starters: map[starterKey]*starter{}, starts: map[string]startAt{}, laid: map[string]*laidNames{}, acting: map[starterKey]startAct{}, orders: map[string]startsTold{},
 		refused: map[string]string{}, entries: map[string]entries{}, files: map[string][]parsedFile{}, code: map[string]*entryCode{},
 	}
 }
@@ -305,12 +330,12 @@ func (s *selection) newImport(file, imported string) bool {
 	var into []Registry
 	keeper := ""
 	inner, _ := s.in.Config.PackageDir(imported)
-	for _, at := range s.ix.linkers[dir] {
+	for _, at := range s.linkersOf(dir) {
 		binary := s.in.Map.Tests[at].Package
 		binaries[binary] = true
 		// A binary that links the imported package already runs its
 		// initialisation; one the map cannot answer for runs.
-		links, known := s.ix.links(at, imported)
+		links, known := s.linksBefore(at, imported)
 		if links && known {
 			continue
 		}
@@ -494,52 +519,68 @@ func (s *selection) failsBy(dir string) map[string]string {
 // firstLink judges what a first-time import of a package links anew into the
 // binary of the test at place at: why that may act at start, "" when it does
 // not, and then the package that keeps the order the packages start in
-// (orderKept), "" for a package outside the workspace (firstOutside).
+// (orderKept), "" where the order itself tells that what acts keeps its place
+// (inOrder), and for a package outside the workspace (firstOutside).
+//
+// Where no package keeps the order, or another import that the change brought
+// may move the importer (edgeRule), that is asked of the order itself. It says
+// nothing of an import that went (lostEdge): a package that the binary may no
+// longer link does nothing at start any more.
 func (s *selection) firstLink(at int, file, importPath string) (why, keeper string) {
 	closure := s.newlyLinked(at, importPath)
 	if closure.why != "" {
 		return closure.why, ""
 	}
-	importer := path.Dir(file)
+	importer, binary := path.Dir(file), s.in.Map.Tests[at].Package
 	imported, ok := s.in.Config.PackageDir(importPath)
 	if !ok {
-		return s.firstOutside(importer, s.in.Map.Tests[at].Package, closure.members), ""
+		return s.firstOutside(importer, binary, closure.members), ""
 	}
-	if len(closure.members) > 1 {
-		return "it links more than one package anew", ""
+	keeper, moves := s.linkMoves(importer, imported, closure.members)
+	if moves == "" {
+		return "", keeper
+	}
+	if why := s.inOrder(binary, later, func() string { return moves }); why != "" {
+		return why, ""
+	}
+	if why := s.lostEdge(importer); why != "" {
+		return why, ""
+	}
+	return s.modulesTold(binary, closure.members), ""
+}
+
+// linkMoves says why the packages of a binary may start in another order for a
+// first-time import of the package in dir imported by the one in dir importer,
+// which links members anew, as far as no order is worked out: "" where the
+// package keeper keeps it (orderKept), and no other import of the importer
+// changes it (edgeRule).
+func (s *selection) linkMoves(importer, imported string, members []string) (keeper, why string) {
+	if len(members) > 1 {
+		return "", "it links more than one package anew"
 	}
 	keeper, kept := s.orderKept(importer, imported)
 	switch value := s.importerDelta(importer).value; {
 	case kept:
+		return keeper, s.edgeRule(importer, imported)
 	case value != "" && s.startFacts(imported).placeless():
-		return "the packages may start in another order: " + importer + " may get its place in it, or lose it, for " + value + " changes the value of a variable, which may have to be made at start", ""
-	default:
-		return "the packages may start in another order: no package that " + importer + " waits for starts after " + imported + " in the linker's order and waits for every import of it", ""
+		return "", moved + importer + " may get its place in it, or lose it, for " + value + " changes the value of a variable, which may have to be made at start"
 	}
-	if why := s.edgeRule(importer, imported); why != "" {
-		return why, ""
-	}
-	return "", keeper
+	return "", moved + "no package that " + importer + " waits for starts after " + imported + " in the linker's order and waits for every import of it"
 }
 
 // newlyLinked judges what a first-time import of a package links anew into
-// the binary of the test at place at (linkedAnew), by what does nothing at
-// start (startFacts.why). Of a package of the workspace the walk ends at the
-// second one: firstLink judges no closure of more.
+// the binary of the test at place at (linkedAnew), each package of it by what
+// does nothing at start (startFacts.why).
 func (s *selection) newlyLinked(at int, imported string) closureJudgement {
-	key := s.in.Map.Tests[at].Package + " " + imported
+	key := strings.Join([]string{s.treeName(true), s.in.Map.Tests[at].Package, imported}, " ")
 	if judged, ok := s.start.closures[key]; ok {
 		return judged
 	}
 	links := func(importPath string) bool {
-		links, known := s.ix.links(at, importPath)
+		links, known := s.linksBefore(at, importPath)
 		return links && known
 	}
-	most := 2
-	if _, ok := s.in.Config.PackageDir(imported); !ok {
-		most = 0
-	}
-	judged := s.linkedAnew(links, imported, most, func(facts *startFacts) string { return facts.why })
+	judged := s.linkedAnew(links, imported, func(facts *startFacts) string { return facts.why })
 	s.start.closures[key] = judged
 	return judged
 }
@@ -550,10 +591,10 @@ func (s *selection) newlyLinked(at int, imported string) closureJudgement {
 // every build followed, and of a package outside the workspace those of the
 // tests' own. The closure may act at start (why) when the source of a package
 // of it is not at hand (packageAt) or does something at start by acts; the
-// walk ends there, and at the package that makes most of them, 0 for no end.
-func (s *selection) linkedAnew(links func(importPath string) bool, imported string, most int, acts func(*startFacts) string) closureJudgement {
+// walk ends there.
+func (s *selection) linkedAnew(links func(importPath string) bool, imported string, acts func(*startFacts) string) closureJudgement {
 	var judged closureJudgement
-	seen := map[string]bool{imported: true}
+	seen := map[string]bool{imported: true, "unsafe": true}
 	for queue := []string{imported}; len(queue) > 0; queue = queue[1:] {
 		inner, ok := s.packageAt(queue[0])
 		if !ok {
@@ -562,7 +603,7 @@ func (s *selection) linkedAnew(links func(importPath string) bool, imported stri
 		}
 		judged.members = append(judged.members, inner)
 		facts := s.startFacts(inner)
-		if judged.why = acts(facts); judged.why != "" || len(judged.members) == most {
+		if judged.why = acts(facts); judged.why != "" {
 			break
 		}
 		for _, next := range facts.imports {
@@ -611,7 +652,7 @@ func (s *selection) testImport(dir, importPath string, external bool) closureJud
 	if unknown != "" {
 		return closureJudgement{why: unknown}
 	}
-	judged := s.linkedAnew(func(importPath string) bool { return linked[importPath] }, importPath, 0, func(facts *startFacts) string { return facts.acts })
+	judged := s.linkedAnew(func(importPath string) bool { return linked[importPath] }, importPath, func(facts *startFacts) string { return facts.acts })
 	switch {
 	case judged.why != "":
 	case !slices.ContainsFunc(judged.members, outsidePath):
@@ -1362,6 +1403,10 @@ func (s *selection) keeper(importer, imported string) string {
 // already, or one whose edge keeps the order (orderKept). An import a file
 // lost must be one importer still waits for on G0, so that it starts no
 // earlier and no binary stops linking the package. "" when every edge is so.
+//
+// What it says of the imports that came is about the order alone: where that can
+// be worked out (inOrder), firstLink takes no more from here than what went
+// (lostEdge).
 //
 // Every edge counts, not only those of the file judged: a pick of every
 // linker for that file, as before, would have run the tests of every other.

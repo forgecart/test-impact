@@ -42,11 +42,23 @@ import (
 // and what is in doubt can only have started sooner. So the order is told where
 // nothing in doubt acts at start.
 //
-// It is not told, and movers judges the change, where the source of the tree
-// does not show what a package imports (generated code, a file that does not
-// parse, a source that reads nothing outside the workspace), nor where the map
-// does not say what the binary links: it has no list, or that of another
-// program, or a landing brought the binary a package since.
+// It is not told, and movers judges the change, where nothing shows what a
+// package imports: a file does not parse, the source reads nothing outside the
+// workspace or has a package of another module not at hand, or the package is
+// generated code of which the map does not say it (generatedStarter). Nor is it
+// where the map does not say what the binary links: it has no list, or that of
+// another program, or a landing since may have moved the versions of modules
+// (decidesLinks). What a landing had a package import is read in the tree
+// (linkedIn).
+//
+// The map names the packages of the standard library that the Go of the
+// recording linked. The Go at hand, which builds the tests that a plan picks,
+// may be another release that has none of one of them: that one is left out in
+// both trees (otherRelease), and what the others import is read there as it is.
+//
+// A workspace has many test binaries that link mostly the same packages. So
+// what a tree holds of a package is looked up and read once, whatever the number
+// of binaries that link it (startOf, packageAt).
 //
 // What the runtime waits for starts before everything else, by a list of its
 // own, so that none of it changes places with another package.
@@ -67,34 +79,40 @@ type testBuild struct {
 	cgo  bool
 }
 
+// testBuilds returns the ways in which the tests may be built (Config.testBuilds),
+// worked out once for the plan.
+func (s *selection) testBuilds() []testBuild {
+	if s.start.builds == nil {
+		s.start.builds = s.in.Config.testBuilds()
+	}
+	return s.start.builds
+}
+
 // testBuilds returns the ways in which the tests may be built for the system
 // they run on: each pass, with the race detector and without it, and with cgo
 // and without it where the config does not say (OutsideSource).
-func (s *selection) testBuilds() []testBuild {
-	if s.start.builds != nil {
-		return s.start.builds
-	}
-	cfg := s.in.Config
-	plain, passes := cfg.Build.Tags, [][]string{nil}
-	if cfg.variant != "" {
+func (c *Config) testBuilds() []testBuild {
+	plain, passes := c.Build.Tags, [][]string{nil}
+	if c.variant != "" {
 		// Build.Tags hold that variant's too.
-		plain = cfg.plain
+		plain = c.plain
 	}
-	for _, v := range cfg.Variants {
+	for _, v := range c.Variants {
 		passes = append(passes, v.Tags)
 	}
 	cgo := []bool{false, true}
-	if cfg.Build.Constraints == ConstraintsGate {
-		cgo = []bool{cfg.Build.Cgo}
+	if c.Build.Constraints == ConstraintsGate {
+		cgo = []bool{c.Build.Cgo}
 	}
+	var builds []testBuild
 	for _, pass := range passes {
 		for _, race := range [][]string{nil, {"race"}} {
 			for _, on := range cgo {
-				s.start.builds = append(s.start.builds, testBuild{tags: slices.Concat(plain, pass, race), cgo: on})
+				builds = append(builds, testBuild{tags: slices.Concat(plain, pass, race), cgo: on})
 			}
 		}
 	}
-	return s.start.builds
+	return builds
 }
 
 // testPart says which files of a directory make a package of a test binary: the
@@ -159,7 +177,7 @@ func (s *selection) starterOf(dir string, part testPart, old bool) *starter {
 func (s *selection) readStarter(key starterKey, old bool) *starter {
 	p := &starter{starterKey: key, old: old, builds: []*builtStarter{{}}}
 	if s.in.Config.GeneratedDir(key.dir) {
-		p.why = key.dir + " is generated code, which the tree does not hold"
+		s.generatedStarter(p)
 		return p
 	}
 	var files []string
@@ -601,15 +619,82 @@ type linkedPackages struct {
 	packages map[string]*starter
 	why      string
 	// broken are the builds, by their places in testBuilds, that no pass of the
-	// tests was recorded in: a package of the workspace imports in one what the
-	// binary does not link.
+	// tests was recorded in: a package that the binary linked then, and that no
+	// landing touched, imports in one what the binary did not link.
 	broken []bool
+}
+
+// startAt is what a tree holds of a package that test binaries link, whichever
+// binary it is: the starter, or why that cannot be told; neither where the tree
+// has none of the package, so that no build links it.
+type startAt struct {
+	*starter
+	why string
+}
+
+// startOf returns the startAt of the package at an import path, in the tree
+// before the change where old is set. What the test files of a package make of
+// it is for its own binary to ask (linkedIn).
+func (s *selection) startOf(importPath string, old bool) startAt {
+	key := s.treeName(old) + " " + importPath
+	at, ok := s.start.starts[key]
+	if !ok {
+		at = s.readStartOf(importPath, old)
+		s.start.starts[key] = at
+	}
+	return at
+}
+
+// readStartOf is startOf's reading.
+func (s *selection) readStartOf(importPath string, old bool) startAt {
+	dir, ok := s.packageAt(importPath)
+	// A build without cgo makes nothing of runtime/cgo, so that a source which
+	// also has one with it cannot tell what that package links in each. The files
+	// say what it imports.
+	if !ok && (dir == "" || !s.hasGo(dir)) {
+		if s.otherRelease(importPath) {
+			return startAt{}
+		}
+		return startAt{why: "what " + importPath + " imports cannot be told"}
+	}
+	p := s.starterOf(dir, ownFiles, old)
+	switch {
+	case p.why != "":
+		return startAt{why: p.why}
+	case p.held():
+		return startAt{starter: p}
+	case s.goChanged(dir) || s.otherRelease(importPath):
+		return startAt{}
+	}
+	return startAt{why: dir + " has no Go file in the tree"}
+}
+
+// otherRelease reports whether a package that is not at hand is one of the
+// standard library that the Go at hand does not have: that Go answers for the
+// testing package, which waits for most of its library.
+func (s *selection) otherRelease(importPath string) bool {
+	if _, ok := s.in.Config.PackageDir(importPath); ok || domain(importPath) {
+		return false
+	}
+	dir, ok := s.packageAt("testing")
+	return ok && s.hasGo(dir)
+}
+
+// held reports whether some build has a file of the package.
+func (p *starter) held() bool {
+	return slices.ContainsFunc(p.builds, func(b *builtStarter) bool { return len(b.files) > 0 })
 }
 
 // linkedIn returns the packages that the test binary of the package binary
 // links in the tree before the change or, where was holds those, in the one
 // after it: what the map lists, and what these import. What the binary links no
 // more does no harm there, for nothing in it waits for that.
+//
+// Before the change a package may import what the list does not hold. A landing
+// since the map's commit had it do so where it changed a Go file of the package,
+// or where the package is not on the list itself, for a landing brought it. The
+// binary then links what it imports. Any other package does so in a build that
+// nobody recorded (broken).
 func (s *selection) linkedIn(binary string, was *linkedPackages) linkedPackages {
 	own, listed, old := s.in.Config.ImportPath(binary), s.ix.linked[binary], was == nil
 	out := linkedPackages{packages: map[string]*starter{}, broken: make([]bool, len(s.testBuilds()))}
@@ -627,39 +712,36 @@ func (s *selection) linkedIn(binary string, was *linkedPackages) linkedPackages 
 			continue
 		}
 		seen[importPath] = true
-		dir, part := binary, withTests
-		switch importPath {
-		case own:
-		case own + "_test":
-			part = externalTests
-		default:
-			// A build without cgo makes nothing of runtime/cgo, so that a source which
-			// also has one with it cannot tell what that package links in each. The files
-			// say what it imports.
-			var ok bool
-			if dir, ok = s.packageAt(importPath); !ok && (dir == "" || len(s.in.Source.GoFiles(dir)) == 0) {
-				out.why = "what " + importPath + " imports cannot be told"
+		var p *starter
+		tested := importPath == own || importPath == own+"_test"
+		if tested {
+			part := withTests
+			if importPath != own {
+				part = externalTests
+			}
+			if p = s.starterOf(binary, part, old); p.why != "" {
+				out.why = p.why
 				return out
 			}
-			part = ownFiles
-		}
-		p := s.starterOf(dir, part, old)
-		if p.why != "" {
-			out.why = p.why
-			return out
-		}
-		if !slices.ContainsFunc(p.builds, func(b *builtStarter) bool { return len(b.files) > 0 }) {
-			if part == ownFiles && !s.goChanged(dir) {
-				out.why = dir + " has no Go file in the tree"
+			if !p.held() {
+				continue
+			}
+		} else {
+			at := s.startOf(importPath, old)
+			if at.why != "" {
+				out.why = at.why
 				return out
 			}
-			continue
+			if p = at.starter; p == nil {
+				continue
+			}
 		}
 		out.packages[importPath] = p
-		for at := range out.broken {
-			for _, imported := range p.in(at).imports {
-				if old && !outsidePath(dir) && !listed[imported] {
-					out.broken[at] = true
+		follows := !old || outsidePath(p.dir) || !tested && !listed[importPath] || s.landedGo(p.dir, tested)
+		for at, built := range p.builds {
+			for _, imported := range built.imports {
+				if !follows && !listed[imported] {
+					out.breaks(p, at)
 				} else if !seen[imported] {
 					queue = append(queue, imported)
 				}
@@ -667,6 +749,14 @@ func (s *selection) linkedIn(binary string, was *linkedPackages) linkedPackages 
 		}
 	}
 	return out
+}
+
+// breaks notes that no pass was recorded in the build at place at of those that
+// a package differs in, or in any where they have it alike.
+func (l *linkedPackages) breaks(p *starter, at int) {
+	for build := range l.broken {
+		l.broken[build] = l.broken[build] || build == at || len(p.builds) == 1
+	}
 }
 
 // node is a package in the order of one build of a binary.
@@ -691,7 +781,7 @@ func (s *selection) schedule(linked linkedPackages, at int) (order []*node, ok b
 	byPath, nodes := map[string]*node{}, []*node{}
 	for importPath, p := range linked.packages {
 		if len(p.in(at).files) > 0 {
-			n := &node{starter: p, importPath: importPath, key: startKey(importPath)}
+			n := &node{starter: p, importPath: importPath, key: s.keyOf(importPath)}
 			byPath[importPath], nodes = n, append(nodes, n)
 		}
 	}
@@ -804,8 +894,7 @@ func (s *selection) inOrder(binary, when string, today func() string) string {
 // startsTold works out the order for each build of the tests in which the
 // binary is another.
 func (s *selection) startsTold(binary string) startsTold {
-	listed, known := s.ix.linked[binary]
-	if _, ok := s.in.Source.(OutsideSource); !ok || !known || s.in.Map.Imported || s.landedImports(binary, listed, nil) != "" {
+	if !s.listTold(binary) {
 		return startsTold{}
 	}
 	s.outsideAtHand(binary)
@@ -817,9 +906,9 @@ func (s *selection) startsTold(binary string) startsTold {
 	if is.why != "" {
 		return startsTold{}
 	}
-	out, seen := startsTold{}, map[string]bool{}
+	out, seen, apart := startsTold{}, map[string]bool{}, buildsApart(was, is)
 	for at := range s.testBuilds() {
-		held := heldIn(at, was, is)
+		held := heldIn(at, apart)
 		if was.broken[at] || seen[held] {
 			continue
 		}
@@ -840,17 +929,43 @@ func (s *selection) startsTold(binary string) startsTold {
 	return out
 }
 
-// heldIn names what a build has of the packages of both trees, by those of them
-// that not every build has alike.
-func heldIn(at int, trees ...linkedPackages) string {
-	var held strings.Builder
+// listTold reports whether the map's list of what the test binary of the package
+// binary links can be held against the trees: it is there, of a test binary,
+// the source shows what lies outside the workspace, and no landing may have
+// moved the versions of modules since (decidesLinks).
+func (s *selection) listTold(binary string) bool {
+	_, listed := s.ix.linked[binary]
+	_, shown := s.in.Source.(OutsideSource)
+	if !listed || !shown || s.in.Map.Imported {
+		return false
+	}
+	if s.start.modulesLanded == nil {
+		landed := slices.ContainsFunc(s.in.Since, func(c Change) bool { return s.decidesLinks(c.Path) })
+		s.start.modulesLanded = &landed
+	}
+	return !*s.start.modulesLanded
+}
+
+// buildsApart returns the packages of both trees that not every build has
+// alike.
+func buildsApart(trees ...linkedPackages) (apart []*starter) {
 	for _, linked := range trees {
-		for _, importPath := range sortedKeys(mapKeys(linked.packages)) {
-			if p := linked.packages[importPath]; len(p.builds) > 1 {
-				like := slices.IndexFunc(p.builds, func(b *builtStarter) bool { return slices.Equal(b.files, p.builds[at].files) })
-				held.WriteString(importPath + " " + strconv.Itoa(like) + "\n")
+		for _, p := range linked.packages {
+			if len(p.builds) > 1 {
+				apart = append(apart, p)
 			}
 		}
+	}
+	return apart
+}
+
+// heldIn names what the build at place at has of the packages that not every
+// build has alike.
+func heldIn(at int, apart []*starter) string {
+	var held strings.Builder
+	for _, p := range apart {
+		like := slices.IndexFunc(p.builds, func(b *builtStarter) bool { return slices.Equal(b.files, p.builds[at].files) })
+		held.WriteString(strconv.Itoa(like) + " ")
 	}
 	return held.String()
 }
@@ -981,7 +1096,7 @@ func (s *selection) readAct(p *starter) startAct {
 		return ""
 	}
 	act := startAct{name: strings.TrimPrefix(p.dir, "/"), starts: "starts"}
-	if held := s.in.Source.GoFiles(p.dir); p.part != externalTests && len(held) > 0 {
+	if held := s.in.Source.GoFiles(p.dir); p.part != externalTests && (len(held) > 0 || s.in.Config.GeneratedDir(p.dir)) {
 		if act.why = cmp.Or(s.startFacts(p.dir).acts, reads(held)); act.why != "" {
 			return act
 		}

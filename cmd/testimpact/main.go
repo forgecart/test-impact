@@ -1788,8 +1788,10 @@ func carry(cfg *testimpact.Config, g *git, root string, before, fresh *testimpac
 		with := *cfg
 		if needPrefix(&with, root) == nil {
 			before.Methods = before.MethodsAfter(&with, changes, src)
+			before.ForgetBuilds(&with, changes, src)
 		} else {
 			before.Methods = nil
+			before.ForgetBuilds(nil, changes, src)
 		}
 	}
 	if g.failed != nil {
@@ -3083,6 +3085,7 @@ type listed struct {
 	Dir             string
 	GoFiles         []string
 	CgoFiles        []string
+	IgnoredGoFiles  []string
 	Imports         []string
 	TestImports     []string
 	XTestImports    []string
@@ -3110,7 +3113,7 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 		// built.
 		list = append(list, "-tags="+strings.Join(r.config.Build.Tags, ","))
 	}
-	list = append(list, "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,Imports,TestImports,XTestImports,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,TestGoFiles,XTestGoFiles,EmbedPatterns,TestEmbedPatterns,XTestEmbedPatterns,Deps", "./...")
+	list = append(list, "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,IgnoredGoFiles,Imports,TestImports,XTestImports,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,TestGoFiles,XTestGoFiles,EmbedPatterns,TestEmbedPatterns,XTestEmbedPatterns,Deps", "./...")
 	out, err := r.programs.output(r.ctx, filepath.Join(r.root, filepath.FromSlash(r.module)), false, "go", list...)
 	if err != nil {
 		return nil, nil, fail.Wrap(err, codeBuild, "go list in "+r.module)
@@ -3175,6 +3178,11 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 		sort.Strings(pkg.Imports)
 		sort.Strings(pkg.Embeds)
 		sort.Strings(pkg.Patterns)
+		if len(pkg.Builds) == 0 && r.config.GeneratedDir(dir) {
+			if pkg.Builds, err = r.generatedImports(dir, p); err != nil {
+				return nil, nil, err
+			}
+		}
 		packages[dir] = pkg
 		if dir != r.module && !strings.HasPrefix(dir, r.module+"/") {
 			continue
@@ -3194,6 +3202,25 @@ func (r *recorder) list() (map[string]testimpact.Package, map[string][]string, e
 		}
 	}
 	return packages, declared, nil
+}
+
+// generatedImports reads what a package of generated code, which stands in the
+// tree while the tests are recorded and in no tree that a plan reads, imports in
+// each build of the tests (testimpact.ImportsOfBuilds). The go command names its
+// files for the one build it lists, and those that another build may have.
+func (r *recorder) generatedImports(dir string, p listed) ([]testimpact.BuildImports, error) {
+	files := map[string][]byte{}
+	for _, file := range slices.Concat(p.GoFiles, p.CgoFiles, p.IgnoredGoFiles) {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(filepath.Join(p.Dir, file))
+		if err != nil {
+			return nil, fail.Wrap(err, codeRead, "read the generated file "+dir+"/"+file)
+		}
+		files[file] = src
+	}
+	return testimpact.ImportsOfBuilds(r.config, dir, files), nil
 }
 
 // addSources notes the Go files of a package that go list named and the files

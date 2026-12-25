@@ -170,6 +170,39 @@ func TestThePlanWorksOutTheOrderInWhichAProgramStarts(t *testing.T) {
 	t.Logf("%d packages, of which %d run something at start; in doubt: %q", len(order.Order), len(started), order.Doubt)
 }
 
+// The packages that the cases of the order change: libs/money makes a text of an
+// amount, and libs/fees says it in its error once it imports libs/money.
+const (
+	moneyFile  = "package money\n\nimport \"strconv\"\n\nfunc Text(cents int) string { return strconv.Itoa(cents) }\n"
+	feesFile   = "package fees\n\nimport \"errors\"\n\nfunc Of(cents int) (int, error) {\n\tif cents < 0 {\n\t\treturn 0, errors.New(\"below zero\")\n\t}\n\treturn cents / 100, nil\n}\n"
+	amountFile = "package fees\n\nimport (\n\t\"errors\"\n\n\t\"example.com/repo/libs/money\"\n)\n\nfunc Of(cents int) (int, error) {\n\tif cents < 0 {\n\t\treturn 0, errors.New(\"below zero: \" + money.Text(cents))\n\t}\n\treturn cents / 100, nil\n}\n"
+)
+
+// blankImports is a file of the package of a name that imports the paths, and
+// notesStart one that has its package note a name as it starts, and that imports
+// the packages beside.
+func blankImports(clause string, paths ...string) string {
+	text := "package " + clause + "\n"
+	for _, p := range paths {
+		text += "\nimport _ \"" + p + "\"\n"
+	}
+	return text
+}
+
+func notesStart(clause, name string, waits ...string) string {
+	return blankImports(clause, waits...) + "\nimport \"example.com/repo/libs/log\"\n\nfunc init() { log.Order = append(log.Order, \"" + name + "\") }\n"
+}
+
+// linksLibs is the test file of e2e/a, which imports the packages of libs and
+// notes that it started.
+func linksLibs(names ...string) string {
+	text := "package a\n\nimport (\n\t\"testing\"\n\n\t\"example.com/repo/libs/log\"\n"
+	for _, name := range names {
+		text += "\t_ \"" + mp + "libs/" + name + "\"\n"
+	}
+	return text + ")\n\nfunc init() { log.Order = append(log.Order, \"tests\") }\n\nfunc TestOrder(t *testing.T) { _ = log.Order }\n"
+}
+
 // An import between two packages that a binary links, a value that gives one of
 // them its place, and an import of a test file pick the tests of the binary
 // where two packages that act at start change places, and no test where none do,
@@ -181,39 +214,15 @@ func TestAChangeOfTheOrderReachesTheTestsWhereTwoPackagesThatActChangePlaces(t *
 	type files = map[string]string
 	const (
 		order = ": the packages may start in another order: "
-		money = "package money\n\nimport \"strconv\"\n\nfunc Text(cents int) string { return strconv.Itoa(cents) }\n"
-		fees  = "package fees\n\nimport \"errors\"\n\nfunc Of(cents int) (int, error) {\n\tif cents < 0 {\n\t\treturn 0, errors.New(\"below zero\")\n\t}\n\treturn cents / 100, nil\n}\n"
-		// fee is fees once it says the amount.
-		fee   = "package fees\n\nimport (\n\t\"errors\"\n\n\t\"example.com/repo/libs/money\"\n)\n\nfunc Of(cents int) (int, error) {\n\tif cents < 0 {\n\t\treturn 0, errors.New(\"below zero: \" + money.Text(cents))\n\t}\n\treturn cents / 100, nil\n}\n"
 		gains = "its binary links the package libs/fees, which imports " + mp + "libs/money, a package that the binary links already, for the first time in libs/fees/fees.go" + order
 		// filled is a package that only makes a value when it starts.
 		filled = "package zeal\n\nvar Names = map[string]int{\"zero\": 0}\n"
 	)
-	importing := func(clause string, paths ...string) string {
-		text := "package " + clause + "\n"
-		for _, p := range paths {
-			text += "\nimport _ \"" + p + "\"\n"
-		}
-		return text
-	}
-	// notes is a file that has its package note a name as it starts, and that
-	// imports the packages beside.
-	notes := func(clause, name string, waits ...string) string {
-		return importing(clause, waits...) + "\nimport \"example.com/repo/libs/log\"\n\nfunc init() { log.Order = append(log.Order, \"" + name + "\") }\n"
-	}
-	// tests is the test file of e2e/a, which imports the packages and notes
-	// that it started.
-	tests := func(names ...string) string {
-		text := "package a\n\nimport (\n\t\"testing\"\n\n\t\"example.com/repo/libs/log\"\n"
-		for _, name := range names {
-			text += "\t_ \"" + mp + "libs/" + name + "\"\n"
-		}
-		return text + ")\n\nfunc init() { log.Order = append(log.Order, \"tests\") }\n\nfunc TestOrder(t *testing.T) { _ = log.Order }\n"
-	}
+	importing, notes, tests := blankImports, notesStart, linksLibs
 	shop := func(sets ...files) files {
-		return mergeFiles(append([]files{{"libs/money/money.go": money, "libs/fees/fees.go": fees, "e2e/a/a_test.go": tests("money", "fees")}}, sets...))
+		return mergeFiles(append([]files{{"libs/money/money.go": moneyFile, "libs/fees/fees.go": feesFile, "e2e/a/a_test.go": tests("money", "fees")}}, sets...))
 	}
-	says := files{"libs/fees/fees.go": fee}
+	says := files{"libs/fees/fees.go": amountFile}
 	for _, c := range []struct {
 		name         string
 		old, updated files
@@ -231,9 +240,9 @@ func TestAChangeOfTheOrderReachesTheTestsWhereTwoPackagesThatActChangePlaces(t *
 			name: "both act", old: shop(files{"libs/money/note.go": notes("money", "money"), "libs/fees/note.go": notes("fees", "fees")}), updated: says, was: "fees money tests", is: "money fees tests",
 			why: gains + "libs/fees starts later than libs/money now, and libs/fees/note.go has an init function, and libs/money/note.go has an init function",
 		},
-		{name: "the import goes again, and neither of the two acts", old: shop(says), updated: files{"libs/fees/fees.go": fees}, was: "tests"},
+		{name: "the import goes again, and neither of the two acts", old: shop(says), updated: files{"libs/fees/fees.go": feesFile}, was: "tests"},
 		{
-			name: "the import goes again, and both act", old: shop(says, files{"libs/money/note.go": notes("money", "money"), "libs/fees/note.go": notes("fees", "fees")}), updated: files{"libs/fees/fees.go": fees}, was: "money fees tests", is: "fees money tests",
+			name: "the import goes again, and both act", old: shop(says, files{"libs/money/note.go": notes("money", "money"), "libs/fees/note.go": notes("fees", "fees")}), updated: files{"libs/fees/fees.go": feesFile}, was: "money fees tests", is: "fees money tests",
 			why: "its binary links the package libs/fees, whose file libs/fees/fees.go no longer imports " + mp + "libs/money" + order + "libs/fees starts earlier than libs/money now, and libs/fees/note.go has an init function, and libs/money/note.go has an init function",
 		},
 		{
