@@ -181,7 +181,10 @@ var pureValues = map[string]map[string]bool{
 // literal). Another argument is not judged: a call that returns the function runs
 // at start, a method's value reads what it is a method of, and what a variable
 // holds the text does not show. Nor is a call of the variable: that runs the
-// function, at start where another initialiser makes it.
+// function, at start where another initialiser makes it. A declared function counts
+// only where no two variables of the package act at start: Go makes a variable after
+// those that its initialiser names, by itself or by the functions that it names, so
+// another function may have the two act the other way round (inTurn).
 var onceCalls = map[string]bool{"OnceFunc": true, "OnceValue": true, "OnceValues": true}
 
 // pureTypeReads are the methods of the reflect.Type that the standard
@@ -305,6 +308,8 @@ type pureVar struct {
 // when they are pure, else what keeps one from being so; fails is set when
 // a pure one may still panic when the process starts.
 func pureInit(spec *ast.ValueSpec, scope initScope) (why string, fails bool) {
+	named := false
+	scope.named = &named
 	for _, value := range spec.Values {
 		w, f := scope.pure(value, nil)
 		if w != "" && scope.types != nil && scope.types.declares != nil && scope.types.declares("") {
@@ -316,6 +321,9 @@ func pureInit(spec *ast.ValueSpec, scope initScope) (why string, fails bool) {
 			return w, false
 		}
 		fails = fails || f
+	}
+	if named && scope.types.inTurn() {
+		return "it hands on a function that runs later, and what that names may decide which variable of the package acts first", false
 	}
 	return "", fails
 }
@@ -448,6 +456,9 @@ func (sc initScope) runsLater(arg ast.Expr) bool {
 	arg = ast.Unparen(arg)
 	_, literal := arg.(*ast.FuncLit)
 	_, named := sc.workspaceFunc(arg)
+	if named && sc.named != nil {
+		*sc.named = true
+	}
 	return literal || named
 }
 
@@ -512,6 +523,7 @@ func (sc initScope) workspaceCall(call *ast.CallExpr, name string, fn pureFunc) 
 		within.params[param] = true
 	}
 	within.calls = append(slices.Clip(sc.calls), fn.key)
+	within.named = sc.named
 	why, more := within.pure(result, nil)
 	if why != "" {
 		return "it calls " + name + ", whose result is not pure: " + why, false

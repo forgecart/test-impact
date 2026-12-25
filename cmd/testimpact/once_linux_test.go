@@ -15,7 +15,9 @@ import (
 // first call reaches the tests of the code that uses it, and so does a change
 // of what the function does, whether it is a literal or a declared one by its name.
 // A variable that is made of what a call returns runs that call as every process
-// starts, and reaches every test that links it.
+// starts, and reaches every test that links it. So does another function where the
+// package has two variables that act then: by what it names, they may do so the other
+// way round.
 func TestAFunctionThatRunsAtItsFirstCallReachesTheTestsThatCallIt(t *testing.T) {
 	t.Parallel()
 	rows := func(first, start string) string {
@@ -27,6 +29,9 @@ func TestAFunctionThatRunsAtItsFirstCallReachesTheTestsThatCallIt(t *testing.T) 
 		// shop starts after all that rows waits for, so the import moves no package.
 		return "package shop\n\nimport (\n\t\"errors\"\n\t\"sync\"\n\n" + libsImport("reg") + imports + ")\n\nvar ErrNone = errors.New(\"none\")\n\nvar Held sync.Mutex\n\nfunc init() { reg.Add(\"shop\") }\n\nfunc Count() int { return " + count + " }\n\nfunc Name() string { return \"shop\" }\n"
 	}
+	// first hands on use, which names later: it waits for what the function of later names.
+	turn := "package turn\n\nimport (\n" + libsImport("reg") + "\t\"sync\"\n)\n\nvar later = sync.OnceValue(one)\n\nvar first = hand(\"first\", use)\n\nvar last = reg.Add(\"last\")\n\n" +
+		"func hand(name string, _ func() int) int { return reg.Add(name) }\n\nfunc use() int { return later() }\n\nfunc one() int { return 1 }\n\nfunc two() int { return last }\n"
 	imports := libsImport("rows")
 	files := reachedModule("")
 	maps.Copy(files, map[string]string{
@@ -37,6 +42,8 @@ func TestAFunctionThatRunsAtItsFirstCallReachesTheTestsThatCallIt(t *testing.T) 
 		"libs/rows/rows.go":       rows("1", quiet),
 		"libs/rows/rows_test.go":  calls("rows", "", "TestRows", "Rows()", "1"),
 		"libs/rows/other_test.go": calls("rows", "", "TestOther", "1", "1"),
+		"libs/turn/turn.go":       turn,
+		"libs/turn/turn_test.go":  calls("turn", libsImport("reg"), "TestTurn", "reg.Names()[0]", "\"first\""),
 	})
 	w := newRealWorkspace(t, files)
 	base, before, recorded := w.git("rev-parse", "HEAD"), w.results(), w.record()
@@ -63,4 +70,7 @@ func TestAFunctionThatRunsAtItsFirstCallReachesTheTestsThatCallIt(t *testing.T) 
 	w.holds("a declared function in the place of the literal",
 		map[string]string{"libs/rows/rows.go": strings.Replace(rows("1", quiet), "= sync.OnceValues(func()", "= sync.OnceValues(none)\n\nfunc none() (int, error) { return 0, nil }\n\nvar _ = sync.OnceValues(func()", 1)}, before, recorded, base,
 		[]string{"libs/rows TestRows"}, []string{"libs/rows TestRows"})
+	w.holds("a declared function that names the variable which acts last",
+		map[string]string{"libs/turn/turn.go": strings.Replace(turn, "OnceValue(one)", "OnceValue(two)", 1)}, before, recorded, base,
+		[]string{"libs/turn TestTurn"}, []string{"libs/turn TestTurn"})
 }
