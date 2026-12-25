@@ -35,7 +35,8 @@ import (
 //     runs the go command on a package that imports the generated code. Its record
 //     says of which directory of generated code it opened a file (readsGenerated).
 //   - In a type written by hand that serves one of the file's services or stands in
-//     for it, and lacks a method since an rpc came (protoserved.go).
+//     for it, and lacks a method since an rpc came (protoserved.go), or has one
+//     more by a generated type that it embeds (protogrown.go).
 //
 // Two ways are not seen. A library outside the workspace may read the registry of
 // its own accord, as a server's reflection service does. And code may look a
@@ -91,6 +92,9 @@ func (s *selection) placesOf(of *protoChange) []*protoSources {
 	hand := &inHand{names: map[string]bool{}, every: of.whole != "", changed: map[string]bool{}}
 	for _, name := range registryLists {
 		hand.names[name] = true
+	}
+	for service := range s.regrown(of) {
+		hand.services = append(hand.services, service)
 	}
 	importing := s.importersOf(of.file)
 	for file := range importing {
@@ -159,6 +163,9 @@ type inHand struct {
 	// every is set where all of the file counts as changed.
 	changed map[string]bool
 	every   bool
+	// services are the names in Go of the services that have other rpcs now
+	// (asks).
+	services []string
 }
 
 // read notes what a version of a proto file declares that counts, and which of the
@@ -207,7 +214,7 @@ func (h *inHand) read(file string, f protofile.File, counts func(protofile.Decla
 
 // near reports whether a text of Go code may name any of it.
 func (h *inHand) near(src []byte) bool {
-	return mentionsAny(src, h.texts...) || mentionsAny(src, slices.Collect(maps.Keys(h.names))...)
+	return mentionsAny(src, h.texts...) || mentionsAny(src, h.services...) || mentionsAny(src, slices.Collect(maps.Keys(h.names))...)
 }
 
 // in says how a part of a Go file has it at hand, "" where it does not. What a
@@ -215,9 +222,15 @@ func (h *inHand) near(src []byte) bool {
 // function literal is asked where literals is set.
 func (h *inHand) in(part ast.Node, literals bool) (how string) {
 	ast.Inspect(part, func(node ast.Node) bool {
+		if how == "" {
+			how = h.asks(node)
+		}
+		if how != "" {
+			return false
+		}
 		switch x := node.(type) {
 		case *ast.FuncLit:
-			return how == "" && literals
+			return literals
 		case *ast.CallExpr:
 			if by, ok := x.Fun.(*ast.SelectorExpr); ok && by.Sel.Name == "ByName" && len(x.Args) == 1 {
 				if name, shown := literalName(x.Args[0]); shown && !h.every && !h.changed[name] {

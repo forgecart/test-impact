@@ -1318,13 +1318,7 @@ func (s *selection) gained(dir, pkg string, methods []string, origin string) boo
 	if !s.sinceBase {
 		s.gainers = append(s.gainers, changedNames{dir: dir, pkg: pkg, file: origin, names: types})
 	}
-	reached := false
-	if readers := s.methodReaders(names); readers != nil {
-		spread, notes := s.spread, s.notes
-		s.spread, s.within = map[string]bool{}, readers
-		reached = s.users(dir, pkg, types, nil, origin+" (a new method, for a test that may list the methods of a type or render a template that names it)")
-		s.spread, s.within, s.notes = spread, nil, notes
-	}
+	reached := s.usersWhoList(dir, pkg, types, names, origin+" (a new method, for a test that may list the methods of a type or render a template that names it)")
 	if s.sinceBase {
 		return reached
 	}
@@ -1336,6 +1330,19 @@ func (s *selection) gained(dir, pkg string, methods []string, origin string) boo
 		return reached
 	}
 	return s.pick(at, "the cheapest test that compiles the package "+dir+", to which "+origin+" adds "+strings.Join(methods, ", "))
+}
+
+// usersWhoList picks those of the users of some types of the package in dir that
+// may see methods of the given names on them though nothing asks for one of that
+// name (methodReaders).
+func (s *selection) usersWhoList(dir, pkg string, types, methods []string, origin string) (reached bool) {
+	if readers := s.methodReaders(methods); readers != nil {
+		spread, notes := s.spread, s.notes
+		s.spread, s.within = map[string]bool{}, readers
+		reached = s.users(dir, pkg, types, nil, origin)
+		s.spread, s.within, s.notes = spread, nil, notes
+	}
+	return reached
 }
 
 // testedThere reports whether a test file of the package in dir declares a

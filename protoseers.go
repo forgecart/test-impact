@@ -56,10 +56,11 @@ import (
 // where a library outside the workspace lists the registry of its own accord,
 // or a descriptor it was handed in a way no declaration shows (protonames.go)
 // or by a method that has the name of one of the workspace's (taker);
-// where code that was there reads the name, the newcomer's or a generated
-// file's, from a file or puts it together from parts; and where it asks what
-// methods a type has that embeds one the generated code gives a method for
-// each rpc (Unimplemented<Service>Handler).
+// and where code that was there reads the name, the newcomer's or a generated
+// file's, from a file or puts it together from parts. One that asks by its place
+// for a method of a type which embeds one that the generated code gives a method
+// for each rpc (Unimplemented<Service>Handler) is found by the changed file
+// itself (protoserved.go).
 
 // serviceTypes are what the generators of Go code add to a service's name to
 // name the interfaces of its client and of what serves it, which hold a

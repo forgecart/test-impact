@@ -768,7 +768,8 @@ A test that executed none of the code generated from the file holds no message o
 - lists or counts what the registry of descriptors holds (`protoregistry.GlobalFiles.RangeFiles`);
 - names the variable of the file's descriptor, or of that of a file that imports it, or gRPC's description of one of its services (`OrderService_ServiceDesc`);
 - has the full name of what changed in a text (`shop.v1.OrderService`), a call's path only where its rpc changed, or the name of the file;
-- asks a message for the file it stands in (`ParentFile`), where the test executed code generated from one that imports the changed file.
+- asks a message for the file it stands in (`ParentFile`), where the test executed code generated from one that imports the changed file;
+- asks a value, or a type, for a generated interface of a service whose rpcs changed, by an assertion, a case of a switch or a type's argument (`x.(shopv1connect.OrderServiceHandler)`): what serves the service by hand is no such value any more. Any name that holds the service's counts, for the generators have different ones.
 
 And a test runs that read as a file what may be generated from the changed one. By its record it
 
@@ -776,6 +777,8 @@ And a test runs that read as a file what may be generated from the changed one. 
 - did so in another directory of generated code (`dirs`) that is not known to hold the code of other `.proto` files or of typed queries: a published set of descriptors, say;
 - listed such a directory, where the file is judged as a whole or a message, an enum or a service came or went, for which a generator may write a file of its own; or for any change of what the file declares, where the test was recorded by a version that did not watch the files of these directories;
 - executed a package that embeds a file of such a directory.
+
+Where the rpcs of a service changed, a type that embeds the generated one which answers every rpc (`UnimplementedOrderServiceHandler`) has other methods too. The tests that executed code which names such a type run where they may list the methods of a type, or render a template that names one of these rpcs: those that a method picks which is written there by hand.
 
 All of this is read off the test's record. Where a landing since the map's commit changed the code that the test runs, the test may come to what changed through a function that its record does not hold.
 So where one of these tests has such a record, it runs too, unless the level is `stale=came` ([levels](levels.md)).

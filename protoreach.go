@@ -191,6 +191,7 @@ func (s *selection) meetProtos(plan *Plan) {
 		reached := s.readsGenerated(r.of)
 		if !r.of.same {
 			reached = s.meetWithout(i, of) || reached
+			reached = s.listsRPCs(r.of) || reached
 		}
 		if reached {
 			plan.Unreached = slices.DeleteFunc(plan.Unreached, func(file string) bool { return file == r.of.file })
