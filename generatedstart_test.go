@@ -99,6 +99,11 @@ func madeInput(t *testing.T, c orderChange, config func(*testimpact.Config)) (in
 	return in, base, updated
 }
 
+// unlistedGo is an anotherGo that cannot list the files of the tree.
+type unlistedGo struct{ anotherGo }
+
+func (unlistedGo) List() ([]string, bool) { return nil, false }
+
 const (
 	pgx      = "github.com/jackc/pgx/v5"
 	pgconn   = pgx + "/pgconn"
@@ -169,9 +174,31 @@ func TestAChangedSourceOfGeneratedCodeLeavesTheOrderTold(t *testing.T) {
 	contract := files{"libs/gen/contract/c.go": code("contract", own)}
 	idsFirst := files{"libs/ids/ids.go": code("ids"), "libs/store/sqlc.yaml": ids}
 	and := func(sets ...files) files { return mergeFiles(append([]files{says}, sets...)) }
+	// stamps is a package made from a proto file that lies where sqlc would write
+	// its code by the layout of the queries, asks the query file that has it do so,
+	// and pgxStamps the package as sqlc makes it.
+	const stampsGo, asked = "libs/stamps/gen/stamps.pb.go", "libs/stamps/queries/stamps.sql"
+	stamps := files{stampsGo: code("stamps", "errors"), "proto/stamps.proto": strings.Replace(protoOf("stamps", nil, message), "libs/gen/stamps", "libs/stamps/gen", 1)}
+	asks := files{asked: "-- name: GetStamp :one\nSELECT id FROM stamps;\n"}
+	pgxStamps := files{stampsGo: code("stamps", "context", pgx, pgconn)}
+	withStamps := func(sets ...files) files {
+		return shop([]string{"stamps/gen"}, append([]files{stamps}, sets...)...)
+	}
+	laid := func(cfg *testimpact.Config) { cfg.Generated.Sqlc.Queries, cfg.Generated.Sqlc.Gen = "queries", "gen" }
+	replaced := func(cfg *testimpact.Config) {
+		cfg.Generated.Sqlc.QueriesPackage = testimpact.Replace{From: "/stamps/queries/", To: "/stamps/gen"}
+	}
+	const (
+		reads  = "libs/store/queries/orders.sql"
+		near   = "-- name: GetOrder :one\nSELECT near FROM orders;\n"
+		schema = "db/schema/1.sql"
+		vector = "CREATE TABLE orders (id uuid, near vector(3));\n"
+	)
 	for _, c := range []struct {
 		orderChange
 		config func(*testimpact.Config)
+		// unlisted says that the files of the tree cannot be listed.
+		unlisted bool
 	}{
 		// Typed queries.
 		{orderChange: orderChange{name: "a landed migration adds a column", old: shop(nil), lands: files{lands: column, made1: queries("time", pgtype)}, updated: says, was: "orders queries tests"}},
@@ -208,6 +235,29 @@ func TestAChangedSourceOfGeneratedCodeLeavesTheOrderTold(t *testing.T) {
 			lacks: []string{"example.org/gone"}, lands: files{lands: column, made1: queries("time", mp+"libs/ids")}, updated: files{"libs/ids/more.go": blankImports("ids", mp+"libs/money")}, was: "orders queries",
 			why: "its binary links the package libs/ids, which imports " + mp + "libs/money, a package that the binary links already, for the first time in libs/ids/more.go" + order + "libs/gen/queries starts later, and libs/gen/queries" + made,
 		}},
+
+		// A package that lies where sqlc would write its code by the layout.
+		{orderChange: orderChange{name: "a package made from proto files has the directory of one of sqlc's", old: withStamps(), lands: files{lands: column}, updated: says, was: "orders stamps queries tests"}, config: laid},
+		{orderChange: orderChange{name: "it has it by queriesPackage", old: withStamps(), lands: files{lands: column}, updated: says, was: "orders stamps queries tests"}, config: replaced},
+		{orderChange: orderChange{name: "the tree has a query file for it, and no config of sqlc", old: withStamps(asks), lands: files{lands: column}, updated: says, was: "orders stamps queries tests", why: today}, config: laid},
+		{orderChange: orderChange{name: "the tree has one by queriesPackage", old: withStamps(asks), lands: files{lands: column}, updated: says, was: "orders stamps queries tests", why: today}, config: replaced},
+		{orderChange: orderChange{name: "the change takes that query file away", old: withStamps(asks), lands: files{lands: column}, updated: and(files{asked: ""}), was: "orders stamps queries tests", why: today}, config: laid},
+		{orderChange: orderChange{name: "the change brings it", old: withStamps(), lands: files{lands: column}, updated: and(asks), was: "orders stamps queries tests", why: today}, config: laid},
+		{orderChange: orderChange{name: "a config of sqlc names the package, which has no query file", old: withStamps(pgxStamps, files{"libs/stamps/sqlc.yaml": strings.Replace(sqlc, "../gen/queries", "gen", 1)}), lands: files{lands: column}, updated: says, was: "orders queries stamps tests"}, config: laid},
+		{orderChange: orderChange{name: "that config names a package that the binary does not link", old: withStamps(pgxStamps, files{"libs/ids/ids.go": code("ids"), "libs/stamps/sqlc.yaml": strings.Replace(ids, "../gen/queries", "gen", 1)}), lands: files{lands: column}, updated: says, was: "orders queries stamps tests", why: today}, config: laid},
+		{orderChange: orderChange{name: "the files of the tree cannot be listed", old: withStamps(files{"e2e/a/a_test.go": linksLibs("money", "fees", "gen/orders", "stamps/gen")}), lands: files{lands: column}, updated: says, was: "orders stamps tests", why: today}, unlisted: true, config: func(cfg *testimpact.Config) {
+			cfg.Generated.Sqlc = &testimpact.Sqlc{Queries: "queries", Gen: "gen"}
+		}},
+
+		// A type of a column that the schema had before.
+		{orderChange: orderChange{name: "a query file, and the schema has a column of the type vector", old: shop(nil, files{schema: vector}), lands: files{reads: near, made1: queries("time", pgvector)}, updated: says, was: "orders queries tests", why: today}},
+		{orderChange: orderChange{name: "a query file of the change, and the schema has one", old: shop(nil, files{schema: vector}), updated: and(files{reads: near, made1: queries("time", pgvector)}), was: "orders queries tests", why: today}},
+		{orderChange: orderChange{name: "the config of sqlc alone names that schema", old: shop(nil, files{"db/tables/1.sql": vector, "libs/store/sqlc.yaml": strings.Replace(sqlc, "    gen:", "    schema: ../../db/tables\n    gen:", 1)}), lands: files{reads: near, made1: queries("time", pgvector)}, updated: says, was: "orders queries tests", why: today}},
+		{orderChange: orderChange{name: "a config of the fixed layout does", old: shop(nil, files{"db/tables/1.sql": vector, "libs/store/sqlc.yaml": "", "db/sqlc/queries.yaml": strings.NewReplacer("queries: queries", "queries: ../../libs/store/queries\n    schema: ../tables", "../gen", "../../libs/gen").Replace(sqlc)}), lands: files{lands: column, made1: queries("time", pgvector)}, updated: says, was: "orders queries tests", why: today}, config: func(cfg *testimpact.Config) {
+			cfg.Generated.Sqlc = &testimpact.Sqlc{Configs: "db/sqlc", ConfigOut: "libs/gen/{name}"}
+		}},
+		{orderChange: orderChange{name: "a file that no code is generated from names the type", old: shop(nil, files{"docs/orders.sql": vector}), lands: files{reads: near, made1: queries(pgtype)}, updated: says, was: "orders queries tests"}},
+		{orderChange: orderChange{name: "a query file, and the schema has a column of the type tsvector", old: shop(nil, files{schema: strings.Replace(vector, "vector(3)", "tsvector", 1)}), lands: files{reads: near, made1: queries(pgtype)}, updated: says, was: "orders queries tests"}},
 
 		// Proto files.
 		{orderChange: orderChange{name: "one more rpc, with messages of the file", old: shop([]string{"gen/orders/ordersconnect"}, served), lands: files{proto: protoOf("orders", nil, message+strings.Replace(service, "}", "  rpc Put(Order) returns (Order);\n}", 1))}, updated: says, was: "orders connect queries tests"}},
@@ -248,6 +298,9 @@ func TestAChangedSourceOfGeneratedCodeLeavesTheOrderTold(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			in, base, updated := madeInput(t, c.orderChange, c.config)
+			if c.unlisted {
+				in.Source = unlistedGo{in.Source.(anotherGo)}
+			}
 			if was := startedAs(t, treeWith(base, besidesTree())); was != c.was {
 				t.Errorf("the packages started as %q before, want %q", was, c.was)
 			}

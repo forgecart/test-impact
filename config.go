@@ -859,6 +859,25 @@ func (c *Config) queryFile(file string) bool {
 	return sqlc != nil && sqlc.Queries != "" && strings.HasSuffix(file, ".sql") && path.Base(path.Dir(file)) == sqlc.Queries
 }
 
+// queriesInto returns the packages that a .sql file generates by its path alone,
+// as the fixed layout of the queries has it: Sqlc.Gen beside the directory of a
+// file of typed queries, and what Sqlc.QueriesPackage makes of the path.
+func (c *Config) queriesInto(file string) (dirs []string) {
+	sqlc := c.Generated.Sqlc
+	if sqlc == nil || !strings.HasSuffix(file, ".sql") {
+		return nil
+	}
+	if c.queryFile(file) {
+		dirs = append(dirs, path.Join(path.Dir(path.Dir(file)), sqlc.Gen))
+	}
+	if from := sqlc.QueriesPackage.From; from != "" {
+		if at := strings.Index(file, from); at >= 0 {
+			dirs = append(dirs, file[:at]+sqlc.QueriesPackage.To)
+		}
+	}
+	return dirs
+}
+
 // sqlcConfig reports whether file is one of the query generator's files,
 // and returns the package it writes.
 func (c *Config) sqlcConfig(file string) (string, bool) {

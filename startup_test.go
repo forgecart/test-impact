@@ -670,7 +670,7 @@ func TestTheToolchainGivesAPackageWithNothingToStartNoPlaceInTheOrder(t *testing
 					t.Fatalf("write the program: %v", err)
 				}
 			}
-			run := exec.CommandContext(t.Context(), "go", "run", ".")
+			run := exec.CommandContext(t.Context(), "go", "run", "-trimpath", ".")
 			run.Dir = dir
 			run.Env = append(os.Environ(), "CGO_ENABLED=0", "GOPROXY=off", "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local", "GODEBUG=")
 			out, err := run.CombinedOutput()

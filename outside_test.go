@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/forgecart/test-impact"
@@ -372,21 +373,37 @@ func TestAFirstImportOfAnOutsidePackageByANewTestPackageMovesNothing(t *testing.
 }
 
 // toolchain is a source that reads the packages of the standard library from
-// the toolchain that runs the tests, each once.
+// the toolchain that runs the tests, and has those of read beside them.
 type toolchain struct {
 	source
 	read map[string]*build.Package
 }
 
-func (s toolchain) at(importPath string) *build.Package {
-	pkg, ok := s.read[importPath]
+// standard are the packages of the standard library by their import paths, and
+// standardFiles their files by their names, each read once for all the tests: a
+// case makes a plan for each level of each rule, and each asks for most of them.
+var standard, standardFiles sync.Map
+
+// readOnce returns what read says of key, which is asked once for all the tests.
+// Nobody may change what it returns.
+func readOnce[T any](all *sync.Map, key string, read func() T) T {
+	once, ok := all.Load(key)
 	if !ok {
+		once, _ = all.LoadOrStore(key, sync.OnceValue(read))
+	}
+	return once.(func() T)()
+}
+
+func (s toolchain) at(importPath string) *build.Package {
+	if pkg := s.read[importPath]; pkg != nil {
+		return pkg
+	}
+	return readOnce(&standard, importPath, func() *build.Package {
 		ctx := build.Default
 		ctx.CgoEnabled = false
-		pkg, _ = ctx.Import(importPath, "", 0)
-		s.read[importPath] = pkg
-	}
-	return pkg
+		pkg, _ := ctx.Import(importPath, "", 0)
+		return pkg
+	})
 }
 
 func (s toolchain) Outside(importPaths ...string) ([]string, bool) {
@@ -415,11 +432,18 @@ func (s toolchain) New(file string) []byte {
 	if !strings.HasPrefix(file, "/") {
 		return s.source.New(file)
 	}
-	data, err := os.ReadFile(filepath.Join(s.at(path.Dir(file)[1:]).Dir, path.Base(file)))
-	if err != nil {
-		return nil
+	importPath := path.Dir(file)[1:]
+	read := func() []byte {
+		data, err := os.ReadFile(filepath.Join(s.at(importPath).Dir, path.Base(file)))
+		if err != nil {
+			return nil
+		}
+		return data
 	}
-	return data
+	if s.read[importPath] != nil {
+		return read()
+	}
+	return readOnce(&standardFiles, file, read)
 }
 
 // go/build runs code when a process starts: it makes the build context of the
@@ -430,7 +454,7 @@ func (s toolchain) New(file string) []byte {
 func TestAFirstImportOfGoBuildPicksOneTestOfEachBinary(t *testing.T) {
 	t.Parallel()
 	in := outsideInput(t, "go/build", nil)
-	src := toolchain{source: in.Source.(beyond).source, read: map[string]*build.Package{}}
+	src := toolchain{source: in.Source.(beyond).source}
 	in.Source = src
 	// What the test binaries link of the standard library with testing.
 	linked, ok := src.Outside("testing", "testing/internal/testdeps", "math")

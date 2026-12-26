@@ -29,8 +29,8 @@ var (
 	sqlcTyped  = []string{"database/sql", "database/sql/driver", "encoding/json", "errors", "fmt", "github.com/jackc/pgx/v5/pgtype", "net", "net/netip", "time"}
 )
 
-// sqlcVector is the package that a column of the type vector brings, and
-// vectorType that type in a .sql file.
+// sqlcVector is the package that a column or a parameter of the type vector
+// brings, and vectorType that type in a .sql file.
 const sqlcVector = "github.com/pgvector/pgvector-go"
 
 var vectorType = regexp.MustCompile(`(?i)\bvector\b`)
@@ -40,7 +40,8 @@ var vectorType = regexp.MustCompile(`(?i)\bvector\b`)
 // the map's commit.
 func (s *selection) madeOfQueries(made *madeCode, dir string, old bool, files []string) {
 	why := "code is generated from " + files[0] + ", which changed"
-	pkg := s.sqlcPackages(old).of[dir]
+	packages := s.sqlcPackages(old)
+	pkg := packages.of[dir]
 	switch {
 	case pkg == nil:
 		made.why = why + ", and no config of sqlc says which types " + dir + " may have"
@@ -50,12 +51,8 @@ func (s *selection) madeOfQueries(made *madeCode, dir string, old bool, files []
 		return
 	}
 	types := slices.Concat(sqlcTyped, pkg.types)
-	for _, file := range files {
-		for _, src := range [][]byte{s.in.Source.Old(file), s.reader(old)(file)} {
-			if vectorType.Match(src) {
-				types = append(types, sqlcVector)
-			}
-		}
+	if packages.vector {
+		types = append(types, sqlcVector)
 	}
 	types = without(types, []string{s.in.Config.ImportPath(dir)})
 	for i, b := range made.builds {
@@ -68,12 +65,17 @@ func (s *selection) madeOfQueries(made *madeCode, dir string, old bool, files []
 	made.sources = sortedSet(slices.Clone(files))
 }
 
-// sqlcPackages are the packages that the configs of sqlc say it makes in one
-// tree, by their directories (Generated.Sqlc), and unlisted is set where the
-// files of the tree cannot be listed, so that any package may be one.
+// sqlcPackages are the packages that sqlc makes in one tree (Generated.Sqlc):
+// those that its configs name, by their directories, and laid the directories of
+// those that the fixed layout has it make from a query file that one of the trees
+// holds. unlisted is set where the files of the tree cannot be listed, so that any
+// package may be one, and vector where a .sql file of the tree that code is
+// generated from names the type vector, or may: a query may select a column that
+// the schema had before.
 type sqlcPackages struct {
-	of       map[string]*sqlcPackage
-	unlisted bool
+	of               map[string]*sqlcPackage
+	laid             map[string]bool
+	unlisted, vector bool
 }
 
 // sqlcPackage is one of them: the import paths of the packages it may take types
@@ -84,12 +86,9 @@ type sqlcPackage struct {
 }
 
 // holds reports whether the package in dir may be one that sqlc makes: a config
-// of it says so, or the fixed layout of the queries does by the directory alone.
-func (t *sqlcPackages) holds(cfg *Config, dir string) bool {
-	sqlc := cfg.Generated.Sqlc
-	return t.unlisted || t.of[dir] != nil ||
-		sqlc.Gen != "" && strings.HasSuffix(dir, "/"+sqlc.Gen) ||
-		sqlc.QueriesPackage.To != "" && strings.HasSuffix(dir, sqlc.QueriesPackage.To)
+// of it says so, or the fixed layout of the queries does for a query file.
+func (t *sqlcPackages) holds(dir string) bool {
+	return t.unlisted || t.of[dir] != nil || t.laid[dir]
 }
 
 // sqlcPackages returns the sqlcPackages of the tree before the change where
@@ -104,18 +103,29 @@ func (s *selection) sqlcPackages(old bool) *sqlcPackages {
 	return packages
 }
 
-// readSqlcPackages is sqlcPackages' reading.
+// readSqlcPackages is sqlcPackages' reading. A query file that one of the trees
+// alone has counts in both for the layout: the package it makes came with it, or
+// goes.
 func (s *selection) readSqlcPackages(old bool) *sqlcPackages {
-	cfg, packages := s.in.Config, &sqlcPackages{of: map[string]*sqlcPackage{}}
+	cfg, packages := s.in.Config, &sqlcPackages{of: map[string]*sqlcPackage{}, laid: map[string]bool{}}
 	var files []string
 	lister, ok := s.in.Source.(ListSource)
 	if ok {
 		files, ok = lister.List()
 	}
-	packages.unlisted = !ok
+	packages.unlisted, packages.vector = !ok, !ok
 	files = slices.Clone(files)
+	changed := map[string]bool{}
 	for _, c := range slices.Concat(s.in.Changes, s.in.Since) {
-		files = append(files, c.Path)
+		files, changed[c.Path] = append(files, c.Path), true
+	}
+	files = sortedSet(files)
+	// A file that did not change is the same in every tree.
+	read := func(file string) []byte {
+		if !changed[file] {
+			return s.in.Source.New(file)
+		}
+		return s.reader(old)(file)
 	}
 	of := func(dir string) *sqlcPackage {
 		if packages.of[dir] == nil {
@@ -123,16 +133,18 @@ func (s *selection) readSqlcPackages(old bool) *sqlcPackages {
 		}
 		return packages.of[dir]
 	}
-	for _, file := range sortedSet(files) {
+	var made []sqlcEntry
+	for _, file := range files {
 		out, layout := cfg.sqlcConfig(file)
 		if !layout && !cfg.sqlcFile(file) {
 			continue
 		}
-		data := s.reader(old)(file)
+		data := read(file)
 		if data == nil {
 			continue
 		}
 		entries, err := readSqlcConfig(file, data)
+		made = append(made, entries...)
 		if layout && (err != nil || !slices.ContainsFunc(entries, func(e sqlcEntry) bool { return slices.Contains(e.outs, out) })) {
 			of(out).untold = file + " does not say what it makes " + out + " of"
 		}
@@ -151,6 +163,19 @@ func (s *selection) readSqlcPackages(old bool) *sqlcPackages {
 				of(e.models).untold = "sqlc writes the models of " + file + " there"
 			}
 		}
+	}
+	for _, file := range files {
+		if !strings.HasSuffix(file, ".sql") {
+			continue
+		}
+		laid := cfg.queriesInto(file)
+		for _, dir := range laid {
+			packages.laid[dir] = true
+		}
+		source := len(laid) > 0 || cfg.GeneratedFrom(file) || slices.ContainsFunc(made, func(e sqlcEntry) bool {
+			return sqlcReads(e.queries, file) || sqlcReads(e.schema, file)
+		})
+		packages.vector = packages.vector || source && vectorType.Match(read(file))
 	}
 	return packages
 }
