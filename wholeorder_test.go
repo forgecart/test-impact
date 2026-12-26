@@ -109,7 +109,7 @@ func (c orderChange) input(t *testing.T) (in testimpact.Input, base, updated map
 		held[i] = withoutMade(cfg, tree)
 	}
 	in.Config = cfg
-	in.Source = anotherGo{landedToolchain{toolchain{source: source{old: held[0], updated: held[2]}, read: map[string]*build.Package{}}, held[1]}, c.lacks}
+	in.Source = anotherGo{landedToolchain{toolchain{source: source{old: held[0], updated: held[2]}}, held[1]}, c.lacks}
 	in.Changes, in.Since = differing(held[1], held[2], held[0]), differing(held[0], held[1], held[0])
 	return in, base, updated
 }
@@ -290,10 +290,14 @@ func TestTheImportsOfGeneratedCodeHoldUntilASourceOfItChanges(t *testing.T) {
 			cfg.Generated.From = []string{"db/schema/"}
 			queriesConfig(cfg)
 		}, told: true},
-		{name: "such a file, for a package of the typed queries", file: "db/schema/1.sql", old: "SELECT 1;", updated: "SELECT 2;", links: "libs/stamps/gen", config: func(cfg *testimpact.Config) {
+		{name: "such a file, for a package of the typed queries", file: "db/schema/1.sql", old: "SELECT 1;", updated: "SELECT 2;", links: "libs/stamps/gen", beside: files{"libs/stamps/queries/q.sql": "SELECT 1;"}, config: func(cfg *testimpact.Config) {
 			cfg.Generated.From = []string{"db/schema/"}
 			queriesConfig(cfg)
 		}},
+		{name: "such a file, for a package that lies like one of these and has no query file", file: "db/schema/1.sql", old: "SELECT 1;", updated: "SELECT 2;", links: "libs/stamps/gen", beside: files{"libs/apart/queries/q.sql": "SELECT 1;"}, config: func(cfg *testimpact.Config) {
+			cfg.Generated.From = []string{"db/schema/"}
+			queriesConfig(cfg)
+		}, told: true},
 		{name: "a proto file that no code is generated from", file: "libs/stamp/testdata/stamp.proto", old: head + goes + stamp, updated: head + "import \"apart.proto\";\n\n" + goes + stamp, told: true},
 		{name: "a file of generated.from", file: "tools/template.yaml", old: "a", updated: "b", config: func(cfg *testimpact.Config) { cfg.Generated.From = []string{"tools/template.yaml"} }},
 		{name: "a file of generated.fromContaining", file: "tools/stamps.tmpl", old: "a", updated: "b", config: func(cfg *testimpact.Config) { cfg.Generated.FromContaining = []string{"stamps"} }},

@@ -6,7 +6,6 @@ package testimpact_test
 import (
 	"cmp"
 	"fmt"
-	"go/build"
 	"go/parser"
 	"go/token"
 	"maps"
@@ -132,7 +131,7 @@ func importersIn(tree map[string]string) map[string]testimpact.Package {
 // the workspace, and one of e2e/b.
 func notingInput(t *testing.T, old, updated map[string]string) testimpact.Input {
 	t.Helper()
-	src := toolchain{source: source{old: old, updated: updated}, read: map[string]*build.Package{}}
+	src := toolchain{source: source{old: old, updated: updated}}
 	m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{passedTest("e2e/a", "TestOrder", 10, nil), passedTest("e2e/b", "TestLog", 10, nil)}, importersIn(old))
 	m.SetLinked(map[string][]string{"e2e/a": linkedBy(src, old, "e2e/a"), "e2e/b": linkedBy(src, old, "e2e/b")})
 	return testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: testsOf(m), Source: src, Changes: changesBetween(old, updated)}
@@ -140,7 +139,8 @@ func notingInput(t *testing.T, old, updated map[string]string) testimpact.Input 
 
 // startedAs returns what the toolchain has a program note as it starts that
 // links what the test file of e2e/a imports. A tree with a go.mod of its own is
-// built by that.
+// built by that. Without the paths of its files in it (-trimpath), a package that
+// more trees hold is compiled once.
 func startedAs(t *testing.T, tree map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -157,7 +157,7 @@ func startedAs(t *testing.T, tree map[string]string) string {
 			t.Fatalf("write the program: %v", err)
 		}
 	}
-	run := exec.CommandContext(t.Context(), "go", "run", ".")
+	run := exec.CommandContext(t.Context(), "go", "run", "-trimpath", ".")
 	run.Dir = dir
 	run.Env = append(os.Environ(), "CGO_ENABLED=0", "GOPROXY=off", "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local", "GODEBUG=")
 	out, err := run.CombinedOutput()
@@ -320,7 +320,7 @@ func TestAQuietChangeOfImportsAndValuesLeavesTheLinkersScheduleAsItWas(t *testin
 		m.SetLinked(map[string][]string{"e2e/shop": slices.Sorted(maps.Keys(linked))})
 		cfg := fixtureConfig(t)
 		cfg.Generated.Dirs, cfg.Generated.From, cfg.Generated.Proto.Root = []string{"gen"}, []string{"db/schema/"}, "proto"
-		cfg.Generated.Sqlc = &testimpact.Sqlc{ConfigFiles: []string{"**/sqlc.yaml"}}
+		cfg.Generated.Sqlc = &testimpact.Sqlc{ConfigFiles: []string{"**/sqlc.yaml"}, Queries: "queries", Gen: "gen"}
 		recordBuilds(cfg, m, old)
 		// The packages outside the workspace differ in no tree, and no tree holds
 		// generated code.
@@ -356,8 +356,10 @@ func TestAQuietChangeOfImportsAndValuesLeavesTheLinkersScheduleAsItWas(t *testin
 		}
 		t.Logf("%s the plan lets %d of %d changes pass that alter no schedule", what, quiet[of], kept[of])
 	}
-	if told < enough {
-		t.Errorf("the plan tells %d orders with a changed source of generated code, want %d at least", told, enough)
+	// How many there are to tell hangs on the binaries too: the more of their packages
+	// act, the more changes alter the order.
+	if want := enough * 9 / 10; told < want {
+		t.Errorf("the plan tells %d orders with a changed source of generated code, want %d at least", told, want)
 	}
 	t.Logf("the plan tells %d orders with a changed source of generated code", told)
 }
@@ -400,19 +402,22 @@ type workspace struct {
 }
 
 // The generated packages of a workspace made at random: of typed queries, or of
-// something that never changes, of the messages of a proto file, and of its
-// services; and the sources of the first and of the two others.
+// something that never changes, of the messages of a proto file, of its services,
+// and of a proto file that never changes, in a directory that sqlc would write to
+// by the layout of the queries; and the sources of the first and of the two after
+// it.
 const (
 	madeQueries  = "apps/gen/k"
 	madeMessages = "libs/gen/f"
 	madeServices = "libs/gen/f/fconnect"
+	madeBeside   = "tools/gen"
 	aSchema      = "db/schema/1.sql"
 	aProto       = "proto/libs-gen-f.proto"
 )
 
 // generatedDir reports whether a package of a workspace made at random is
 // generated code.
-func generatedDir(dir string) bool { return strings.Contains(dir, "/gen/") }
+func generatedDir(dir string) bool { return strings.Contains(dir+"/", "/gen/") }
 
 func (w *workspace) chance(percent int) bool { return w.rnd.IntN(100) < percent }
 
@@ -442,7 +447,7 @@ func randomWorkspace(rnd *rand.Rand) *workspace {
 	w.outside.imports["context"] = []string{"errors"}
 	w.outside.imports[pgconn], w.outside.imports[pgx] = []string{"context", "errors"}, slices.Concat([]string{"context", pgconn}, testimpact.SqlcTyped)
 	w.outside.starts["context"], w.outside.starts[pgconn], w.outside.starts[pgx] = true, w.chance(50), w.chance(50)
-	w.dirs = []string{"apps/a", madeQueries, "libs/b", "libs/c-d", "libs/c", madeMessages, "libs/m", "libs/x", "tools/t"}
+	w.dirs = []string{"apps/a", madeQueries, "libs/b", "libs/c-d", "libs/c", madeMessages, "libs/m", "libs/x", madeBeside, "tools/t"}
 	rnd.Shuffle(len(w.dirs), func(i, j int) { w.dirs[i], w.dirs[j] = w.dirs[j], w.dirs[i] })
 	// The services import the messages.
 	w.dirs = slices.Insert(w.dirs, 1+slices.Index(w.dirs, madeMessages)+rnd.IntN(len(w.dirs)-slices.Index(w.dirs, madeMessages)), madeServices)

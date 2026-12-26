@@ -37,7 +37,8 @@ func selectPlan(t testing.TB, in testimpact.Input) testimpact.Plan {
 	if err != nil {
 		t.Fatalf("marshal the plan: %v", err)
 	}
-	got, err := json.Marshal(testimpact.Select(named))
+	namedPlan, wideReached := testimpact.SelectReached(named)
+	got, err := json.Marshal(namedPlan)
 	if err != nil {
 		t.Fatalf("marshal the plan at every rule's widest level by name: %v", err)
 	}
@@ -45,7 +46,6 @@ func selectPlan(t testing.TB, in testimpact.Input) testimpact.Plan {
 		t.Errorf("at every rule's widest level by name (%+v) the plan is\n%s\nwant the plan of Levels{}\n%s", named.Levels, got, want)
 	}
 	widest := pickedIDs(plan)
-	_, wideReached := testimpact.SelectReached(in)
 	for _, l := range testimpact.Rules() {
 		for _, level := range l.Levels[1:] {
 			narrow := in

@@ -36,7 +36,8 @@ import (
 //     imports (generatedproto.go);
 //   - a file of the typed queries, for the packages sqlc generates from it, and
 //     a .sql file that no rule places, such as a migration, for each package
-//     that sqlc makes: what sqlc writes for every query, for a type and for an
+//     that sqlc makes, by its directory alone only where the tree has a query
+//     file for it: what sqlc writes for every query, for a type and for an
 //     override of its config is known (generatedsql.go);
 //   - any other file the config names (from, fromContaining), a go.mod that
 //     decides what the tests are built from, which pins the generators too, and
@@ -264,7 +265,7 @@ func (s *selection) readMadeCode(dir string, old bool) *madeCode {
 		made.builds = append(made.builds, madeBuild{surely: b.Imports})
 	}
 	queries := r.queries[dir]
-	if len(r.schemas) > 0 && s.sqlcPackages(old).holds(s.in.Config, dir) {
+	if len(r.schemas) > 0 && s.sqlcPackages(old).holds(dir) {
 		queries = slices.Concat(queries, r.schemas)
 	}
 	s.madeOfProtos(made, dir, old, r)
@@ -344,11 +345,7 @@ func (s *selection) readChangedSources(old bool) *changedSources {
 			r.every = why
 		default:
 			dirs, models := s.generatedInto(file), s.modelsOf(file)
-			if sql && sqlc != nil && sqlc.QueriesPackage.From != "" {
-				if at := strings.Index(file, sqlc.QueriesPackage.From); at >= 0 {
-					dirs = append(dirs, file[:at]+sqlc.QueriesPackage.To)
-				}
-			}
+			dirs = append(dirs, cfg.queriesInto(file)...)
 			for _, dir := range models {
 				r.in[dir] = why
 			}
@@ -380,7 +377,8 @@ func (s *selection) madeUsers(dir string) []string {
 	if !ok {
 		users = map[string][]string{}
 		s.start.madeUsers[key] = users
-		for user, p := range s.in.Map.Packages {
+		for _, user := range slices.Sorted(maps.Keys(s.in.Map.Packages)) {
+			p := s.in.Map.Packages[user]
 			if len(p.Builds) == 0 || !s.in.Config.GeneratedDir(user) {
 				continue
 			}

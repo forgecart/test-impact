@@ -5,7 +5,6 @@ package testimpact_test
 
 import (
 	"fmt"
-	"go/build"
 	"maps"
 	"math/rand/v2"
 	"os"
@@ -35,7 +34,7 @@ func tracedStart(t *testing.T, tree map[string]string) []string {
 		}
 	}
 	program := filepath.Join(dir, "program.exe")
-	compile := exec.CommandContext(t.Context(), "go", "build", "-o", program, ".")
+	compile := exec.CommandContext(t.Context(), "go", "build", "-trimpath", "-o", program, ".")
 	compile.Dir = dir
 	compile.Env = append(os.Environ(), "CGO_ENABLED=0", "GOPROXY=off", "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local", "GODEBUG=")
 	if out, err := compile.CombinedOutput(); err != nil {
@@ -128,7 +127,7 @@ func TestThePlanWorksOutTheOrderInWhichAProgramStarts(t *testing.T) {
 		t.Fatalf("the program says that it started %q, want the runtime and libs/v03 among them", started)
 	}
 
-	src := toolchain{source: source{old: tested, updated: tested}, read: map[string]*build.Package{}}
+	src := toolchain{source: source{old: tested, updated: tested}}
 	m := testimpact.Build("c0", "e2e", nil, []testimpact.Recorded{passedTest("e2e/a", "TestOrder", 10, nil)}, importersIn(tested))
 	m.SetLinked(map[string][]string{"e2e/a": linkedBy(src, tested, "e2e/a")})
 	order, why := testimpact.StartOrderOf(testimpact.Input{Config: fixtureConfig(t), Map: m, Tests: testsOf(m), Source: src}, "e2e/a")
