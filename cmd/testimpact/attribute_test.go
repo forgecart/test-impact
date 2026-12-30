@@ -450,6 +450,17 @@ func TestAttributeGivesEachClassItsFixture(t *testing.T) {
 			why:  "and what its gate ran cannot be read: what the gate selected for it is not known: no merge-queue run of the gate has the commit as its head",
 		},
 		{
+			class: testimpact.ClassUnknown,
+			change: func(r *attributionRun) {
+				brokenByTheHead(r)
+				s := r.selection(1)
+				s.Related = &testimpact.RelatedLeft{Services: []string{"a"}, LeftOut: []string{broken}}
+				r.set(1, s)
+			},
+			want: attributed{Landing: head, PullRequest: 102, Reruns: searched},
+			why:  "picked it and left it to a later run, for its plan was narrowed to the tests related to the change, and what that run did is not known",
+		},
+		{
 			class: testimpact.ClassNarrowingMiss,
 			change: func(r *attributionRun) {
 				brokenByTheHead(r)

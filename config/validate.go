@@ -44,7 +44,7 @@ const (
 	// filePattern is a file and nothing else.
 	filePattern
 	// prefixPattern is any pattern, or the start of a file's path with a
-	// closing "*" (shared[].paths).
+	// closing "*" (shared[].paths, related.sources).
 	prefixPattern
 )
 
@@ -69,7 +69,7 @@ func (v *validator) pattern(key string, p text, kind patternKind) string {
 		}
 	case strings.Contains(s, "*"):
 		if kind != prefixPattern || strings.Count(s, "*") != 1 || !strings.HasSuffix(s, "*") {
-			v.refuse(key, "is %q: a * stands only at the end of a path of shared[].paths, or in **/<name>", s)
+			v.refuse(key, "is %q: a * stands only at the end of a path of shared[].paths and related.sources, or in **/<name>", s)
 		}
 	case kind == filePattern && strings.HasSuffix(s, "/"):
 		v.refuse(key, "is %q, which ends in /: a file is wanted here", s)
@@ -372,6 +372,9 @@ func (v *validator) config(f *fileKeys) testimpact.Config {
 	}
 	if f.Nx != nil {
 		cfg.Nx = v.nx(f.Nx)
+	}
+	if f.Related != nil {
+		cfg.Related = v.related(f.Related)
 	}
 	v.gitHub(f, &cfg)
 	v.marksTheRecording(&cfg)
@@ -755,6 +758,84 @@ func (v *validator) nx(n *nxKeys) *testimpact.Nx {
 	return nx
 }
 
+// related checks the related section: what a service is, and how far a plan is
+// narrowed to those that a change touches.
+func (v *validator) related(r *relatedKeys) *testimpact.Related {
+	related := &testimpact.Related{
+		Sources: v.servicePatterns("related.sources", r.Sources), Tests: v.servicePatterns("related.tests", r.Tests),
+		Except: v.elements("related.except", r.Except), Always: v.dirs("related.always", r.Always),
+		Share: v.count("related.share", r.Share, 1, testimpact.NeutralCommonShare), WholeUpTo: testimpact.NeutralWholeUpTo,
+	}
+	for i, p := range related.Tests {
+		v.testFolder(fmt.Sprintf("related.tests[%d]", i), p)
+	}
+	sources, tests := len(related.Sources), len(related.Tests)
+	for _, name := range slices.Sorted(maps.Keys(r.Services)) {
+		key := "related.services." + string(name)
+		v.element(key, name)
+		if slices.Contains(r.Except, name) {
+			v.refuse(key, "is a name of related.except too: it is a service or it is none")
+		}
+		given := relatedService{}
+		if r.Services[name] != nil {
+			given = *r.Services[name]
+		}
+		if len(given.Sources)+len(given.Tests) == 0 {
+			v.refuse(key, "names no sources and no tests: say what the patterns do not say of the service")
+		}
+		s := testimpact.Service{Sources: v.patterns(key+".sources", given.Sources, anyPattern), Tests: v.patterns(key+".tests", given.Tests, anyPattern)}
+		for i, p := range s.Tests {
+			v.testFolder(fmt.Sprintf("%s.tests[%d]", key, i), p)
+		}
+		if related.Services == nil {
+			related.Services = map[string]testimpact.Service{}
+		}
+		related.Services[string(name)] = s
+		sources, tests = sources+len(s.Sources), tests+len(s.Tests)
+	}
+	if sources == 0 {
+		v.refuse("related.sources", "is empty: say where the code of a service lies, such as libs/%s/", testimpact.ServiceName)
+	}
+	if tests == 0 {
+		v.refuse("related.tests", "is empty: say where the test packages of a service lie, such as e2e/%s/", testimpact.ServiceName)
+	}
+	if related.Share > 100 {
+		v.refuse("related.share", "is %d: it is a share of the tests in percent, at most 100", related.Share)
+	}
+	if r.WholeUpTo != "" {
+		related.WholeUpTo = v.duration("related.wholeUpTo", r.WholeUpTo)
+	}
+	return related
+}
+
+// servicePatterns checks patterns that hold the name of a service: a file, a folder
+// with its closing slash, or the start of a file's path with a closing "*", with
+// testimpact.ServiceName in it once. A "*" right after the name would leave open where
+// the name ends.
+func (v *validator) servicePatterns(key string, list []text) []string {
+	for i, p := range list {
+		at, s := fmt.Sprintf("%s[%d]", key, i), string(p)
+		rest := strings.Replace(s, testimpact.ServiceName, "", 1)
+		switch {
+		case strings.Count(s, testimpact.ServiceName) != 1 || strings.ContainsAny(rest, "{}"):
+			v.refuse(at, "is %q: a pattern of a service holds %s once, where the service's name stands", s, testimpact.ServiceName)
+		case strings.HasPrefix(s, "**/"):
+			v.refuse(at, "is %q: a pattern of a service starts at the root, not with **/", s)
+		case strings.HasSuffix(s, testimpact.ServiceName+"*"):
+			v.refuse(at, "is %q: nothing says where the name ends before the *", s)
+		}
+		v.pattern(at, p, prefixPattern)
+	}
+	return texts(list)
+}
+
+// testFolder checks that a pattern of test packages is one of a folder.
+func (v *validator) testFolder(key, pattern string) {
+	if !strings.HasSuffix(pattern, "/") || strings.HasPrefix(pattern, "**/") {
+		v.refuse(key, "is %q: the folder of the test packages is wanted, with a closing /", pattern)
+	}
+}
+
 // gitHub checks the github section.
 func (v *validator) gitHub(f *fileKeys, cfg *testimpact.Config) {
 	g := f.GitHub
@@ -908,11 +989,11 @@ func (v *validator) move(key string, t text, neutral testimpact.Move, allowed ..
 	return testimpact.Move(t)
 }
 
-// durationUnits are the units a duration of the trust section takes.
+// durationUnits are the units a duration takes.
 var durationUnits = map[byte]time.Duration{'m': time.Minute, 'h': time.Hour, 'd': 24 * time.Hour}
 
-// duration checks a duration of the trust section: a whole number of at
-// least 1 and its unit, m, h or d, such as 30m, 24h or 7d.
+// duration checks a duration: a whole number of at least 1 and its unit, m, h
+// or d, such as 30m, 24h or 7d.
 func (v *validator) duration(key string, t text) time.Duration {
 	s := string(t)
 	refused := func() time.Duration {

@@ -124,6 +124,9 @@ type gateSelection struct {
 	// MetBy what its metBy left out of it (testimpact.Plan.MetBy).
 	Variant string                `json:"variant,omitempty"`
 	MetBy   *testimpact.MetByLeft `json:"metBy,omitempty"`
+	// Related is what the plan's narrowing to the tests related to its change left out
+	// (testimpact.Plan.Related): picked, and not run there.
+	Related *testimpact.RelatedLeft `json:"related,omitempty"`
 	// Variants are the plans of the variants' passes that the run kept beside the
 	// plain pass's, by variant: a test that failed in one of these passes alone is
 	// judged by the plan of it (of). Where a run kept none of the plain pass, one of
@@ -144,6 +147,20 @@ type gateLevels struct {
 // selects reports whether the run ran the test.
 func (s gateSelection) selects(id string) bool {
 	return s.Mode == testimpact.ModeFull || contains(s.Picks, id)
+}
+
+// narrowed reports whether the plan of a pass was narrowed to the tests related to
+// its change (testimpact.Plan.Related).
+func (s gateSelection) narrowed() bool {
+	if s.Related != nil {
+		return true
+	}
+	for _, variant := range s.Variants {
+		if variant.Related != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // landing is one commit of the trunk and what the gate's merge-queue run
@@ -647,7 +664,7 @@ func (r *gateReader) archive(run int64, a runArtifact, selections map[string]gat
 const unreachedKept = 5
 
 func selectionOf(run int64, p testimpact.Plan) gateSelection {
-	s := gateSelection{Run: run, Mode: p.Mode, MapCommit: p.MapCommit, Changed: p.Changed, Tests: p.Tests, SeedStandIns: p.SeedStandIns, Variant: p.Variant, MetBy: p.MetBy}
+	s := gateSelection{Run: run, Mode: p.Mode, MapCommit: p.MapCommit, Changed: p.Changed, Tests: p.Tests, SeedStandIns: p.SeedStandIns, Variant: p.Variant, MetBy: p.MetBy, Related: p.Related}
 	for _, pick := range p.Picks {
 		s.Picks = append(s.Picks, pick.Package+" "+pick.Name)
 	}
@@ -838,6 +855,9 @@ func ruleOf(module, id string, l landing, selection gateSelection, planned bool)
 	}
 	if said := selection.leftByMetBy(id); said != "" {
 		return fmt.Sprintf("run %d: %s, and no level of a rule did", selection.Run, said)
+	}
+	if selection.Related.Holds(id) {
+		return fmt.Sprintf("run %d picked it, and left it to a later run, for its plan was narrowed to the tests related to the change (plan -related)", selection.Run)
 	}
 	rule := fmt.Sprintf("run %d picked %d of %d tests of %s for %d changed files, and not this one", selection.Run, len(selection.Picks), selection.Tests, module, selection.Changed)
 	if selection.Mode == testimpact.ModeEmpty {

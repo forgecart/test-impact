@@ -108,6 +108,9 @@ type Config struct {
 	Kit *Kit
 	// Nx is the workspace's task runner; nil for none.
 	Nx *Nx
+	// Related says what a service of the repository is, by which a plan is narrowed
+	// to the tests related to its change (Plan.Relate); nil for none.
+	Related *Related
 	// GitHub names the branch, the workflows and the artifacts of the
 	// recording and of the gate.
 	GitHub GitHub

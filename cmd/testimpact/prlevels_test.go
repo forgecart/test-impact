@@ -70,6 +70,8 @@ type keptArtifact struct {
 	// tests are the verdict's failures as "<class>" or "<class> unpicked";
 	// nil for an artifact without a verdict.
 	tests []string
+	// narrowed says that the plan is narrowed to the tests related to its change.
+	narrowed bool
 	// at is when it was kept: by default 30 s and more after its run was
 	// made, in the order of the run's artifacts.
 	at string
@@ -199,7 +201,11 @@ func (g *gateGitHub) zip(a keptArtifact) []byte {
 			g.t.Fatalf("zip: %v", err)
 		}
 	}
-	put(module+".plan.json", testimpact.Plan{Module: module, MapCommit: ownMapCommit, Mode: testimpact.ModePicked, Tests: 2, Picks: []testimpact.Pick{{Package: module + "/a", Name: "TestF"}}})
+	plan := testimpact.Plan{Module: module, MapCommit: ownMapCommit, Mode: testimpact.ModePicked, Tests: 2, Picks: []testimpact.Pick{{Package: module + "/a", Name: "TestF"}}}
+	if a.narrowed {
+		plan.Related = &testimpact.RelatedLeft{Services: []string{"a"}, Picked: 2, LeftOut: []string{module + "/b TestG"}}
+	}
+	put(module+".plan.json", plan)
 	if a.tests != nil {
 		v := verdictFile{Format: verdictFormat, Module: module, MapCommit: ownMapCommit, Rerun: 1, Base: testimpact.BaseKnown}
 		for i, test := range a.tests {
@@ -811,6 +817,7 @@ func TestPrLevelsMovesNothingButOnAnOwnRedOrASuccess(t *testing.T) {
 		{"a failure that is not judged", pullRun(102, "failure", planned("unjudged")), "widest"},
 		{"a success with a failure that is not judged", pullRun(102, "success", planned("flake", "unjudged")), "widest"},
 		{"a success with one that is not judged and the plan did not pick", pullRun(102, "success", planned("unjudged unpicked")), atFloor},
+		{"a success of a plan narrowed to the related tests", pullRun(102, "success", keptArtifact{attempt: 1, tests: withVerdict, narrowed: true}), "widest"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

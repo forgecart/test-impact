@@ -189,6 +189,10 @@ type Shadow struct {
 	// levels would have left out (PlanLevels.Dropped): no MISS of the plan
 	// that ran, and a narrowing miss of the levels.
 	LevelsMissed []LevelsMiss `json:"levelsMissed,omitempty"`
+	// RelatedLeft are the failed tests that the plan had picked before it was
+	// narrowed to the tests related to its change (Plan.Related): no MISS, for a later
+	// run of the change has to run them.
+	RelatedLeft []Failure `json:"relatedLeft,omitempty"`
 }
 
 // LevelsMiss is a failed test that the impact levels would have left out.
@@ -309,6 +313,10 @@ func Compare(p Plan, failures []Failure) Shadow {
 				s.Answered = append(s.Answered, Answered{Failure: f, StandIn: standIn})
 				continue
 			}
+			if p.Related.leftOf(f) {
+				s.RelatedLeft = append(s.RelatedLeft, f)
+				continue
+			}
 			s.Missed = append(s.Missed, f)
 			if p.MetBy.leftOf(f) {
 				s.LeftByMetBy, s.metBy = append(s.LeftByMetBy, f), p.MetBy.Said(p.Variant)
@@ -348,6 +356,9 @@ func (s Shadow) Print(w io.Writer) {
 	for _, m := range s.LevelsMissed {
 		line("testimpact: LEVELS %s: it failed, and the levels would have left it out (%s)", m.Failure, m.levelRules())
 	}
+	for _, f := range s.RelatedLeft {
+		line("testimpact: RELATED %s: it failed, and the plan narrowed to the related tests leaves it to a later run", f)
+	}
 	line("testimpact: %s: shadow: %d tests failed, %d MISS", s.Module, len(s.Failed), len(s.Missed))
 	if len(s.Answered) > 0 {
 		line("testimpact: %s: shadow: %d failed tests the plan had not picked are answered by a stand-in for Seed that failed alike: no MISS", s.Module, len(s.Answered))
@@ -378,6 +389,13 @@ func (s Shadow) Markdown(w io.Writer) {
 		line("Levels: %d (a failed test the plan picked and the impact levels would have left out).", len(s.LevelsMissed))
 		for _, m := range s.LevelsMissed {
 			line("- LEVELS `%s`: it failed, and the levels would have left it out (%s)", m.Failure, m.levelRules())
+		}
+	}
+	if len(s.RelatedLeft) > 0 {
+		line("")
+		line("Related: %d (a failed test that was picked, and that the plan narrowed to the related tests leaves to a later run).", len(s.RelatedLeft))
+		for _, f := range s.RelatedLeft {
+			line("- RELATED `%s`", f)
 		}
 	}
 	line("")

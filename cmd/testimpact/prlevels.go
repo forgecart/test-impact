@@ -405,7 +405,7 @@ func (r *gateReader) ownEvents(number int, headRef, trunk, module string, counts
 	for _, a := range attempts {
 		// Each artifact on its own: two jobs of one attempt may each keep a
 		// plan of the module, and one's verdict must not hide the other's.
-		planned := false
+		planned, narrowed := false, false
 		var verdicts []verdictFile
 		for _, artifact := range a.kept {
 			selections := map[string]gateSelection{}
@@ -413,14 +413,14 @@ func (r *gateReader) ownEvents(number int, headRef, trunk, module string, counts
 				return events, outcomes, fmt.Sprintf("the run %d cannot be read: %s", a.run.ID, err)
 			}
 			if s, ok := selections[module]; ok {
-				planned = true
+				planned, narrowed = true, narrowed || s.narrowed()
 				if s.Verdict != nil {
 					verdicts = append(verdicts, *s.Verdict)
 				}
 			}
 		}
 		e := ownEvent{Run: a.run.ID, Attempt: a.attempt, Event: a.run.Event, Module: module}
-		outcome, why := r.ownOutcome(a.run, a.attempt, planned, verdicts, counts, &e)
+		outcome, why := r.ownOutcome(a.run, a.attempt, planned, narrowed, verdicts, counts, &e)
 		if why != "" {
 			return events, outcomes, why
 		}
@@ -434,9 +434,10 @@ func (r *gateReader) ownEvents(number int, headRef, trunk, module string, counts
 // run ended as, a cancelled run's among them: it was found before. Green
 // is a success that planned the module, whatever flakes its verdict holds,
 // but not with a picked test that is not judged: that one may be the pull
-// request's own red. It returns why where the attempt's conclusion cannot
-// be read.
-func (r *gateReader) ownOutcome(run prRun, attempt int, planned bool, verdicts []verdictFile, counts []string, e *ownEvent) (testimpact.OwnOutcome, string) {
+// request's own red. Nor is one whose plan was narrowed to the tests related
+// to the change (plan -related): it says nothing of those left out. It returns
+// why where the attempt's conclusion cannot be read.
+func (r *gateReader) ownOutcome(run prRun, attempt int, planned, narrowed bool, verdicts []verdictFile, counts []string, e *ownEvent) (testimpact.OwnOutcome, string) {
 	if !planned {
 		e.Class, e.Why = classNone, "no job of it kept a plan of the module"
 		return testimpact.OwnNothing, ""
@@ -475,6 +476,8 @@ func (r *gateReader) ownOutcome(run prRun, attempt int, planned bool, verdicts [
 		conclusion = ended.Conclusion
 	}
 	switch {
+	case conclusion == "success" && narrowed:
+		e.Class, e.Why = classNone, "it ended in success, and its plan was narrowed to the tests related to the change (plan -related): it says nothing of those left out"
 	case conclusion == "success" && !unjudged:
 		e.Class, e.Why = classGreen, "it ended in success and planned the module"
 		return testimpact.OwnGreen, ""

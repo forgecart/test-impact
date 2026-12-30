@@ -361,7 +361,7 @@ func (s *selection) newImport(file, imported string) bool {
 				entering, into = append(entering, at), touched
 				continue
 			}
-			picked = s.pick(at, reason+": "+why) || picked
+			picked = s.pick(at, s.forCause(reason, reason+": "+why)) || picked
 			continue
 		}
 		quiet[binary], keeper = append(quiet[binary], at), j

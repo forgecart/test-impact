@@ -584,6 +584,9 @@ func guiltyPlan(l landing, module, id string, passes []string) (plan testimpact.
 		run = fmt.Sprintf("its gate's merge-queue run %d", s.Run)
 	}
 	s = s.of(id, passes)
+	if s.Related.Holds(id) {
+		return plan, "", run + " picked it and left it to a later run, for its plan was narrowed to the tests related to the change, and what that run did is not known"
+	}
 	plan.Ran, plan.MetBy = s.selects(id), s.leftByMetBy(id)
 	if s.Verdict != nil {
 		// verdict names every test that failed in the job's log; one that

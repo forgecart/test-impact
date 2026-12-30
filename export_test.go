@@ -300,3 +300,7 @@ func StartOrderOf(in Input, dir string) (StartOrder, string) {
 	}
 	return out, ""
 }
+
+// ServiceIn is serviceIn: the name of a service that a pattern of Related reads from
+// a path, and whether a folder has it.
+var ServiceIn = serviceIn
