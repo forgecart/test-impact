@@ -101,7 +101,8 @@ func (s *selection) startOrder(c Change) bool {
 				return
 			}
 			for _, at := range binaries[binary] {
-				picked = s.pick(at, "its binary links the package "+dir+", "+what+": "+why) || picked
+				cause := "its binary links the package " + dir + ", " + what
+				picked = s.pick(at, s.forCause(cause, cause+": "+why)) || picked
 			}
 		}
 		for _, imported := range gained {

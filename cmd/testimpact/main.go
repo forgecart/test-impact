@@ -17,7 +17,7 @@
 //	testimpact levels -module e2e -before <levels.json> -selections <file> -plan <plan.json> -recorded <file> -map-before <map.json.gz> -map <map.json.gz> [-attribution <file>] -out <levels.json>
 //	testimpact fetch -repo owner/name -module e2e -out <map.json.gz> [-levels-out <levels.json>]
 //	testimpact prlevels -repo owner/name -pr <n> -head-ref <branch> -shared <levels.json> -out <own.json> [-requests 60]
-//	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-base <commit> [-proven <commit> | -full-later] [-levels <levels.json> [-own <own.json>]]] [-every | [-rest] -full-after <d> -full-landings <n> -min-age <d>] [-variant <name>] -out <plan.json>
+//	testimpact plan -module e2e -map <map.json.gz> [-trunk <ref>] [-base <commit> [-proven <commit> | -full-later] [-related] [-levels <levels.json> [-own <own.json>]]] [-every | [-rest] -full-after <d> -full-landings <n> -min-age <d>] [-variant <name>] -out <plan.json>
 //	testimpact action -plan <plan.json> -mode shadow|on
 //	testimpact run [-count <n>] [-packages <dir,...>] [-variant <name>] -plan <plan.json>
 //	testimpact run -rest [-shard 0/8 | -packages <dir,...>] [-count <n>] [-variant <name>] -plan <plan.json> -out <ran.json.gz>
@@ -127,6 +127,14 @@
 // instead that a later run of the change, planned without it, runs every test
 // for such a file before the change can land, as a merge queue does: the rule
 // does not count then, whatever the file holds. The queue's own run refuses it.
+//
+// With -base, -related narrows the plan to the tests related to the change, by the
+// config's section related (testimpact.Plan.Relate): those of the services that the
+// change touches, and those that something else than common code reaches. The plan
+// lists the others, which a later run of the change, planned without the flag, has
+// to run before it lands: the queue's own run refuses the flag, and so does a
+// recording (related.go). In doubt the plan stays as it is without the flag, byte
+// for byte, and the output says why.
 //
 // modules prints the Go modules of the workspace, each of which has a map
 // of its own, and matrix turns their recording plans into the jobs of the
@@ -374,6 +382,7 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	ownFile := flags.String("own", "", "the pull request's own level file (testimpact prlevels -out), read with -levels: each rule is judged at the wider of its shared and its own level")
 	variant := variantFlag(flags, "plan the tests")
 	proven, later := provenFlag(flags), laterFlag(flags)
+	related := flags.Bool("related", false, "with -base: narrow the plan to the tests related to the change, those of the services that it touches and those that something else than common code reaches (the config's section related), and list the others in the plan: for an early run of a change that cannot land before a run of every picked test. In doubt the plan stays as it is without the flag, and the output says why")
 	if err := flags.Parse(args); err != nil {
 		return fail.Wrap(err, entry.CodeUsage, "parse flags")
 	}
@@ -397,6 +406,12 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 	cfg, err := readConfig(*configFile, *root)
 	if err != nil {
 		return err
+	}
+	if *related {
+		recording := *every || *leaveRest || *fullAfter > 0 || *fullLandings > 0 || *minAge > 0 || *shards > 0
+		if err := checkRelated(cfg, *base, recording, flags.Args(), w.getenv); err != nil {
+			return err
+		}
 	}
 	// A variant's plan counts the test files its build holds.
 	if cfg, err = forVariant(cfg, *variant, "plan", w.getenv, false); err != nil {
@@ -565,6 +580,12 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 			return g.failed
 		}
 	}
+	// The plan that the levels gave is narrowed, once each test has every reason
+	// there is.
+	asItWas := ""
+	if *related {
+		asItWas = result.Relate(in)
+	}
 	// After every reason to record every test: a plan of every test is
 	// never young, whatever the map's age.
 	var fresh *youngMap
@@ -592,6 +613,9 @@ func plan(ctx context.Context, args []string, w world, stdout, stderr io.Writer)
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: the plan is of the variant %s: go test -tags=%s\n", result.Module, *variant, strings.Join(cfg.Build.Tags, ","))
 	}
 	result.Print(stdout)
+	if asItWas != "" {
+		_, _ = fmt.Fprintf(stdout, "testimpact: %s: the plan is not narrowed to the tests related to the change: %s\n", result.Module, asItWas)
+	}
 	if result.Levels != nil && (result.Tests > 0 || len(result.Picks) > 0) {
 		_, _ = fmt.Fprintf(stdout, "testimpact: %s: levels (%s): %d selections at the levels took %.1f s\n", result.Module, result.Levels.ModeText(), levelSelections, levelsTook.Seconds())
 	}
@@ -1124,6 +1148,9 @@ func runPlan(ctx context.Context, args []string, w world, stdout, stderr io.Writ
 			return err
 		}
 	}
+	if says := p.RelatedSays(); says != "" {
+		_, _ = fmt.Fprintln(stdout, says)
+	}
 	failed := 0
 	for _, r := range runs {
 		goArgs := []string{"test", "-count=" + strconv.Itoa(*count)}
@@ -1458,15 +1485,26 @@ type recordedTests struct {
 // readPlan reads a plan and the tests it picks, by package; nil for a plan
 // of every test.
 func readPlan(file string) (*testimpact.Plan, map[string][]string, error) {
-	p, picked, err := readRecordingPlan(file)
+	p, picked, err := readAnyPlan(file)
 	if err != nil {
 		return nil, nil, err
 	}
 	return &p.Plan, picked, nil
 }
 
-// readRecordingPlan is readPlan with what plan -min-age added.
+// readRecordingPlan reads the plan of a recording, with what plan -min-age added.
+// A plan narrowed to the tests related to a change is refused: made by it, a map
+// would carry the tests left out as if the change did not reach them.
 func readRecordingPlan(file string) (*recordingPlan, map[string][]string, error) {
+	p, picked, err := readAnyPlan(file)
+	if err == nil && p.Related != nil {
+		return nil, nil, fail.Newf(entry.CodeUsage, "the plan %s is narrowed to the tests related to a change (plan -related), and leaves %d picked tests to a later run: no recording is made or judged by it", file, len(p.Related.LeftOut))
+	}
+	return p, picked, err
+}
+
+// readAnyPlan reads a plan, whoever it is for.
+func readAnyPlan(file string) (*recordingPlan, map[string][]string, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return nil, nil, fail.Wrap(err, codeRead, "read the plan "+file)

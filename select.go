@@ -324,9 +324,15 @@ type Plan struct {
 	// nothing that the variant changes (metby.go); nil for any other plan. None
 	// of them is among Picks.
 	MetBy *MetByLeft `json:"metBy,omitempty"`
+	// Related says that the plan is narrowed to the tests related to its change
+	// (Relate), and which picks were left out for that: Picks, PickedMillis and Runs
+	// are of the others alone. nil for a plan that holds every pick.
+	Related *RelatedLeft `json:"related,omitempty"`
 	// read is what the selection read, for the plans of the same map and
-	// trees at other levels (judgeLevels).
-	read *reading
+	// trees at other levels (judgeLevels), and marks what it says of its reasons
+	// beside their words (Relate).
+	read  *reading
+	marks *reasonMarks
 	// sampled are the tests, each "<package> <name>", that the plan picks for
 	// the sample of the rule common alone (sampleCommon).
 	sampled map[string]bool
@@ -496,7 +502,7 @@ func (s *selection) moved() {
 			}
 			paths, known := s.ix.linked[t.Package]
 			if !known {
-				s.pick(at, "what its binary links is not in the map, and the module "+mod.Path+" moved: "+what)
+				s.pick(at, s.unsure("what its binary links is not in the map, and the module "+mod.Path+" moved: "+what))
 				continue
 			}
 			for linked := range paths {
@@ -532,7 +538,9 @@ type selection struct {
 	reasons  map[int]map[string]bool
 	texts    []string
 	interned map[string]int
-	extra    map[string]*Pick
+	// marks are what is said of the reasons beside their words (Plan.Relate).
+	marks reasonMarks
+	extra map[string]*Pick
 	// dbs is the reading of the migrations and fixtures of each database,
 	// "" the unnamed one, made when the first of it is met (dbuse.go).
 	dbs map[string]*dbState
@@ -901,24 +909,24 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 		plan.Millis += t.Millis
 		switch {
 		case t.Plain && t.Skipped:
-			s.pick(at, "it skipped itself when it last ran, after its recording: what it executes now is not known")
+			s.pick(at, s.unsure("it skipped itself when it last ran, after its recording: what it executes now is not known"))
 		case t.Plain && !t.Passed:
-			s.pick(at, "it failed when it last ran, after its recording")
+			s.pick(at, s.unsure("it failed when it last ran, after its recording"))
 		case t.Skipped:
-			s.pick(at, "it skipped itself when it was recorded, so what it executes is not known")
+			s.pick(at, s.unsure("it skipped itself when it was recorded, so what it executes is not known"))
 		case !t.Passed:
-			s.pick(at, "it failed when it was recorded, so what it executes is not known")
+			s.pick(at, s.unsure("it failed when it was recorded, so what it executes is not known"))
 		case t.ReadsLost:
-			s.pick(at, "it opened more files than the recording could follow")
+			s.pick(at, s.unsure("it opened more files than the recording could follow"))
 		case t.ChildLost:
-			s.pick(at, "a process of its test binary that it started left no coverage when it was recorded, so not all that it executes is known")
+			s.pick(at, s.unsure("a process of its test binary that it started left no coverage when it was recorded, so not all that it executes is known"))
 		}
 	}
 	for dir, names := range in.Tests {
 		for _, name := range names {
 			if _, recorded := s.place[dir+" "+name]; !recorded {
 				const unheld = "the map does not hold it: new, or never recorded"
-				s.extra[dir+" "+name] = &Pick{Package: dir, Name: name, Reason: unheld, All: []int{s.intern(unheld)}}
+				s.extra[dir+" "+name] = &Pick{Package: dir, Name: name, Reason: unheld, All: []int{s.intern(s.unsure(unheld))}}
 			}
 		}
 	}
@@ -1052,7 +1060,7 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 		plan.Picks = append(plan.Picks, *p)
 	}
 	if len(plan.Picks) > 0 {
-		plan.PickReasons = s.texts
+		plan.PickReasons, plan.marks = s.texts, &s.marks
 	}
 	sort.Slice(plan.Picks, func(i, j int) bool {
 		if plan.Picks[i].Package != plan.Picks[j].Package {
@@ -2370,16 +2378,18 @@ func (s *selection) usersOf(b batch) ([]batch, bool) {
 			// what it uses.
 			sometimes := ", which a test executes in one run and not in another, uses " + what + ", changed in " + b.origin
 			if strings.HasSuffix(file, "_test.go") {
+				// Each package has test files of its own that use it.
+				cause := "a test file of its package uses " + what + ", changed in " + b.origin
 				decls, helper := len(uses.Decls) > 0, false
 				for _, fn := range uses.Funcs {
 					if !isTestName(fn) {
 						helper = true
 						continue
 					}
-					reached = s.pickTest(user, fn, "its test function in "+file+" uses "+what+", changed in "+b.origin) || reached
+					reached = s.pickTest(user, fn, s.forCause(cause, "its test function in "+file+" uses "+what+", changed in "+b.origin)) || reached
 				}
 				whole := func() bool {
-					return s.pickPackage(user, "the test file "+file+" of its package uses "+what+" outside its test functions, changed in "+b.origin)
+					return s.pickPackage(user, s.forCause(cause, "the test file "+file+" of its package uses "+what+" outside its test functions, changed in "+b.origin))
 				}
 				switch {
 				case helper || (decls && !onlyDirect):
@@ -2941,6 +2951,7 @@ func (p Plan) Print(w io.Writer) {
 		line("    %s: %s%s", pick.Name, pick.Reason, more)
 	}
 	p.printMetBy(line)
+	p.printRelated(line)
 	for _, note := range p.Notes {
 		line("testimpact: %s", note)
 	}
@@ -2969,8 +2980,12 @@ func (p Plan) printLevels(line func(format string, args ...any)) {
 	mode := l.ModeText()
 	if w := l.Widest; w != nil {
 		// Mode on: the plan is the one at the levels.
-		line("testimpact: %s: levels (%s): %s: %d of %d tests run (%.0f s of %.0f s as recorded), %d left out of the %d the widest levels pick (%.0f s)",
-			p.Module, mode, effective, l.Picked, p.Tests, float64(l.PickedMillis)/1000, float64(p.Millis)/1000, left, w.Picks, float64(w.Millis)/1000)
+		run := "run"
+		if p.Related != nil {
+			run = "picked, before the plan was narrowed to the related ones"
+		}
+		line("testimpact: %s: levels (%s): %s: %d of %d tests %s (%.0f s of %.0f s as recorded), %d left out of the %d the widest levels pick (%.0f s)",
+			p.Module, mode, effective, l.Picked, p.Tests, run, float64(l.PickedMillis)/1000, float64(p.Millis)/1000, left, w.Picks, float64(w.Millis)/1000)
 	} else {
 		line("testimpact: %s: levels (%s): %s: %d of %d tests would run (%.0f s of %.0f s as recorded), %d left out",
 			p.Module, mode, effective, l.Picked, p.Tests, float64(l.PickedMillis)/1000, float64(p.Millis)/1000, left)

@@ -2170,12 +2170,12 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 		// them holds every migration, and every fixture where it seeds.
 		for at, t := range m.Tests {
 			if t.DB != nil && (kind != "fixture" || t.DB.Seeded) {
-				reached = s.pick(at, "holds a database, and "+c.Path+" "+did+": the map holds no catalog to read what its statements name against, so what it uses is not known") || reached
+				reached = s.pick(at, s.unsure("holds a database, and "+c.Path+" "+did+": the map holds no catalog to read what its statements name against, so what it uses is not known")) || reached
 			}
 			// The recording may have been made with a config that did not name
 			// the kind yet.
 			if use := s.in.Map.Tests[at].DB; database != "" && use != nil && strings.HasPrefix(use.Unsure, strayUse) {
-				reached = s.pick(at, "may hold a database of the kind "+database+" ("+use.Unsure+"), and "+c.Path+" "+did) || reached
+				reached = s.pick(at, s.unsure("may hold a database of the kind "+database+" ("+use.Unsure+"), and "+c.Path+" "+did)) || reached
 			}
 		}
 		if !d.exclusive {
@@ -2246,7 +2246,7 @@ func (s *selection) dbChange(c Change, plan *Plan) (reached, handled bool) {
 	}
 	for at, t := range m.Tests {
 		if holds(t) && t.DB.Unsure != "" && !d.graph.named[at] {
-			reached = s.pick(at, "what it used of its database is not known ("+t.DB.Unsure+"), and "+c.Path+" "+did) || reached
+			reached = s.pick(at, s.unsure("what it used of its database is not known ("+t.DB.Unsure+"), and "+c.Path+" "+did)) || reached
 		}
 	}
 	// cheapest returns the cheapest among the tests that the file applies

@@ -55,7 +55,7 @@ Several keys take the same kinds of values.
 
 A pattern is refused when it is empty, starts with `/`, holds a backslash or a `..` element, is not a clean path (`a//b`, `./a`), or holds a `*` anywhere else.
 After `**/` comes one file name, with no `/` and no `*`: `**/*.md` is refused.
-Only `shared[].paths` also takes a prefix: the start of a path followed by one closing `*`, such as `internal/testdb/db_*`.
+Only `shared[].paths` and [`related.sources`](#related) also take a prefix: the start of a path followed by one closing `*`, such as `internal/testdb/db_*`.
 A few keys take a **file** only: the `<dir>/` and `**/<name>` forms are refused there.
 
 **Directory.** A clean path under the root without a closing `/` and without `*`, such as `internal/testdb`.
@@ -1342,6 +1342,105 @@ A renamed file counts under both names.
 - A package that a module imports through a symbolic link, by the path that a `replace` gives its module, or from a module that `go.work` does not use. Where it lies below no package that the module builds with, name its directory in `jobInputs`.
 - All that `go mod tidy` reads. It also takes the `go.mod` of each replaced module, and packages that only the tests of the packages a module builds with import. Where it is checked, check it for every module in a job of its own.
 
+### `related`
+
+What a service of the repository is, by which `plan -related` narrows the plan of a change to the tests related to it.
+The section is absent by default, and `plan -related` is then refused. Without that flag the section changes no plan.
+
+An end-to-end test that starts the whole program executes the start of every service in it. One changed line there picks nearly all of these tests, and rightly so.
+Where a merge queue runs every picked test before the change lands, an earlier run, such as that of a branch before its pull request, need not run them all.
+Narrowed, the plan holds the tests that the change is about, and it says which others were picked and are left out.
+
+| key | type | default | refused |
+|---|---|---|---|
+| `related.sources` | list of service patterns | `[]` | see below; empty where no service has `sources` |
+| `related.tests` | list of service patterns of folders | `[]` | see below; empty where no service has `tests` |
+| `related.except` | list of path elements | `[]` | see path elements |
+| `related.services` | map of name to `{sources, tests}` | none | a name that is no path element or is in `except`, and one with neither `sources` nor `tests` |
+| `related.services.<name>.sources` | list of patterns | `[]` | see patterns |
+| `related.services.<name>.tests` | list of `<dir>/` patterns | `[]` | see patterns; a file |
+| `related.always` | list of directories | `[]` | see directories |
+| `related.share` | integer, percent | `20` | below 1, above 100 |
+| `related.wholeUpTo` | duration | `100m` | see durations |
+
+**Service pattern.** A path from the root that holds `{name}` once, where the name of the service stands. It takes one of three forms:
+
+| form | takes |
+|---|---|
+| `libs/{name}/`, `libs/{name}/api/` | every file under that directory of each service |
+| `db/{name}.sql` | one file of each service |
+| `app/setup_{name}_*` | the files whose paths start so; `related.sources` alone takes it |
+
+The name is one element of a path or a part of one, as short as the pattern lets it be: `app/setup_{name}_*` reads `orders` from `app/setup_orders_reads_test.go`.
+A pattern is refused without `{name}` or with two, with `**/`, and with a `*` right after `{name}`, for nothing would say where the name ends.
+
+- `sources`: where the code of a service lies, and its tables, its interface files, the file that wires it into the program.
+- `tests`: the folders of its test packages. A changed file there is one of the service too.
+- `except`: names that stand in the place of a service's and are none: code that the services share, or a helper package beside the tests.
+- `services`: what the patterns do not say. A service whose tests lie in the folder of another names that folder under `tests`, and one whose code lies elsewhere names that under `sources`. A file of such a test folder stays one of the service that a pattern gives it.
+- `always`: test packages whose picked tests run whatever the change touches, such as one that holds the walls between customers.
+- `share`: from how many of all tests of the module on a reason is common, in percent.
+- `wholeUpTo`: a plan whose picked tests took no longer when they were recorded, one after another, stays as it is.
+
+```yaml
+related:
+  sources: ["libs/{name}/", "db/migrations/{name}/", "app/setup_{name}.go"]
+  tests: ["e2e/{name}/"]
+  except: [platform, harness]
+  services:
+    # The payments are tested with the bills.
+    payments: {tests: [e2e/billing/]}
+  always: [e2e/tenants]
+```
+
+**What stays.** With this section, a change of one line in `libs/orders` that every test executes is run with the tests of `e2e/orders` and `e2e/tenants`. A picked test stays in the plan where one of these holds:
+
+- its package is of a service that the change touches: one of the changed files is the service's;
+- its package holds a test file that came, changed or went;
+- its package is one of `always`, or one that no pattern takes and `except` does not name: nothing says whose it is;
+- one of its reasons is not common, for fewer than `share` percent of all tests are picked for it. Every reason counts, and not the first alone.
+  A reason that is worded for each package counts as one: that a test file uses a changed name, and that the packages of the binary may start in another order;
+- its record does not tell what it does: it is new, it failed or skipped itself, a process of it was lost, or what it used of its database is not known;
+- it stands for other tests, as [Seed's stand-in](kit.md) does.
+
+**When the plan stays as it is.** `plan` then writes the very file that it writes without the flag, exits 0 and prints why:
+
+```
+testimpact: e2e: the plan is not narrowed to the tests related to the change: no changed file that reaches a test is of a service
+```
+
+- The change touches no service, or only by files that reach no test, such as a `README.md`.
+- A changed file that reaches a test lies in the folder of a service that has no test in the module, or is one of a service of `services` that has none. The line names it: say under `services` where its tests lie, or under `except` that it is no service.
+  A word at `{name}` in the name of a file, not of a folder, is no service unless it has tests: `app/setup_metrics.go` need not be one's.
+- A package of `always` that lies in the module has no test there: its name may be misspelt, or it moved.
+- The picked tests took no longer than `wholeUpTo`.
+- Nothing would be left out, or nothing but tests of `always` would stay.
+- The plan is of every test, or of none.
+
+What `plan` cannot read fails it as it does without the flag, with an exit code other than 0 and no plan written.
+The flag is refused, with exit code 64, without the section or `-base`, with a flag of a recording (`-every`, `-rest`, `-full-after`, `-full-landings`, `-min-age`, `-shards`) and with `-related false`: write `-related=false`.
+
+**What the plan says.** The log of `plan` and the first line of `run` say that the plan is narrowed, and `related` in the plan's file holds the rest:
+
+| key of `related` | holds |
+|---|---|
+| `services` | the services that the change touches |
+| `picked`, `pickedMillis` | how many tests were picked before, and their time as recorded |
+| `common` | the reasons that the tests left out were picked for, each with its number of tests |
+| `leftOut` | each test left out, `<package> <name>` |
+
+`picks`, `pickedMillis` and `runs` are of the tests that stay. A caller that vouches for the run must hand on `leftOut`: those tests were picked, and did not run.
+
+**A narrowed run is never one of the whole plan.** So:
+
+- use the flag only where a later run of the same change, planned without it, runs every picked test before the change lands. In a run of GitHub's merge queue (`GITHUB_EVENT_NAME` is `merge_group`) it is refused;
+- never name a commit that ran narrowed as one that was tested in full ([`-proven`](#once-one-green-run-is-enough));
+- `record`, `merge`, `matrix`, `run -rest`, `selections`, `backstop`, `attribute` and `levels` refuse a narrowed plan, for a map must not carry a test left out as one that the change does not reach;
+- `compare` prints a `RELATED` line, and no `MISS`, for a failed test that the narrowing left out;
+- where a gate's run of a pull request used the flag, `prlevels` takes its success for nothing, and `backstop` and `attribute` say of a test left out that it was left to a later run.
+
+With [impact levels](levels.md) in mode `on`, the plan at the levels is the one that is narrowed.
+
 ### `github`
 
 Names of the recording and of the CI check on GitHub, read by `fetch` and `selections`.
@@ -1494,6 +1593,7 @@ The rule behind them: where nothing says what a file reaches, every test runs.
 - No database rules and no kit: database files are judged like any other file, so `otherFiles: full` applies.
 - No `nx`: project files are ordinary files, and `prune` refuses.
 - No `github.trunk` or workflows: `fetch` and `selections` need their flags.
+- No `related`: the tool does not know what a service is, and `plan -related` is refused.
 - `trust.mode: off`: no impact level narrows a plan, and every rule is locked at its widest level.
 
 The cost is breadth: an untuned repository sees many full plans.

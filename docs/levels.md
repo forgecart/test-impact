@@ -174,7 +174,7 @@ In `shadow` the gate ran every test its levels would leave out, so a narrowing m
 `testimpact prlevels` replays the pull request's own gate runs, oldest first, from the shared level:
 
 - an attempt whose verdict holds an `own` failure of a picked test applies `trust.pr.onRed`;
-- an attempt that ended in `success` and planned the module applies `trust.pr.onGreen`, unless its verdict holds an `unjudged` picked test;
+- an attempt that ended in `success` and planned the module applies `trust.pr.onGreen`, unless its verdict holds an `unjudged` picked test, or its plan was narrowed with [`-related`](config.md#related);
 - nothing else moves it, and after each step it is put back to the shared level wherever it is narrower.
 
 `testimpact verdict` runs a gate job's failed tests again and sorts them into `flake`, `inherited`, `own`, `nontest` and `unjudged` (see [`trust.checks`](config.md#trust)).

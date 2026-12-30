@@ -28,6 +28,7 @@ type fileKeys struct {
 	Database   databaseKeys   `yaml:"database"`
 	Kit        *kitKeys       `yaml:"kit"`
 	Nx         *nxKeys        `yaml:"nx"`
+	Related    *relatedKeys   `yaml:"related"`
 	GitHub     gitHubKeys     `yaml:"github"`
 	Names      namesKeys      `yaml:"names"`
 	Record     recordKeys     `yaml:"record"`
@@ -208,6 +209,21 @@ type nxKeys struct {
 type jobInputKeys struct {
 	Path text `yaml:"path"`
 	Why  text `yaml:"why"`
+}
+
+type relatedKeys struct {
+	Sources   []text                   `yaml:"sources"`
+	Tests     []text                   `yaml:"tests"`
+	Except    []text                   `yaml:"except"`
+	Services  map[text]*relatedService `yaml:"services"`
+	Always    []text                   `yaml:"always"`
+	Share     *int                     `yaml:"share"`
+	WholeUpTo text                     `yaml:"wholeUpTo"`
+}
+
+type relatedService struct {
+	Sources []text `yaml:"sources"`
+	Tests   []text `yaml:"tests"`
 }
 
 type gitHubKeys struct {
