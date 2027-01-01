@@ -615,8 +615,8 @@ Whatever differs in a value is a change of its key; the name of a member inside 
 A function that names a key and that the map does not hold stands for every function of its package, unless the change itself adds it: a recorded test comes to such a function only through code that changed with it.
 So does one that names a key, or one of `every`, that a test executes in one run and not in another, unless the level is `sometimes=function` ([levels](levels.md)).
 Where the map holds no function of its package at all, it stands for every test whose binary links the package.
-A test that executed a function of its package under a name the tree no longer has is picked too, as long as it was not recorded to its end since: this may be the function it executes now.
-Where a test executed the function that went only in some runs, one recording without it does not tell: the test is still picked, unless the level is `sometimes=function`.
+A test that executed a function of its package under a name the tree no longer has is picked too, as long as it was not recorded to its end since in every [pass](#variants) that may have run it: this may be the function it executes now.
+Where a test executed the function that went only in some runs, one recording without it does not tell: the test is still picked, unless the level is `sometimes=function`. Where it executed a part of that function only in some runs, such as one branch, it is picked at every level.
 Where code that came after the map's commit names a changed key, a package or a function that a landing brought, the tests whose record is older than the code they run are picked, as for a change of a package that came since, where they may run that code: their test binary may hold it, by what it linked when it was recorded and by what the tree under test has it import, or a program may that they, or the holder of their package, started when they were recorded.
 So are those of them whose code may start another program now, for no record says what that one holds.
 Where a key went, of the tests with an older record those that executed a reader are picked too, whatever names the key, unless the level is `stale=came` ([levels](levels.md)): a landing may have brought such a test to a function that stood already, which its record does not hold.
@@ -749,12 +749,14 @@ variants:
 - `record -variant <name>` records the variant's pass: the test binaries are built with `build.tags` and the variant's tags, `go list` lists the packages with them, and the tests run in the recorder's environment.
   It refuses a variant one of whose variables is not set or is empty: the pass would otherwise be the plain one under the variant's name.
   `run -rest -variant <name>` runs the tests such a pass leaves out of its recording the same way ([after-merge.md](after-merge.md#variants)).
-  The shard says which variant it holds. Record the plain pass and each variant into shards of their own, from the same commit; `-shard`, `-plan` and `-packages` work as for the plain pass, so a variant may record only the packages its pass runs.
+  The shard says which variant it holds, and which part of the pass: shard `k` of `n`, or packages that were named. Record the plain pass and each variant into shards of their own, from the same commit; `-shard`, `-plan` and `-packages` work as for the plain pass, so a variant may record only the packages its pass runs.
 - `merge` takes the shards of every pass together.
   A test recorded in more than one pass gets one record that holds what it did in all of them: the functions it executed, the blocks of each, the files it opened, what it used of its databases.
   It counts as passed where it passed in every pass, and as skipped only where it skipped itself in every pass.
   The packages and what each test binary links are those of every pass's build.
-  The map lists the variants it holds under `variants`. A test recorded twice in one pass is still refused.
+  The map lists the variants it holds under `variants`, and with each test the passes that do not run it under `idle` (`""` is the plain pass): those that never ran it, for it skips itself there or no shard holds it, and those that leave it out now. A test recorded twice in one pass is still refused.
+  A recording clears the mark of a function that went (`lost`) only where every other pass ran the test to its end. It stays where one of them skipped the test, and where the shard with the test may be lost: a pass that was dealt over `n` shards has fewer.
+  In a map of a version without `idle`, every pass of the map counts as one that runs the test, until a recording shows that the pass leaves it out.
   The map's format does not change: a map without variants is read as before, and a selector that does not know variants reads a map with them as one of the joined records.
 - `plan -variant <name>` plans the variant's pass.
   With `build.constraints: gate`, only the test files of the variant's build count.
@@ -886,6 +888,7 @@ Generated code and what it is generated from.
   `prune` reads their imports, to learn what the generated packages import and which jobs build with the code of a changed one. It needs the key for that: without it, or with `.`, which counts as not set, a changed `.proto` file keeps every job.
   `proto.importsEvery`: generated packages that import every package of proto code, or that hold code made from any `.proto` file.
 - `proto.servicesOnly`: functions that list the files of the registry (`protoregistry.GlobalFiles.RangeFiles`) and read nothing of a file but its path and its services, such as the one that makes a table of who may call which rpc.
+  A file without a service must not change the result of such a function: one that counts the files, or returns their paths, does not belong here.
   A `.proto` file that declares no service is no reason to run a test that has it at hand (below) by such a list alone:
 
   ```yaml

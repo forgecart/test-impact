@@ -68,9 +68,10 @@ Rules that hold in `on`:
 What each narrower level picks is in [config.md](config.md#trust).
 
 `sometimes=function` also leaves out a test for a function that went. A change of a package picks the tests that executed a function of it which the tree no longer has, where nobody knows what they execute there now.
-A recording that ran the test to its end says it, and the test is then picked for what it executed alone.
+A recording that ran the test to its end in every pass that may have run it ([variants](config.md#variants)) says it, and the test is then picked for what it executed alone.
 But a function that a test executes only sometimes may be missing from that recording by chance. The map keeps its package with the test then (`lost`), and says that it stands for such a function alone (`lostSometimes`): at `package` the test is picked for it until it is recorded again, at `function` it is not.
-A test that was carried without a new recording, or whose recording failed, skipped itself or lost a process, is picked at both.
+A test that was carried without a new recording is picked at both. So is one whose recording failed, skipped itself or lost a process in one of its passes, or may lack a shard with it.
+And so is one that executed a function that went of which a test executes a part only sometimes, such as one branch: no mark says so of the function that took its place.
 
 `trust.ladders.<rule>` lists the levels a rule may take, widest first. The last entry is the rule's floor: no level narrows it further.
 
