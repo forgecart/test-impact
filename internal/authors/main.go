@@ -45,8 +45,9 @@ var (
 	// that ends in "-by", wherever it stands in the text.
 	person = regexp.MustCompile(`(?i)^[\s>*_-]*[a-z]+(?:-[a-z]+)*-by\s*:\s*(\S.*)$`)
 	// madeWith is "Generated with [a program](its address)", the same behind
-	// a picture sign, and the address of a talk with a program.
-	madeWith = regexp.MustCompile(`(?i)^\P{L}*(?:generated|made|written|created|built) (?:with|by|using) \[[^\]]+\]\(https?:|^[\s>*_-]*\p{So}\P{L}*(?:generated|made|written|created|built) (?:with|by|using) |^[\s>*_-]*[a-z]+-session\s*:\s*https?:`)
+	// a picture sign, and the address of a talk with a program, also where
+	// it stands alone on its line.
+	madeWith = regexp.MustCompile(`(?i)^\P{L}*(?:generated|made|written|created|built) (?:with|by|using) \[[^\]]+\]\(https?:|^[\s>*_-]*\p{So}\P{L}*(?:generated|made|written|created|built) (?:with|by|using) |^[\s>*_-]*[a-z]+-session\s*:\s*https?:|^[\s>*_<-]*https?://\S+/session_\w+[\s>*_]*$`)
 )
 
 // isTool reports whether who, "a name <an address>", is a program: a bot

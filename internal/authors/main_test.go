@@ -30,6 +30,7 @@ func TestALineThatNamesAToolIsFoundAndNoOther(t *testing.T) {
 		"Generated with [Helper](https://helper.example/code)",
 		"🤖 Generated with Helper",
 		"Helper-Session: https://helper.example/session/1",
+		"https://helper.example/code/session_01AbC",
 	}
 	free := []string{
 		builder,
@@ -39,6 +40,8 @@ func TestALineThatNamesAToolIsFoundAndNoOther(t *testing.T) {
 		"Reviewed-by: GitHub <noreply@github.com>",
 		"Generated with protoc-gen-go and read by the test.",
 		"- made by hand: two rows",
+		"https://shop.example/docs/session_keys.md",
+		"The page https://shop.example/session_01 is read by the test.",
 	}
 	if got := toolLines(strings.Join(slices.Concat(free, named), "\r\n")); !slices.Equal(got, named) {
 		t.Errorf("got %q, want %q", got, named)
