@@ -72,15 +72,29 @@ func Rewritten(in Input, before, fresh *Map) []string {
 	for _, t := range before.Tests {
 		r.was[t.ID()] = t
 	}
+	// The map holds every function of the map before that the tree still has, and
+	// those of the files that the landing changed (Carry).
+	gone := func(key string) bool {
+		_, held := slices.BinarySearch(in.Map.Funcs, key)
+		return !held
+	}
+	var landed []string
+	for _, c := range in.Changes {
+		for _, f := range r.ix.byFile[c.Path] {
+			landed = append(landed, in.Map.Funcs[f])
+		}
+	}
+	homes := homesOf(landed)
 	for _, t := range in.Map.Tests {
-		r.lost[t.ID()] = t.Lost
+		r.lost[t.ID()] = append(before.lostBy(r.was[t.ID()], gone, homes), t.Lost...)
 	}
 	return slices.DeleteFunc(marks, r.needed)
 }
 
 // rewrites answers for the marks of one landing (Rewritten). was are the tests
-// of the map before, and lost the packages each test lost a function of
-// (Test.Lost), by Test.ID; changed are the packages a test file of which the
+// of the map before, and lost the packages each test lost a function of, by
+// Test.ID: those that the landing took functions of which it executed by the map
+// before, whether or not Carry lists them, and those of Test.Lost; changed are the packages a test file of which the
 // landing changed. The others hold what was read of a tree (treeOf): tests the
 // declarations of a package's test files, codes what the own code of a test
 // holds, typed the packages, imported the same as others import them, same which

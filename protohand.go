@@ -30,7 +30,10 @@ import (
 //     changed (meetProtos) that executed, or whose test files hold, code that names
 //     one of these (atHand). The variable of a file that imports the changed one
 //     counts as well, and so does the way from a message to the file it stands in
-//     (ParentFile), for a test that executed code generated from such a file.
+//     (ParentFile), for a test that executed code generated from such a file. A
+//     function that reads of each file of the registry nothing but its path and its
+//     services (Proto.ServicesOnly) has none at hand by listing them that declares
+//     no service and declared none (servesNothing).
 //   - In a file that a build wrote: a test reads a published set of descriptors, or
 //     runs the go command on a package that imports the generated code. Its record
 //     says of which directory of generated code it opened a file (readsGenerated).
@@ -95,6 +98,9 @@ func (s *selection) placesOf(of *protoChange) []*protoSources {
 	hand := &inHand{names: map[string]bool{}, every: of.whole != "", changed: map[string]bool{}}
 	for _, name := range registryLists {
 		hand.names[name] = true
+	}
+	if s.servesNothing(of.file) {
+		hand.passes = s.servicesOnly()
 	}
 	importing := s.importersOf(of.file)
 	for file := range importing {
@@ -170,6 +176,52 @@ type inHand struct {
 	// (asks).
 	services []string
 	renamed  map[string]bool
+	// passes are the functions of Proto.ServicesOnly, by their key, where the file
+	// declares no service: by a call of registryLists they do not have it at hand.
+	passes map[string]bool
+}
+
+// servesNothing reports whether a changed proto file declares no service in any
+// version that is known: the map's commit's, the one of the change's base and that
+// of the tree under test, where they have the file. One that cannot be read may
+// declare one.
+func (s *selection) servesNothing(file string) bool {
+	versions := [][]byte{s.in.Source.Old(file), s.in.Source.New(file)}
+	if s.since(file) {
+		based, ok := s.in.Source.(BaseSource)
+		if !ok {
+			return false
+		}
+		versions = append(versions, based.Base(file))
+	}
+	return !slices.ContainsFunc(versions, func(src []byte) bool {
+		if src == nil {
+			return false
+		}
+		f, ok := protofile.Parse(src)
+		return !ok || slices.ContainsFunc(f.Declared(), func(d protofile.Declared) bool { return d.Kind == "service" })
+	})
+}
+
+// servicesOnly returns the functions of Proto.ServicesOnly that the tree under test
+// holds, by their key. A note names each other one, which says nothing.
+func (s *selection) servicesOnly() map[string]bool {
+	return once(s, "services only", Change{}, func() map[string]bool {
+		held := map[string]bool{}
+		for _, entry := range s.in.Config.Generated.Proto.ServicesOnly {
+			file, name := splitKey(entry.Function)
+			parsed, err := s.read.syntax.parse(s.in.Source.New(file))
+			if err == nil && slices.ContainsFunc(parsed.Decls, func(d ast.Decl) bool {
+				fn, ok := d.(*ast.FuncDecl)
+				return ok && funcName(fn) == name
+			}) {
+				held[entry.Function] = true
+				continue
+			}
+			s.note("the tree under test holds no function " + show(entry.Function) + ", which the config lists under generated.proto.servicesOnly: the entry does nothing")
+		}
+		return held
+	})
 }
 
 // read notes what a version of a proto file declares that counts, and which of the
@@ -221,10 +273,27 @@ func (h *inHand) near(src []byte) bool {
 	return mentionsAny(src, h.texts...) || mentionsAny(src, h.services...) || mentionsAny(src, slices.Collect(maps.Keys(h.renamed))...) || mentionsAny(src, slices.Collect(maps.Keys(h.names))...)
 }
 
+// inDecl says how a declaration of a Go file has it at hand, "" where it does not:
+// one of passes has not by a call that lists the registry.
+func (h *inHand) inDecl(file string, decl ast.Decl) string {
+	passed := map[*ast.Ident]bool{}
+	if fn, ok := decl.(*ast.FuncDecl); ok && h.passes[FuncKey(file, funcName(fn))] {
+		ast.Inspect(fn, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok {
+				if by, ok := call.Fun.(*ast.SelectorExpr); ok && slices.Contains(registryLists, by.Sel.Name) {
+					passed[by.Sel] = true
+				}
+			}
+			return true
+		})
+	}
+	return h.in(decl, true, passed)
+}
+
 // in says how a part of a Go file has it at hand, "" where it does not. What a
 // name in the text looks one other declaration up by leads to that one alone. A
-// function literal is asked where literals is set.
-func (h *inHand) in(part ast.Node, literals bool) (how string) {
+// function literal is asked where literals is set, and a name of passed is not.
+func (h *inHand) in(part ast.Node, literals bool, passed map[*ast.Ident]bool) (how string) {
 	ast.Inspect(part, func(node ast.Node) bool {
 		if how == "" {
 			how = h.asks(node)
@@ -242,7 +311,7 @@ func (h *inHand) in(part ast.Node, literals bool) (how string) {
 				}
 			}
 		case *ast.Ident:
-			if h.names[x.Name] {
+			if h.names[x.Name] && !passed[x] {
 				how = "names " + x.Name
 			}
 		case *ast.BasicLit:
@@ -293,7 +362,7 @@ func (h *inHand) namers(decl ast.Decl, test bool) ast.Decl {
 	if !ok {
 		return decl
 	}
-	return &ast.GenDecl{Tok: group.Tok, Specs: slices.DeleteFunc(slices.Clone(group.Specs), func(spec ast.Spec) bool { return h.in(spec, test) == "" })}
+	return &ast.GenDecl{Tok: group.Tok, Specs: slices.DeleteFunc(slices.Clone(group.Specs), func(spec ast.Spec) bool { return h.in(spec, test, nil) == "" })}
 }
 
 // importersOf returns a proto file with those of the tree that import it, directly

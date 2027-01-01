@@ -51,12 +51,13 @@ type standing struct {
 	openers map[int]bool
 	named   map[string][]string
 	// The rest is what the functions say that fill it: askedOutside,
-	// gainerOf, kinOf, lookedUp, listers and testedThere.
+	// gainerOf, kinOf, lookedUp, listers (with mayList) and testedThere.
 	outside  *outsideAsks
 	gainers  map[string]*gainer
 	kin      map[string]*kin
 	lookedUp map[string]string
 	listers  map[int]bool
+	mayList  map[int]bool
 	tested   map[string]bool
 }
 

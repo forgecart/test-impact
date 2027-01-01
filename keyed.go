@@ -289,7 +289,8 @@ func firstReason(reasons map[int]string, tests []int, why string) {
 // apart (keyReach.spread), where a test executes it in one run and not in
 // another; every test whose binary links its package, where the map holds
 // no function of that at all; and those that lost a function of its package
-// (Test.Lost), of which this may be the new name.
+// (Test.Lost), of which this may be the new name, apart too where a test
+// executed that one only sometimes (Test.LostSometimes).
 func (s *selection) markFunc(r *keyReach, key, asks string) {
 	file, _ := splitKey(key)
 	dir := path.Dir(file)
@@ -305,7 +306,13 @@ func (s *selection) markFunc(r *keyReach, key, asks string) {
 	default:
 		r.mark(s.ix.linkers[dir], "links "+dir+", whose "+show(key)+", which the map does not hold, "+asks)
 	}
-	r.mark(s.ix.lost[dir], "executed a function of "+dir+" the tree no longer has under that name, which may be "+show(key)+" now, which "+asks)
+	for _, at := range s.ix.lost[dir] {
+		reasons := r.tests
+		if !s.in.Map.Tests[at].lostForSure(dir) {
+			reasons = r.spread
+		}
+		firstReason(reasons, []int{at}, "executed a function of "+dir+" the tree no longer has under that name, which may be "+show(key)+" now, which "+asks)
+	}
 }
 
 // unfollowed says why the tests that executed the function reader of the
@@ -490,7 +497,11 @@ func (s *selection) keysSince(file string) map[int]string {
 			left = slices.DeleteFunc(left, func(at int) bool { return old.tests[at] == "" && old.spread[at] == "" })
 		}
 		if r.keeps {
-			blind := once(s, "unnamed "+of, Change{Path: file}, func() string { return s.unnamed(r.entry) })
+			// The answer is one for every level: it is that of the widest.
+			blind := once(s, "unnamed "+of, Change{Path: file}, func() (why string) {
+				s.withhold(func() bool { why = s.unnamed(r.entry); return false })
+				return why
+			})
 			if blind == "" {
 				for _, at := range left {
 					if why := s.newKeySeen(of, r, at); why != "" {

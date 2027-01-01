@@ -234,9 +234,15 @@ func (s *selection) heldBy(at int) (packages []string, which string) {
 // was recorded, or the holder of its package did (Map.Holders), by the test's place:
 // those of which it executed a function and that its own binary cannot hold. "" is
 // one of them where the record shows no main package that explains all it executed
-// elsewhere: such a program may hold any code.
+// elsewhere: such a program may hold any code. What a test lost of a package for
+// functions alone that a test executes only sometimes (Test.LostSometimes) shows
+// none at the level sometimes=function.
 func (s *selection) programs() map[int][]string {
-	return once(s, "programs", Change{}, func() map[int][]string {
+	which, narrow := "programs", s.narrowed(RuleSometimes, levelFunction)
+	if narrow {
+		which += " at " + levelFunction
+	}
+	return once(s, which, Change{}, func() map[int][]string {
 		elsewhere := map[int][]string{}
 		executed := func(at int, dir string) {
 			if !s.mayHold(s.in.Map.Tests[at].Package, dir) && !slices.Contains(elsewhere[at], dir) {
@@ -259,7 +265,12 @@ func (s *selection) programs() map[int][]string {
 			held[h.Package] = slices.Compact(dirs)
 		}
 		for at, t := range s.in.Map.Tests {
-			for _, dir := range slices.Concat(t.Lost, held[t.Package]) {
+			for _, dir := range t.Lost {
+				if !narrow || t.lostForSure(dir) {
+					executed(at, dir)
+				}
+			}
+			for _, dir := range held[t.Package] {
 				executed(at, dir)
 			}
 		}

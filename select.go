@@ -933,6 +933,8 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 	if in.Levels.at(RuleCommon, levelCover) {
 		s.common = s.newCommonPicks()
 	}
+	// An entry that the tree does not know is noted whatever changed.
+	s.servicesOnly()
 
 	changes := append([]Change(nil), in.Changes...)
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
@@ -1533,13 +1535,17 @@ func (s *selection) pickAs(at int, reason string, use *commonUse) bool {
 	if !s.held[at] || s.only != nil && s.only[at] == nil {
 		return false
 	}
+	withheld := s.withholding
 	if s.within != nil && !s.reads(at) {
-		return false
+		if !s.within.withheld[at] {
+			return false
+		}
+		withheld = true
 	}
 	if !s.inDB {
 		s.codeReached[at] = true
 	}
-	if s.withholding {
+	if withheld {
 		return false
 	}
 	s.noteOrigin(at)
@@ -1563,6 +1569,17 @@ func (s *selection) pickAs(at int, reason string, use *commonUse) bool {
 	}
 	s.picks[at] = &Pick{Reason: reason, All: []int{s.intern(reason)}}
 	return true
+}
+
+// pickLost is pick for a test that lost a function of the package in dir
+// (Test.Lost). Where that stands for functions alone that a test executes only
+// sometimes (Test.LostSometimes), the level sometimes=function withholds it.
+func (s *selection) pickLost(dir string, at int, reason string) bool {
+	if !s.in.Map.Tests[at].lostForSure(dir) && s.narrowed(RuleSometimes, levelFunction) {
+		s.withhold(func() bool { return s.pick(at, reason) })
+		return false
+	}
+	return s.pick(at, reason)
 }
 
 // intern returns the place of a reason in the selection's reasons, adding
@@ -2246,7 +2263,7 @@ func (s *selection) sharedFile(c Change) bool {
 		reached = s.pickShared(share, c, change, c.Path+" changed") || reached
 	}
 	for _, at := range lost {
-		reached = s.pick(at, c.Path+" changed, in a package a function of which it executed and the tree no longer has under that name") || reached
+		reached = s.pickLost(dir, at, c.Path+" changed, in a package a function of which it executed and the tree no longer has under that name") || reached
 	}
 	return reached
 }

@@ -234,6 +234,129 @@ func TestATestThatHasAFileAtHandThatIsJudgedAsAWhole(t *testing.T) {
 	}
 }
 
+// A function that the config lists as one that reads of each file of the registry
+// its path and its services alone (Proto.ServicesOnly) has a file without a service
+// at hand by no list of them. It has by whatever else leads to the file, and every
+// other function has as before.
+func TestAFunctionThatReadsServicesAloneHasNoFileWithoutOneAtHand(t *testing.T) {
+	t.Parallel()
+	const (
+		audit  = "proto/desk/v1/audit.proto"
+		head   = "syntax = \"proto3\";\n\npackage desk.v1;\n\noption go_package = \"example.com/repo/gen/desk/v1;deskv1\";\n\n"
+		plain  = head + "message Audit {\n  string level = 1;\n}\n"
+		option = plain + "\nextend google.protobuf.ServiceOptions {\n  Audit audit = 50010;\n}\n"
+		serves = "\nservice AuditService {}\n"
+		ranges = "GlobalFiles.RangeFiles(func(f protoreflect.FileDescriptor) bool { count(f.Path(), f.Services()); return true })"
+		lists  = "protoregistry." + ranges
+		listed = seeFile + "#See"
+		whole  = "names RangeFiles, which leads to what " + audit + " declares, and that changed"
+	)
+	came := func(text string) map[string]fileEdit { return map[string]fileEdit{audit: {"", text}} }
+	// executed has TestApart execute another function of see.go.
+	executed := func(fn string) func(in *testimpact.Input) {
+		return func(in *testimpact.Input) {
+			at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestApart" })
+			in.Map.Funcs = append(in.Map.Funcs, seeFile+"#"+fn)
+			in.Map.Tests[at].Executed = append(in.Map.Tests[at].Executed, len(in.Map.Funcs)-1)
+		}
+	}
+	// based has the base of the change hold the file so, where a source reads it.
+	based := func(text string, read bool) func(in *testimpact.Input) {
+		return func(in *testimpact.Input) {
+			trees := in.Source.(source)
+			in.Since = append(in.Since, testimpact.Change{Path: audit, Status: 'A'})
+			if read {
+				in.Source = baseSource{trees, treeWith(trees.old, map[string]string{audit: text})}
+			}
+		}
+	}
+	const helper = "func all(visit func(protoreflect.FileDescriptor) bool) { protoregistry.GlobalFiles.RangeFiles(visit) }"
+	for _, c := range []struct {
+		name string
+		deskCase
+		// entry is the function that the config lists, listed where it is "".
+		entry string
+		// want is how the test has the file at hand, "" where it has not.
+		want string
+	}{
+		{name: "it came with an extension", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing(lists)}}},
+		{name: "it did, and no entry lists the function", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing(lists)}}, entry: "-", want: whole},
+		{name: "it came without one", deskCase: deskCase{changed: came(plain), more: map[string]string{seeFile: seeing(lists)}}},
+		{name: "it came without one, and no entry lists one that counts the messages", deskCase: deskCase{changed: came(plain), more: map[string]string{seeFile: seeing("count(types.NumMessages())")}}, entry: "-", want: "names NumMessages"},
+		{name: "a method lists it", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing("table.fill()", "type rules struct{}\n\nfunc (r *rules) fill() { "+lists+" }")}, change: executed("rules.fill")}, entry: seeFile + "#rules.fill"},
+
+		{name: "it names the file's variable too", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing(lists + "; count(deskv1.File_desk_v1_audit_proto)")}}, want: "names File_desk_v1_audit_proto"},
+		{name: "it has the full name of the message in a text", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing(lists + `; count("desk.v1.Audit")`)}}, want: "holds the name desk.v1.Audit in a text"},
+		{name: "it reads the extension", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing(lists + "; count(deskv1.E_Audit)")}}, want: "names E_Audit"},
+		{name: "it hands on what lists the files", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing("count(protoregistry.GlobalFiles.RangeFiles)")}}, want: whole},
+		{name: "a function that it calls lists them", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing("all(nil)", helper)}, change: executed("all")}, want: whole},
+		{name: "the test executed another that lists them too", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing(lists, "func More() { "+lists+" }")}, change: executed("More")}, want: whole},
+		{name: "the test opened what was generated", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing(lists)}, change: func(in *testimpact.Input) {
+			at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestApart" })
+			in.Map.Tests[at].Read = []string{deskGen + "/"}
+		}}, want: "opened the directory " + deskGen + "/"},
+
+		{name: "it came with a service", deskCase: deskCase{changed: came(option + serves), more: map[string]string{seeFile: seeing(lists)}}, want: whole},
+		{name: "it had one at the map's commit", deskCase: deskCase{changed: map[string]fileEdit{audit: {option + serves, option}}, more: map[string]string{seeFile: seeing(lists)}}, want: "names RangeFiles"},
+		{name: "it went, and had none", deskCase: deskCase{changed: map[string]fileEdit{audit: {option, ""}}, more: map[string]string{seeFile: seeing(lists)}}},
+		{name: "it does not parse", deskCase: deskCase{changed: came(option + "?\n"), more: map[string]string{seeFile: seeing(lists)}}, want: whole},
+		{name: "it did not parse at the map's commit", deskCase: deskCase{changed: map[string]fileEdit{audit: {option + "?\n", option}}, more: map[string]string{seeFile: seeing(lists)}}, want: whole},
+		{name: "a landing brought it without one", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing(lists)}, change: based(plain, true)}},
+		{name: "a landing brought it with one", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing(lists)}, change: based(option+serves, true)}, want: whole},
+		{name: "a landing brought it, and nobody reads the base", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing(lists)}, change: based(option, false)}, want: whole},
+
+		{name: "the tree has no such function", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing(lists)}}, entry: seeFile + "#Saw", want: whole},
+		{name: "the tree has not its file", deskCase: deskCase{changed: came(option), more: map[string]string{seeFile: seeing(lists)}}, entry: "libs/saw/saw.go#See", want: whole},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			entry, change := c.entry, c.change
+			if entry == "" {
+				entry = listed
+			}
+			c.change = func(in *testimpact.Input) {
+				if entry != "-" {
+					in.Config.Generated.Proto.ServicesOnly = []testimpact.ServicesOnly{{Function: entry, Why: "its test holds it to that"}}
+				}
+				if change != nil {
+					change(in)
+				}
+			}
+			_, reasons, plan := c.plan(t)
+			if why := reasons["e2e/a TestApart"]; (why != "") != (c.want != "") || !strings.Contains(why, c.want) {
+				t.Errorf("picked for %q, want %q", why, c.want)
+			}
+			file, fn, _ := strings.Cut(entry, "#")
+			note := "the tree under test holds no function " + file + " " + fn + ", which the config lists under generated.proto.servicesOnly: the entry does nothing"
+			if unheld := strings.HasPrefix(c.name, "the tree has"); slices.Contains(plan.Notes, note) != unheld {
+				t.Errorf("notes %q, want %q among them: %t", plan.Notes, note, unheld)
+			}
+		})
+	}
+}
+
+// A helper of a test file that the config lists has such a file at hand no more
+// than another function.
+func TestAHelperThatReadsServicesAloneHasNoFileWithoutOneAtHand(t *testing.T) {
+	t.Parallel()
+	const audit, testFile = "proto/desk/v1/audit.proto", "e2e/a/a_test.go"
+	const test = "package a\n\nimport \"google.golang.org/protobuf/reflect/protoregistry\"\n\nfunc scopes() { protoregistry.GlobalFiles.RangeFiles(nil) }\n\nfunc TestApart(t *testing.T) { scopes() }\n"
+	for _, listed := range []bool{true, false} {
+		why := deskCase{
+			changed: map[string]fileEdit{audit: {"", "syntax = \"proto3\";\n\npackage desk.v1;\n\noption go_package = \"example.com/repo/gen/desk/v1;deskv1\";\n\nmessage Audit {}\n\nextend google.protobuf.ServiceOptions {\n  Audit audit = 50010;\n}\n"}},
+			more:    map[string]string{testFile: test},
+			change: func(in *testimpact.Input) {
+				if listed {
+					in.Config.Generated.Proto.ServicesOnly = []testimpact.ServicesOnly{{Function: testFile + "#scopes", Why: "it reads no more"}}
+				}
+			},
+		}.apart(t)
+		if (why == "") != listed {
+			t.Errorf("listed: %t, picked for %q", listed, why)
+		}
+	}
+}
+
 // What a landing changed is asked as it is by now too: the test executes that when
 // it runs, and its record says nothing of it.
 func TestATestHasAtHandWhatALandingBrought(t *testing.T) {

@@ -106,8 +106,14 @@ type generatedKeys struct {
 }
 
 type protoKeys struct {
-	Root         text   `yaml:"root"`
-	ImportsEvery []text `yaml:"importsEvery"`
+	Root         text               `yaml:"root"`
+	ImportsEvery []text             `yaml:"importsEvery"`
+	ServicesOnly []servicesOnlyKeys `yaml:"servicesOnly"`
+}
+
+type servicesOnlyKeys struct {
+	Function text `yaml:"function"`
+	Why      text `yaml:"why"`
 }
 
 type sqlcKeys struct {

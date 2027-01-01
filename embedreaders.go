@@ -100,7 +100,8 @@ import (
 // (Map.Sometimes) reaches every test that executed the package, as the
 // rule sometimes does at its widest; a test that lost a function of the
 // package (Test.Lost) is picked, since which function it executes there now
-// is not known.
+// is not known. Where that was one a test executes only sometimes
+// (Test.LostSometimes), it is so at the widest of that rule alone (pickLost).
 
 // embedSource is what the source of one package says of its //go:embed
 // variables (embedReaders reads it once per package).
@@ -231,7 +232,12 @@ func (s *selection) pickEmbedded(dir string, c Change, wide string) bool {
 			}
 		}
 		for _, at := range s.ix.lost[dir] {
-			reached = s.pick(at, "executed a function of "+dir+" the tree no longer has under that name, which may read "+v.name+", whose //go:embed patterns take "+c.Path+", which changed") || reached
+			picked := s.pickLost(dir, at, "executed a function of "+dir+" the tree no longer has under that name, which may read "+v.name+", whose //go:embed patterns take "+c.Path+", which changed")
+			if !picked && listed != nil && (listed.moved || listed.landed) {
+				// As for a reader that a test executes only sometimes (pickReaders).
+				listed.left[at] = true
+			}
+			reached = picked || reached
 		}
 	}
 	return reached

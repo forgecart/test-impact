@@ -362,7 +362,7 @@ func (s *selection) protoMeeting(of *protoChange, left map[int]string) *protoSee
 		}
 		for _, dir := range t.Lost {
 			if dir == of.dir || strings.HasPrefix(dir, of.dir+"/") {
-				o.pick(at, "executed a function of "+dir+" that the tree no longer has under that name")
+				o.pickLost(dir, at, "executed a function of "+dir+" that the tree no longer has under that name")
 			}
 		}
 		if pick := o.picks[at]; pick != nil {

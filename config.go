@@ -251,6 +251,18 @@ type Proto struct {
 	// ImportsEvery are the generated packages that import every package of
 	// proto code, or that hold code made from any proto file.
 	ImportsEvery []string
+	// ServicesOnly are the functions that list the files of the registry and
+	// read nothing of a file but its path and its services: by that none has a
+	// changed file at hand that declares no service (protohand.go).
+	ServicesOnly []ServicesOnly
+}
+
+// ServicesOnly is a function of Proto.ServicesOnly.
+type ServicesOnly struct {
+	// Function is its key, "<file>#<function>".
+	Function string
+	// Why says what shows that it reads no more.
+	Why string
 }
 
 // Sqlc is the layout of the typed queries.
