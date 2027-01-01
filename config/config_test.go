@@ -482,7 +482,7 @@ func TestATrustSectionHoldsWhatItSays(t *testing.T) {
 					Narrow: testimpact.Narrow{Window: 30, MaxReachMisses: 0, FewRunners: 50, Step: 1, Every: 24 * time.Hour},
 					OnMiss: testimpact.MoveReset, Steps: 1, RuleGap: testimpact.MoveNone, Cooldown: 7 * 24 * time.Hour,
 				},
-				PR:     testimpact.PRTrust{OnRed: testimpact.MoveReset, Steps: 1, OnGreen: testimpact.MoveStay, Counts: []string{"test"}},
+				PR:     testimpact.PRTrust{Reds: 1, OnRed: testimpact.MoveReset, Steps: 1, OnGreen: testimpact.MoveStay, Counts: []string{"test"}},
 				Checks: testimpact.TrustChecks{Rerun: 1, Base: testimpact.BaseKnown},
 			},
 		},
@@ -500,7 +500,7 @@ func TestATrustSectionHoldsWhatItSays(t *testing.T) {
     steps: 3
     ruleGap: reset
     cooldown: 36h
-  pr: {onRed: step, steps: 2, onGreen: shared, counts: [test]}
+  pr: {reds: 3, onRed: step, steps: 2, onGreen: shared, counts: [test]}
   checks: {rerun: 0, base: "off"}
 `,
 			want: testimpact.Trust{
@@ -518,7 +518,7 @@ func TestATrustSectionHoldsWhatItSays(t *testing.T) {
 					Narrow: testimpact.Narrow{Window: 5, MaxReachMisses: 2, FewRunners: 10, Step: 2, Every: 90 * time.Minute},
 					OnMiss: testimpact.MoveStep, Steps: 3, RuleGap: testimpact.MoveReset, Cooldown: 36 * time.Hour,
 				},
-				PR:     testimpact.PRTrust{OnRed: testimpact.MoveStep, Steps: 2, OnGreen: testimpact.MoveShared, Counts: []string{"test"}},
+				PR:     testimpact.PRTrust{Reds: 3, OnRed: testimpact.MoveStep, Steps: 2, OnGreen: testimpact.MoveShared, Counts: []string{"test"}},
 				Checks: testimpact.TrustChecks{Rerun: 0, Base: testimpact.BaseOff},
 			},
 		},
@@ -579,6 +579,9 @@ func TestATrustSectionIsRefusedNamingTheKey(t *testing.T) {
 		{"no narrowing step", trust("{shared: {narrow: {step: 0}}}"), "trust.shared.narrow.step is 0"},
 		{"no shared steps", trust("{shared: {steps: 0}}"), "trust.shared.steps is 0"},
 		{"no pr steps", trust("{pr: {steps: 0}}"), "trust.pr.steps is 0"},
+		{"no pr reds", trust("{pr: {reds: 0}}"), "trust.pr.reds is 0: it is at least 1"},
+		{"fewer than no pr reds", trust("{pr: {reds: -3}}"), "trust.pr.reds is -3"},
+		{"pr reds of a fraction", trust("{pr: {reds: 1.5}}"), "trust.pr.reds, line 3"},
 		{"fewer than no reach misses", trust("{shared: {narrow: {maxReachMisses: -1}}}"), "trust.shared.narrow.maxReachMisses is -1"},
 		{"fewer than no re-runs", trust("{checks: {rerun: -1}}"), "trust.checks.rerun is -1"},
 		{"a duration in weeks", trust("{shared: {cooldown: 1w}}"), "trust.shared.cooldown is \"1w\""},

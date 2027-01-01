@@ -365,6 +365,110 @@ func TestPrLevelsReplaysThePullRequestsOwnRuns(t *testing.T) {
 	}
 }
 
+// trust.pr.reds is how many attempts with an own red, since the last green
+// one, widen the own level. One attempt is one red, however many tests
+// failed in it, and a cancelled one counts; each event says how many stood
+// after it. With 1, or no key, the first red widens.
+func TestPrLevelsWidensAtTheNumberOfRedsTheConfigSays(t *testing.T) {
+	t.Parallel()
+	const atFloor = "sometimes=function,stale=came"
+	red := planned("own")
+	for _, c := range []struct {
+		name string
+		pr   string
+		runs []fakeGateRun
+		// want is the own level and the reds standing after each attempt.
+		want []string
+	}{
+		{"two reds", "{reds: 3}",
+			[]fakeGateRun{pullRun(101, "failure", red), pullRun(102, "failure", red)},
+			[]string{"1 " + atFloor, "2 " + atFloor}},
+		{"three reds", "{reds: 3}",
+			[]fakeGateRun{pullRun(101, "failure", red), pullRun(102, "failure", red), queueRun(103, ownPR, "failure", red)},
+			[]string{"1 " + atFloor, "2 " + atFloor, "3 widest"}},
+		{"a green run sets the count to 0", "{reds: 3}",
+			[]fakeGateRun{pullRun(101, "failure", red), pullRun(102, "failure", red), pullRun(103, "success", planned()), pullRun(104, "failure", red)},
+			[]string{"1 " + atFloor, "2 " + atFloor, "0 " + atFloor, "1 " + atFloor}},
+		{"a flake alone leaves the count", "{reds: 3}",
+			[]fakeGateRun{pullRun(101, "failure", red), pullRun(102, "failure", red), pullRun(103, "failure", planned("flake")), pullRun(104, "failure", red)},
+			[]string{"1 " + atFloor, "2 " + atFloor, "2 " + atFloor, "3 widest"}},
+		{"what moves nothing leaves the count", "{reds: 2}",
+			[]fakeGateRun{
+				pullRun(101, "failure", red),
+				pullRun(102, "failure", planned("inherited")),
+				pullRun(103, "failure", planned("nontest")),
+				pullRun(104, "success", planned("unjudged")),
+				pullRun(105, "cancelled", planned()),
+				pullRun(106, "failure", keptArtifact{attempt: 1}),
+				pullRun(107, "success", keptArtifact{attempt: 1, narrowed: true}),
+				pullRun(108, "failure", red),
+			},
+			[]string{"1 " + atFloor, "1 " + atFloor, "1 " + atFloor, "1 " + atFloor, "1 " + atFloor, "1 " + atFloor, "1 " + atFloor, "2 widest"}},
+		{"a cancelled run with an own red counts", "{reds: 3}",
+			[]fakeGateRun{pullRun(101, "failure", red), pullRun(102, "failure", red), pullRun(103, "cancelled", red)},
+			[]string{"1 " + atFloor, "2 " + atFloor, "3 widest"}},
+		{"three failed tests in one attempt are one red", "{reds: 3}",
+			[]fakeGateRun{pullRun(101, "failure", planned("own", "own", "own"))},
+			[]string{"1 " + atFloor}},
+		{"onGreen stay keeps it wide", "{reds: 3, onGreen: stay}",
+			[]fakeGateRun{pullRun(101, "failure", red), pullRun(102, "failure", red), pullRun(103, "failure", red), pullRun(104, "success", planned())},
+			[]string{"1 " + atFloor, "2 " + atFloor, "3 widest", "0 widest"}},
+		{"reds 1", "{reds: 1, onGreen: shared}",
+			[]fakeGateRun{pullRun(101, "failure", red), pullRun(102, "success", planned()), pullRun(103, "failure", red)},
+			[]string{"1 widest", "0 " + atFloor, "1 widest"}},
+		{"no key", "{onGreen: shared}",
+			[]fakeGateRun{pullRun(101, "failure", red), pullRun(102, "success", planned()), pullRun(103, "failure", red)},
+			[]string{"1 widest", "0 " + atFloor, "1 widest"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			printed, own, err := prLevelsRun(t, &gateGitHub{t: t, runs: c.runs}, ownTrust(t, c.pr), sharedAtFloor)
+			if err != nil {
+				t.Fatalf("prlevels: %v\n%s", err, printed)
+			}
+			level := ownOf(t, own)
+			var got []string
+			for _, e := range own.Events {
+				got = append(got, fmt.Sprintf("%d %s", e.Reds, e.Levels))
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("reds and level after each attempt %q, want %q\n%s", got, c.want, printed)
+			}
+			if _, last, _ := strings.Cut(c.want[len(c.want)-1], " "); level != last {
+				t.Errorf("own level %q, want %q", level, last)
+			}
+		})
+	}
+	// The output says how many stand, and how many it takes.
+	g := &gateGitHub{t: t, runs: []fakeGateRun{pullRun(101, "failure", red)}}
+	printed, _, err := prLevelsRun(t, g, ownTrust(t, "{reds: 3}"), sharedAtFloor)
+	if want := "reds of its own since its last green run: 1, trust.pr.reds is 3: the own level is " + atFloor; err != nil || !strings.Contains(printed, want) {
+		t.Errorf("%v: printed\n%s\nwant %q in it", err, printed, want)
+	}
+}
+
+// The reds are counted for each module: two in one and one in another are
+// no three.
+func TestPrLevelsCountsTheRedsOfEachModuleByItself(t *testing.T) {
+	t.Parallel()
+	web := keptArtifact{attempt: 1, module: "web", tests: []string{"own"}}
+	runs := []fakeGateRun{pullRun(101, "failure", planned("own")), pullRun(102, "failure", planned("own")), pullRun(103, "failure", web)}
+	for module, want := range map[string][]int{"e2e": {1, 2, 2}, "web": {0, 0, 1}} {
+		shared := strings.ReplaceAll(sharedAtFloor, `"e2e"`, `"`+module+`"`)
+		printed, own, err := prLevelsRun(t, &gateGitHub{t: t, runs: runs}, ownTrust(t, "{reds: 3}"), shared)
+		if err != nil || own == nil {
+			t.Fatalf("%s: prlevels: %v\n%s", module, err, printed)
+		}
+		var reds []int
+		for _, e := range own.Events {
+			reds = append(reds, e.Reds)
+		}
+		if levels := own.Levels[module]; !slices.Equal(reds, want) || levels[testimpact.RuleSometimes] != "function" || levels[testimpact.RuleStale] != "came" {
+			t.Errorf("%s: reds %v, levels %v; want %v and the shared level\n%s", module, reds, levels, want, printed)
+		}
+	}
+}
+
 // Each attempt of a run is read on its own: an earlier attempt's own red
 // is not lost to a later attempt's green, and an earlier attempt that
 // ended in success is green by what GitHub says of that attempt.
@@ -534,8 +638,8 @@ func TestPrLevelsFallsBackToTheSharedLevel(t *testing.T) {
 	// nothing: run 101's red was read, run 102's archive was not.
 	g = &gateGitHub{t: t, runs: runs}
 	_, own, _ = prLevelsRun(t, g, ownTrust(t, "{onRed: reset}"), sharedAtFloor, "-requests", "5")
-	if got := eventsOf(own); ownOf(t, own) != shared || !slices.Equal(got, []string{"101/1 pull_request own"}) || own.Events[0].Levels != "" {
-		t.Errorf("-requests 5: own %q, events %+v; want the shared level, with run 101's red kept and no level after it", ownOf(t, own), own.Events)
+	if got := eventsOf(own); ownOf(t, own) != shared || !slices.Equal(got, []string{"101/1 pull_request own"}) || own.Events[0].Levels != "" || own.Events[0].Reds != 1 {
+		t.Errorf("-requests 5: own %q, events %+v; want the shared level, with run 101's red kept and counted, and no level after it", ownOf(t, own), own.Events)
 	}
 	// An expired artifact met on the last request allowed is said to be
 	// one, not the limit.

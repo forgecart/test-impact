@@ -22,7 +22,7 @@ The keys are under `trust` in [config.md](config.md#trust).
   The map workflow works it out with `testimpact levels` after a recording of every test, and publishes it beside the map as `<module, with - for each />.levels.json`.
   It applies to every pull request at once.
 - **A pull request's own level**, per module and rule. Only that pull request's own gate runs move it: its `pull_request` runs and its merge-queue runs.
-  `testimpact prlevels` works it out before the gate plans. A real failure of the pull request widens it, and never touches any other pull request.
+  `testimpact prlevels` works it out before the gate plans. A real failure of the pull request widens it (the first one, or a later one by [`trust.pr.reds`](#what-moves-the-own-level)), and never touches any other pull request.
 - A plan is judged at the **wider** of the two, rule by rule: the effective level.
   The own level is never narrower than the shared one, and no level is ever narrower than the rule's floor.
 
@@ -173,9 +173,17 @@ In `shadow` the gate ran every test its levels would leave out, so a narrowing m
 
 `testimpact prlevels` replays the pull request's own gate runs, oldest first, from the shared level:
 
-- an attempt whose verdict holds an `own` failure of a picked test applies `trust.pr.onRed`;
-- an attempt that ended in `success` and planned the module applies `trust.pr.onGreen`, unless its verdict holds an `unjudged` picked test, or its plan was narrowed with [`-related`](config.md#related);
-- nothing else moves it, and after each step it is put back to the shared level wherever it is narrower.
+- an attempt whose verdict holds an `own` failure of a picked test is one red, however many tests failed in it. It applies `trust.pr.onRed` once `trust.pr.reds` reds stand since the last green run: 1 by default, the first red;
+- an attempt that ended in `success` and planned the module applies `trust.pr.onGreen` and sets the count of reds to 0, unless its verdict holds an `unjudged` picked test, or its plan was narrowed with [`-related`](config.md#related);
+- nothing else moves it or the count, and after each step it is put back to the shared level wherever it is narrower.
+
+The reds are counted for each module. Each event of the own file says how many stood after it (`reds`), and so why the level moved or did not.
+
+Most first reds are mended by the next push and say little about the selection, and after one red every later run of the pull request is planned at the widest levels, unless `onGreen` brings the level back.
+With `trust.pr.reds: 3` two reds move nothing, and the third widens the level.
+What that can miss is a test that only the widest levels pick, in the runs between the first red and the one that reaches the number.
+The recording of every test after the landing finds its failure, `attribute` calls it a `narrowing-miss`, and the shared level widens for everybody, as for a pull request that was never red.
+Where nothing records every test after a landing, leave the key at 1.
 
 `testimpact verdict` runs a gate job's failed tests again and sorts them into `flake`, `inherited`, `own`, `nontest` and `unjudged` (see [`trust.checks`](config.md#trust)).
 On a busy machine these runs may take longer than the job has, and a time limit says nothing of the change: a test keeps the answer it had by then, and one without is `unjudged`, which neither widens the level nor counts as green.

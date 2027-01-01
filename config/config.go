@@ -75,7 +75,7 @@ func neutralTrust() testimpact.Trust {
 			},
 			OnMiss: testimpact.MoveReset, Steps: testimpact.NeutralSteps, RuleGap: testimpact.MoveNone, Cooldown: testimpact.NeutralCooldown,
 		},
-		PR:     testimpact.PRTrust{OnRed: testimpact.MoveReset, Steps: testimpact.NeutralSteps, OnGreen: testimpact.MoveStay, Counts: []string{testimpact.CountTest}},
+		PR:     testimpact.PRTrust{Reds: testimpact.NeutralReds, OnRed: testimpact.MoveReset, Steps: testimpact.NeutralSteps, OnGreen: testimpact.MoveStay, Counts: []string{testimpact.CountTest}},
 		Checks: testimpact.TrustChecks{Rerun: testimpact.NeutralRerun, Base: testimpact.BaseKnown},
 	}
 }

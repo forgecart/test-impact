@@ -81,6 +81,82 @@ func TestTheOwnLevelReplaysThePullRequestsRuns(t *testing.T) {
 	}
 }
 
+// trust.pr.reds is how many reds of its own, since the last green run, widen
+// a pull request's own level: the reds before move nothing, the one that
+// reaches the number widens, and so does each after it. A green run sets the
+// count to 0, and an outcome that moves nothing leaves it.
+func TestTheOwnLevelWidensAtTheNumberOfRedsTheConfigSays(t *testing.T) {
+	t.Parallel()
+	const shared = "sometimes=function,stale=came"
+	red, green, nothing := testimpact.OwnRed, testimpact.OwnGreen, testimpact.OwnNothing
+	for _, c := range []struct {
+		name     string
+		onGreen  testimpact.Move
+		outcomes []testimpact.OwnOutcome
+		want     []string
+		reds     []int
+	}{
+		{"two reds", testimpact.MoveStay, []testimpact.OwnOutcome{red, red}, []string{shared, shared}, []int{1, 2}},
+		{"three reds, and one after", testimpact.MoveStay, []testimpact.OwnOutcome{red, red, red, red}, []string{shared, shared, "", ""}, []int{1, 2, 3, 4}},
+		{"a green sets the count to 0", testimpact.MoveStay, []testimpact.OwnOutcome{red, red, green, red}, []string{shared, shared, shared, shared}, []int{1, 2, 0, 1}},
+		{"what moves nothing leaves the count", testimpact.MoveStay, []testimpact.OwnOutcome{red, red, nothing, red}, []string{shared, shared, shared, ""}, []int{1, 2, 2, 3}},
+		{"onGreen stay keeps it wide", testimpact.MoveStay, []testimpact.OwnOutcome{red, red, red, green, red}, []string{shared, shared, "", "", ""}, []int{1, 2, 3, 0, 1}},
+		{"onGreen shared, and the count starts again", testimpact.MoveShared, []testimpact.OwnOutcome{red, red, red, green, red, red, red}, []string{shared, shared, "", shared, shared, shared, ""}, []int{1, 2, 3, 0, 1, 2, 3}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			trust := ownTrust(testimpact.MoveReset, 1, c.onGreen)
+			trust.PR.Reds = 3
+			last, after := trust.ReplayOwn(mustLevels(t, shared), c.outcomes)
+			got := make([]string, len(after))
+			for i, l := range after {
+				got[i] = l.String()
+			}
+			if !reflect.DeepEqual(got, c.want) || last != after[len(after)-1] {
+				t.Errorf("after each run %q, the last %q; want %q", got, last, c.want)
+			}
+			if reds := testimpact.OwnReds(c.outcomes); !reflect.DeepEqual(reds, c.reds) {
+				t.Errorf("reds after each run %v, want %v", reds, c.reds)
+			}
+		})
+	}
+}
+
+// With trust.pr.reds 1, and without one, every outcome moves the own level
+// by itself, as MoveOwn does: after every order of outcomes.
+func TestOneRedIsEnoughWhereTheConfigSaysNoMore(t *testing.T) {
+	t.Parallel()
+	shared := mustLevels(t, "sometimes=function,stale=came")
+	orders := [][]testimpact.OwnOutcome{nil}
+	for range 5 {
+		var longer [][]testimpact.OwnOutcome
+		for _, order := range orders {
+			for _, next := range []testimpact.OwnOutcome{testimpact.OwnNothing, testimpact.OwnRed, testimpact.OwnGreen} {
+				longer = append(longer, append(order[:len(order):len(order)], next))
+			}
+		}
+		orders = longer
+	}
+	for _, onRed := range []testimpact.Move{testimpact.MoveReset, testimpact.MoveStep} {
+		for _, onGreen := range []testimpact.Move{testimpact.MoveStep, testimpact.MoveShared, testimpact.MoveStay} {
+			for _, reds := range []int{0, testimpact.NeutralReds} {
+				trust := ownTrust(onRed, 1, onGreen)
+				trust.PR.Reds = reds
+				for _, order := range orders {
+					want, own := []testimpact.Levels{}, shared
+					for _, outcome := range order {
+						own = trust.MoveOwn(own, shared, outcome)
+						want = append(want, own)
+					}
+					if last, after := trust.ReplayOwn(shared, order); last != own || !reflect.DeepEqual(after, want) {
+						t.Errorf("onRed %s, onGreen %s, reds %d: after %q %v, want %v", onRed, onGreen, reds, order, after, want)
+					}
+				}
+			}
+		}
+	}
+}
+
 // On a ladder of three levels each move goes as far as it says: onRed step
 // by steps levels toward the widest, onGreen step one level toward shared,
 // onGreen shared straight back, stay nowhere; and no move leaves a rule

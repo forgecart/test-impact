@@ -407,7 +407,8 @@ const (
 	// run, a run without a verdict, or one that did not plan the module.
 	OwnNothing OwnOutcome = ""
 	// OwnRed is a run whose verdict holds the pull request's own red in
-	// the module: trust.pr.onRed.
+	// the module, however many tests failed in it: trust.pr.onRed, from
+	// trust.pr.reds of them on.
 	OwnRed OwnOutcome = "red"
 	// OwnGreen is a run that ended in success and planned the module, and
 	// whose verdict leaves no picked test without an answer:
@@ -417,15 +418,39 @@ const (
 
 // ReplayOwn works out a pull request's own level of a module from its gate
 // runs, oldest first: it starts at shared and moves by each run's outcome
-// (MoveOwn). It returns the own level after the last run, and after each.
+// (MoveOwn), but an OwnRed moves nothing while fewer than trust.pr.reds of
+// them stand (OwnReds). It returns the own level after the last run, and
+// after each.
 func (t Trust) ReplayOwn(shared Levels, outcomes []OwnOutcome) (Levels, []Levels) {
 	own := shared
+	reds := OwnReds(outcomes)
 	after := make([]Levels, 0, len(outcomes))
-	for _, outcome := range outcomes {
+	for i, outcome := range outcomes {
+		if outcome == OwnRed && reds[i] < t.PR.Reds {
+			outcome = OwnNothing
+		}
 		own = t.MoveOwn(own, shared, outcome)
 		after = append(after, own)
 	}
 	return own, after
+}
+
+// OwnReds returns, after each of a pull request's gate runs of a module,
+// oldest first, how many reds of its own stand: one for each OwnRed since
+// the last OwnGreen. Any other outcome leaves the count as it was.
+func OwnReds(outcomes []OwnOutcome) []int {
+	standing := 0
+	after := make([]int, 0, len(outcomes))
+	for _, outcome := range outcomes {
+		switch outcome {
+		case OwnRed:
+			standing++
+		case OwnGreen:
+			standing = 0
+		}
+		after = append(after, standing)
+	}
+	return after
 }
 
 // MoveOwn returns a pull request's own level of a module after one of its
@@ -433,7 +458,8 @@ func (t Trust) ReplayOwn(shared Levels, outcomes []OwnOutcome) (Levels, []Levels
 // moves on its own:
 //
 //   - OwnRed widens it by trust.pr.onRed: to its widest (MoveReset), or by
-//     trust.pr.steps levels toward it (MoveStep).
+//     trust.pr.steps levels toward it (MoveStep). Whether enough reds stand
+//     for it (trust.pr.reds) one outcome cannot say: ReplayOwn counts them.
 //   - OwnGreen brings it back by trust.pr.onGreen: one level toward the
 //     shared level (MoveStep), straight back to it (MoveShared), or not at
 //     all (MoveStay).

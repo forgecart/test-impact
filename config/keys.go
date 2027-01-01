@@ -273,6 +273,7 @@ type narrowKeys struct {
 }
 
 type trustPRKeys struct {
+	Reds    *int    `yaml:"reds"`
 	OnRed   text    `yaml:"onRed"`
 	Steps   *int    `yaml:"steps"`
 	OnGreen text    `yaml:"onGreen"`
