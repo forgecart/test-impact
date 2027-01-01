@@ -329,8 +329,8 @@ func TestRecordOfAShardOfTheRestAloneRecordsNothing(t *testing.T) {
 	if !slices.Equal(r.calls, []string{"git rev-parse HEAD"}) || !strings.Contains(stdout.String(), "shard 1/2 records no test: it only runs its part of the rest") {
 		t.Errorf("record of a shard of the rest started %q and printed %q, want only the commit asked for", r.calls, stdout.String())
 	}
-	if m, problem := readMap(out); m == nil || m.Commit != firstCommit || m.Module != "e2e" || len(m.Tests) != 0 || m.CoverVersion != testimpact.CoverVersion || m.Shard != "1/2" {
-		t.Errorf("the shard's map = %+v (%s), want one of e2e at HEAD without a test, of the shard 1/2", m, problem)
+	if m, problem := readMap(out); m == nil || m.Commit != firstCommit || m.Module != "e2e" || len(m.Tests) != 0 || m.CoverVersion != testimpact.CoverVersion {
+		t.Errorf("the shard's map = %+v (%s), want one of e2e at HEAD without a test", m, problem)
 	}
 	for _, shard := range []string{"0/1", "0/3", "2/3"} {
 		if err := r.do(io.Discard, "record", "-root", r.root, "-plan", plan, "-shard", shard, "-out", out); !fail.Has(err, entry.CodeUsage) || !strings.Contains(err.Error(), "the plan deals the run over 2 shards") {

@@ -1429,13 +1429,11 @@ func (s *selection) testsIn(dir string) []int {
 // readerSet is a set of tests to which picks are held (selection.within):
 // those that may see one of the methods. Others may turn out to be among them
 // (openers); links says of a package whether any such test may run code of it,
-// once somebody asked (readable). withheld are those that are among them at a
-// wider level alone: what would pick one is withheld (pickAs).
+// once somebody asked (readable).
 type readerSet struct {
-	methods  []string
-	tests    map[int]bool
-	withheld map[int]bool
-	links    map[string]bool
+	methods []string
+	tests   map[int]bool
+	links   map[string]bool
 }
 
 // readable reports whether a test that the picks are held to, or may be, runs
@@ -1444,7 +1442,7 @@ func (s *selection) readable(dir string) bool {
 	links, asked := s.within.links[dir]
 	if !asked {
 		openers := s.standing().openers
-		may := func(at int) bool { return s.within.tests[at] || s.within.withheld[at] || openers[at] }
+		may := func(at int) bool { return s.within.tests[at] || openers[at] }
 		links = slices.ContainsFunc(s.ix.linkers[dir], may) || slices.ContainsFunc(s.ix.pastLinkers(dir), may)
 		s.within.links[dir] = links
 	}
@@ -1459,20 +1457,15 @@ func (s *selection) readable(dir string) bool {
 func (s *selection) methodReaders(methods []string) *readerSet {
 	st := s.standing()
 	if st.listers == nil {
-		st.listers, st.mayList = s.listers()
+		st.listers = s.listers()
 	}
 	r := &readerSet{methods: methods, tests: maps.Clone(st.listers), links: map[string]bool{}}
-	if s.narrowed(RuleSometimes, levelFunction) {
-		r.withheld = st.mayList
-	} else {
-		maps.Copy(r.tests, st.mayList)
-	}
 	for _, method := range methods {
 		for _, at := range s.renderers(method) {
 			r.tests[at] = true
 		}
 	}
-	if len(r.tests)+len(r.withheld)+len(st.openers) == 0 {
+	if len(r.tests)+len(st.openers) == 0 {
 		return nil
 	}
 	return r
@@ -1498,12 +1491,9 @@ var listingNames = []string{"NumMethod", "Method", "Methods", "MethodByName", "S
 // listers returns the tests that may list the methods of a type: by code of
 // the workspace that they, or the holder of their package, executed or may
 // have, that runs when their binary starts or that lies in their package's
-// test files; or by a package outside it that their binary links. may are others
-// that may by a function alone which a test executed only sometimes and that went
-// (Test.LostSometimes): they are among them unless the level is
-// sometimes=function.
-func (s *selection) listers() (tests, may map[int]bool) {
-	tests, may = map[int]bool{}, map[int]bool{}
+// test files; or by a package outside it that their binary links.
+func (s *selection) listers() map[int]bool {
+	tests := map[int]bool{}
 	add := func(more []int) {
 		for _, at := range more {
 			tests[at] = true
@@ -1541,13 +1531,7 @@ func (s *selection) listers() (tests, may map[int]bool) {
 			// It may be what a test executes of the package under another name
 			// now (Test.Lost); and what it found in the process that holds the
 			// fixture of a package may lie in that (Holder).
-			for _, lost := range s.ix.lost[f.dir] {
-				if s.in.Map.Tests[lost].lostForSure(f.dir) {
-					tests[lost] = true
-				} else {
-					may[lost] = true
-				}
-			}
+			add(s.ix.lost[f.dir])
 			for _, h := range s.in.Map.Holders {
 				if recorded && slices.Contains(h.Executed, at) || slices.Contains(h.Lost, f.dir) {
 					add(s.testsIn(h.Package))
@@ -1567,7 +1551,7 @@ func (s *selection) listers() (tests, may map[int]bool) {
 			}
 		}
 	}
-	return tests, may
+	return tests
 }
 
 // askedFor says which file of the workspace may ask for a method of that name,

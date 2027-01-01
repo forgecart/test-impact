@@ -267,8 +267,7 @@
 //     Rewritten): it reaches
 //     every test that executed its package; a changed Go file lies in a
 //     package of which the test executed a function the tree no longer has
-//     under that name, and no recording says what it executes there now
-//     (Test.Lost);
+//     under that name (Test.Lost);
 //   - the map does not hold it (a new test), or holds it as failed, as one
 //     that skipped itself, or as one whose record is not whole (ReadsLost,
 //     ChildLost).
@@ -419,12 +418,6 @@ type Map struct {
 	// -variant, Config.Variants); "" for the plain pass, and in a map that
 	// Merge made.
 	Variant string `json:"variant,omitempty"`
-	// Shard says which part of its pass a shard holds, as it was told when it
-	// was recorded: "<k>/<n>" for shard k of the n that the pass was dealt over
-	// (testimpact record -shard), ShardNamed for packages it was given by name.
-	// Merge learns from it whether a shard of a pass is lost (passes.go). Empty
-	// in a shard of a version that did not say it, and in a map that Merge made.
-	Shard string `json:"shard,omitempty"`
 	// Variants are the variants whose recordings the map holds beside the
 	// plain pass's, sorted: each test holds what it did in every pass
 	// recorded together (Merge). A plan for a variant the map does not
@@ -490,10 +483,6 @@ type Map struct {
 	// exported method that a type gains is then a change of the type, as any
 	// other (methods.go).
 	Methods *Methods `json:"methods,omitempty"`
-	// passes are what the shards that Merge put together say of each test in
-	// each pass, for Carry (passes.go); nil for a recording of one pass, and in
-	// a map that was read.
-	passes passRecords
 }
 
 // CoverVersion is the version of what the recorder records of a test's
@@ -527,9 +516,8 @@ type Holder struct {
 	Executed []int `json:"executed"`
 	Seen     []int `json:"seen,omitempty"`
 	// Lost are the package directories of functions an earlier recording
-	// showed it executed and that the tree no longer has under that name: all
-	// of them, where a test's are those alone of which no recording says what
-	// it executes there now (Test.Lost).
+	// showed it executed and that the tree no longer has under that name,
+	// as a test's (Test.Lost).
 	Lost []string `json:"lost,omitempty"`
 }
 
@@ -588,29 +576,10 @@ type Test struct {
 	ReadBeside []string `json:"readBeside,omitempty"`
 	// Lost are the package directories of functions an earlier recording
 	// showed the test executed and that the tree no longer has under that
-	// name (moved, renamed, in a file that does not parse), where which
-	// function it executes there now is not known: any change to a Go file of
-	// the package selects it. A recording that runs the test to its end on the
-	// tree without the function, in every pass that may have executed it, says
-	// it, and lists none but those of LostSometimes and those of a function a
-	// block of which a test executes only sometimes (FuncBlocks.Sometimes); one
-	// in which the test fails, skips itself or loses a process (ChildLost) in
-	// one of these passes, or that lost a shard of one, does not. Its next
-	// recording clears them.
+	// name (moved, renamed, in a file that does not parse): which function
+	// it executes there now is not known, so any change to a Go file of the
+	// package selects it. Its next recording clears them.
 	Lost []string `json:"lost,omitempty"`
-	// LostSometimes are those of Lost that stand alone for functions a test
-	// executes only sometimes (Map.Sometimes): that one recording of the test
-	// lacks such a function does not say that the test left it. They select it
-	// as the others do, but not at the level sometimes=function.
-	LostSometimes []string `json:"lostSometimes,omitempty"`
-	// Idle are the passes of the map, the plain one as "" and the others by
-	// their variant (Map.Variants), that do not run the test: none of their
-	// recordings ran it, or the last one left it out (passes.go). A recording
-	// says what the test executes in place of a function that went (Lost)
-	// without them. None in a map of the plain pass alone, and in one of a
-	// version that did not list them: any pass of the map may then have run the
-	// test.
-	Idle []string `json:"idle,omitempty"`
 	// DB is what the test used of the databases the kit handed it; nil for
 	// a test that held none, and in a map recorded without the kit's use
 	// (dbuse.go).
@@ -1107,7 +1076,6 @@ func Merge(shards []*Map) (*Map, error) {
 	seen := map[string]bool{}
 	at := map[string]int{}
 	variants := map[string]bool{}
-	passes := passRecords{}
 	// The shards are of one commit: a function has one layout in all of
 	// them. One that two shards lay out differently has none in the map.
 	layouts := map[string]Layout{}
@@ -1123,7 +1091,6 @@ func Merge(shards []*Map) (*Map, error) {
 		for _, name := range shard.Variants {
 			variants[name] = true
 		}
-		passes.add(shard)
 		known = append(known, shard.Funcs...)
 		for dir, pkg := range shard.Packages {
 			if had, ok := packages[dir]; ok {
@@ -1179,11 +1146,6 @@ func Merge(shards []*Map) (*Map, error) {
 	}
 	if len(variants) > 0 {
 		m.Variants = sortedKeys(variants)
-		m.passes = passes
-		named := passNames(m)
-		for i, t := range m.Tests {
-			m.Tests[i].Idle = passes.idle(nil, nil, t.ID(), named)
-		}
 	}
 	links := map[string][]string{}
 	for _, shard := range shards {
@@ -1239,14 +1201,6 @@ func joinPasses(a, b Recorded) Recorded {
 	if len(out.Lost) == 0 {
 		out.Lost = nil
 	}
-	// A directory stands for functions executed only sometimes alone where each
-	// of the two that lists it says so.
-	out.LostSometimes = nil
-	for _, dir := range out.Lost {
-		if !a.lostForSure(dir) && !b.lostForSure(dir) {
-			out.LostSometimes = append(out.LostSometimes, dir)
-		}
-	}
 	out.DB = unionUse(a.DB, b.DB)
 	if out.SeedFailure == "" {
 		out.SeedFailure = b.SeedFailure
@@ -1255,13 +1209,6 @@ func joinPasses(a, b Recorded) Recorded {
 		out.Output = b.Output
 	}
 	return out
-}
-
-// lostForSure reports whether the test lost a function of the package in dir
-// (Test.Lost) that is not one a test executes only sometimes
-// (Test.LostSometimes).
-func (t Test) lostForSure(dir string) bool {
-	return slices.Contains(t.Lost, dir) && !slices.Contains(t.LostSometimes, dir)
 }
 
 // padSets returns sets with "" for each function of n it does not say the
@@ -1330,17 +1277,6 @@ func joinPackage(a, b Package) Package {
 // versions. So is what a test did in one recording alone because the landing
 // rewrote it: Rewritten names the marks of these that no test needs.
 //
-// Of a function that the tree no longer has the record keeps its package alone
-// (Test.Lost), and that only where nobody knows what the test executes in its
-// place: for a test that was carried, and for one whose recording ended early, as
-// above, in a pass that may have run it before (Test.Idle), or lacks the test's
-// record of such a pass. A recording that ran the test to its end in all of them says
-// what it executes now. But that one recording lacks a function that the map before
-// marked as executed only sometimes is what the mark says: its package stays
-// (Test.LostSometimes). So does that of a function with a block marked so
-// (FuncBlocks.Sometimes): the recording may lack the block by chance, and no mark
-// says so of the function that took its place.
-//
 // One thing goes that a recording does not give again: the mark of a test that
 // reads the system catalogs, which runs the test for every migration. It goes
 // where the recording has read all that the test ever ran, and nothing of it
@@ -1397,17 +1333,16 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 			could[key] = true
 		}
 	}
-	homes := homesOf(changed)
-	// flickered reports whether a function went that the map before marked as
-	// executed only sometimes, and parted whether one went of which it marked a
-	// block so.
-	branched := map[string]bool{}
-	parted := func(key string) bool { return branched[key] }
-	marked := map[string]bool{}
-	for _, f := range previous.Sometimes {
-		marked[previous.Funcs[f]] = true
+	// homes are the package directories of the functions of each name in
+	// the files the landing changed: where a function that went may have
+	// gone to.
+	homes := map[string][]string{}
+	for _, key := range changed {
+		file, fn := splitKey(key)
+		if dir := path.Dir(file); !slices.Contains(homes[fn], dir) {
+			homes[fn] = append(homes[fn], dir)
+		}
 	}
-	flickered := func(key string) bool { return marked[key] && gone(key) }
 	// layouts are where the blocks of each function stand at the landing's
 	// commit: as the recording saw them, and for a function no recorded
 	// binary held as the map before has them (the selection reads a layout
@@ -1424,7 +1359,6 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	varying := map[string]string{}
 	for key, layout := range previous.layouts() {
 		if gone(key) {
-			branched[key] = layout.Sometimes != ""
 			continue
 		}
 		now, ok := layouts[key]
@@ -1443,21 +1377,28 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	}
 	// kept returns what the map before says a test executed and the tree
 	// still has, each with the blocks it executed where they still say
-	// which, and the packages of what the tree no longer has (lostBy).
+	// which, and the packages of what the tree no longer has: the one the
+	// function was in, and any a function of its name is in now.
 	kept := func(was Test) (keys, sets, lost []string) {
 		for i, f := range was.Executed {
 			key := previous.Funcs[f]
-			if gone(key) {
+			if !gone(key) {
+				keys = append(keys, key)
+				set := ""
+				if lasting[key] {
+					set = previous.seen(was, i)
+				}
+				sets = append(sets, set)
 				continue
 			}
-			keys = append(keys, key)
-			set := ""
-			if lasting[key] {
-				set = previous.seen(was, i)
+			file, fn := splitKey(key)
+			for _, dir := range append([]string{path.Dir(file)}, homes[fn]...) {
+				if !slices.Contains(lost, dir) {
+					lost = append(lost, dir)
+				}
 			}
-			sets = append(sets, set)
 		}
-		return keys, sets, previous.lostBy(was, gone, homes)
+		return keys, sets, lost
 	}
 	seedWay := seedWayOf(previous, cfg.Database.LegacySeed)
 	// held are the functions that the recording's binaries hold, and their
@@ -1479,14 +1420,6 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 	if lacks {
 		read = nil
 	}
-	// passes are the recording's, test by test; named are those of both maps, and
-	// asked those of them that the tests still run in: one that the config no
-	// longer declares has no recording any more.
-	passes, named := fresh.passRecords(), passNames(previous, fresh)
-	asked := slices.DeleteFunc(slices.Clone(named), func(pass string) bool {
-		_, declared := cfg.Variant(pass)
-		return pass != "" && !declared && passes[pass] == nil
-	})
 	var tests []Recorded
 	recorded := map[string]bool{}
 	for _, t := range fresh.Tests {
@@ -1500,16 +1433,13 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 			rec.Funcs = append(rec.Funcs, fresh.Funcs[f])
 			rec.Seen = append(rec.Seen, fresh.seen(t, i))
 		}
-		rec.Idle = passes.idle(previous, nil, t.ID(), named)
 		if was, ok := before[t.ID()]; ok {
-			rec.Idle = passes.idle(previous, &was, t.ID(), named)
 			rec.PlainMillis = was.PlainMillis
 			// Only two recordings that ran the test to its end say what it
 			// does from run to run: one that failed, skipped itself, was
 			// stopped or ran out of time ended early, and what it did not
 			// reach, or reached on its way out, is of that end alone.
-			ended := t.ranToItsEnd()
-			ran := ended && was.ranToItsEnd()
+			ran := t.Passed && !t.Skipped && !t.ChildLost && was.Passed && !was.Skipped && !was.ChildLost
 			keys, sets, lost := kept(was)
 			then := map[string]bool{}
 			for i, key := range keys {
@@ -1564,16 +1494,9 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 			// same way, but for what joinUse says (dbuse.go).
 			rec.DB = joinUse(rec.DB, seedWay(was), read[""], code)
 			rec.DBs = joinUses(rec.DBs, was.DBs, read, code)
-			// A recording of the test clears what an earlier one lost. What
-			// this landing took away is lost now, unless the recording says
-			// what the test executes without it: it ran the test to its end,
-			// in every pass that may have run it before.
-			rec.Lost, rec.LostSometimes = lost, nil
-			if ended && passes.ranEverywhere(previous, was, asked) {
-				rec.Lost = previous.lostBy(was, parted, homes)
-				rec.LostSometimes = without(previous.lostBy(was, flickered, homes), rec.Lost)
-				rec.Lost = append(rec.Lost, rec.LostSometimes...)
-			}
+			// A recording of the test clears what an earlier one lost; what
+			// this landing took away is lost now.
+			rec.Lost = lost
 		}
 		tests = append(tests, rec)
 	}
@@ -1590,8 +1513,6 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 				rec.Lost = append(append([]string(nil), rec.Lost...), dir)
 			}
 		}
-		// No recording of the test says what it executes in place of these.
-		rec.LostSometimes = without(rec.LostSometimes, lost)
 		tests = append(tests, rec)
 	}
 	tests = append(tests, carryHolders(previous, fresh, all, head, kept)...)
@@ -1687,44 +1608,6 @@ func Carry(cfg *Config, previous, fresh *Map, all bool, head map[string][]string
 		m.Methods = nil
 	}
 	return m, nil
-}
-
-// ranToItsEnd reports whether the recording of a test says what it executes from
-// its start to its end: it passed, did not skip itself and lost no process of its
-// binary.
-func (t Test) ranToItsEnd() bool { return t.Passed && !t.Skipped && !t.ChildLost }
-
-// homesOf returns the package directories of the functions of each name, of
-// those in the files that a landing changed: where a function that went may have
-// gone to.
-func homesOf(keys []string) map[string][]string {
-	homes := map[string][]string{}
-	for _, key := range keys {
-		file, fn := splitKey(key)
-		if dir := path.Dir(file); !slices.Contains(homes[fn], dir) {
-			homes[fn] = append(homes[fn], dir)
-		}
-	}
-	return homes
-}
-
-// lostBy returns the packages of the functions that a test of the map executed and
-// that went: the one each was in, and any that a function of its name is in now
-// (homesOf).
-func (m *Map) lostBy(t Test, went func(key string) bool, homes map[string][]string) []string {
-	var dirs []string
-	for _, f := range t.Executed {
-		if !went(m.Funcs[f]) {
-			continue
-		}
-		file, fn := splitKey(m.Funcs[f])
-		for _, dir := range append([]string{path.Dir(file)}, homes[fn]...) {
-			if !slices.Contains(dirs, dir) {
-				dirs = append(dirs, dir)
-			}
-		}
-	}
-	return dirs
 }
 
 // ForgetSometimes drops the marks of the functions keys names (each

@@ -2826,10 +2826,7 @@ func record(ctx context.Context, args []string, w world, stdout, stderr io.Write
 	m := testimpact.BuildBlocks(strings.TrimSpace(string(commit)), r.module, r.profiles.Known(), tests, packages, r.profiles.Layouts())
 	m.SetLinked(r.linked)
 	m.Methods = methods
-	m.Variant, m.Shard = *variant, *shardText
-	if *only != "" {
-		m.Shard = testimpact.ShardNamed
-	}
+	m.Variant = *variant
 	m.CoverVersion = testimpact.CoverVersion
 	// With the catalog the kit wrote for the first test that held a
 	// database, the map tells what each test used of its own; without one

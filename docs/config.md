@@ -615,8 +615,7 @@ Whatever differs in a value is a change of its key; the name of a member inside 
 A function that names a key and that the map does not hold stands for every function of its package, unless the change itself adds it: a recorded test comes to such a function only through code that changed with it.
 So does one that names a key, or one of `every`, that a test executes in one run and not in another, unless the level is `sometimes=function` ([levels](levels.md)).
 Where the map holds no function of its package at all, it stands for every test whose binary links the package.
-A test that executed a function of its package under a name the tree no longer has is picked too, as long as it was not recorded to its end since in every [pass](#variants) that may have run it: this may be the function it executes now.
-Where a test executed the function that went only in some runs, one recording without it does not tell: the test is still picked, unless the level is `sometimes=function`. Where it executed a part of that function only in some runs, such as one branch, it is picked at every level.
+A test that executed a function of its package under a name the tree no longer has is picked too: this may be the function it executes now.
 Where code that came after the map's commit names a changed key, a package or a function that a landing brought, the tests whose record is older than the code they run are picked, as for a change of a package that came since, where they may run that code: their test binary may hold it, by what it linked when it was recorded and by what the tree under test has it import, or a program may that they, or the holder of their package, started when they were recorded.
 So are those of them whose code may start another program now, for no record says what that one holds.
 Where a key went, of the tests with an older record those that executed a reader are picked too, whatever names the key, unless the level is `stale=came` ([levels](levels.md)): a landing may have brought such a test to a function that stood already, which its record does not hold.
@@ -749,14 +748,12 @@ variants:
 - `record -variant <name>` records the variant's pass: the test binaries are built with `build.tags` and the variant's tags, `go list` lists the packages with them, and the tests run in the recorder's environment.
   It refuses a variant one of whose variables is not set or is empty: the pass would otherwise be the plain one under the variant's name.
   `run -rest -variant <name>` runs the tests such a pass leaves out of its recording the same way ([after-merge.md](after-merge.md#variants)).
-  The shard says which variant it holds, and which part of the pass: shard `k` of `n`, or packages that were named. Record the plain pass and each variant into shards of their own, from the same commit; `-shard`, `-plan` and `-packages` work as for the plain pass, so a variant may record only the packages its pass runs.
+  The shard says which variant it holds. Record the plain pass and each variant into shards of their own, from the same commit; `-shard`, `-plan` and `-packages` work as for the plain pass, so a variant may record only the packages its pass runs.
 - `merge` takes the shards of every pass together.
   A test recorded in more than one pass gets one record that holds what it did in all of them: the functions it executed, the blocks of each, the files it opened, what it used of its databases.
   It counts as passed where it passed in every pass, and as skipped only where it skipped itself in every pass.
   The packages and what each test binary links are those of every pass's build.
-  The map lists the variants it holds under `variants`, and with each test the passes that do not run it under `idle` (`""` is the plain pass): those that never ran it, for it skips itself there or no shard holds it, and those that leave it out now. A test recorded twice in one pass is still refused.
-  A recording clears the mark of a function that went (`lost`) only where every other pass ran the test to its end. It stays where one of them skipped the test, and where the shard with the test may be lost: a pass that was dealt over `n` shards has fewer.
-  In a map of a version without `idle`, every pass of the map counts as one that runs the test, until a recording shows that the pass leaves it out.
+  The map lists the variants it holds under `variants`. A test recorded twice in one pass is still refused.
   The map's format does not change: a map without variants is read as before, and a selector that does not know variants reads a map with them as one of the joined records.
 - `plan -variant <name>` plans the variant's pass.
   With `build.constraints: gate`, only the test files of the variant's build count.
@@ -887,9 +884,8 @@ Generated code and what it is generated from.
 - `proto.root`: the directory of the `.proto` files code is generated from. They import each other by their paths under it.
   `prune` reads their imports, to learn what the generated packages import and which jobs build with the code of a changed one. It needs the key for that: without it, or with `.`, which counts as not set, a changed `.proto` file keeps every job.
   `proto.importsEvery`: generated packages that import every package of proto code, or that hold code made from any `.proto` file.
-- `proto.servicesOnly`: functions that list the files of the registry (`protoregistry.GlobalFiles.RangeFiles`) and read nothing of a file but its path and its services, such as the one that makes a table of who may call which rpc.
-  A file without a service must not change the result of such a function: one that counts the files, or returns their paths, does not belong here.
-  A `.proto` file that declares no service is no reason to run a test that has it at hand (below) by such a list alone:
+- `proto.servicesOnly`: functions that list the files of the registry and read nothing of a file but its path and its services, such as one that makes a table of who may call which rpc.
+  Every test that starts the program executes such a function. A new `.proto` file that shows in no service (below) is no reason to run them: one of them runs, the cheapest.
 
   ```yaml
   generated:
@@ -897,12 +893,25 @@ Generated code and what it is generated from.
       root: proto
       servicesOnly:
         - function: libs/auth/table.go#AllowedRPCs
-          why: "It reads the path and the services of each file; libs/auth/table_test.go holds it to that."
+          why: "It reads the path and the services of each file; libs/auth/table_test.go holds that a file without a service does not change the table."
   ```
 
-  The plan cannot check that a function reads no more, so `why` should say what does.
-  An entry speaks for the calls in its own function: one that this calls and that lists the files itself needs an entry of its own.
-  An entry whose function the tree under test does not hold does nothing, and a note of the plan names it.
+  The plan reads the function. It takes the entry only where each call of `RangeFiles` is handed a function literal, and that reads of its file these two alone:
+
+  - its path, by `file.Path()`;
+  - its services, by `file.Services()`, and whatever is reached from there: their names, their rpcs, the messages these take and return, and the options of each, read by their extension or all at once (`prototext.Format(service.Options())`).
+
+  Any other use keeps every test, and a note of the plan names the entry and what stands in the way:
+
+  - another method of the file: `Messages`, `Enums`, `Extensions`, `Options`, `Package`, `Imports` and so on;
+  - the file itself handed to another function, appended to a list or kept under another name;
+  - a visitor that is written elsewhere, or a loop over `RangeFiles`;
+  - any other method of the registry in the same function: one that counts or lists (`NumFiles`, `RangeMessages`, `RangeExtensions`), or looks a name or a number up (`FindMessageByName`, `FindExtensionByNumber`);
+  - `protoregistry.GlobalFiles` or `GlobalTypes` for anything but that call.
+
+  What the plan cannot tell is what the function makes of the two. **A file without a service must not change its result**: one that counts the files it is shown, returns the paths of all, or reports those without a service does not belong here, and `why` should say what holds it to that.
+  An entry speaks for its own function: one that this calls and that lists the files itself needs an entry of its own.
+  An entry whose function the tree under test does not hold does nothing either, and has a note too.
 
 **Proto files.** A changed `.proto` file code is generated from is held against its version at the map's commit, declaration by declaration. It picks
 
@@ -959,7 +968,13 @@ Every test that executed code generated from the file runs, and every test of a 
 - the map is imported.
 
 Of the tests that executed none of its code, those run then that have the file at hand, whatever they do with it. For a file that is new, or that imports other files than it did and is told by its declarations but for that, such a test is asked what it can meet, as above.
-A file that declares no service, and declared none at the map's commit or at the change's base, a function of `proto.servicesOnly` gives nobody at hand by listing the registry. Every other way to the file counts as before, and so does this one where a version of the file cannot be read.
+A function of `proto.servicesOnly` gives nobody a file at hand that shows in no service. Every other way to that file counts as before, and for a test that links it so does a function that lists or counts extensions, or finds one by its number. Such a file
+
+- is new: neither the map's commit nor a landing since has it;
+- declares no service, and no `.proto` file of the tree that declares one imports it, directly or through others: a service can hand on nothing else, for the options it carries and the messages of its rpcs stand in files that its own imports;
+- takes no name, and no number of an extension, that another `.proto` file of the tree has, for a process that links both does not start. For what a library may have, one of these tests runs.
+
+So a file that declares the options of services counts as before from the first service on that carries one, and every later change of it does: a function that reads these options without naming them stays picked.
 
 Where the repository commits the generated code, its Go files change with the `.proto` file and are judged as any others.
 The raw descriptor in them is read as a process starts, so every test whose binary links the package runs, as [`startup`](levels.md) has it.
@@ -1507,7 +1522,7 @@ Some rules of the selector are broad on purpose. Each has a ladder of levels, wi
 
 | rule | ladder, widest first | the narrower level |
 |---|---|---|
-| `sometimes` | `package`, `function` | a changed function that a test executes only sometimes picks the tests that executed it, not every test that executed its package; one that [went](levels.md#rules-and-ladders) picks none for its package |
+| `sometimes` | `package`, `function` | a changed function that a test executes only sometimes picks the tests that executed it, not every test that executed its package |
 | `stale` | `db+came`, `came` | an older record is picked again only for a change that takes back what landed since the map's commit (a revert, or an edit that ends at the old text), for a file in a package that came after the map's commit (one of which the repository held no Go file but test files at the map's commit and holds another now, not merely one the module's map does not know), for a data file that a test file of the test's package [embeds](#embedded-files) or for a [keyed file](#keyedembeds) of which such a package, or a function that a landing added, names a changed key, not for a migration, a fixture or the roles by [what the test's code can come to](#records-older-than-the-code), nor for a keyed file of which any key came or went, nor for a [`.proto` file](#generated) of which the record does not show the test to meet what changed |
 | `registration` | `readers+probe`, `readers`, `on-call` | `readers`: an init function that only registers picks the readers' tests, without the cheapest test of each binary; `on-call`: a new entry of a [registry](#registries) whose entries act on call picks the tests that go through the entries and a few of the cheapest tests, not every reader's |
 | `startup` | `every-linker`, `probe` | a change to what runs at start picks the cheapest test of each binary that links the package, not every test of it |

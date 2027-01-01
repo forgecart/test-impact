@@ -235,7 +235,7 @@ func dealRest(p testimpact.Plan, m *testimpact.Map, tests map[string][]string, m
 func recordNothing(commit, module, variant, shard, out string, stdout io.Writer) error {
 	_, _ = fmt.Fprintf(stdout, "testimpact: %s: shard %s records no test: it only runs its part of the rest (testimpact run -rest)\n", module, shard)
 	m := testimpact.Build(commit, module, nil, nil, nil)
-	m.Variant, m.Shard, m.CoverVersion = variant, shard, testimpact.CoverVersion
+	m.Variant, m.CoverVersion = variant, testimpact.CoverVersion
 	return writeMap(m, out, stdout)
 }
 

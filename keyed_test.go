@@ -1570,20 +1570,6 @@ func TestAKeyNamedByAFunctionThatLandedReachesOnlyTheTestsThatMayRunIt(t *testin
 					t.Errorf("at the levels %q: the reasons of TestNamed = %q, want one that holds %q", level, reasons["TestNamed"], reason+c.more)
 				}
 			}
-			if c.lost == "" {
-				return
-			}
-			// One that a test executes only sometimes shows such a program at the
-			// widest level of that rule alone.
-			for at := range m.Tests {
-				m.Tests[at].LostSometimes = m.Tests[at].Lost
-			}
-			for level, want := range map[string][]string{"": c.want, "function": own} {
-				in.Levels = testimpact.Levels{Sometimes: level}
-				if got, _ := everyReason(selectPlan(t, in)); !slices.Equal(got, want) {
-					t.Errorf("at sometimes=%s: picked %q, want %q", level, got, want)
-				}
-			}
 		})
 	}
 }

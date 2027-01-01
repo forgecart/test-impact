@@ -961,7 +961,7 @@ func (s *selection) seesIn(p *protoSources, dir, file string) {
 			}
 		}
 		for _, at := range s.ix.lost[dir] {
-			s.pickLost(dir, at, "executed a function of "+dir+" that the tree no longer has under that name, and "+what+" "+sight.how)
+			s.pick(at, "executed a function of "+dir+" that the tree no longer has under that name, and "+what+" "+sight.how)
 		}
 	}
 }

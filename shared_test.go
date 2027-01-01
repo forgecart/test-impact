@@ -117,44 +117,32 @@ func TestAFunctionATestExecutesOnlySometimesIsMarked(t *testing.T) {
 	if got, want := pick(m, "libs/p/p.go", "Always"), []string{"TestF"}; !slices.Equal(got, want) {
 		t.Errorf("a change to a function without a mark picked %q, want %q", got, want)
 	}
-	// The marks are kept by a carry that records other tests.
-	later := testimpact.Build("c2", "e2e", nil, []testimpact.Recorded{rec("TestH", "libs/z/z.go#Z")}, nil)
-	carried := func(m *testimpact.Map) *testimpact.Map {
-		m2, err := testimpact.Carry(fixtureConfig(t), m, later, false, head, func(string) bool { return false }, nil)
-		if err != nil {
-			t.Fatalf("carry: %v", err)
-		}
-		return m2
+	// A function the tree no longer has under its old name cannot be
+	// matched to its new one: the test stays picked for the package.
+	if got, want := pick(m, "libs/p/new.go", "Moved"), []string{"TestF"}; !slices.Equal(got, want) {
+		t.Errorf("a change in the package a lost function was in picked %q, want %q", got, want)
 	}
-	if got, want := pick(carried(m), "libs/p/p.go", "Pass"), []string{"TestF", "TestG"}; !slices.Equal(got, want) {
+	// A function that went to another package: the package a function of
+	// its name is in now counts too.
+	moved, err := testimpact.Carry(fixtureConfig(t), before, fresh, false, head, gone, []string{"libs/q/moved.go#Moved"})
+	if err != nil {
+		t.Fatalf("carry: %v", err)
+	}
+	if got, want := pick(moved, "libs/q/other.go", "Else"), []string{"TestF"}; !slices.Equal(got, want) {
+		t.Errorf("a change in the package the lost function moved to picked %q, want %q", got, want)
+	}
+	// The marks and the lost package are kept by a carry that records
+	// other tests.
+	later := testimpact.Build("c2", "e2e", nil, []testimpact.Recorded{rec("TestH", "libs/z/z.go#Z")}, nil)
+	m2, err := testimpact.Carry(fixtureConfig(t), m, later, false, head, func(string) bool { return false }, nil)
+	if err != nil {
+		t.Fatalf("carry: %v", err)
+	}
+	if got, want := pick(m2, "libs/p/p.go", "Pass"), []string{"TestF", "TestG"}; !slices.Equal(got, want) {
 		t.Errorf("after another carry a change to the marked function picked %q, want %q", got, want)
 	}
-	// A function the tree no longer has under its old name cannot be matched to
-	// its new one. The recording says what the test executes now where it ran it
-	// to its end; where the test failed, the test stays picked for the package
-	// the function was in, and for the one a function of its name is in now.
-	for _, passed := range []bool{true, false} {
-		var want []string
-		if !passed {
-			fresh.Tests[0].Passed, want = false, []string{"TestF"}
-		}
-		maps := map[string]*testimpact.Map{}
-		for name, known := range map[string][]string{"went": nil, "moved": {"libs/q/moved.go#Moved"}} {
-			m, err := testimpact.Carry(fixtureConfig(t), before, fresh, false, head, gone, known)
-			if err != nil {
-				t.Fatalf("carry: %v", err)
-			}
-			maps[name] = m
-		}
-		if got := pick(maps["went"], "libs/p/new.go", "Moved"); !slices.Equal(got, want) {
-			t.Errorf("TestF passed: %t: a change in the package a lost function was in picked %q, want %q", passed, got, want)
-		}
-		if got := pick(maps["moved"], "libs/q/other.go", "Else"); !slices.Equal(got, want) {
-			t.Errorf("TestF passed: %t: a change in the package the lost function moved to picked %q, want %q", passed, got, want)
-		}
-		if got := pick(carried(maps["went"]), "libs/p/new.go", "Moved"); !slices.Equal(got, want) {
-			t.Errorf("TestF passed: %t: after another carry a change in the lost function's package picked %q, want %q", passed, got, want)
-		}
+	if got, want := pick(m2, "libs/p/new.go", "Moved"), []string{"TestF"}; !slices.Equal(got, want) {
+		t.Errorf("after another carry a change in the lost function's package picked %q, want %q", got, want)
 	}
 }
 

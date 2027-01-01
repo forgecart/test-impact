@@ -251,9 +251,10 @@ type Proto struct {
 	// ImportsEvery are the generated packages that import every package of
 	// proto code, or that hold code made from any proto file.
 	ImportsEvery []string
-	// ServicesOnly are the functions that list the files of the registry and
-	// read nothing of a file but its path and its services: by that none has a
-	// changed file at hand that declares no service (protohand.go).
+	// ServicesOnly are the functions that list the files of the registry, read
+	// nothing of a file but its path and its services, and come to the same
+	// where one without a service is among them or not: by that none has a new
+	// file at hand that shows in no service (protohand.go).
 	ServicesOnly []ServicesOnly
 }
 
@@ -261,7 +262,8 @@ type Proto struct {
 type ServicesOnly struct {
 	// Function is its key, "<file>#<function>".
 	Function string
-	// Why says what shows that it reads no more.
+	// Why says what shows that a file without a service does not change what it
+	// comes to.
 	Why string
 }
 
