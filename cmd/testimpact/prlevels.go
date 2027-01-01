@@ -8,12 +8,13 @@ package main
 // that pull request's earlier gate runs, and from them alone: its pull
 // request runs of its head branch, and its merge-queue runs. A run whose
 // verdict (verdict.go) holds the pull request's own red in the module
-// widens the level by trust.pr.onRed; a run that ended in success brings it
-// back by trust.pr.onGreen, unless its verdict leaves a picked test
-// unjudged; nothing else moves it, and it is never narrower than the shared
-// level (testimpact.Trust.ReplayOwn). plan -own then judges the change at
-// the wider of the two, rule by rule. No run of another pull request is
-// read, and nothing here moves the shared level.
+// widens the level by trust.pr.onRed, once trust.pr.reds of them stand since
+// the last green one; a run that ended in success brings it back by
+// trust.pr.onGreen, unless its verdict leaves a picked test unjudged;
+// nothing else moves it, and it is never narrower than the shared level
+// (testimpact.Trust.ReplayOwn). plan -own then judges the change at the
+// wider of the two, rule by rule. No run of another pull request is read,
+// and nothing here moves the shared level.
 //
 // Each attempt of a run is read on its own: the selection artifact of a
 // job is named <github.selectionArtifact><job>-<attempt>, so an earlier
@@ -81,13 +82,18 @@ type ownEvent struct {
 	Event  string `json:"event"`
 	Module string `json:"module"`
 	// Class is what the attempt was to the own level: own (its red,
-	// trust.pr.onRed), green (trust.pr.onGreen), or one that moves nothing:
+	// trust.pr.onRed from trust.pr.reds of them on), green
+	// (trust.pr.onGreen), or one that moves nothing:
 	// unjudged (a failed test without an answer, which may be its red),
 	// flake, inherited, nontest, unpicked (only tests the plan did not pick
 	// failed as the pull request's own), cancelled, or none (no plan of
 	// the module, no verdict, or a verdict of no failure).
 	Class string `json:"class"`
 	Why   string `json:"why"`
+	// Reds is how many of the module's attempts with a red of the pull
+	// request's own stood after this one, since its last green one: below
+	// trust.pr.reds, a red moved nothing.
+	Reds int `json:"reds"`
 	// Levels are the own level after the attempt, as plan prints them;
 	// empty for the attempts read before a fallback, which moved nothing.
 	Levels string `json:"levels,omitempty"`
@@ -184,6 +190,9 @@ func prLevels(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	if fallback == "" && len(events) == 0 {
 		fallback = "no gate run of the pull request can be read: none of the " + cfg.GateName() + "'s runs of its head branch or of the merge queue is its"
 	}
+	for i, reds := range testimpact.OwnReds(outcomes) {
+		events[i].Reds = reds
+	}
 	used := *requests - reader.left
 	if fallback != "" {
 		if reader.capped {
@@ -199,7 +208,7 @@ func prLevels(ctx context.Context, args []string, w world, stdout, stderr io.Wri
 	for i := range events {
 		events[i].Levels = levelText(after[i])
 		e := events[i]
-		line("run %d attempt %d (%s): %s: %s: the own level is %s", e.Run, e.Attempt, e.Event, e.Class, e.Why, e.Levels)
+		line("run %d attempt %d (%s): %s: %s: reds of its own since its last green run: %d, trust.pr.reds is %d: the own level is %s", e.Run, e.Attempt, e.Event, e.Class, e.Why, e.Reds, trust.PR.Reds, e.Levels)
 	}
 	own.Events = events
 	at(last)

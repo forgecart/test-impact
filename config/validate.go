@@ -912,6 +912,7 @@ func (v *validator) trust(t *trustKeys, cfg *testimpact.Config) {
 		trust.Shared.Cooldown = v.duration("trust.shared.cooldown", s.Cooldown)
 	}
 	p := t.PR
+	trust.PR.Reds = v.count("trust.pr.reds", p.Reds, 1, trust.PR.Reds)
 	trust.PR.OnRed = v.move("trust.pr.onRed", p.OnRed, trust.PR.OnRed, testimpact.MoveReset, testimpact.MoveStep)
 	trust.PR.Steps = v.count("trust.pr.steps", p.Steps, 1, trust.PR.Steps)
 	trust.PR.OnGreen = v.move("trust.pr.onGreen", p.OnGreen, trust.PR.OnGreen, testimpact.MoveStep, testimpact.MoveShared, testimpact.MoveStay)

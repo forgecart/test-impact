@@ -537,6 +537,10 @@ type Narrow struct {
 
 // PRTrust is what moves a pull request's own level of a rule.
 type PRTrust struct {
+	// Reds is how many gate runs with a red of the pull request's own, since
+	// its last green one, widen it: the one that reaches the number applies
+	// OnRed, and so does each after it. 0 stands for NeutralReds.
+	Reds int
 	// OnRed is how the pull request's own red widens it: MoveReset to the
 	// widest, MoveStep by Steps levels.
 	OnRed Move
@@ -633,6 +637,8 @@ const (
 	NeutralEvery = 24 * time.Hour
 	// NeutralSteps is how many levels a step widens by.
 	NeutralSteps = 1
+	// NeutralReds is how many reds of its own widen a pull request's level.
+	NeutralReds = 1
 	// NeutralCooldown is how long no rule narrows after it widened.
 	NeutralCooldown = 7 * 24 * time.Hour
 	// NeutralRerun is how often a failed pick runs again.

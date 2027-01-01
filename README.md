@@ -93,7 +93,7 @@ A rule the config leaves out is locked at its widest, so none of these narrows u
 The rule for an exported method that a type gains ([below](#what-it-understands)) is none of them: it has no ladder and waits for no evidence, and picks fewer tests in every repository, whatever `trust` says.
 
 - **Two tiers.** The shared level, per module and rule, moves only with the recordings of every test after landings.
-  A pull request's own level moves only with that pull request's gate runs: a failure of its own widens it, and it is never narrower than the shared level.
+  A pull request's own level moves only with that pull request's gate runs: a failure of its own widens it (after `trust.pr.reds` runs with one, 1 by default), and it is never narrower than the shared level.
   A plan is judged at the wider of the two, rule by rule.
 - **Narrowing needs evidence.** An exposure of a rule is a landing whose gate plan the rule's next narrower level would have reduced.
   A reach miss is a test that level left out whose new record runs a function the landing changed or added, which its old record did not run and few tests run; for `common`, only where no test that this level picks runs it.
