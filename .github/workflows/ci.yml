@@ -25,10 +25,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The commits of a pull request are read: the step Authors.
+          fetch-depth: 0
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+
+      - name: Authors
+        if: github.event_name == 'pull_request'
+        env:
+          PULL_REQUEST_TEXT: |
+            ${{ github.event.pull_request.title }}
+
+            ${{ github.event.pull_request.body }}
+        run: go run ./internal/authors origin/main
 
       - name: gofmt
         run: |
