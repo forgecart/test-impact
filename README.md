@@ -455,6 +455,10 @@ Where a merge queue runs every test for such a file in any case, `plan -full-lat
 On Linux: `gofmt -l .`, `go vet ./...` and `go test ./...`.
 CI runs these on GitHub-hosted runners, and builds the module for macOS, Windows and FreeBSD.
 
+The message of a commit and the text of a pull request name who made the change: people, and our own builder where it took part (`Co-authored-by: factory-forgecart[bot] <359828196+factory-forgecart[bot]@users.noreply.github.com>`).
+They name no tool.
+Some programs write a line of their own into both, such as `Generated with …`: leave it out, CI refuses it (`internal/authors`).
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
