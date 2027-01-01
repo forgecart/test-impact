@@ -120,6 +120,9 @@ type protoChange struct {
 	sources *protoSources
 	places  []*protoSources
 	readers map[string]descriptorTests
+	// passes are the functions that have the file at hand by no list of the
+	// registry's files (inHand.passes).
+	passes map[string]bool
 	// declares is set where only what the file declares is held against what it
 	// did (asDeclared).
 	declares bool
@@ -601,6 +604,20 @@ func (s *selection) readDescriptor(of *protoChange, dir string, names map[string
 	return readers
 }
 
+// startsWith returns the tests whose binary links the package in dir and that executed
+// one of some functions, by their key, or all whose binary does where none did: the
+// functions of a test file are in no record.
+func (s *selection) startsWith(dir string, funcs map[string]bool) []int {
+	linkers := s.ix.linkers[dir]
+	executed := slices.DeleteFunc(slices.Clone(linkers), func(at int) bool {
+		return !slices.ContainsFunc(s.in.Map.Tests[at].Executed, func(f int) bool { return funcs[s.in.Map.Funcs[f]] })
+	})
+	if len(executed) == 0 {
+		return linkers
+	}
+	return executed
+}
+
 // packagesThatRan returns the packages of which a test executed one of some
 // functions.
 func (s *selection) packagesThatRan(funcs []int) map[string]bool {
@@ -623,8 +640,11 @@ func (s *selection) packagesThatRan(funcs []int) map[string]bool {
 // runs of each package of which some executed code generated from the file. A
 // type written by hand that serves a service with other rpcs, or stands in for
 // it, may stand in a binary none of whose tests executed such code: there one runs
-// of each that holds such a type, whatever else changed in the file (unserved). A narrower level takes a test that the widest
-// one picks, where it picks any.
+// of each that holds such a type, whatever else changed in the file (unserved). Where
+// the tests that read the services alone of every file are not asked for a new one
+// (Proto.ServicesOnly), one of them runs: a process that registers the file may not
+// start, for a library may have one of its names or its numbers. A narrower level
+// takes a test that the widest one picks, where it picks any.
 func (s *selection) compileProtos(plan *Plan) {
 	for _, c := range s.protoReads {
 		if c.of.same {
@@ -643,6 +663,8 @@ func (s *selection) compileProtos(plan *Plan) {
 			}
 		} else if len(ran) > 0 {
 			shows[""], why[""] = s.ix.linkers[c.of.dir], "it is built with the code generated from "+c.of.file+", which changed, and no other test that is runs"
+		} else if passes := s.asDeclared(c.of).passes; len(passes) > 0 {
+			shows[""], why[""] = s.startsWith(c.of.dir, passes), "its process starts with the code generated from "+c.of.file+", which is new, and no other test runs that reads the services of every file"
 		}
 		unserved, reasons := s.unserved(c.of)
 		for name, tests := range unserved {

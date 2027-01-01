@@ -403,6 +403,14 @@ func TestAFileIsComparedWithoutItsImportsAndWithoutItsDeclarations(t *testing.T)
 	}
 }
 
+func TestTheNumbersOfExtensionsAreThoseOfTheMessageTheyExtend(t *testing.T) {
+	t.Parallel()
+	f := parse(t, "extend google.protobuf.ServiceOptions { optional string audit = 0xC35A [default = \"=\"]; Rule rule = 50011; } message Rest { string id = 1; message Deep { extend .google.protobuf.MethodOptions { repeated string scopes = 062; } } }")
+	if got, want := f.Numbers(), []string{"ServiceOptions 50010", "ServiceOptions 50011", "MethodOptions 50"}; !slices.Equal(got, want) {
+		t.Errorf("the numbers are %q, want %q", got, want)
+	}
+}
+
 func TestTheExtensionsOfAFileAreNamedWithWhatTheyStandIn(t *testing.T) {
 	t.Parallel()
 	f := parse(t, "syntax = \"proto2\";\npackage desk.v1;\nextend Card { optional string scope = 100; repeated group Line = 101 { optional string id = 1; } }\nmessage Shelf { optional string extend = 1; message Row { extend Card { optional Shelf deep_shelf = 102; } } }\nservice Desk { rpc extend(Card) returns (Shelf); }\n")

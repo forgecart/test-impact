@@ -69,7 +69,7 @@ generated:
   dirs: [gen]
   from: [api/]
   fromContaining: [/queries/]
-  proto: {root: api, importsEvery: [cmd/client/gen]}
+  proto: {root: api, importsEvery: [cmd/client/gen], servicesOnly: [{function: "app/auth/table.go#Rules.All", why: "its test holds it to that"}]}
   sqlc: {queries: queries, gen: gen, configs: sql, configOut: "svc/{name}/gen", queriesPackage: {from: /queries/, to: /gen}}
 database:
   roles: [sql/roles.sql]
@@ -134,6 +134,9 @@ record: {maxAutoLanes: 4}
 	}
 	if s := got.Generated.Sqlc; s == nil || s.ConfigOut != "svc/{name}/gen" || s.QueriesPackage.To != "/gen" || got.Generated.Proto.Root != "api" {
 		t.Errorf("generated = %+v", got.Generated)
+	}
+	if want := []testimpact.ServicesOnly{{Function: "app/auth/table.go#Rules.All", Why: "its test holds it to that"}}; !slices.Equal(got.Generated.Proto.ServicesOnly, want) {
+		t.Errorf("generated.proto.servicesOnly = %+v, want %+v", got.Generated.Proto.ServicesOnly, want)
 	}
 	if d := got.Database; d.DefaultSchema != "app" || d.FixturesDir != "sql/fixtures" || d.FilesMap == nil || d.ArgumentFunctions["app.touch"] != "0123456789ab" {
 		t.Errorf("database = %+v", d)
@@ -242,6 +245,9 @@ func TestAConfigIsRefusedNamingTheKey(t *testing.T) {
 		{"keyed files without paths", "version: 1\nkeyedEmbeds: [{why: x}]\n", "keyedEmbeds[0].paths is empty"},
 		{"no why in keyed files", "version: 1\nkeyedEmbeds: [{paths: [a/]}]\n", "keyedEmbeds[0].why"},
 		{"a keyed file's reader that is no function", "version: 1\nkeyedEmbeds: [{paths: [a/], every: [\"a/a.go\"], why: x}]\n", "keyedEmbeds[0].every[0]"},
+		{"no why in a function of services alone", "version: 1\ngenerated: {proto: {servicesOnly: [{function: \"a/a.go#F\"}]}}\n", "generated.proto.servicesOnly[0].why"},
+		{"a blank one", "version: 1\ngenerated: {proto: {servicesOnly: [{function: \"a/a.go#F\", why: \" \"}]}}\n", "generated.proto.servicesOnly[0].why"},
+		{"one that is no function", "version: 1\ngenerated: {proto: {servicesOnly: [{function: \"a/a.go#F\", why: x}, {function: a/a.go, why: x}]}}\n", "generated.proto.servicesOnly[1].function"},
 		{"no why in shared", "version: 1\nshared: [{paths: [a], package: a, entry: \"a/a.go#F\"}]\n", "shared[0].why"},
 		{"no why in registries", "version: 1\nregistries: [{package: a, var: r, writers: [W], readers: [\"a/a.go#R\"]}]\n", "registries[0].why"},
 		{"no why in nx.jobInputs", "version: 1\nnx: {projectFile: project.json, jobInputs: [{path: a}]}\n", "nx.jobInputs[0].why"},

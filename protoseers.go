@@ -336,7 +336,7 @@ func (n newcomers) sightings(name string, src []byte) ([]sighting, bool) {
 			continue
 		}
 		if n.hand != nil {
-			if how := n.hand.in(decl, true); how != "" {
+			if how := n.hand.inDecl(name, decl); how != "" {
 				_, function := decl.(*ast.FuncDecl)
 				out = append(out, sighting{decl: n.hand.namers(decl, strings.HasSuffix(name, "_test.go")), how: how, given: !function, starts: &starting{}})
 			}

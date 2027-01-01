@@ -234,6 +234,279 @@ func TestATestThatHasAFileAtHandThatIsJudgedAsAWhole(t *testing.T) {
 	}
 }
 
+// The cases of the next tests list See of libs/see/see.go, or what entries has, under
+// generated.proto.servicesOnly, and have a change to auditFile.
+const (
+	auditFile = "proto/desk/v1/audit.proto"
+	auditHead = "syntax = \"proto3\";\n\npackage desk.v1;\n\nimport \"google/protobuf/descriptor.proto\";\n\noption go_package = \"example.com/repo/gen/desk/v1;deskv1\";\n\n"
+	// auditOption is a file with an option that services can carry, and no service.
+	auditOption = auditHead + "message Audit {\n  string level = 1;\n}\n\nextend google.protobuf.ServiceOptions {\n  Audit audit = 50010;\n}\n"
+	// readsServices lists the files and reads the path and the services of each.
+	readsServices = `protoregistry.GlobalFiles.RangeFiles(func(f protoreflect.FileDescriptor) bool {
+		if strings.HasPrefix(f.Path(), "desk/") {
+			for i := range f.Services().Len() {
+				count(f.Services().Get(i).Methods())
+			}
+		}
+		return true
+	})`
+	// atHandWhole is how a test has auditFile at hand by its list of the files,
+	// startsNew why one of those runs that have not.
+	atHandWhole = "names RangeFiles, which leads to what " + auditFile + " declares, and that changed"
+	startsNew   = "its process starts with the code generated from " + auditFile + ", which is new, and no other test runs that reads the services of every file"
+)
+
+// listing is the case with the functions listed.
+func (c deskCase) listing(entries ...string) deskCase {
+	change := c.change
+	c.change = func(in *testimpact.Input) {
+		for _, entry := range entries {
+			in.Config.Generated.Proto.ServicesOnly = append(in.Config.Generated.Proto.ServicesOnly, testimpact.ServicesOnly{Function: entry, Why: "its test holds it to that"})
+		}
+		if change != nil {
+			change(in)
+		}
+	}
+	return c
+}
+
+// sees is the case in which auditFile came and See has the body, beside other code.
+func sees(body string, more ...string) deskCase {
+	return deskCase{changed: map[string]fileEdit{auditFile: {"", auditOption}}, more: map[string]string{seeFile: seeing(body, more...)}}
+}
+
+// apartExecuted has TestApart execute another function of see.go.
+func apartExecuted(fn string) func(in *testimpact.Input) {
+	return func(in *testimpact.Input) {
+		at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestApart" })
+		in.Map.Funcs = append(in.Map.Funcs, seeFile+"#"+fn)
+		in.Map.Tests[at].Executed = append(in.Map.Tests[at].Executed, len(in.Map.Funcs)-1)
+	}
+}
+
+// A function that the config lists as one that reads of each file of the registry its
+// path and its services alone (Proto.ServicesOnly) has a new file that shows in no
+// service at hand by no list of them: of the tests that executed it one runs, for the
+// start of its process. Whatever else the function does with the registry or with a
+// file of it keeps them all, and a note says what.
+func TestAFunctionThatReadsServicesAloneHasNoNewFileWithoutOneAtHand(t *testing.T) {
+	t.Parallel()
+	visits := func(body string) string {
+		return "protoregistry.GlobalFiles.RangeFiles(func(f protoreflect.FileDescriptor) bool { " + body + "; return true })"
+	}
+	const services = "count(f.Services())"
+	const withFile, hands, none = "does more with a file than read its path and its services", "hands RangeFiles a function that is written elsewhere", "reads the services of no file"
+	type row struct {
+		name, body string
+		// more is what the function does beside, "" where it does no more.
+		more string
+	}
+	cases := []row{
+		{"the path and the services", readsServices, ""},
+		{"the services", visits(services), ""},
+		{"a registry that it is handed", "types.RangeFiles(func(f protoreflect.FileDescriptor) bool { " + services + "; return true })", ""},
+		{"a field of the file's name", visits("x.f = " + "1; " + services), ""},
+		{"two lists", visits(services) + "; " + visits("count(f.Services().Len())"), ""},
+
+		{"only the path", visits("count(f.Path())"), none},
+		{"how many files there are", "n := 0; protoregistry.GlobalFiles.RangeFiles(func(protoreflect.FileDescriptor) bool { n++; return true })", none},
+		{"how many there are, by a file without a name", "n := 0; protoregistry.GlobalFiles.RangeFiles(func(_ protoreflect.FileDescriptor) bool { n++; return true })", none},
+		{"the file, handed on", visits(services + "; count(f)"), withFile},
+		{"the file, kept", visits(services + "; files = append(files, f)"), withFile},
+		{"the file under another name", visits(services + "; g := f; count(g.Messages())"), withFile},
+		{"a method of the file, not called", visits(services + "; count(f.Messages)"), withFile},
+		{"a visitor of another place", "visit := func(f protoreflect.FileDescriptor) bool { count(f.Messages()); return true }; protoregistry.GlobalFiles.RangeFiles(visit)", hands},
+		{"a visitor of another function", "protoregistry.GlobalFiles.RangeFiles(table.add)", hands},
+		{"a loop over the files", "for f := range protoregistry.GlobalFiles.RangeFiles { count(f.Messages()) }", "asks the registry for more than the services of each file (GlobalFiles)"},
+		{"the method, handed on", visits(services) + "; count(files.RangeFiles)", "asks the registry for more than the services of each file (RangeFiles)"},
+		{"the registry, kept", "files := protoregistry.GlobalFiles; files.RangeFiles(func(f protoreflect.FileDescriptor) bool { " + services + "; return true })", "asks the registry for more than the services of each file (GlobalFiles)"},
+		{"the registry of types", visits(services + "; count(protoregistry.GlobalTypes)"), "asks the registry for more than the services of each file (GlobalTypes)"},
+		{"one list that reads more", visits(services) + "; " + visits("count(f.Services(), f.Messages())"), withFile},
+	}
+	for _, method := range []string{"Messages", "Enums", "Extensions", "Options", "Package", "Imports", "FullName", "Name", "Syntax", "SourceLocations", "ParentFile"} {
+		cases = append(cases, row{"the file's " + method, visits(services + "; count(f." + method + "())"), withFile})
+	}
+	for _, method := range []string{
+		"NumFiles", "NumFilesByPackage", "RangeFilesByPackage", "NumMessages", "RangeMessages", "NumEnums", "RangeEnums", "NumExtensions", "NumExtensionsByMessage", "RangeExtensions", "RangeExtensionsByMessage",
+		"FindFileByPath", "FindDescriptorByName", "FindMessageByName", "FindMessageByURL", "FindEnumByName", "FindExtensionByName", "FindExtensionByNumber",
+	} {
+		cases = append(cases, row{"the registry's " + method, visits(services) + "; count(types." + method + "(name))", "asks the registry for more than the services of each file (" + method + ")"})
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			_, reasons, plan := sees(c.body).listing(seeFile + "#See").plan(t)
+			want, note := startsNew, seeFile+" See "+c.more+", and the config lists it under generated.proto.servicesOnly: the entry does nothing"
+			if c.more != "" {
+				// What the function names first is the reason.
+				want = ", which leads to what " + auditFile + " declares, and that changed"
+			}
+			if why := reasons["e2e/a TestApart"]; !strings.HasSuffix(why, want) {
+				t.Errorf("picked for %q, want one that ends in %q", why, want)
+			}
+			if also := reasons["e2e/a TestSees"] != ""; also != (c.more != "") {
+				t.Errorf("another test that executed the function runs: %t, want %t", also, !also)
+			}
+			if noted := slices.Contains(plan.Notes, note); noted != (c.more != "") {
+				t.Errorf("notes %q, want %q among them: %t", plan.Notes, note, !noted)
+			}
+		})
+	}
+}
+
+// The function has the file at hand by whatever else leads to it, and every function
+// that the config does not list has it as before. So has the listed one where the file
+// was there already, or may show in a service.
+func TestAFunctionThatReadsServicesAloneHasEveryOtherProtoFileAtHand(t *testing.T) {
+	t.Parallel()
+	const serves, helper = "\nservice AuditService {}\n", "func all(visit func(protoreflect.FileDescriptor) bool) { protoregistry.GlobalFiles.RangeFiles(visit) }"
+	const beside = "proto/desk/v1/beside.proto"
+	// by is a file of the tree that imports another, with more behind that.
+	by := func(imports, more string) string {
+		return edited(auditHead, "google/protobuf/descriptor.proto", imports) + more
+	}
+	audit := func(old, updated string, more ...string) deskCase {
+		c := deskCase{changed: map[string]fileEdit{auditFile: {old, updated}}, more: map[string]string{seeFile: seeing(readsServices)}}
+		for i := 0; i < len(more); i += 2 {
+			c.more[more[i]] = more[i+1]
+		}
+		return c
+	}
+	with := func(c deskCase, change func(in *testimpact.Input)) deskCase { c.change = change; return c }
+	// landed has the base of the change hold the file, where a source reads it.
+	landed := func(read bool) func(in *testimpact.Input) {
+		return func(in *testimpact.Input) {
+			trees := in.Source.(source)
+			in.Since = append(in.Since, testimpact.Change{Path: auditFile, Status: 'A'})
+			if read {
+				in.Source = baseSource{trees, treeWith(trees.old, map[string]string{auditFile: edited(auditOption, "level", "depth")})}
+			}
+		}
+	}
+	for _, c := range []struct {
+		name string
+		deskCase
+		// entry is the function that the config lists, "" for See.
+		entry, want string
+	}{
+		{name: "the file is new", deskCase: audit("", auditOption), want: startsNew},
+		{name: "a method reads the services", deskCase: with(sees("table.fill()", "type rules struct{}\n\nfunc (r *rules) fill() { "+readsServices+" }"), apartExecuted("rules.fill")), entry: seeFile + "#rules.fill", want: startsNew},
+		{name: "it is new, without an extension", deskCase: audit("", auditHead+"message Audit {}\n")},
+
+		{name: "no entry lists the function", deskCase: audit("", auditOption), entry: seeFile + "#Saw", want: atHandWhole},
+		{name: "the tree has not the file of the entry", deskCase: audit("", auditOption), entry: "libs/saw/saw.go#See", want: atHandWhole},
+		{name: "it names the file's variable too", deskCase: sees(readsServices + "; count(deskv1.File_desk_v1_audit_proto)"), want: "names File_desk_v1_audit_proto"},
+		{name: "it has the name of the message in a text", deskCase: sees(readsServices + `; count("desk.v1.Audit")`), want: "holds the name desk.v1.Audit in a text"},
+		{name: "it reads the extension", deskCase: sees(readsServices + "; count(deskv1.E_Audit)"), want: "names E_Audit"},
+		{name: "a function that it calls lists the files", deskCase: with(sees("all(nil)", helper), apartExecuted("all")), want: atHandWhole},
+		{name: "the test executed another that lists them", deskCase: with(sees(readsServices, "func More() { "+readsServices+" }"), apartExecuted("More")), want: atHandWhole},
+		{name: "the test executed another that counts the extensions", deskCase: with(sees(readsServices, "func More() { count(types.NumExtensions()) }"), apartExecuted("More")), want: "names NumExtensions"},
+		{name: "the test executed another that looks an extension up by its number", deskCase: with(sees(readsServices, "func More() { count(protoregistry.GlobalTypes.FindExtensionByNumber(name, number)) }"), apartExecuted("More")), want: "names FindExtensionByNumber"},
+		{name: "the test opened what was generated", deskCase: with(audit("", auditOption), func(in *testimpact.Input) {
+			at := slices.IndexFunc(in.Map.Tests, func(test testimpact.Test) bool { return test.Name == "TestApart" })
+			in.Map.Tests[at].Read = []string{deskGen + "/"}
+		}), want: "opened the directory " + deskGen + "/"},
+
+		{name: "the file has a service", deskCase: audit("", auditOption+serves), want: atHandWhole},
+		{name: "it does not parse", deskCase: audit("", auditOption+"?\n"), want: atHandWhole},
+		{name: "it stood already", deskCase: audit(edited(auditOption, "50010", "50011"), auditOption), want: atHandWhole},
+		{name: "it had a service", deskCase: audit(auditOption+serves, auditOption), want: "names RangeFiles"},
+		{name: "it went", deskCase: audit(auditOption, ""), want: atHandWhole},
+		{name: "a landing brought it, and the change edits it", deskCase: with(audit("", auditOption), landed(true)), want: atHandWhole},
+		{name: "a landing brought it, and nobody reads the base", deskCase: with(audit("", auditOption), landed(false)), want: atHandWhole},
+		{name: "a file with a service imports it", deskCase: audit("", auditOption, beside, by("desk/v1/audit.proto", "service BesideService {}\n")), want: atHandWhole},
+		{name: "one does through another file", deskCase: audit("", auditOption, beside, by("desk/v1/audit.proto", "message Beside {}\n"), billingFile, edited(billingProto, "desk/v1/desk.proto\";", "desk/v1/desk.proto\";\nimport \"desk/v1/beside.proto\";")), want: atHandWhole},
+		{name: "one without a service does", deskCase: audit("", auditOption, beside, by("desk/v1/audit.proto", "message Beside {}\n")), want: startsNew},
+		{name: "another file does not parse", deskCase: audit("", auditOption, beside, "?\n"), want: atHandWhole},
+		{name: "another file has its name", deskCase: audit("", auditOption, beside, auditHead+"enum Level {\n  Audit = 0;\n}\n"), want: atHandWhole},
+		{name: "another file has the number of its extension", deskCase: audit("", auditOption, beside, auditHead+"message Beside {\n  extend google.protobuf.ServiceOptions {\n    string beside = 0xC35A;\n  }\n}\n"), want: atHandWhole},
+		{name: "another file has it for another message", deskCase: audit("", auditOption, beside, auditHead+"extend google.protobuf.MethodOptions {\n  string beside = 50010;\n}\n"), want: startsNew},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			entry := c.entry
+			if entry == "" {
+				entry = seeFile + "#See"
+			}
+			_, reasons, plan := c.listing(entry).plan(t)
+			if why := reasons["e2e/a TestApart"]; (why != "") != (c.want != "") || !strings.Contains(why, c.want) {
+				t.Errorf("picked for %q, want %q", why, c.want)
+			}
+			file, fn, _ := strings.Cut(entry, "#")
+			note := "the tree under test holds no function " + file + " " + fn + ", which the config lists under generated.proto.servicesOnly: the entry does nothing"
+			if unheld := entry == seeFile+"#Saw" || file != seeFile; slices.Contains(plan.Notes, note) != unheld {
+				t.Errorf("notes %q, want %q among them: %t", plan.Notes, note, unheld)
+			}
+		})
+	}
+}
+
+// A file without a service often declares the options that services carry. A function
+// that reads them without a name, such as one that prints all options of a service,
+// meets what changed there: in a file that stood already, and in a new one from the
+// first service on that carries it, whose file imports it.
+func TestAFunctionThatReadsTheOptionsOfAServiceMeetsTheFileThatDeclaresThem(t *testing.T) {
+	t.Parallel()
+	const prints = "protoregistry.GlobalFiles.RangeFiles(func(f protoreflect.FileDescriptor) bool { count(f.Path(), prototext.Format(f.Services().Get(0).Options())); return true })"
+	proto2 := func(value string) string {
+		return edited(edited(auditOption, "proto3", "proto2"), "message Audit {\n  string level = 1;\n}\n\nextend google.protobuf.ServiceOptions {\n  Audit audit = 50010;\n}", "extend google.protobuf.ServiceOptions {\n  optional string audit = 50010 [default = \""+value+"\"];\n}")
+	}
+	level := func(number string) string {
+		return auditHead + "enum Level {\n  LEVEL_UNSPECIFIED = 0;\n  LEVEL_ALL = " + number + ";\n}\n\nextend google.protobuf.ServiceOptions {\n  Level audit = 50010;\n}\n"
+	}
+	carries := edited(edited(deskProto, "package desk.v1;\n", "package desk.v1;\n\nimport \"desk/v1/audit.proto\";\n"), "service ReturnService {\n", "service ReturnService {\n  option (audit) = {level: \"all\"};\n")
+	for _, c := range []struct {
+		name    string
+		changed map[string]fileEdit
+		desk    string
+	}{
+		{"the default of an option is another", map[string]fileEdit{auditFile: {proto2("none"), proto2("all")}}, ""},
+		{"a value of an option has another number", map[string]fileEdit{auditFile: {level("1"), level("2")}}, ""},
+		{"a service carries the new option", map[string]fileEdit{auditFile: {"", auditOption}}, carries},
+	} {
+		for _, body := range []string{prints, strings.Replace(prints, "prototext.Format(f.Services().Get(0).Options())", "proto.GetExtension(f.Services().Get(0).Options(), deskv1.E_Audit)", 1)} {
+			_, reasons, plan := deskCase{changed: c.changed, desk: c.desk, more: map[string]string{seeFile: seeing(body)}}.listing(seeFile + "#See").plan(t)
+			if why := reasons["e2e/a TestApart"]; why == "" || why == startsNew {
+				t.Errorf("%s: picked for %q, want that it has the file at hand (%s)", c.name, why, body)
+			}
+			if slices.ContainsFunc(plan.Notes, func(note string) bool { return strings.Contains(note, "servicesOnly") }) {
+				t.Errorf("%s: notes %q, want none of the entry", c.name, plan.Notes)
+			}
+		}
+	}
+}
+
+// Of the tests that have the new file at hand no more one runs, the cheapest: a
+// process that links a library with one of the file's names stops as it starts. None
+// is added where one of them runs anyway.
+func TestOneTestStartsWithANewFileThatShowsInNoService(t *testing.T) {
+	t.Parallel()
+	c := sees(readsServices).listing(seeFile + "#See")
+	if picked, reasons, _ := c.plan(t); !slices.Equal(picked, []string{"TestApart"}) || reasons["e2e/a TestApart"] != startsNew {
+		t.Errorf("picked %q for %q, want TestApart alone for %q", picked, reasons["e2e/a TestApart"], startsNew)
+	}
+	c.changed = map[string]fileEdit{auditFile: {"", auditOption}, deskFile: {deskProto, deskEdit("message Rest {}", "message Rest {\n  string left = 1;\n}")}}
+	if _, reasons, _ := c.plan(t); reasons["e2e/a TestSees"] == "" || reasons["e2e/a TestApart"] != "" {
+		t.Errorf("with a change that TestSees runs for: TestSees runs for %q, and TestApart for %q, want the first alone", reasons["e2e/a TestSees"], reasons["e2e/a TestApart"])
+	}
+}
+
+// A helper of a test file that the config lists has such a file at hand no more than
+// another function. No record holds it, so the cheapest test of all whose binary links
+// the generated code runs.
+func TestAHelperThatReadsServicesAloneHasNoNewFileWithoutOneAtHand(t *testing.T) {
+	t.Parallel()
+	const testFile = "e2e/a/a_test.go"
+	test := "package a\n\nimport \"google.golang.org/protobuf/reflect/protoregistry\"\n\nfunc scopes() { " + readsServices + " }\n\nfunc TestApart(t *testing.T) { scopes() }\n"
+	c := deskCase{changed: map[string]fileEdit{auditFile: {"", auditOption}}, more: map[string]string{testFile: test}}
+	if why := c.apart(t); why == "" || why == startsNew {
+		t.Errorf("not listed: picked for %q, want that it has the file at hand", why)
+	}
+	if why := c.listing(testFile + "#scopes").apart(t); why != startsNew {
+		t.Errorf("listed: picked for %q, want %q", why, startsNew)
+	}
+}
+
 // What a landing changed is asked as it is by now too: the test executes that when
 // it runs, and its record says nothing of it.
 func TestATestHasAtHandWhatALandingBrought(t *testing.T) {

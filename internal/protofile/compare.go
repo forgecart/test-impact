@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -533,6 +534,30 @@ func (f File) Registers() []string {
 			if at := slices.Index(inner.Tokens, "="); at > 0 && (kind == "enum" || s.extends()) && inner.Tokens[0] != "option" {
 				out = append(out, pkg+inner.Tokens[at-1])
 			}
+		}
+	}
+	return out
+}
+
+// Numbers returns the numbers that the extensions of the file take, each behind the
+// name of the message it is taken of, without what that is declared in: no two files of
+// a process may take one.
+func (f File) Numbers() []string {
+	var out []string
+	for _, s := range settings(f.Statements) {
+		if !s.extends() {
+			continue
+		}
+		for _, field := range s.Body {
+			at := slices.Index(field.Tokens, "=")
+			if at < 0 || at+1 == len(field.Tokens) || field.Tokens[0] == "option" {
+				continue
+			}
+			number := field.Tokens[at+1]
+			if n, err := strconv.ParseUint(number, 0, 32); err == nil {
+				number = strconv.FormatUint(n, 10)
+			}
+			out = append(out, lastName(s.Tokens)+" "+number)
 		}
 	}
 	return out

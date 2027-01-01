@@ -857,6 +857,7 @@ Generated code and what it is generated from.
 | `generated.fromContaining` | list of texts | `[]` | a blank text |
 | `generated.proto.root` | directory | none | see directories |
 | `generated.proto.importsEvery` | list of directories | `[]` | see directories |
+| `generated.proto.servicesOnly` | list of entries: `function`, a function key, and `why`, a reason | `[]` | see function keys; a blank `why` |
 | `generated.sqlc` | section | absent | see below |
 
 - `dirs`: a package with one of these path elements, such as `gen`, is generated code that the tree under test does not hold.
@@ -883,6 +884,34 @@ Generated code and what it is generated from.
 - `proto.root`: the directory of the `.proto` files code is generated from. They import each other by their paths under it.
   `prune` reads their imports, to learn what the generated packages import and which jobs build with the code of a changed one. It needs the key for that: without it, or with `.`, which counts as not set, a changed `.proto` file keeps every job.
   `proto.importsEvery`: generated packages that import every package of proto code, or that hold code made from any `.proto` file.
+- `proto.servicesOnly`: functions that list the files of the registry and read nothing of a file but its path and its services, such as one that makes a table of who may call which rpc.
+  Every test that starts the program executes such a function. A new `.proto` file that shows in no service (below) is no reason to run them: one of them runs, the cheapest.
+
+  ```yaml
+  generated:
+    proto:
+      root: proto
+      servicesOnly:
+        - function: libs/auth/table.go#AllowedRPCs
+          why: "It reads the path and the services of each file; libs/auth/table_test.go holds that a file without a service does not change the table."
+  ```
+
+  The plan reads the function. It takes the entry only where each call of `RangeFiles` is handed a function literal, and that reads of its file these two alone:
+
+  - its path, by `file.Path()`;
+  - its services, by `file.Services()`, and whatever is reached from there: their names, their rpcs, the messages these take and return, and the options of each, read by their extension or all at once (`prototext.Format(service.Options())`).
+
+  Any other use keeps every test, and a note of the plan names the entry and what stands in the way:
+
+  - another method of the file: `Messages`, `Enums`, `Extensions`, `Options`, `Package`, `Imports` and so on;
+  - the file itself handed to another function, appended to a list or kept under another name;
+  - a visitor that is written elsewhere, or a loop over `RangeFiles`;
+  - any other method of the registry in the same function: one that counts or lists (`NumFiles`, `RangeMessages`, `RangeExtensions`), or looks a name or a number up (`FindMessageByName`, `FindExtensionByNumber`);
+  - `protoregistry.GlobalFiles` or `GlobalTypes` for anything but that call.
+
+  What the plan cannot tell is what the function makes of the two. **A file without a service must not change its result**: one that counts the files it is shown, returns the paths of all, or reports those without a service does not belong here, and `why` should say what holds it to that.
+  An entry speaks for its own function: one that this calls and that lists the files itself needs an entry of its own.
+  An entry whose function the tree under test does not hold does nothing either, and has a note too.
 
 **Proto files.** A changed `.proto` file code is generated from is held against its version at the map's commit, declaration by declaration. It picks
 
@@ -939,6 +968,13 @@ Every test that executed code generated from the file runs, and every test of a 
 - the map is imported.
 
 Of the tests that executed none of its code, those run then that have the file at hand, whatever they do with it. For a file that is new, or that imports other files than it did and is told by its declarations but for that, such a test is asked what it can meet, as above.
+A function of `proto.servicesOnly` gives nobody a file at hand that shows in no service. Every other way to that file counts as before, and for a test that links it so does a function that lists or counts extensions, or finds one by its number. Such a file
+
+- is new: neither the map's commit nor a landing since has it;
+- declares no service, and no `.proto` file of the tree that declares one imports it, directly or through others: a service can hand on nothing else, for the options it carries and the messages of its rpcs stand in files that its own imports;
+- takes no name, and no number of an extension, that another `.proto` file of the tree has, for a process that links both does not start. For what a library may have, one of these tests runs.
+
+So a file that declares the options of services counts as before from the first service on that carries one, and every later change of it does: a function that reads these options without naming them stays picked.
 
 Where the repository commits the generated code, its Go files change with the `.proto` file and are judged as any others.
 The raw descriptor in them is read as a process starts, so every test whose binary links the package runs, as [`startup`](levels.md) has it.

@@ -933,6 +933,8 @@ func selectReached(in Input) (Plan, func() map[string]bool) {
 	if in.Levels.at(RuleCommon, levelCover) {
 		s.common = s.newCommonPicks()
 	}
+	// An entry that the tree does not know is noted whatever changed.
+	s.servicesOnly()
 
 	changes := append([]Change(nil), in.Changes...)
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })

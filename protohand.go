@@ -30,7 +30,10 @@ import (
 //     changed (meetProtos) that executed, or whose test files hold, code that names
 //     one of these (atHand). The variable of a file that imports the changed one
 //     counts as well, and so does the way from a message to the file it stands in
-//     (ParentFile), for a test that executed code generated from such a file.
+//     (ParentFile), for a test that executed code generated from such a file. A
+//     function that reads of each file of the registry nothing but its path and its
+//     services (Proto.ServicesOnly) has a new one that shows in no service at hand
+//     by no list of them (showsInNoService, readsMore).
 //   - In a file that a build wrote: a test reads a published set of descriptors, or
 //     runs the go command on a package that imports the generated code. Its record
 //     says of which directory of generated code it opened a file (readsGenerated).
@@ -97,6 +100,14 @@ func (s *selection) placesOf(of *protoChange) []*protoSources {
 		hand.names[name] = true
 	}
 	importing := s.importersOf(of.file)
+	if of.whole != "" && len(s.servicesOnly()) > 0 && s.showsInNoService(of.file, importing) {
+		// A test that came to the extensions as well ran for its list of the files.
+		hand.passes = s.servicesOnly()
+		for _, name := range extensionLists {
+			hand.names[name] = true
+		}
+	}
+	of.passes = hand.passes
 	for file := range importing {
 		for _, name := range DescriptorVars(file) {
 			hand.names[name] = true
@@ -151,6 +162,13 @@ func (s *selection) placesOf(of *protoChange) []*protoSources {
 // registryLists are the methods of a registry that list or count what it holds.
 var registryLists = []string{"RangeFiles", "RangeFilesByPackage", "RangeMessages", "RangeEnums", "NumFiles", "NumFilesByPackage", "NumMessages", "NumEnums"}
 
+// extensionLists are those that lead to its extensions without a name: that list or
+// count them, or find one by its number.
+var extensionLists = []string{"RangeExtensions", "RangeExtensionsByMessage", "NumExtensions", "NumExtensionsByMessage", "FindExtensionByNumber"}
+
+// registryFinds are those that look a name up.
+var registryFinds = []string{"FindFileByPath", "FindDescriptorByName", "FindMessageByName", "FindMessageByURL", "FindEnumByName", "FindExtensionByName"}
+
 // inHand is what code names that has at hand what a proto file declares.
 type inHand struct {
 	// names are the names of Go code that lead to it: registryLists, the variables
@@ -170,6 +188,141 @@ type inHand struct {
 	// (asks).
 	services []string
 	renamed  map[string]bool
+	// passes are the functions of Proto.ServicesOnly, by their key, where the file
+	// shows in no service: by a call of RangeFiles they do not have it at hand.
+	passes map[string]bool
+}
+
+// showsInNoService reports whether a proto file that counts as a whole changes what
+// no service shows, and so nothing that code reads of the services of all files:
+// the change brings it, it declares no service, and none of importing that do, which
+// are the files that import it. What a service hands on, its options and the messages
+// of its rpcs among it, stands in a file that its own imports. One that cannot be read
+// may declare one.
+//
+// Nor may it take a name, or the number of an extension, that another file has: then
+// no process starts that links both.
+func (s *selection) showsInNoService(file string, importing map[string]bool) bool {
+	if s.in.Source.Old(file) != nil || s.since(file) {
+		return false
+	}
+	came, ok := protofile.Parse(s.in.Source.New(file))
+	if !ok {
+		return false
+	}
+	takes := slices.Concat(came.Registers(), came.Numbers())
+	for other := range s.protoSources().tree {
+		if !s.in.Config.ProtoSource(other) || strings.HasSuffix(other, "/") {
+			continue
+		}
+		f, ok := protofile.Parse(s.in.Source.New(other))
+		if !ok || importing[other] && slices.ContainsFunc(f.Declared(), func(d protofile.Declared) bool { return d.Kind == "service" }) {
+			return false
+		}
+		if other != file && slices.ContainsFunc(slices.Concat(f.Registers(), f.Numbers()), func(name string) bool { return slices.Contains(takes, name) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// servicesOnly returns the functions of Proto.ServicesOnly that the tree under test
+// holds and that read no more, by their key. A note names each other one, which says
+// nothing.
+func (s *selection) servicesOnly() map[string]bool {
+	return once(s, "services only", Change{}, func() map[string]bool {
+		held := map[string]bool{}
+		for _, entry := range s.in.Config.Generated.Proto.ServicesOnly {
+			file, name := splitKey(entry.Function)
+			const nothing = "generated.proto.servicesOnly: the entry does nothing"
+			parsed, err := s.read.syntax.parse(s.in.Source.New(file))
+			at := -1
+			if err == nil {
+				at = slices.IndexFunc(parsed.Decls, func(d ast.Decl) bool {
+					fn, ok := d.(*ast.FuncDecl)
+					return ok && funcName(fn) == name
+				})
+			}
+			if at < 0 {
+				s.note("the tree under test holds no function " + show(entry.Function) + ", which the config lists under " + nothing)
+			} else if more := readsMore(parsed.Decls[at].(*ast.FuncDecl)); more != "" {
+				s.note(show(entry.Function) + " " + more + ", and the config lists it under " + nothing)
+			} else {
+				held[entry.Function] = true
+			}
+		}
+		return held
+	})
+}
+
+// readsMore says what a function has of the registry but the path and the services of
+// each file, which it reads in a function literal that it hands to RangeFiles, "" where
+// that is all. What the text of the function does not show to be one of these two counts
+// as more: a file that it hands on or keeps, a visitor that is written elsewhere.
+func readsMore(fn *ast.FuncDecl) (more string) {
+	known, lists := map[*ast.Ident]bool{}, false
+	ast.Inspect(fn, func(node ast.Node) bool {
+		if more != "" {
+			return false
+		}
+		switch x := node.(type) {
+		case *ast.CallExpr:
+			if by, ok := x.Fun.(*ast.SelectorExpr); ok && by.Sel.Name == "RangeFiles" {
+				lists, known[by.Sel], more = true, true, visitsMore(x.Args)
+				if of, ok := by.X.(*ast.SelectorExpr); ok && of.Sel.Name == "GlobalFiles" {
+					known[of.Sel] = true
+				}
+			}
+		case *ast.Ident:
+			if !known[x] && (x.Name == "GlobalFiles" || x.Name == "GlobalTypes" || slices.Contains(slices.Concat(registryLists, extensionLists, registryFinds), x.Name)) {
+				more = "asks the registry for more than the services of each file (" + x.Name + ")"
+			}
+		}
+		return more == ""
+	})
+	if more == "" && !lists {
+		return "does not call RangeFiles"
+	}
+	return more
+}
+
+// visitsMore is readsMore for what RangeFiles is handed.
+func visitsMore(args []ast.Expr) (more string) {
+	if len(args) != 1 {
+		return "hands RangeFiles more than a function"
+	}
+	visitor, ok := args[0].(*ast.FuncLit)
+	if !ok {
+		return "hands RangeFiles a function that is written elsewhere"
+	}
+	params := visitor.Type.Params.List
+	if len(params) != 1 || len(params[0].Names) != 1 {
+		return "reads the services of no file"
+	}
+	known, services := map[*ast.Ident]bool{}, false
+	ast.Inspect(visitor.Body, func(node ast.Node) bool {
+		switch x := node.(type) {
+		case *ast.CallExpr:
+			by, ok := x.Fun.(*ast.SelectorExpr)
+			if !ok || by.Sel.Name != "Path" && by.Sel.Name != "Services" {
+				break
+			}
+			if file, ok := by.X.(*ast.Ident); ok && file.Name == params[0].Names[0].Name {
+				known[file], services = true, services || by.Sel.Name == "Services"
+			}
+		case *ast.SelectorExpr:
+			known[x.Sel] = true
+		case *ast.Ident:
+			if x.Name == params[0].Names[0].Name && !known[x] {
+				more = "does more with a file than read its path and its services"
+			}
+		}
+		return more == ""
+	})
+	if more == "" && !services {
+		return "reads the services of no file"
+	}
+	return more
 }
 
 // read notes what a version of a proto file declares that counts, and which of the
@@ -221,10 +374,19 @@ func (h *inHand) near(src []byte) bool {
 	return mentionsAny(src, h.texts...) || mentionsAny(src, h.services...) || mentionsAny(src, slices.Collect(maps.Keys(h.renamed))...) || mentionsAny(src, slices.Collect(maps.Keys(h.names))...)
 }
 
+// inDecl says how a declaration of a Go file has it at hand, "" where it does not:
+// one of passes has not by a list of the files. This version of it is asked, which may
+// be another than the one of the tree under test.
+func (h *inHand) inDecl(file string, decl ast.Decl) string {
+	fn, ok := decl.(*ast.FuncDecl)
+	return h.in(decl, true, ok && h.passes[FuncKey(file, funcName(fn))] && readsMore(fn) == "")
+}
+
 // in says how a part of a Go file has it at hand, "" where it does not. What a
 // name in the text looks one other declaration up by leads to that one alone. A
-// function literal is asked where literals is set.
-func (h *inHand) in(part ast.Node, literals bool) (how string) {
+// function literal is asked where literals is set, and RangeFiles is not where passes
+// is.
+func (h *inHand) in(part ast.Node, literals, passes bool) (how string) {
 	ast.Inspect(part, func(node ast.Node) bool {
 		if how == "" {
 			how = h.asks(node)
@@ -242,7 +404,7 @@ func (h *inHand) in(part ast.Node, literals bool) (how string) {
 				}
 			}
 		case *ast.Ident:
-			if h.names[x.Name] {
+			if h.names[x.Name] && !(passes && x.Name == "RangeFiles") {
 				how = "names " + x.Name
 			}
 		case *ast.BasicLit:
@@ -293,7 +455,7 @@ func (h *inHand) namers(decl ast.Decl, test bool) ast.Decl {
 	if !ok {
 		return decl
 	}
-	return &ast.GenDecl{Tok: group.Tok, Specs: slices.DeleteFunc(slices.Clone(group.Specs), func(spec ast.Spec) bool { return h.in(spec, test) == "" })}
+	return &ast.GenDecl{Tok: group.Tok, Specs: slices.DeleteFunc(slices.Clone(group.Specs), func(spec ast.Spec) bool { return h.in(spec, test, false) == "" })}
 }
 
 // importersOf returns a proto file with those of the tree that import it, directly

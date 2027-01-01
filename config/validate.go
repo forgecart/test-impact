@@ -505,6 +505,12 @@ func (v *validator) generated(f *fileKeys, cfg *testimpact.Config) {
 		cfg.Generated.Proto.Root = v.dir("generated.proto.root", g.Proto.Root)
 	}
 	cfg.Generated.Proto.ImportsEvery = v.dirs("generated.proto.importsEvery", g.Proto.ImportsEvery)
+	for i, s := range g.Proto.ServicesOnly {
+		key := fmt.Sprintf("generated.proto.servicesOnly[%d]", i)
+		cfg.Generated.Proto.ServicesOnly = append(cfg.Generated.Proto.ServicesOnly, testimpact.ServicesOnly{
+			Function: v.funcKey(key+".function", s.Function), Why: v.why(key+".why", s.Why),
+		})
+	}
 	if g.Sqlc != nil {
 		cfg.Generated.Sqlc = v.sqlc(g.Sqlc)
 	}
